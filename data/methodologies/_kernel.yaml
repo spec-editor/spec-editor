@@ -1,0 +1,276 @@
+# ============================================================================
+# _kernel.yaml — invariant part of the methodology (contract 6.5a).
+#
+# NOT a selectable methodology (the leading "_" excludes it from
+# MethodologyManager.list_available() and from `spec-editor init` choices
+# — see src/config/methodology.py / src/cli/commands_init.py).
+#
+# This is the subset of `aspects` (element types + relationship types)
+# that spec-editor's own Python code depends on BY NAME — e.g.
+# `element_type == "deployment"` in src/deploy/record.py and
+# src/mcp/journal_tools.py, `element_type="source"` in
+# src/cli/commands_ingest.py, `"code_artifact"`/`"test_case"` in
+# src/mcp/verifier.py, relationship roles `implements`/`tested_by`/
+# `deployed_to`/`violates` in src/gates/risk.py and src/mcp/journal_tools.py,
+# `resolves` (IMP -> SRC-BUG) consumed by the cycle plugin's formulator/
+# promoter. Every catalog methodology, and every generated one (6.5c), is
+# expected to contain this kernel verbatim.
+#
+# `check_kernel(methodology)` (src/config/methodology.py) compares a
+# methodology against this file and returns the missing items; the
+# loader (`load_methodology`) logs it as a warning, `spec-editor
+# validate` reports it as a warning line. The blocks below are copied
+# VERBATIM from data/methodologies/waterfall.yaml (aspects `sources` and
+# `implementation`) — keep them in sync by hand if that file's kernel
+# aspects ever change.
+# ============================================================================
+
+name: _kernel
+version: "1.0"
+description: "Invariant kernel aspects (sources, implementation) that spec-editor's own code depends on by name. Not a selectable methodology."
+aspects:
+  - name: sources
+    title: Source Requirements
+    description:
+      "Original requirements extracted from external sources (documents,
+      chats, PDFs). Source elements serve as traceability anchors: every specification
+      element references its origin via derived_from. Sources are immutable — they
+      cannot be deleted, only deprecated. They do not participate in structural relationships.
+
+      "
+    element_types:
+      - name: source
+        title: Source Requirement
+        attributes:
+          - name: source_file
+            type: string
+            title: Original source file name
+          - name: priority
+            type: string
+            title: Priority (high, medium, low)
+          - name: environment
+            type: string
+            title: Environment element id where the incident was observed
+          - name: signature
+            type: string
+            title: Dedup signature of (module, level, normalized message)
+          - name: occurrences
+            type: number
+            title: Number of times this incident has occurred
+          - name: window
+            type: object
+            title: "{first_seen, last_seen}"
+          - name: trace_ids
+            type: list
+            title: Trace IDs associated with this incident
+          - name: detected_by
+            type: string
+            title: "loki | file | health_check | acceptance_test | manual"
+          - name: kind
+            type: string
+            title: "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)"
+          - name: screen
+            type: string
+            title: Screen route or title where the breakpoint was captured
+          - name: widget
+            type: string
+            title: Captured element's spec-id (data-spec-id), when the product marks it up
+          - name: element_path
+            type: string
+            title: DOM / accessibility path to the captured element
+          - name: data_snapshot
+            type: string
+            title: sha256 of the stored state snapshot blob (journal/blobs)
+          - name: screenshot
+            type: string
+            title: sha256 of the stored screenshot asset (journal/assets), empty if screenshots are disabled
+          - name: reporter
+            type: string
+            title: Owner name who captured this breakpoint (resolved from the hook token)
+          - name: captured_at
+            type: string
+            title: ISO-8601 timestamp of capture, as sent by the SDK
+          - name: app
+            type: string
+            title: Captured product/app identifier
+          - name: app_version
+            type: string
+            title: Captured app version
+          - name: note
+            type: string
+            title: Optional one-line note the reporter typed at capture time
+          - name: session_id
+            type: string
+            title: Groups captures from one browsing session in the inbox
+          - name: dialogue_status
+            type: string
+            title: "dialogue_status: captured | described | formulated | closed"
+          - name: captures
+            type: list
+            title: History of individual captures merged into this breakpoint by signature
+          - name: binding_status
+            type: string
+            title: "about-binding status (8.2): exact | confirmed | pending"
+    relationship_types:
+      - name: violates
+        title: Incident violates requirement
+        source_aspects:
+          - sources
+        target_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+        cardinality: many-to-many
+      - name: about
+        title: Breakpoint is about a UI element or data entity
+        source_aspects:
+          - sources
+        target_aspects:
+          - user_interface
+          - data_entities
+        cardinality: many-to-many
+  - name: implementation
+    title: Implementation (Code)
+    description:
+      "Requirements-to-code traceability: code artifacts, API endpoints,
+      tests. Code implements requirements (implements). Tests verify requirements (tested_by)."
+    element_types:
+      - name: code_artifact
+        title: Code Artifact (class, function, module)
+        parent: null
+        attributes:
+          - name: file_path
+            type: string
+            title: File path
+          - name: language
+            type: string
+            title: Programming language
+          - name: change_request
+            type: object
+            title: "origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan"
+      - name: api_endpoint
+        title: API Endpoint
+        parent: null
+        attributes:
+          - name: method
+            type: string
+            title: HTTP method (GET, POST, ...)
+          - name: route
+            type: string
+            title: Route (/api/sites)
+      - name: test_case
+        title: Test Case
+        parent: null
+        attributes:
+          - name: test_type
+            type: string
+            title: Test type (unit, integration, e2e)
+          - name: framework
+            type: string
+            title: Framework (pytest, jest, ...)
+          - name: kind
+            type: string
+            title: "kind: deterministic | judge"
+          - name: command
+            type: string
+            title: "Shell command that must exit 0 (pytest -k ..., npm test -- ...)"
+          - name: judge_prompt
+            type: string
+            title: Instruction for the LLM judge when kind=judge
+          - name: expected
+            type: string
+            title: Expected observable outcome
+      - name: build_artifact
+        title: Build Artifact
+        parent: null
+        attributes:
+          - name: build_command
+            type: string
+            title: How to build (e.g. make build-core, npm run package)
+          - name: output
+            type: string
+            title: Produced artifact (e.g. *.whl, *.vsix, Docker image)
+          - name: tool
+            type: string
+            title: Build tool (docker, twine, vsce, npm, pip)
+          - name: inputs
+            type: string
+            title: Input files/dirs (e.g. src/, packages/vscode-extension/)
+      - name: environment
+        title: "Environment (test/prod stand)"
+        parent: null
+        attributes:
+          - name: kind
+            type: string
+            title: "Kind: test, staging, prod"
+          - name: log_channel
+            type: string
+            title: Name of the log channel in local.yaml that observes this environment
+          - name: base_url
+            type: string
+            title: Base URL
+      - name: deployment
+        title: Deployment (build × environment)
+        parent: null
+        attributes:
+          - name: build_artifact
+            type: string
+            title: Deployed build artifact element id
+          - name: environment
+            type: string
+            title: Target environment element id
+          - name: version
+            type: string
+            title: Version tag
+          - name: commit
+            type: string
+            title: VCS commit
+          - name: deployed_at
+            type: string
+            title: ISO timestamp
+          - name: deploy_status
+            type: string
+            title: "Deploy status: deploying, live, failed, rolled_back"
+          - name: change_id
+            type: string
+            title: "Change request (IMP-*) this deployment delivers"
+          - name: tree_sha
+            type: string
+            title: "Git tree hash of `commit` (commit^{tree}) — Phase 7.3"
+    relationship_types:
+      - name: implements
+        title: Implements requirement
+        source_aspects:
+          - implementation
+        target_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+        cardinality: many-to-many
+      - name: tested_by
+        title: Verified by test
+        source_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+        target_aspects:
+          - implementation
+        cardinality: many-to-many
+      - name: deployed_to
+        title: Deployed to environment
+        source_aspects:
+          - implementation
+        target_aspects:
+          - implementation
+        cardinality: many-to-many
+      - name: resolves
+        title: Change resolves bug (IMP → SRC-BUG)
+        source_aspects:
+          - implementation
+        target_aspects:
+          - sources
+        cardinality: many-to-many

@@ -1,8 +1,10 @@
 name: waterfall
-version: '1.0'
+version: '1.2'
 description: 'Классическая каскадная методология разработки требований. Включает аспекты:
   модули, сценарии, интерфейс, данные и нефункциональные требования. Два типа структурных
   связей: consists_of (ER-композиция) и refines (уточнение/детализация).'
+domain: software
+tags: [software, requirements, waterfall, generic, ru]
 aspects:
 - name: sources
   title: Исходные требования
@@ -20,6 +22,89 @@ aspects:
     - name: priority
       type: string
       title: Приоритет (high, medium, low)
+    - name: environment
+      type: string
+      title: ID элемента окружения, где было замечено происшествие
+    - name: signature
+      type: string
+      title: Сигнатура дедупликации (модуль, уровень, нормализованное сообщение)
+    - name: occurrences
+      type: number
+      title: Количество повторений этого инцидента
+    - name: window
+      type: object
+      title: "{first_seen, last_seen}"
+    - name: trace_ids
+      type: list
+      title: Идентификаторы трассировки, связанные с этим инцидентом
+    - name: detected_by
+      type: string
+      title: 'loki | file | health_check | acceptance_test | manual'
+    - name: kind
+      type: string
+      title: 'Вид источника: не задан для старых багов, ''breakpoint'' для захваченных владельцем точек breakpoint (SRC-BP-*)'
+    - name: screen
+      type: string
+      title: Маршрут или название экрана, где сделан захват
+    - name: widget
+      type: string
+      title: spec-id захваченного элемента (data-spec-id), если продукт размечен
+    - name: element_path
+      type: string
+      title: Путь в DOM / accessibility id захваченного элемента
+    - name: data_snapshot
+      type: string
+      title: sha256 сохранённого блоба снимка состояния (journal/blobs)
+    - name: screenshot
+      type: string
+      title: sha256 сохранённого файла скриншота (journal/assets), пусто если скриншоты отключены
+    - name: reporter
+      type: string
+      title: Имя владельца, сделавшего захват (определяется по токену хука)
+    - name: captured_at
+      type: string
+      title: ISO-8601 время захвата, как передано SDK
+    - name: app
+      type: string
+      title: Идентификатор продукта/приложения
+    - name: app_version
+      type: string
+      title: Версия приложения на момент захвата
+    - name: note
+      type: string
+      title: Необязательная однострочная заметка автора в момент захвата
+    - name: session_id
+      type: string
+      title: Группирует захваты одной сессии в инбоксе
+    - name: dialogue_status
+      type: string
+      title: 'dialogue_status: captured | described | formulated | closed'
+    - name: captures
+      type: list
+      title: История отдельных захватов, объединённых в этот breakpoint по сигнатуре
+    - name: binding_status
+      type: string
+      title: 'Статус привязки about (8.2): exact | confirmed | pending'
+  relationship_types:
+  - name: violates
+    title: Инцидент нарушает требование
+    source_aspects:
+    - sources
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+  - name: about
+    title: Breakpoint относится к элементу интерфейса или сущности данных
+    source_aspects:
+    - sources
+    target_aspects:
+    - user_interface
+    - data_entities
+    cardinality: many-to-many
 - name: modules
   title: Программные модули
   description: Архитектурная декомпозиция системы на модули и компоненты. Модуль состоит
@@ -243,6 +328,7 @@ aspects:
   element_types:
   - name: code_artifact
     title: Артефакт кода
+    parent: null
     attributes:
     - name: file_path
       type: string
@@ -250,8 +336,12 @@ aspects:
     - name: language
       type: string
       title: Язык программирования
+    - name: change_request
+      type: object
+      title: 'origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan'
   - name: api_endpoint
     title: API-эндпоинт
+    parent: null
     attributes:
     - name: method
       type: string
@@ -261,6 +351,7 @@ aspects:
       title: Маршрут
   - name: test_case
     title: Тестовый сценарий
+    parent: null
     attributes:
     - name: test_type
       type: string
@@ -268,8 +359,22 @@ aspects:
     - name: framework
       type: string
       title: Фреймворк
+    - name: kind
+      type: string
+      title: 'Вид: deterministic | judge'
+    - name: command
+      type: string
+      title: Команда shell, должна завершиться с кодом 0 (pytest -k ..., npm test
+        -- ...)
+    - name: judge_prompt
+      type: string
+      title: Инструкция для LLM-судьи при kind=judge
+    - name: expected
+      type: string
+      title: Ожидаемый наблюдаемый результат
   - name: build_artifact
     title: Артефакт сборки
+    parent: null
     attributes:
     - name: build_command
       type: string
@@ -283,6 +388,47 @@ aspects:
     - name: inputs
       type: string
       title: Входные файлы/директории (например src/, packages/vscode-extension/)
+  - name: environment
+    title: Окружение (тестовый/прод стенд)
+    parent: null
+    attributes:
+    - name: kind
+      type: string
+      title: 'Вид: test, staging, prod'
+    - name: log_channel
+      type: string
+      title: Имя канала логов в local.yaml, который наблюдает это окружение
+    - name: base_url
+      type: string
+      title: Базовый URL
+  - name: deployment
+    title: Деплой (сборка × окружение)
+    parent: null
+    attributes:
+    - name: build_artifact
+      type: string
+      title: ID задеплоенного артефакта сборки
+    - name: environment
+      type: string
+      title: ID целевого окружения
+    - name: version
+      type: string
+      title: Версия
+    - name: commit
+      type: string
+      title: Коммит VCS
+    - name: deployed_at
+      type: string
+      title: Время деплоя (ISO)
+    - name: deploy_status
+      type: string
+      title: "Статус деплоя: deploying, live, failed, rolled_back"
+    - name: change_id
+      type: string
+      title: Изменение (IMP-*), которое доставляет этот деплой
+    - name: tree_sha
+      type: string
+      title: "Хэш git-дерева коммита (commit^{tree}) — Фаза 7.3"
   relationship_types:
   - name: implements
     title: Реализует
@@ -299,8 +445,24 @@ aspects:
     - modules
     - user_scenarios
     - user_interface
+    - data_entities
+    - non_functional
     target_aspects:
     - implementation
+    cardinality: many-to-many
+  - name: deployed_to
+    title: Задеплоено в окружение
+    source_aspects:
+    - implementation
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: resolves
+    title: Изменение устраняет баг (IMP → SRC-BUG)
+    source_aspects:
+    - implementation
+    target_aspects:
+    - sources
     cardinality: many-to-many
 - name: metrics
   title: Бизнес-метрики и события
@@ -387,4 +549,55 @@ aspects:
     cardinality: many-to-many
 skills:
 - system_analyst
-- system_analyst
+roles:
+- name: analyst
+  title: Аналитик
+  description: Универсальный инженер по требованиям — создаёт элементы во всех аспектах.
+  skills: [system_analyst]
+  aspects: [sources, modules, user_interface, data_entities, non_functional]
+  analysis: true
+- name: scenario_designer
+  title: Проектировщик сценариев
+  description: Декомпозирует сценарии верхнего уровня на шаги и связывает их.
+  skills: [scenario_decomposer]
+  aspects: [user_scenarios]
+  analysis: true
+- name: ui_designer
+  title: Дизайнер интерфейса
+  description: Моделирует переходы между экранами интерфейса.
+  skills: [ui_navigator]
+  aspects: [user_interface]
+- name: metrics_engineer
+  title: Инженер метрик
+  description: Связывает метрики с сущностями/модулями, дашборды с метриками, алерты с метриками.
+  skills: [metrics_linker]
+  aspects: [metrics]
+- name: traceability_auditor
+  title: Аудитор трассируемости
+  description: Следит, чтобы у каждого элемента был derived_from и не оставалось элементов-сирот.
+  skills: [traceability_checker]
+  aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
+- name: project_manager
+  title: Менеджер проекта
+  description: Координирует контур обратной связи — сбор, анализ, приём, обновление, код.
+  skills: [project_manager]
+  aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
+- name: developer
+  title: Разработчик
+  description: Реализует требования и исправляет ошибки в коде.
+  skills: [coding_agent]
+  aspects: [implementation]
+- name: tester
+  title: Тестировщик
+  description: Тестирует реализацию на соответствие требованиям.
+  aspects: [implementation, user_scenarios]
+- name: devops
+  title: DevOps-инженер
+  description: Собирает и разворачивает артефакты; диагностирует ошибки сборки.
+  skills: [devops]
+  aspects: [implementation, non_functional]
+- name: reengineer
+  title: Реинженер
+  description: Восстанавливает элементы спецификации из существующей кодовой базы.
+  skills: [reengineer]
+  aspects: [modules, implementation]

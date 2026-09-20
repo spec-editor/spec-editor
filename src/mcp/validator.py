@@ -1,10 +1,13 @@
 """MCP module: format and reference integrity validation."""
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from src.config import get_logger
 from src.config.methodology import (
     Methodology,
+    check_kernel,
     get_aspect,
     get_element_type,
     get_relationship_type,
@@ -41,6 +44,23 @@ class ValidationReport(BaseModel):
                 element_id=eid, field=field, message=msg, severity="warning"
             )
         )
+
+
+def _attribute_value_matches_type(value: Any, type_: str) -> bool:
+    """True if `value` matches the declared attribute `type_`.
+
+    Mirrors the coercion rules in write_element_tool's attribute validation
+    (src/agents/tools.py), but read-only: run_validate never mutates values.
+    """
+    if type_ == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if type_ == "boolean":
+        return isinstance(value, bool)
+    if type_ == "object":
+        return isinstance(value, dict)
+    if type_ == "list":
+        return isinstance(value, list)
+    return isinstance(value, str)  # "string" (default)
 
 
 def _find_parent_cycle(
@@ -80,6 +100,14 @@ def validate(
     """Validate the specification. When fix=True, automatically fixes broken links."""
 
     report = ValidationReport()
+
+    # Kernel check (6.5a) — a methodology missing an invariant kernel item
+    # (data/methodologies/_kernel.yaml) is a warning, not a hard error:
+    # spec-editor's own code depends on these element/relationship types
+    # by name (e.g. deployments, code artifacts, test cases).
+    for gap in check_kernel(methodology):
+        report.add_warning(None, "methodology", f"kernel_missing: {gap}")
+
     all_ids: set[str] = set()
     duplicate_ids: set[str] = set()
 
@@ -227,6 +255,27 @@ def validate(
                             element.id,
                             f"relationships.{rel_type}",
                             f"Relationship type '{rel_type}' is unknown for aspect",
+                        )
+
+            # Attributes (never errors — old files must still validate).
+            if et_def is not None:
+                declared_attrs = {attr.name: attr for attr in et_def.attributes}
+                for attr_name, attr_value in (element.attributes or {}).items():
+                    if attr_name not in declared_attrs:
+                        report.add_warning(
+                            element.id,
+                            f"attributes.{attr_name}",
+                            f"attribute_undeclared: '{attr_name}' is not declared "
+                            f"for element type '{element.element_type}'",
+                        )
+                        continue
+                    attr_def = declared_attrs[attr_name]
+                    if not _attribute_value_matches_type(attr_value, attr_def.type):
+                        report.add_warning(
+                            element.id,
+                            f"attributes.{attr_name}",
+                            f"attribute_type: '{attr_name}' expected "
+                            f"{attr_def.type}, got {type(attr_value).__name__}",
                         )
 
     report.passed = len(report.errors) == 0

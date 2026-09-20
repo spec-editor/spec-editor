@@ -9,14 +9,17 @@ from pathlib import Path
 from src.config.methodology import (
     AspectDef,
     Methodology,
+    RoleDef,
     get_aspect,
     get_element_type,
     get_hierarchy,
+    get_leaf_types,
     get_relationship_type,
     load_methodology,
 )
 from src.mcp.metrics import MetricsReport, compute_metrics
-from src.mcp.validator import ValidationReport, validate as run_validate
+from src.mcp.validator import ValidationReport
+from src.mcp.validator import validate as run_validate
 from src.storage.adapter import StorageAdapter
 
 
@@ -57,6 +60,10 @@ def resolve_project_path(candidate: Path) -> Path | None:
     # Subfolder with methodology — valid project
     if sub_method:
         return sub
+
+    # Root with methodology.yaml but no data yet (fresh `spec-editor init`) — valid project
+    if root_method:
+        return candidate
 
     return None
 
@@ -112,6 +119,16 @@ class MethodologyEngine:
     def skills(self) -> list[str]:
         return list(self._methodology.skills)
 
+    @property
+    def roles(self) -> list[RoleDef]:
+        # Proxies Methodology.roles — without this, callers that hold a
+        # MethodologyEngine (e.g. the MCP server's ``get_methodology``
+        # handler, wired in src/agents/tools.py:build_read_only_handlers)
+        # see ``getattr(engine, "roles", None)`` fall through to None and
+        # silently report zero roles, even though the wrapped Methodology
+        # (and any code that loads it directly, like registry_get) has them.
+        return list(self._methodology.roles)
+
     def get_aspect(self, name: str) -> AspectDef | None:
         """Find an aspect by name."""
         return get_aspect(self._methodology, name)
@@ -131,6 +148,19 @@ class MethodologyEngine:
     def get_hierarchy(self, aspect_name: str) -> dict[str, str | None]:
         """Return parent-child hierarchy for an aspect."""
         return get_hierarchy(self._methodology, aspect_name)
+
+    def get_leaf_types(self, aspect_name: str) -> set[str]:
+        """Element types in an aspect that nothing else is a child of.
+
+        See :func:`src.config.methodology.get_leaf_types` — this is the
+        methodology's answer to "what counts as a requirement leaf", which
+        tracing and coverage both need and neither should re-derive.
+        """
+        return get_leaf_types(self._methodology, aspect_name)
+
+    def is_leaf_type(self, aspect_name: str, type_name: str) -> bool:
+        """True when ``type_name`` is a leaf type of ``aspect_name``."""
+        return type_name in get_leaf_types(self._methodology, aspect_name)
 
     def format(self) -> str:
         """Return formatted methodology text for agent prompts."""

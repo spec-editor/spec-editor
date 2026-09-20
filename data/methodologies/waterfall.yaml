@@ -1,11 +1,13 @@
 name: waterfall
-version: "1.0"
+version: "1.2"
 description:
   "Classical waterfall requirements development methodology. Includes five
   aspects: modules, scenarios, interface, data, and non-functional requirements. Two
   types of structural relationships: consists_of (ER composition) and refines (refinement/detailing).
 
   "
+domain: software
+tags: [software, requirements, waterfall, generic]
 aspects:
   - name: sources
     title: Source Requirements
@@ -26,6 +28,89 @@ aspects:
           - name: priority
             type: string
             title: Priority (high, medium, low)
+          - name: environment
+            type: string
+            title: Environment element id where the incident was observed
+          - name: signature
+            type: string
+            title: Dedup signature of (module, level, normalized message)
+          - name: occurrences
+            type: number
+            title: Number of times this incident has occurred
+          - name: window
+            type: object
+            title: "{first_seen, last_seen}"
+          - name: trace_ids
+            type: list
+            title: Trace IDs associated with this incident
+          - name: detected_by
+            type: string
+            title: "loki | file | health_check | acceptance_test | manual"
+          - name: kind
+            type: string
+            title: "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)"
+          - name: screen
+            type: string
+            title: Screen route or title where the breakpoint was captured
+          - name: widget
+            type: string
+            title: Captured element's spec-id (data-spec-id), when the product marks it up
+          - name: element_path
+            type: string
+            title: DOM / accessibility path to the captured element
+          - name: data_snapshot
+            type: string
+            title: sha256 of the stored state snapshot blob (journal/blobs)
+          - name: screenshot
+            type: string
+            title: sha256 of the stored screenshot asset (journal/assets), empty if screenshots are disabled
+          - name: reporter
+            type: string
+            title: Owner name who captured this breakpoint (resolved from the hook token)
+          - name: captured_at
+            type: string
+            title: ISO-8601 timestamp of capture, as sent by the SDK
+          - name: app
+            type: string
+            title: Captured product/app identifier
+          - name: app_version
+            type: string
+            title: Captured app version
+          - name: note
+            type: string
+            title: Optional one-line note the reporter typed at capture time
+          - name: session_id
+            type: string
+            title: Groups captures from one browsing session in the inbox
+          - name: dialogue_status
+            type: string
+            title: "dialogue_status: captured | described | formulated | closed"
+          - name: captures
+            type: list
+            title: History of individual captures merged into this breakpoint by signature
+          - name: binding_status
+            type: string
+            title: "about-binding status (8.2): exact | confirmed | pending"
+    relationship_types:
+      - name: violates
+        title: Incident violates requirement
+        source_aspects:
+          - sources
+        target_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+        cardinality: many-to-many
+      - name: about
+        title: Breakpoint is about a UI element or data entity
+        source_aspects:
+          - sources
+        target_aspects:
+          - user_interface
+          - data_entities
+        cardinality: many-to-many
   - name: modules
     title: Software System Modules
     description:
@@ -266,6 +351,7 @@ aspects:
     element_types:
       - name: code_artifact
         title: Code Artifact (class, function, module)
+        parent: null
         attributes:
           - name: file_path
             type: string
@@ -273,8 +359,12 @@ aspects:
           - name: language
             type: string
             title: Programming language
+          - name: change_request
+            type: object
+            title: "origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan"
       - name: api_endpoint
         title: API Endpoint
+        parent: null
         attributes:
           - name: method
             type: string
@@ -284,6 +374,7 @@ aspects:
             title: Route (/api/sites)
       - name: test_case
         title: Test Case
+        parent: null
         attributes:
           - name: test_type
             type: string
@@ -291,8 +382,21 @@ aspects:
           - name: framework
             type: string
             title: Framework (pytest, jest, ...)
+          - name: kind
+            type: string
+            title: "kind: deterministic | judge"
+          - name: command
+            type: string
+            title: "Shell command that must exit 0 (pytest -k ..., npm test -- ...)"
+          - name: judge_prompt
+            type: string
+            title: Instruction for the LLM judge when kind=judge
+          - name: expected
+            type: string
+            title: Expected observable outcome
       - name: build_artifact
         title: Build Artifact
+        parent: null
         attributes:
           - name: build_command
             type: string
@@ -306,6 +410,47 @@ aspects:
           - name: inputs
             type: string
             title: Input files/dirs (e.g. src/, packages/vscode-extension/)
+      - name: environment
+        title: "Environment (test/prod stand)"
+        parent: null
+        attributes:
+          - name: kind
+            type: string
+            title: "Kind: test, staging, prod"
+          - name: log_channel
+            type: string
+            title: Name of the log channel in local.yaml that observes this environment
+          - name: base_url
+            type: string
+            title: Base URL
+      - name: deployment
+        title: Deployment (build × environment)
+        parent: null
+        attributes:
+          - name: build_artifact
+            type: string
+            title: Deployed build artifact element id
+          - name: environment
+            type: string
+            title: Target environment element id
+          - name: version
+            type: string
+            title: Version tag
+          - name: commit
+            type: string
+            title: VCS commit
+          - name: deployed_at
+            type: string
+            title: ISO timestamp
+          - name: deploy_status
+            type: string
+            title: "Deploy status: deploying, live, failed, rolled_back"
+          - name: change_id
+            type: string
+            title: "Change request (IMP-*) this deployment delivers"
+          - name: tree_sha
+            type: string
+            title: "Git tree hash of `commit` (commit^{tree}) — Phase 7.3"
     relationship_types:
       - name: implements
         title: Implements requirement
@@ -322,8 +467,24 @@ aspects:
           - modules
           - user_scenarios
           - user_interface
+          - data_entities
+          - non_functional
         target_aspects:
           - implementation
+        cardinality: many-to-many
+      - name: deployed_to
+        title: Deployed to environment
+        source_aspects:
+          - implementation
+        target_aspects:
+          - implementation
+        cardinality: many-to-many
+      - name: resolves
+        title: Change resolves bug (IMP → SRC-BUG)
+        source_aspects:
+          - implementation
+        target_aspects:
+          - sources
         cardinality: many-to-many
   - name: metrics
     title: Business Metrics and Events
@@ -410,4 +571,55 @@ aspects:
         cardinality: many-to-many
 skills:
   - system_analyst
-  - system_analyst
+roles:
+  - name: analyst
+    title: Analyst
+    description: General requirements engineer — creates elements across all aspects.
+    skills: [system_analyst]
+    aspects: [sources, modules, user_interface, data_entities, non_functional]
+    analysis: true
+  - name: scenario_designer
+    title: Scenario Designer
+    description: Decomposes high-level scenarios into steps and links them.
+    skills: [scenario_decomposer]
+    aspects: [user_scenarios]
+    analysis: true
+  - name: ui_designer
+    title: UI Designer
+    description: Models navigation between UI screens.
+    skills: [ui_navigator]
+    aspects: [user_interface]
+  - name: metrics_engineer
+    title: Metrics Engineer
+    description: Links metrics to entities/modules, dashboards to metrics, alerts to metrics.
+    skills: [metrics_linker]
+    aspects: [metrics]
+  - name: traceability_auditor
+    title: Traceability Auditor
+    description: Ensures every element has derived_from and no orphan elements remain.
+    skills: [traceability_checker]
+    aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
+  - name: project_manager
+    title: Project Manager
+    description: Coordinates the feedback loop — collect, analyse, ingest, update, code.
+    skills: [project_manager]
+    aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
+  - name: developer
+    title: Developer
+    description: Implements requirements and fixes bugs in code.
+    skills: [coding_agent]
+    aspects: [implementation]
+  - name: tester
+    title: Tester
+    description: Tests the implementation against requirements.
+    aspects: [implementation, user_scenarios]
+  - name: devops
+    title: DevOps
+    description: Builds and deploys artifacts; diagnoses build errors.
+    skills: [devops]
+    aspects: [implementation, non_functional]
+  - name: reengineer
+    title: Reengineer
+    description: Reverse-engineers an existing codebase into specification elements.
+    skills: [reengineer]
+    aspects: [modules, implementation]
