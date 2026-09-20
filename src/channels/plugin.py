@@ -48,6 +48,9 @@ class ChannelPlugin(SpecEditorPlugin):
             "validate_channel": lambda channel_type="": self._validate_channel_tool(
                 project_path, channel_type
             ),
+            "pull_log_items": lambda channel_name="": self._pull_log_items_tool(
+                project_path, channel_name
+            ),
         }
 
     def register_mcp_tool_schemas(self) -> list[dict[str, Any]]:
@@ -80,6 +83,27 @@ class ChannelPlugin(SpecEditorPlugin):
                         "channel_type": {
                             "type": "string",
                             "description": "Channel identifier — e.g. 'telegram', 'jira'",
+                        }
+                    },
+                },
+            },
+            {
+                "name": "pull_log_items",
+                "description": (
+                    "Pull stamped LogItem events (environment + dedup signature) "
+                    "from one or all configured log channels. Read-only — capped "
+                    "at 500 items."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "channel_name": {
+                            "type": "string",
+                            "description": (
+                                "Optional channel type, instance name, or "
+                                "'type:name' to restrict to a single log channel. "
+                                "Omit to pull from every enabled log channel."
+                            ),
                         }
                     },
                 },
@@ -145,7 +169,7 @@ class ChannelPlugin(SpecEditorPlugin):
             # Try to create the channel and validate connection
             try:
                 cfg = ChannelConfig(**raw)
-                channel = create_channel(cfg)
+                channel = create_channel(cfg, project_path=project_path)
                 if channel is None:
                     entry["status"] = "error"
                     entry["error"] = "Channel factory returned None"
@@ -185,7 +209,7 @@ class ChannelPlugin(SpecEditorPlugin):
                 continue
 
             cfg = ChannelConfig(**raw)
-            channel = create_channel(cfg)
+            channel = create_channel(cfg, project_path=project_path)
             if channel is None:
                 return {"error": f"Channel '{channel_type}' is disabled"}
 
@@ -196,14 +220,75 @@ class ChannelPlugin(SpecEditorPlugin):
             except Exception as exc:
                 return {"error": f"Pull failed: {exc}", "channel": channel_type}
 
-            return {
+            result: dict[str, Any] = {
                 "channel": channel_type,
                 "kind": cfg.kind.value,
                 "pulled": len(items),
                 "status": "ok",
             }
 
+            if cfg.kind == ChannelKind.LOG:
+                signatures = {
+                    getattr(item, "signature", "") for item in items
+                    if getattr(item, "signature", "")
+                }
+                result["environment"] = getattr(channel, "environment", None)
+                result["signatures"] = len(signatures)
+
+            return result
+
         return {"error": f"Channel '{channel_type}' not found in configuration"}
+
+    def _pull_log_items_tool(
+        self, project_path: str, channel_name: str = ""
+    ) -> dict[str, Any]:
+        """Pull stamped LogItems from one or every configured log channel.
+
+        Read-only (never pushes, never mutates channel state beyond the
+        per-channel byte-offset bookkeeping that `pull()` itself does) and
+        capped at 500 items so a runaway log source can't blow up the
+        response.
+        """
+        import asyncio
+
+        from src.channels import create_channel
+        from src.channels.models import ChannelConfig
+
+        MAX_ITEMS = 500
+
+        configs = self._load_channel_configs(project_path)
+        items: list[dict[str, Any]] = []
+
+        for raw in configs:
+            if raw.get("kind") != "log":
+                continue
+
+            ctype = raw.get("type", "")
+            cname = raw.get("name", "")
+            channel_id = f"{ctype}:{cname}" if cname else ctype
+            if channel_name and channel_name not in (ctype, cname, channel_id):
+                continue
+
+            try:
+                cfg = ChannelConfig(**raw)
+            except Exception:
+                continue
+
+            channel = create_channel(cfg, project_path=project_path)
+            if channel is None:
+                continue
+
+            try:
+                pulled = asyncio.run(channel.pull())
+            except Exception:
+                continue
+
+            for item in pulled:
+                items.append(item.model_dump())
+                if len(items) >= MAX_ITEMS:
+                    return {"items": items, "count": len(items)}
+
+        return {"items": items, "count": len(items)}
 
     def _validate_channel_tool(
         self, project_path: str, channel_type: str
@@ -221,7 +306,7 @@ class ChannelPlugin(SpecEditorPlugin):
                 continue
 
             cfg = ChannelConfig(**raw)
-            channel = create_channel(cfg)
+            channel = create_channel(cfg, project_path=project_path)
             if channel is None:
                 return {"error": f"Channel '{channel_type}' is disabled"}
 

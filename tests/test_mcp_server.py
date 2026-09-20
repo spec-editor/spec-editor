@@ -1,6 +1,7 @@
 """Tests for MCP server: transports, read-only mode, tool definitions."""
 
 import json
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -226,169 +227,203 @@ class TestMCPServerEntryPoint:
 
 # ======================================================================
 # HTTP transport integration tests
+#
+# `MCPHTTPServer` does not exist anywhere in src/mcp/server.py — the real
+# HTTP entry point (`run_http_server`) builds a plain
+# `http.server.ThreadingHTTPServer(..., _MCPHTTPHandler)` directly. That
+# same pattern (OS-assigned free port via `("127.0.0.1", 0)`, `serve_forever()`
+# in a daemon thread, `shutdown()`/`server_close()` in `finally`) is already
+# used successfully elsewhere in this suite — see the `deploy_hook_server`
+# fixture in tests/test_deploy_record.py and `_McpServerFixture` in
+# tests/test_e2e_mcp.py — and is mirrored below instead of the nonexistent
+# `MCPHTTPServer` class.
 # ======================================================================
 
 
+def _make_waterfall_project(tmp_path: Path) -> Path:
+    """Temp project using the real waterfall methodology as methodology.yaml."""
+    waterfall_yaml = (
+        Path(__file__).parent.parent / "data" / "methodologies" / "waterfall.yaml"
+    )
+    (tmp_path / "methodology.yaml").write_text(
+        waterfall_yaml.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (tmp_path / "source").mkdir(exist_ok=True)
+    return tmp_path
+
+
+def _start_http_server(handler: MCPHandler) -> tuple:
+    """Start a real ThreadingHTTPServer + _MCPHTTPHandler on a free port.
+
+    Returns (server, thread, port). Caller must, in ``finally``:
+        server.shutdown(); server.server_close(); thread.join(timeout=5)
+    """
+    import threading
+
+    from src.mcp.server import _MCPHTTPHandler
+
+    _MCPHTTPHandler.mcp_handler = handler
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MCPHTTPHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, port
+
+
+def _wait_until_ready(port: int, timeout: float = 5.0) -> None:
+    """Poll until the server accepts TCP connections (deterministic startup)."""
+    import time
+    from http.client import HTTPConnection
+
+    deadline = time.monotonic() + timeout
+    last_exc: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            conn = HTTPConnection("127.0.0.1", port, timeout=1.0)
+            conn.connect()
+            conn.close()
+            return
+        except OSError as exc:
+            last_exc = exc
+            time.sleep(0.05)
+    raise AssertionError(f"HTTP server on port {port} never became ready: {last_exc}")
+
+
+def _post_json(port: int, path: str, payload: dict) -> tuple:
+    """POST JSON to the server; return (status_code, parsed_body_or_None)."""
+    from http.client import HTTPConnection
+
+    conn = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request(
+            "POST",
+            path,
+            body=json.dumps(payload),
+            headers={"Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        raw = resp.read()
+        try:
+            data = json.loads(raw.decode()) if raw else None
+        except json.JSONDecodeError:
+            data = None
+        return resp.status, data
+    finally:
+        conn.close()
+
+
 class TestHTTPTransport:
-    """Integration: HTTP server starts and responds to JSON-RPC."""
+    """Integration: real ThreadingHTTPServer + _MCPHTTPHandler over JSON-RPC."""
 
     def test_http_server_starts_and_responds(self, tmp_path: Path):
-        """HTTP server accepts POST /mcp and returns JSON-RPC response."""
-        _make_storage(tmp_path)
-        import threading
-        import time
-        from http.client import HTTPConnection
+        """Server starts; initialize + read_element return 200 and valid JSON-RPC."""
+        from src.storage.filesystem import FilesystemStorage
+        from src.storage.models import Element, ElementStatus
 
-        from src.mcp.server import MCPHandler, _MCPHTTPHandler
+        project = _make_waterfall_project(tmp_path)
+        storage = FilesystemStorage(project)
+        storage.write_element(
+            Element(
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Test Module",
+                content="Test content",
+                status=ElementStatus.DRAFT,
+            )
+        )
 
-        handler = MCPHandler(project_path=tmp_path, writable=True)
-        port = 18765
-
-        def _run_server():
-            _MCPHTTPHandler.mcp_handler = handler
-            from http.server import HTTPServer
-
-            server = HTTPServer(("127.0.0.1", port), _MCPHTTPHandler)
-            server.timeout = 2
-            for _ in range(3):
-                try:
-                    server.handle_request()
-                except Exception:
-                    break
-            server.server_close()
-
-        t = threading.Thread(target=_run_server, daemon=True)
-        t.start()
-        time.sleep(0.5)
-
-        # Retry connection up to 5 times
-        conn = None
-        for attempt in range(5):
-            try:
-                conn = HTTPConnection("127.0.0.1", port, timeout=3)
-                conn.connect()
-                break
-            except (ConnectionRefusedError, OSError):
-                time.sleep(0.3)
-        assert conn is not None, "Server did not start"
-
+        handler = MCPHandler(project_path=project, writable=True)
+        server, thread, port = _start_http_server(handler)
         try:
-            body = json.dumps(
-                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-            )
-            conn.request(
-                "POST", "/mcp", body=body, headers={"Content-Type": "application/json"}
-            )
-            resp = conn.getresponse()
-            data = json.loads(resp.read().decode())
+            _wait_until_ready(port)
 
-            assert resp.status == 200
-            assert "result" in data
-            assert "tools" in data["result"]
+            status, data = _post_json(
+                port,
+                "/mcp",
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+            assert status == 200
+            assert data["jsonrpc"] == "2.0"
+            assert data["id"] == 1
+            assert data["result"]["protocolVersion"] == "2024-11-05"
+            assert "tools" in data["result"]["capabilities"]
+
+            status, data = _post_json(
+                port,
+                "/mcp",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "read_element",
+                        "arguments": {"element_id": "MOD-001"},
+                    },
+                },
+            )
+            assert status == 200
+            assert data["jsonrpc"] == "2.0"
+            result = data["result"]
+            assert "isError" not in result
+            element_data = json.loads(result["content"][0]["text"])
+            assert element_data["id"] == "MOD-001"
         finally:
-            conn.close()
-            t.join(timeout=3)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_http_readonly_blocks_write(self, tmp_path: Path):
-        """HTTP read_only server has no write_element in tools/list."""
-        _make_storage(tmp_path)
-        import threading
-        import time
-        from http.client import HTTPConnection
-
-        from src.mcp.server import MCPHandler, _MCPHTTPHandler
-
-        handler = MCPHandler(project_path=tmp_path, writable=False)
-        port = 18766
-
-        def _run_server():
-            _MCPHTTPHandler.mcp_handler = handler
-            from http.server import HTTPServer
-
-            server = HTTPServer(("127.0.0.1", port), _MCPHTTPHandler)
-            server.timeout = 2
-            for _ in range(3):
-                try:
-                    server.handle_request()
-                except Exception:
-                    break
-            server.server_close()
-
-        t = threading.Thread(target=_run_server, daemon=True)
-        t.start()
-        time.sleep(0.5)
-
-        conn = None
-        for attempt in range(5):
-            try:
-                conn = HTTPConnection("127.0.0.1", port, timeout=3)
-                conn.connect()
-                break
-            except (ConnectionRefusedError, OSError):
-                time.sleep(0.3)
-        assert conn is not None, "Server did not start"
-
+        """Read-only server: tools/call write_element is rejected, nothing written."""
+        project = _make_waterfall_project(tmp_path)
+        handler = MCPHandler(project_path=project, writable=False)
+        server, thread, port = _start_http_server(handler)
         try:
-            body = json.dumps(
-                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-            )
-            conn.request(
-                "POST", "/mcp", body=body, headers={"Content-Type": "application/json"}
-            )
-            resp = conn.getresponse()
-            data = json.loads(resp.read().decode())
+            _wait_until_ready(port)
 
-            assert resp.status == 200
-            tool_names = {t["name"] for t in data["result"]["tools"]}
-            assert "write_element" not in tool_names
-            assert "read_element" in tool_names
+            status, data = _post_json(
+                port,
+                "/mcp",
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "write_element",
+                        "arguments": {
+                            "id": "MOD-999",
+                            "aspect": "modules",
+                            "element_type": "module",
+                            "title": "Should Not Be Created",
+                            "content": "blocked",
+                        },
+                    },
+                },
+            )
+            assert status == 200
+            # write_element is never registered in the read-only handler dict
+            # (build_read_only_handlers), so _dispatch_tool's "unknown tool"
+            # branch fires -> {"content": [...], "isError": True}.
+            assert data["result"].get("isError") is True
+            assert not (project / "aspects").exists()
         finally:
-            conn.close()
-            t.join(timeout=3)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_http_write_element_works_without_readonly(self, tmp_path: Path):
-        """HTTP without --read-only: write_element creates an element."""
-        _make_storage(tmp_path)
-        import threading
-        import time
-        from http.client import HTTPConnection
+        """RW server: tools/call write_element succeeds and lands a file on disk."""
+        from src.storage.filesystem import FilesystemStorage
 
-        from src.mcp.server import MCPHandler, _MCPHTTPHandler
-
-        handler = MCPHandler(project_path=tmp_path, writable=True)
-        port = 18767
-
-        def _run_server():
-            _MCPHTTPHandler.mcp_handler = handler
-            from http.server import HTTPServer
-
-            server = HTTPServer(("127.0.0.1", port), _MCPHTTPHandler)
-            server.timeout = 3
-            for _ in range(3):
-                try:
-                    server.handle_request()
-                except Exception:
-                    break
-            server.server_close()
-
-        t = threading.Thread(target=_run_server, daemon=True)
-        t.start()
-        time.sleep(0.5)
-
-        # Retry connection
-        conn = None
-        for attempt in range(5):
-            try:
-                conn = HTTPConnection("127.0.0.1", port, timeout=3)
-                conn.connect()
-                break
-            except (ConnectionRefusedError, OSError):
-                time.sleep(0.3)
-        assert conn is not None, "Server did not start"
-
+        project = _make_waterfall_project(tmp_path)
+        handler = MCPHandler(project_path=project, writable=True)
+        server, thread, port = _start_http_server(handler)
         try:
-            # Call write_element
-            body = json.dumps(
+            _wait_until_ready(port)
+
+            status, data = _post_json(
+                port,
+                "/mcp",
                 {
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -403,72 +438,52 @@ class TestHTTPTransport:
                             "content": "Created via HTTP",
                         },
                     },
-                }
+                },
             )
-            conn.request(
-                "POST", "/mcp", body=body, headers={"Content-Type": "application/json"}
-            )
-            resp = conn.getresponse()
-            data = json.loads(resp.read().decode())
+            assert status == 200
+            result = data["result"]
+            assert "isError" not in result
+            result_payload = json.loads(result["content"][0]["text"])
+            assert result_payload["element_id"] == "TEST-001"
 
-            assert resp.status == 200
-            assert "result" in data
-            result_text = json.loads(data["result"]["content"][0]["text"])
-            assert result_text["element_id"] == "TEST-001"
+            # Confirm it actually landed on disk, via a fresh storage instance.
+            fresh_storage = FilesystemStorage(project)
+            assert fresh_storage.exists("TEST-001")
+            on_disk = fresh_storage.read_element("TEST-001")
+            assert on_disk.title == "HTTP Test"
         finally:
-            conn.close()
-            t.join(timeout=5)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_http_404_on_wrong_path(self, tmp_path: Path):
-        """POST to /wrong returns 404."""
-        import threading
-        import time
+        """GET and POST to an unregistered path both return 404."""
         from http.client import HTTPConnection
 
-        from src.mcp.server import MCPHandler, _MCPHTTPHandler
-
-        handler = MCPHandler(writable=True)
-        port = 18768
-
-        def _run_server():
-            _MCPHTTPHandler.mcp_handler = handler
-            from http.server import HTTPServer
-
-            server = HTTPServer(("127.0.0.1", port), _MCPHTTPHandler)
-            server.timeout = 2
-            for _ in range(3):
-                try:
-                    server.handle_request()
-                except Exception:
-                    break
-            server.server_close()
-
-        t = threading.Thread(target=_run_server, daemon=True)
-        t.start()
-        time.sleep(0.5)
-
-        conn = None
-        for attempt in range(5):
-            try:
-                conn = HTTPConnection("127.0.0.1", port, timeout=3)
-                conn.connect()
-                break
-            except (ConnectionRefusedError, OSError):
-                time.sleep(0.3)
-        assert conn is not None, "Server did not start"
-
+        project = _make_waterfall_project(tmp_path)
+        handler = MCPHandler(project_path=project, writable=True)
+        server, thread, port = _start_http_server(handler)
         try:
-            conn.request(
-                "POST",
-                "/wrong",
-                body="{}",
-                headers={"Content-Type": "application/json"},
-            )
-            resp = conn.getresponse()
-            assert resp.status == 404
+            _wait_until_ready(port)
+
+            # Unregistered paths fall through to the Planka reverse proxy
+            # (localhost:3001): 404 when Planka answers, 502 when it is down.
+            # Either way the MCP server must not serve the path itself.
+            status, _data = _post_json(port, "/nope", {})
+            assert status in (404, 502)
+
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", "/nope")
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status in (404, 502)
+            finally:
+                conn.close()
         finally:
-            conn.close()
-            t.join(timeout=3)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 # ======================================================================

@@ -8,7 +8,9 @@ Subcommands:
   list_teams        — teams with their agents
   list_agents       — flat agent list
   get_agent         — agent details (skills, aspects, system prompt, stats)
-  list_tasks        — incoming (queued) + outgoing (completed) tasks
+  list_tasks        — incoming (queued) + outgoing (completed) tasks, plus
+                       (task 9.4) a filterable, per-task ``items`` list
+  task_log          — (task 9.4) one task's journal timeline + summary
   list_questions    — open questions from questions.jsonl
   chat              — send a message to an agent (LLM with agent context)
   set_agent_paused  — 2-state pause/resume toggle for an agent
@@ -18,17 +20,85 @@ Subcommands:
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
 from src.agents.teams import get_agent_details, list_agents, list_teams
+from src.config import get_logger
+
+logger = get_logger(__name__)
 
 # In-memory pause state, persisted to tasks/_pause_state.json so the
 # VSCode extension can restart the MCP server without losing toggles.
 _PAUSE_STATE_FILE = "_pause_state.json"
 _pause_state: dict[str, bool] = {}
 _pause_state_loaded: set[str] = set()  # project dirs already loaded
+
+# Every ``command`` value handled by an explicit `if command == "..."`
+# branch in `handle_system_command` below — kept in sync with that
+# function by hand. Plugin-registered commands (see
+# `_get_plugin_system_commands`) can never shadow one of these; core
+# always wins.
+_CORE_SYSTEM_COMMANDS: frozenset[str] = frozenset(
+    {
+        "list_teams",
+        "list_agents",
+        "get_agent",
+        "list_questions",
+        "chat",
+        "capture_requirement",
+        "convert_source_file",
+        "set_agent_paused",
+    }
+)
+# A number of administrative system commands are plugin-owned
+# (registered via a plugin's own build_system_commands(), via
+# SpecEditorPlugin.register_system_commands()) — no longer "core", so
+# a plugin registering one of these names is a normal addition, not a
+# collision.
+
+
+def _get_plugin_system_commands() -> dict[str, Any]:
+    """Merge every installed plugin's ``register_system_commands()`` into
+    one ``command`` -> handler dispatch table.
+
+    Core command names always win: a plugin command name that collides
+    with a core command, or with another (earlier) plugin's command, is
+    logged and skipped. A plugin whose ``register_system_commands()``
+    itself raises is skipped (logged) too.
+    """
+    from src.hooks import get_plugins
+
+    merged: dict[str, Any] = {}
+    for plugin in get_plugins():
+        try:
+            plugin_commands = plugin.register_system_commands()
+        except Exception:
+            logger.warning(
+                "plugin_register_system_commands_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            continue
+        for name, fn in (plugin_commands or {}).items():
+            if name in _CORE_SYSTEM_COMMANDS:
+                logger.warning(
+                    "plugin_system_command_shadows_core",
+                    plugin=type(plugin).__name__,
+                    command=name,
+                )
+                continue
+            if name in merged:
+                logger.warning(
+                    "plugin_system_command_collision",
+                    plugin=type(plugin).__name__,
+                    command=name,
+                )
+                continue
+            merged[name] = fn
+    return merged
+
+
 
 
 def _pause_file(project_path: str) -> Path:
@@ -62,145 +132,36 @@ def _save_pause_state(project_path: str) -> None:
         pass
 
 
-# ──────────────────────────────────────────────────────────────────
-# Task queue readers
-# ──────────────────────────────────────────────────────────────────
-
-def _read_queue_tasks(project_path: str) -> dict[str, Any]:
-    """Read incoming and outgoing tasks from the queue backend.
-
-    Supports both Redis (local.yaml queue_url) and file-based fallback.
-    Returns {"incoming": [...], "outgoing": [...], "backend": "redis"|"file"}.
-    """
-    from src.agents.events import get_queue_url
-
-    queue_url = get_queue_url(project_path)
-    if "redis" in queue_url:
-        return _read_redis_tasks(queue_url)
-    return _read_file_tasks(queue_url, project_path)
+# Task queue readers, unified task listing (task 9.4), and per-task
+# journal log summarisation are plugin-owned (with list_tasks/task_log)
+# — see that plugin module's own docstring.
 
 
-def _read_redis_tasks(queue_url: str) -> dict[str, Any]:
-    """Read tasks from Redis streams (best-effort; empty on failure)."""
-    incoming: list[dict[str, Any]] = []
-    outgoing: list[dict[str, Any]] = []
-    try:
-        import redis as redis_lib
-
-        r = redis_lib.from_url(queue_url, decode_responses=True,
-                               socket_connect_timeout=2, socket_timeout=5)
-
-        # Extract prefix from URL params (set by get_queue_url)
-        prefix = ""
-        if "prefix=" in queue_url:
-            from urllib.parse import parse_qs, urlparse
-
-            prefix = parse_qs(urlparse(queue_url).query).get("prefix", [""])[0]
-            prefix = f"{prefix}:" if prefix else ""
-
-        # Enumerate all role streams
-        for role in ("coding", "tester", "project-manager", "analyst-manager",
-                     "devops", "reengineer", "refactor"):
-            task_stream = f"{prefix}tasks:{role}"
-            done_stream = f"{prefix}done:{role}"
-
-            # Incoming: recent queued tasks
-            try:
-                entries = r.xrevrange(task_stream, count=20)
-                for msg_id, data in entries:
-                    incoming.append({
-                        "task_id": data.get("task_id", msg_id),
-                        "role": role,
-                        "payload": _summarize_payload(data.get("payload", "")),
-                        "created_at": data.get("created_at", ""),
-                        "stream_id": msg_id,
-                    })
-            except Exception:
-                pass
-
-            # Outgoing: recent completed tasks
-            try:
-                entries = r.xrevrange(done_stream, count=100)
-                for msg_id, data in entries:
-                    outgoing.append({
-                        "task_id": data.get("task_id", msg_id),
-                        "role": role,
-                        "status": data.get("status", ""),
-                        "result": data.get("result", "")[:200],
-                    })
-            except Exception:
-                pass
-
-        try:
-            r.close()
-        except Exception:
-            pass
-
-        # Sort: most recent first
-        incoming.sort(key=lambda t: t.get("created_at", ""), reverse=True)
-    except Exception:
-        pass
-    return {"incoming": incoming, "outgoing": outgoing, "backend": "redis"}
 
 
-def _read_file_tasks(queue_url: str, project_path: str) -> dict[str, Any]:
-    """Read tasks from the file-based queue."""
-    base = Path(queue_url.replace("file://", ""))
-    if not base.is_absolute():
-        base = Path(project_path) / base
-    incoming: list[dict[str, Any]] = []
-    outgoing: list[dict[str, Any]] = []
-
-    for role_dir in base.iterdir() if base.is_dir() else []:
-        if not role_dir.is_dir():
-            continue
-        role = role_dir.name
-        pending = role_dir / "pending"
-        done = role_dir / "done"
-
-        if pending.is_dir():
-            for f in sorted(pending.glob("*.json")):
-                try:
-                    data = json.loads(f.read_text()) or {}
-                    incoming.append({
-                        "task_id": f.stem,
-                        "role": role,
-                        "payload": _summarize_payload(json.dumps(data.get("payload", {}))),
-                        "created_at": str(data.get("created_at", "")),
-                    })
-                except Exception:
-                    continue
-
-        if done.is_dir():
-            for f in sorted(done.glob("*.json"))[-100:]:
-                try:
-                    data = json.loads(f.read_text()) or {}
-                    outgoing.append({
-                        "task_id": f.stem,
-                        "role": role,
-                        "status": data.get("status", ""),
-                        "result": json.dumps(data.get("payload", {}))[:200],
-                    })
-                except Exception:
-                    continue
-
-    incoming.sort(key=lambda t: t.get("created_at", ""), reverse=True)
-    outgoing.sort(key=lambda t: t.get("task_id", ""), reverse=True)
-    return {"incoming": incoming, "outgoing": outgoing, "backend": "file"}
 
 
-def _summarize_payload(payload_str: str) -> str:
-    """Extract a short summary from a task payload JSON string."""
-    try:
-        data = json.loads(payload_str)
-    except Exception:
-        return (payload_str or "")[:120]
-    if isinstance(data, dict):
-        for key in ("bug_id", "title", "task", "action", "instruction"):
-            if key in data:
-                val = str(data[key])
-                return val[:120]
-    return str(data)[:120]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -271,9 +232,25 @@ def _build_agent_context(agent_key: str, project_path: str) -> str:
 
 def _chat_with_agent(agent_key: str, message: str, project_path: str,
                      history: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    """Send a message to an agent LLM with current context. Returns reply text."""
+    """Send a message to an agent LLM with current context.
+
+    Stateless: no chat history is kept server-side (the caller passes
+    `history` back on every call — the web UI keeps it in `localStorage`,
+    never in the journal — see `AgentChat.tsx`). Works with any provider
+    `_get_provider_for_project` can build, including `claude-code` (no
+    tools — `supports_tools()` is False there, and `messages` here never
+    includes a `tools=` list anyway) and `fake` (e2e/demo only — see
+    `src/providers/fake_provider.py`).
+
+    Returns `{status: "ok", reply, model, usage, cost_usd}` on success —
+    `cost_usd` is the provider's own reported figure when it has one
+    (e.g. `claude-code`'s `total_cost_usd`), else a `PriceTable` estimate
+    from usage, same convention as `src.agents.base.BaseAgent`'s own LLM
+    call loop — or `{status: "error", message}` on failure.
+    """
     from src.agents.tools import _get_provider_for_project
     from src.providers.base import Message, MessageRole
+    from src.providers.pricing import PriceTable
 
     agent = get_agent_details(agent_key, project_path)
     if agent is None:
@@ -306,19 +283,39 @@ def _chat_with_agent(agent_key: str, message: str, project_path: str,
 
     import asyncio
 
+    provider = _get_provider_for_project(project_path)
+
     async def _run():
-        provider = _get_provider_for_project(project_path)
         return await provider.complete(messages=messages)
 
     try:
         response = asyncio.run(_run())
+        model = getattr(provider, "model", None)
+        cost_usd = response.cost_usd
+        if cost_usd is None:
+            try:
+                cost_usd = PriceTable.load(project_path).estimate_cost(model, response.usage)
+            except Exception:
+                cost_usd = None
         return {
             "status": "ok",
             "reply": response.content or "",
             "reasoning": response.reasoning_content or "",
+            "model": model,
+            "usage": response.usage.model_dump() if response.usage else None,
+            "cost_usd": cost_usd,
         }
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
+
+
+# ──────────────────────────────────────────────────────────────────
+# Workers (in-server AgentWorker lifecycle — task 10.1)
+# ──────────────────────────────────────────────────────────────────
+
+
+
+
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -348,12 +345,14 @@ def handle_system_command(
         details = get_agent_details(agent_key, project_path)
         return {"agent": details}
 
-    if command == "list_tasks":
-        tasks = _read_queue_tasks(project_path)
-        return {"tasks": tasks}
+    # list_tasks/task_log are plugin-owned — see
+    # SpecEditorPlugin.register_system_commands().
 
     if command == "list_questions":
         return {"questions": _list_questions(project_path)}
+
+    # A number of additional administrative commands are plugin-owned
+    # — see SpecEditorPlugin.register_system_commands().
 
     if command == "chat":
         agent_key = arguments.get("agent", "")
@@ -401,15 +400,23 @@ def handle_system_command(
         _save_pause_state(project_path)
         return {"status": "ok", "agent": agent_key, "paused": paused}
 
-    if command == "set_task_paused":
-        task_id = arguments.get("task_id", "")
-        paused = bool(arguments.get("paused", False))
-        if not task_id:
-            return {"status": "error", "message": "task_id is required"}
-        _load_pause_state(project_path)
-        _pause_state[f"task:{task_id}"] = paused
-        _save_pause_state(project_path)
-        return {"status": "ok", "task_id": task_id, "paused": paused}
+    # set_task_paused is plugin-owned. It reuses this module's own
+    # _load_pause_state/_save_pause_state/_pause_state (imported back
+    # from core) so both toggles keep sharing one pause-state file.
+
+    # ── Plugin-registered commands (see SpecEditorPlugin.register_system_commands) ──
+    plugin_commands = _get_plugin_system_commands()
+    if command in plugin_commands:
+        try:
+            return plugin_commands[command](arguments)
+        except Exception as exc:
+            logger.warning(
+                "plugin_system_command_failed", command=command, exc_info=True
+            )
+            return {
+                "status": "error",
+                "message": f"Plugin command '{command}' failed: {exc}",
+            }
 
     return {"status": "error", "message": f"Unknown command '{command}'"}
 
@@ -430,10 +437,16 @@ def spec_editor_system_schema() -> dict[str, Any]:
         "name": "spec_editor_system",
         "description": (
             "[System] Teams, agents, tasks, questions, chat, capture, convert, "
-            "and pause toggles. Use `command` to select the operation. Commands: "
-            "list_teams, list_agents, get_agent, list_tasks, list_questions, "
-            "chat, capture_requirement, convert_source_file, set_agent_paused, "
-            "set_task_paused."
+            "pause toggles, and the pipeline runner. Use `command` to select "
+            "the operation. Commands: "
+            "list_teams, list_agents, get_agent, list_tasks, task_log, "
+            "list_questions, chat, capture_requirement, convert_source_file, "
+            "set_agent_paused, set_task_paused, pipeline_status, "
+            "pipeline_advance, report_bug, worker_status, worker_start, "
+            "worker_stop, enqueue_task, run_agent. "
+            "Installed plugins may add further commands (see "
+            "SpecEditorPlugin.register_system_commands) — unknown commands "
+            "return {status: error}."
         ),
         "inputSchema": {
             "type": "object",
@@ -472,11 +485,81 @@ def spec_editor_system_schema() -> dict[str, Any]:
                 },
                 "task_id": {
                     "type": "string",
-                    "description": "Task ID (for set_task_paused).",
+                    "description": "Task ID (for set_task_paused, task_log).",
                 },
                 "paused": {
                     "type": "boolean",
                     "description": "Pause state (for set_agent_paused / set_task_paused).",
+                },
+                "role": {
+                    "type": "string",
+                    "description": (
+                        "Queue role, e.g. 'coding' — a filter for list_tasks, or the "
+                        "target role for worker_start/worker_stop/enqueue_task."
+                    ),
+                },
+                "status": {
+                    "type": "string",
+                    "description": (
+                        "Filter by task status: queued|running|done|failed "
+                        "(for list_tasks)."
+                    ),
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max number of tasks to return (for list_tasks).",
+                },
+                "element_id": {
+                    "type": "string",
+                    "description": "Element id, e.g. an SRC-BUG-*/IMP-* (for pipeline_advance).",
+                },
+                "stage": {
+                    "type": "string",
+                    "description": (
+                        "Force this stage — trace|formulate|plan|implement|verify "
+                        "(for pipeline_advance, optional — omit to auto-detect the "
+                        "next applicable stage)."
+                    ),
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Bug description (for report_bug).",
+                },
+                "severity": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high"],
+                    "description": "Bug severity, default 'medium' (for report_bug).",
+                },
+                "screen": {
+                    "type": "string",
+                    "description": "Screen route/title where the bug was seen (for report_bug, optional).",
+                },
+                "element_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Related element ids this bug is about (for report_bug, optional)."
+                    ),
+                },
+                "payload": {
+                    "type": "object",
+                    "description": (
+                        "Arbitrary task payload, passed through verbatim to the queue "
+                        "(for enqueue_task)."
+                    ),
+                },
+                "agent_key": {
+                    "type": "string",
+                    "description": "Registry agent key, e.g. 'coding_agent' (for run_agent).",
+                },
+                "params": {
+                    "type": "object",
+                    "description": (
+                        "Task params for run_agent: {goal, element_id?, acceptance?} for a "
+                        "coding-role agent; {code_dir?, deep?, phases?} for reengineer; "
+                        "{goal} for any other role. `start_worker: true` starts the role's "
+                        "worker even when pipeline.workers.auto_start is false."
+                    ),
                 },
             },
             "required": ["command"],

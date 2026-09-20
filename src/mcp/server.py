@@ -15,8 +15,28 @@ because module-level get_logger() calls trigger auto-configuration.
 # ── Constants ──
 _DEFAULT_MCP_PORT = 8088
 
-# Planka access token for iframe proxy (auto-login)
-PLANKA_TOKEN = "***REMOVED-JWT***"
+# Planka access token for the iframe proxy (auto-login). Never hardcoded:
+# resolved per request from the environment (``SPEC_EDITOR_PLANKA_TOKEN``) or
+# the project's ``local.yaml`` (``channels[]`` entry with ``type: plankanban``
+# → ``config.token``). ``None`` disables the proxy with a 503.
+def _planka_token(project_path: "str | Path | None") -> "str | None":
+    import os
+
+    env_token = os.environ.get("SPEC_EDITOR_PLANKA_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    if not project_path:
+        return None
+    try:
+        data = _load_local_yaml_dict(project_path)
+    except Exception:
+        return None
+    for ch in data.get("channels") or []:
+        if isinstance(ch, dict) and ch.get("type") == "plankanban":
+            token = (ch.get("config") or {}).get("token")
+            if isinstance(token, str) and token.strip():
+                return token.strip()
+    return None
 
 # Performance thresholds (REQ-001)
 _READ_THRESHOLD_MS = 200
@@ -41,7 +61,6 @@ _READ_TOOLS = frozenset(
         "get_methodology",
         "run_validate",
         "run_metrics",
-        "get_context_for_file",
         "git_history",
         "git_diff",
         "git_branches",
@@ -51,7 +70,14 @@ _READ_TOOLS = frozenset(
         "generate_local_diagram",
         "analyze_image",
         "is_run_active",
-        "search_semantic",
+        "journal_query",
+        "projection_get",
+        "list_environments",
+        "registry_get",
+        "agent_health",
+        "changeset_get",
+        "element_at",
+        "element_versions",
     }
 )
 _WRITE_TOOLS = frozenset(
@@ -63,17 +89,38 @@ _WRITE_TOOLS = frozenset(
     }
 )
 
+# Latency class ("read"/"write") for tool names owned by an installed
+# plugin rather than core — populated from every plugin's
+# ``SpecEditorPlugin.mcp_server_tool_classes()`` wherever a project's
+# plugin-provided tools are registered (see ``_inject_project_tools``
+# below). Consulted by ``_log_perf`` after the core sets above; a tool
+# name in neither gets no perf check at all. See ``docs/PLUGINS.md``.
+_PLUGIN_TOOL_CLASSES: dict[str, str] = {}
+
 
 def _log_perf(tool_name: str, elapsed_ms: float) -> None:
-    """Log a performance warning if the tool exceeded its threshold (REQ-001/REQ-003)."""
-    if tool_name in _READ_TOOLS and elapsed_ms > _READ_THRESHOLD_MS:
+    """Log a performance warning if the tool exceeded its threshold (REQ-001/REQ-003).
+
+    ``tool_name`` is classified read/write from the core's own
+    ``_READ_TOOLS``/``_WRITE_TOOLS`` first; a name in neither falls back
+    to ``_PLUGIN_TOOL_CLASSES`` (a plugin-owned tool) — and a tool name
+    covered by neither gets no perf check at all.
+    """
+    if tool_name in _READ_TOOLS:
+        tool_class = "read"
+    elif tool_name in _WRITE_TOOLS:
+        tool_class = "write"
+    else:
+        tool_class = _PLUGIN_TOOL_CLASSES.get(tool_name)
+
+    if tool_class == "read" and elapsed_ms > _READ_THRESHOLD_MS:
         logger.warning(
             "perf_slow_read",
             tool=tool_name,
             elapsed_ms=f"{elapsed_ms:.1f}",
             threshold_ms=_READ_THRESHOLD_MS,
         )
-    elif tool_name in _WRITE_TOOLS and elapsed_ms > _WRITE_THRESHOLD_MS:
+    elif tool_class == "write" and elapsed_ms > _WRITE_THRESHOLD_MS:
         logger.warning(
             "perf_slow_write",
             tool=tool_name,
@@ -117,6 +164,7 @@ from src.config import get_logger
 logger = get_logger(__name__)
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -128,6 +176,13 @@ from src.agents.tools import (
 )
 from src.config.engine import MethodologyEngine
 from src.config.methodology import load_methodology
+from src.hooks import (
+    PluginRoute,
+    RouteContext,
+    RouteResponse,
+    ServerFacade,
+    ServiceContext,
+)
 from src.mcp.sse import SseHub
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements
@@ -295,6 +350,74 @@ class MCPHandler:
             str(pp), storage, aspect, node_path
         )
         handlers["is_run_active"] = lambda **kw: _is_run_active_sync(str(pp))
+        handlers["journal_query"] = lambda **kw: _journal_query_sync(str(pp), **kw)
+        handlers["projection_get"] = lambda **kw: _projection_get_sync(str(pp), **kw)
+        handlers["list_environments"] = lambda **kw: _list_environments_sync(storage)
+        handlers["changeset_get"] = lambda **kw: _changeset_get_sync(str(pp), storage, **kw)
+        handlers["element_at"] = lambda **kw: _element_at_sync(str(pp), storage, **kw)
+        handlers["element_versions"] = lambda **kw: _element_versions_sync(str(pp), **kw)
+
+        # ── Registry (src/agents/registry.py) — read-only ──
+        handlers["registry_get"] = lambda **kw: _registry_get_sync(str(pp), **kw)
+        handlers["agent_health"] = lambda **kw: _agent_health_sync(str(pp), **kw)
+
+        # ── Plugin-provided server-only tools — plugin-owned
+        # tools that must stay server-mediated-only (see
+        # SpecEditorPlugin.register_mcp_server_tools's docstring and
+        # docs/PLUGINS.md for which ones and why). Registered here (never
+        # via build_all_handlers()'s plugin.register_mcp_tools() merge,
+        # and never in get_tool_definitions()) so no AgentWorker/other
+        # agent-facing tool set ever gains one of this plugin's own
+        # write-only tools directly.
+        # Applied AFTER changeset_get above, so a plugin's own
+        # changeset_get (e.g. a richer, multi-scope version) overrides
+        # core's spec-only one by simple dict-key overwrite.
+        try:
+            from src.hooks import get_plugins
+
+            for plugin in get_plugins():
+                try:
+                    extra = plugin.register_mcp_server_tools(storage, str(pp))
+                except Exception:
+                    logger.warning(
+                        "plugin_register_mcp_server_tools_failed",
+                        plugin=type(plugin).__name__,
+                        exc_info=True,
+                    )
+                    continue
+                try:
+                    classes = plugin.mcp_server_tool_classes() or {}
+                except Exception:
+                    logger.warning(
+                        "plugin_mcp_server_tool_classes_failed",
+                        plugin=type(plugin).__name__,
+                        exc_info=True,
+                    )
+                    classes = {}
+                _PLUGIN_TOOL_CLASSES.update(classes)
+                for name, fn in (extra or {}).items():
+                    # Core's own classification wins first (e.g.
+                    # changeset_get — a core READ tool a plugin may
+                    # override here with its own richer version, which
+                    # must stay ungated in read-only mode exactly like
+                    # core's). Otherwise fall back to this plugin's own
+                    # class, defaulting to "write" when it declared none
+                    # (SpecEditorPlugin.mcp_server_tool_classes's own
+                    # documented default) — the same read-only gating
+                    # core applies to its own write tools, since this
+                    # plugin's write tools are no longer core-named in
+                    # _WRITE_TOOLS.
+                    if name in _READ_TOOLS:
+                        tool_class = "read"
+                    elif name in _WRITE_TOOLS:
+                        tool_class = "write"
+                    else:
+                        tool_class = _PLUGIN_TOOL_CLASSES.setdefault(name, "write")
+                    if not self._writable and tool_class == "write":
+                        continue
+                    handlers[name] = fn
+        except ImportError:
+            pass
 
     # ── Legacy compat (for code that references self._state directly) ──
 
@@ -344,7 +467,7 @@ class MCPHandler:
             try:
                 pkg_version = version_file.read_text().strip()
             except Exception:
-                pkg_version = "0.1.0"
+                pkg_version = "1.4.0"
 
         return {
             "protocolVersion": "2024-11-05",
@@ -379,6 +502,8 @@ class MCPHandler:
             return self._handle_list_diagram_types(arguments)
         if tool_name == "spec_editor_system":
             return self._handle_system(arguments)
+        if tool_name == "capabilities":
+            return self._handle_capabilities_tool(arguments)
 
         # ── All other tools require project_path ──
         project_path = arguments.get("project_path", "")
@@ -615,6 +740,15 @@ class MCPHandler:
             return self._error(str(exc))
         return self._content(result)
 
+    def _handle_capabilities_tool(self, arguments: dict) -> dict:
+        """MCP ``capabilities`` tool — read-only capability discovery.
+
+        Same payload as ``GET /capabilities`` (see
+        ``_build_capabilities_payload``), for MCP clients that can't reach
+        the raw HTTP route.
+        """
+        return self._content(_build_capabilities_payload(self))
+
     # ── Schema building ──
 
     def _build_schemas(self) -> list:
@@ -643,6 +777,7 @@ class MCPHandler:
             _analyze_image_schema(),        # stateless
             _list_diagram_types_schema(),   # stateless
             _spec_editor_system_schema(),   # stateless — teams/agents/tasks/chat
+            _capabilities_schema(),          # stateless — core + plugin capabilities
             _git_history_schema(),
             _git_diff_schema(),
             _git_branches_schema(),
@@ -650,16 +785,76 @@ class MCPHandler:
             _generate_diagram_schema(),
             _is_run_active_schema(),
             _generate_local_diagram_schema(),
-            _search_semantic_schema(),
+            _journal_query_schema(),
+            _projection_get_schema(),
+            _list_environments_schema(),
+            _registry_get_schema(),
+            _agent_health_schema(),
+            _changeset_get_schema(),
+            _element_at_schema(),
+            _element_versions_schema(),
         ]
-        schemas.extend(
-            {
-                "name": t["name"],
-                "description": t["description"],
-                "inputSchema": t["inputSchema"],
-            }
-            for t in builtin_tools
-        )
+        # Everything else that used to be listed here unconditionally, or
+        # only when writable, is plugin-owned — a plugin supplies the
+        # same schemas (with the same write-only gating, via its own
+        # `readonly` markers) through `register_mcp_tool_schemas()`
+        # below, the generic plugin-schema mechanism (see
+        # docs/PLUGINS.md). `_changeset_get_schema()` is a special case:
+        # see its own docstring for how a plugin's richer version
+        # overrides this one under the same tool name.
+        # Dedupe the builtin list by name too (keep first occurrence) — a
+        # tool can be registered both by get_tool_definitions() (`tools`,
+        # e.g. get_file_tree via CODE_RO_TOOLS) AND by a static _*_schema()
+        # here, which would otherwise list it twice in tools/list.
+        seen_names = {s["name"] for s in schemas}
+        for t in builtin_tools:
+            name = t["name"]
+            if name in seen_names:
+                continue
+            schemas.append(
+                {
+                    "name": name,
+                    "description": t["description"],
+                    "inputSchema": t["inputSchema"],
+                }
+            )
+            seen_names.add(name)
+
+        # Append plugin-provided schemas (e.g. a plugin's own tools, or
+        # the channel plugin's list_channels/pull_log_items/...), deduplicated
+        # by name with builtin/static schemas winning. A plugin whose
+        # register_mcp_tool_schemas() raises is skipped so one broken
+        # plugin can't hide core tools from tools/list.
+        try:
+            from src.hooks import get_plugins
+
+            for plugin in get_plugins():
+                try:
+                    plugin_schemas = plugin.register_mcp_tool_schemas()
+                except Exception:
+                    continue
+                for schema in plugin_schemas or []:
+                    name = schema.get("name")
+                    if not name or name in seen_names:
+                        continue
+                    # RO mode: plugin write-tool handlers are never
+                    # registered (see build_read_only_handlers), so hide
+                    # their schemas too unless explicitly marked readonly.
+                    if not self._writable and not schema.get("readonly"):
+                        continue
+                    schemas.append(
+                        {
+                            "name": name,
+                            "description": schema.get("description", ""),
+                            "inputSchema": schema.get(
+                                "inputSchema", {"type": "object", "properties": {}}
+                            ),
+                        }
+                    )
+                    seen_names.add(name)
+        except ImportError:
+            pass
+
         return schemas
 
     # ── Response helpers ──
@@ -741,6 +936,76 @@ def _is_run_active_sync(project_path: str) -> dict:
     return _asyncio.run(is_run_active_tool(project_path=project_path))
 
 
+def _journal_query_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.journal_tools import journal_query
+    return journal_query(project_path, **kwargs)
+
+
+def _projection_get_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.journal_tools import projection_get
+    return projection_get(project_path, **kwargs)
+
+
+def _list_environments_sync(storage: Any) -> dict:
+    from src.mcp.journal_tools import list_environments
+    return list_environments(storage)
+
+
+
+
+
+
+
+
+
+
+
+
+def _changeset_get_sync(project_path: str, storage: Any, **kwargs: Any) -> dict:
+    from src.mcp.diff_tools import changeset_get
+    return changeset_get(project_path, storage, **kwargs)
+
+
+def _element_at_sync(project_path: str, storage: Any, **kwargs: Any) -> dict:
+    from src.mcp.diff_tools import element_at
+    return element_at(project_path, storage, **kwargs)
+
+
+def _element_versions_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.diff_tools import element_versions
+    return element_versions(project_path, **kwargs)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def _registry_get_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.registry_tools import registry_get
+    return registry_get(project_path, **kwargs)
+
+
+def _agent_health_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.registry_tools import agent_health
+    return agent_health(project_path, **kwargs)
+
+
 # ======================================================================
 # Built-in tool schemas
 # ======================================================================
@@ -792,6 +1057,22 @@ def _get_project_info_schema() -> dict:
             },
             "required": ["project_path"],
         },
+    }
+
+
+def _capabilities_schema() -> dict:
+    return {
+        "name": "capabilities",
+        "description": (
+            "[System] Read-only capability discovery. Returns "
+            "{core: {version}, plugins: [{name, version, features, "
+            "ui: {manifest_url}, services: [status, ...], vscode}]} — "
+            "core version plus every installed plugin's declared "
+            "capabilities, frontend manifest URL (if any), its running "
+            "services' status, and VS Code contribution path (if any). "
+            "Stateless — no project_path needed."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
     }
 
 
@@ -1093,6 +1374,364 @@ def _respond_stdio(req_id, result: dict) -> None:
 # ======================================================================
 # HTTP transport
 # ======================================================================
+#
+# Plugin-owned HTTP ingress routes that used to be hardcoded here (and
+# their auth/validation helpers) are now registered by a plugin instead —
+# see docs/PLUGINS.md and SpecEditorPlugin.register_http_routes().
+
+
+def _server_version() -> str:
+    """Package version, falling back to the ``VERSION`` file (mirrors
+    ``MCPHandler._do_initialize``'s resolution, kept separate to avoid
+    touching that method's behavior)."""
+    from importlib.metadata import version as get_version
+
+    try:
+        return get_version("spec-editor")
+    except Exception:
+        version_file = Path(__file__).parent.parent.parent / "VERSION"
+        try:
+            return version_file.read_text().strip()
+        except Exception:
+            return "1.4.0"
+
+
+# ======================================================================
+# Plugin extension points (phase 11.1) — HTTP routes, services, /capabilities
+# ======================================================================
+
+
+def _load_local_yaml_dict(project_path: str | Path) -> dict:
+    """Read and parse a project's ``local.yaml`` in full.
+
+    Missing file, unreadable file, or a YAML parse error all just mean
+    "no config" (``{}``) — never raises — but returns the whole parsed
+    document instead of one sub-key (for ``ServerFacade.local_yaml`` /
+    ``ServiceContext.config``).
+    """
+    import yaml
+
+    local_yaml = Path(project_path) / "local.yaml"
+    if not local_yaml.exists():
+        return {}
+    try:
+        return yaml.safe_load(local_yaml.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+
+
+def _build_server_facade(
+    handler: MCPHandler | None, project_path: str | None
+) -> ServerFacade:
+    """Build the small facade handed to plugin route handlers via
+    ``RouteContext.server``."""
+
+    def _local_yaml() -> dict:
+        if not project_path:
+            return {}
+        return _load_local_yaml_dict(project_path)
+
+    return ServerFacade(
+        sse_hub=handler.sse_hub if handler is not None else None,
+        project_writable=bool(handler._writable) if handler is not None else False,
+        local_yaml=_local_yaml,
+        version=_server_version(),
+    )
+
+
+def _plugin_routes_for_method(method: str) -> list[PluginRoute]:
+    """Collect every plugin-registered HTTP route for ``method`` (GET/POST),
+    across all installed plugins, in plugin-discovery order.
+
+    Rebuilt from ``get_plugins()`` (itself cached) on every call rather
+    than cached again here — plugin counts are small and
+    ``register_http_routes()`` is expected to be a cheap, static list, so
+    there is no real cost, and it keeps test-injected plugins
+    (``src.hooks.register_test_plugin``) visible immediately. A plugin
+    whose ``register_http_routes()`` raises is skipped (logged) so one
+    broken plugin can't take down routing for every other plugin.
+    """
+    from src.hooks import get_plugins
+
+    routes: list[PluginRoute] = []
+    for plugin in get_plugins():
+        try:
+            plugin_routes = plugin.register_http_routes()
+        except Exception:
+            logger.warning(
+                "plugin_register_http_routes_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            continue
+        for route in plugin_routes or []:
+            if route.method.upper() == method:
+                routes.append(route)
+    return routes
+
+
+def _match_plugin_route(method: str, path: str) -> PluginRoute | None:
+    """Find the plugin route matching ``method`` + ``path`` (query string
+    stripped before matching).
+
+    An exact match always wins over a prefix match, regardless of
+    registration order. Among prefix matches, the longest ``path`` wins
+    (most specific first).
+    """
+    candidates = _plugin_routes_for_method(method.upper())
+    path_only = path.split("?", 1)[0]
+
+    for route in candidates:
+        if not route.prefix and route.path == path_only:
+            return route
+
+    best: PluginRoute | None = None
+    for route in candidates:
+        if route.prefix and path_only.startswith(route.path):
+            if best is None or len(route.path) > len(best.path):
+                best = route
+    return best
+
+
+# ── Plugin services: started/stopped by mcp_server() (see below) ──
+
+_ACTIVE_PLUGIN_SERVICES: list[tuple[Any, Any]] = []  # [(plugin, PluginService), ...]
+
+
+def _start_plugin_services(
+    project_path: Path | None, storage: Any, transport: str, writable: bool
+) -> None:
+    """Call every plugin's ``register_services()`` (unconditionally, not
+    just in writable HTTP mode) and start whatever services it returns.
+
+    A plugin decides for itself, from ``ServiceContext``'s ``writable``/
+    ``transport``/``storage``, whether it has anything to actually start —
+    e.g. a plugin's own background services may only start in writable
+    HTTP mode, but ``register_services`` is still called in every
+    other mode too, because a plugin may need the call itself as a hook
+    (e.g. to record this project-server's writability for its own
+    ``is_project_writable`` bookkeeping) even when it starts nothing. A
+    plugin whose ``register_services()``/a service's ``start()`` raises is
+    skipped (logged) so one broken service can't prevent the others — or
+    the server itself — from starting.
+    """
+    if project_path is None:
+        return
+
+    from src.hooks import get_plugins
+
+    config = _load_local_yaml_dict(project_path)
+    ctx = ServiceContext(
+        project_path=Path(project_path),
+        storage=storage,
+        transport=transport,
+        writable=writable,
+        config=config,
+    )
+
+    # Only actually START a returned service in writable HTTP mode with a
+    # loaded project + storage — register_services() itself is still
+    # called above this check for every plugin regardless (see the
+    # docstring's "called for every plugin after core startup" note): a
+    # plugin may want the call as a hook even when it starts nothing.
+    may_start = transport == "http" and writable and storage is not None
+
+    for plugin in get_plugins():
+        try:
+            services = plugin.register_services(ctx)
+        except Exception:
+            logger.warning(
+                "plugin_register_services_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            continue
+        if not may_start:
+            continue
+        for service in services or []:
+            try:
+                service.start()
+            except Exception:
+                logger.warning(
+                    "plugin_service_start_failed",
+                    plugin=type(plugin).__name__,
+                    service=getattr(service, "name", "?"),
+                    exc_info=True,
+                )
+                continue
+            _ACTIVE_PLUGIN_SERVICES.append((plugin, service))
+            logger.info(
+                "plugin_service_started",
+                plugin=type(plugin).__name__,
+                service=getattr(service, "name", "?"),
+            )
+
+
+def _stop_plugin_services() -> None:
+    """Stop every service started by :func:`_start_plugin_services`.
+
+    Registered via ``atexit`` from ``mcp_server()`` — best-effort: one
+    service's ``stop()`` raising never prevents the others from being
+    asked to stop.
+    """
+    for plugin, service in _ACTIVE_PLUGIN_SERVICES:
+        try:
+            service.stop()
+        except Exception:
+            logger.warning(
+                "plugin_service_stop_failed",
+                plugin=type(plugin).__name__,
+                service=getattr(service, "name", "?"),
+                exc_info=True,
+            )
+    _ACTIVE_PLUGIN_SERVICES.clear()
+
+
+def _plugin_service_statuses(plugin: Any) -> list[dict]:
+    """``status()`` of every currently-active service owned by ``plugin``.
+
+    A service whose ``status()`` raises reports a synthetic error dict
+    instead of breaking ``GET /capabilities`` for every other plugin.
+    """
+    statuses = []
+    for owner, service in _ACTIVE_PLUGIN_SERVICES:
+        if owner is not plugin:
+            continue
+        try:
+            statuses.append(service.status())
+        except Exception:
+            logger.warning(
+                "plugin_service_status_failed",
+                plugin=type(plugin).__name__,
+                service=getattr(service, "name", "?"),
+                exc_info=True,
+            )
+            statuses.append(
+                {"name": getattr(service, "name", "?"), "error": "status() raised"}
+            )
+    return statuses
+
+
+def _build_capabilities_payload(handler: MCPHandler | None) -> dict:
+    """Build the ``GET /capabilities`` / MCP ``capabilities`` tool payload.
+
+    Shared by the raw HTTP route (``_MCPHTTPHandler._handle_capabilities``)
+    and the MCP tool (``MCPHandler._handle_capabilities_tool``) so the two
+    surfaces can never drift. A plugin whose ``capabilities()``,
+    ``frontend_manifest()``, or ``vscode_contribution()`` raises is
+    skipped (logged) for that plugin's entry only — never the whole route.
+    """
+    from src.hooks import get_plugins
+
+    plugins_info: list[dict] = []
+    for plugin in get_plugins():
+        try:
+            caps = plugin.capabilities()
+        except Exception:
+            logger.warning(
+                "plugin_capabilities_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            continue
+        if not caps:
+            continue
+
+        manifest_url = None
+        try:
+            manifest = plugin.frontend_manifest()
+            if manifest:
+                manifest_name = manifest.get("name") or caps.get("name")
+                if manifest_name:
+                    manifest_url = f"/plugins/{manifest_name}/manifest.json"
+        except Exception:
+            logger.warning(
+                "plugin_frontend_manifest_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+
+        vscode_info = None
+        try:
+            entry_path = plugin.vscode_contribution()
+            if entry_path:
+                vscode_info = {"entry_path": str(entry_path)}
+        except Exception:
+            logger.warning(
+                "plugin_vscode_contribution_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+
+        plugins_info.append(
+            {
+                "name": caps.get("name"),
+                "version": caps.get("version"),
+                "features": list(caps.get("features") or []),
+                "ui": {"manifest_url": manifest_url},
+                "services": _plugin_service_statuses(plugin),
+                "vscode": vscode_info,
+            }
+        )
+
+    return {
+        "core": {"version": _server_version()},
+        "plugins": plugins_info,
+    }
+
+
+_PLUGIN_MANIFEST_RE = re.compile(r"^/plugins/([^/]+)/manifest\.json$")
+_PLUGIN_STATIC_RE = re.compile(r"^/plugins/([^/]+)/ui/(.+)$")
+
+_PLUGIN_STATIC_CONTENT_TYPES: dict[str, str] = {
+    ".js": "application/javascript",
+    ".css": "text/css",
+    ".map": "application/json",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+
+
+def _find_plugin_by_manifest_name(name: str):
+    """Return the installed plugin whose ``frontend_manifest()['name']``
+    equals ``name``, or ``None``.
+
+    A plugin whose ``frontend_manifest()`` raises is skipped (logged).
+    """
+    from src.hooks import get_plugins
+
+    for plugin in get_plugins():
+        try:
+            manifest = plugin.frontend_manifest()
+        except Exception:
+            logger.warning(
+                "plugin_frontend_manifest_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            continue
+        if manifest and manifest.get("name") == name:
+            return plugin
+    return None
+
+
+def _rewrite_manifest_urls(manifest: dict, plugin_name: str) -> dict:
+    """Rewrite a plugin's raw ``frontend_manifest()`` dict so ``entry``/
+    ``styles`` point at the URLs the core server actually serves them at
+    (``GET /plugins/<name>/ui/<file>``) instead of bare filenames."""
+    result = dict(manifest)
+    entry = result.get("entry")
+    if isinstance(entry, str) and entry:
+        result["entry"] = f"/plugins/{plugin_name}/ui/{entry}"
+    styles = result.get("styles")
+    if isinstance(styles, list):
+        result["styles"] = [
+            f"/plugins/{plugin_name}/ui/{s}" if isinstance(s, str) and s else s
+            for s in styles
+        ]
+    return result
 
 
 class _MCPHTTPHandler(BaseHTTPRequestHandler):
@@ -1104,13 +1743,29 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         pass  # Suppress HTTP server logs to stderr
 
     def do_GET(self):
-        """Serve SSE /events endpoint, MCP health check, or proxy to Planka."""
+        """Serve SSE /events, MCP health check, /capabilities, plugin
+        manifest/static assets, a plugin-registered route (several
+        core-hardcoded routes now live on a plugin's own registered
+        routes instead — see docs/PLUGINS.md), or (fallback) Planka."""
+        path_only = self.path.split("?", 1)[0]
+
         if self.path == "/events":
             self._handle_sse()
         elif self.path == "/mcp":
             self._handle_mcp_get()
+        elif path_only == "/capabilities":
+            self._handle_capabilities()
+        elif _PLUGIN_MANIFEST_RE.match(path_only):
+            self._handle_plugin_manifest(_PLUGIN_MANIFEST_RE.match(path_only).group(1))
+        elif _PLUGIN_STATIC_RE.match(path_only):
+            match = _PLUGIN_STATIC_RE.match(path_only)
+            self._handle_plugin_static(match.group(1), match.group(2))
         else:
-            self._handle_planka_proxy()
+            plugin_route = _match_plugin_route("GET", self.path)
+            if plugin_route is not None:
+                self._dispatch_plugin_route(plugin_route)
+            else:
+                self._handle_planka_proxy()
 
     def _handle_mcp_get(self):
         """Health check / SSE negotiation for MCP Streamable HTTP."""
@@ -1156,8 +1811,28 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         If the path starts with /planka/, the prefix is stripped.
         Otherwise the path is forwarded as-is (for Planka's own API/Socket.IO calls).
         """
-        import urllib.request
+        handler = getattr(self, "mcp_handler", None)
+        project_path = (
+            handler._state.get("project_path") if handler is not None and getattr(handler, "_state", None) else None
+        )
+        planka_token = _planka_token(project_path)
+        if not planka_token:
+            # The proxy is the catch-all for unknown paths (Planka assets are
+            # requested at the root when iframed): without a token an explicit
+            # /planka/ request is a 503 (misconfiguration), anything else 404.
+            explicit = str(getattr(self, "path", "")).startswith("/planka/")
+            body = (
+                b'{"error": "Planka token not configured"}' if explicit else b'{"error": "Not found"}'
+            )
+            self.send_response(503 if explicit else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         import urllib.error
+        import urllib.request
 
         path = self.path
         if path.startswith("/planka/"):
@@ -1172,7 +1847,7 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
 
         try:
             req = urllib.request.Request(target)
-            req.add_header("Authorization", f"Bearer {PLANKA_TOKEN}")
+            req.add_header("Authorization", f"Bearer {planka_token}")
             # Forward ALL client headers to Planka (needed for Socket.IO handshake)
             for hdr_name, hdr_val in self.headers.items():
                 low = hdr_name.lower()
@@ -1195,10 +1870,10 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             # Inject access token cookie into Planka's HTML so the React
             # app finds it and considers the user logged in.
             if "text/html" in content_type and body:
-                from email.utils import formatdate as _fmtdate
                 import base64 as _b64
+                from email.utils import formatdate as _fmtdate
                 try:
-                    payload_b64 = PLANKA_TOKEN.split(".")[1]
+                    payload_b64 = planka_token.split(".")[1]
                     payload_b64 += "=" * (4 - len(payload_b64) % 4)
                     decoded = json.loads(_b64.urlsafe_b64decode(payload_b64))
                     exp_ts = decoded.get("exp", 9999999999)
@@ -1208,7 +1883,7 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
 
                 cookie_js = (
                     b"<script>"
-                    b"document.cookie='accessToken=" + PLANKA_TOKEN.encode() + b";path=/;expires=" + exp_date.encode() + b";SameSite=Strict';"
+                    b"document.cookie='accessToken=" + planka_token.encode() + b";path=/;expires=" + exp_date.encode() + b";SameSite=Strict';"
                     b"document.cookie='accessTokenVersion=1;path=/;expires=" + exp_date.encode() + b";SameSite=Strict';"
                     b"window.__SOCKET_IO_OPTS__={transports:['polling']};"
                     b"</script>"
@@ -1230,8 +1905,28 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
 
     def _handle_planka_proxy_post(self):
         """Proxy POST/PUT/PATCH/DELETE requests to Planka."""
-        import urllib.request
+        handler = getattr(self, "mcp_handler", None)
+        project_path = (
+            handler._state.get("project_path") if handler is not None and getattr(handler, "_state", None) else None
+        )
+        planka_token = _planka_token(project_path)
+        if not planka_token:
+            # The proxy is the catch-all for unknown paths (Planka assets are
+            # requested at the root when iframed): without a token an explicit
+            # /planka/ request is a 503 (misconfiguration), anything else 404.
+            explicit = str(getattr(self, "path", "")).startswith("/planka/")
+            body = (
+                b'{"error": "Planka token not configured"}' if explicit else b'{"error": "Not found"}'
+            )
+            self.send_response(503 if explicit else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         import urllib.error
+        import urllib.request
 
         path = self.path
         if path.startswith("/planka/"):
@@ -1248,7 +1943,7 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
 
         try:
             req = urllib.request.Request(target, data=body, method=self.command)
-            req.add_header("Authorization", f"Bearer {PLANKA_TOKEN}")
+            req.add_header("Authorization", f"Bearer {planka_token}")
             # Forward relevant headers
             for hdr in ("content-type", "accept", "accept-language", "origin"):
                 if hdr in self.headers:
@@ -1273,10 +1968,203 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_error(502, f"Planka proxy {self.command} error: {exc}")
 
+    def _send_json(self, status: int, obj: dict) -> None:
+        """Write a small JSON response with the given status code."""
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+            pass
+
+    # ── Plugin extension points (phase 11.1) ──
+
+    def _handle_capabilities(self):
+        """GET /capabilities — read-only capability discovery for the frontend.
+
+        Core version plus every installed plugin's declared
+        ``capabilities()``, its frontend manifest URL (if any), its
+        started services' ``status()``, and its VS Code contribution path
+        (if any). See ``_build_capabilities_payload``.
+        """
+        self._send_json(200, _build_capabilities_payload(self.mcp_handler))
+
+    def _handle_plugin_manifest(self, plugin_name: str):
+        """GET /plugins/<name>/manifest.json — a plugin's frontend manifest,
+        with ``entry``/``styles`` rewritten to the URLs this server actually
+        serves them at. 404 if no installed plugin has that manifest name.
+        """
+        plugin = _find_plugin_by_manifest_name(plugin_name)
+        if plugin is None:
+            self.send_error(404)
+            return
+        try:
+            manifest = plugin.frontend_manifest()
+        except Exception:
+            logger.warning(
+                "plugin_frontend_manifest_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            self.send_error(404)
+            return
+        if not manifest:
+            self.send_error(404)
+            return
+        self._send_json(200, _rewrite_manifest_urls(manifest, plugin_name))
+
+    def _handle_plugin_static(self, plugin_name: str, rel_path: str):
+        """GET /plugins/<name>/ui/<path> — a built frontend static asset.
+
+        404 for: no installed plugin with that manifest name, no static
+        dir (``frontend_static_dir()`` returned ``None`` or a missing
+        directory), a path-traversal attempt, or a missing file.
+        """
+        plugin = _find_plugin_by_manifest_name(plugin_name)
+        if plugin is None:
+            self.send_error(404)
+            return
+
+        if not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+            self.send_error(404)
+            return
+
+        try:
+            static_dir = plugin.frontend_static_dir()
+        except Exception:
+            logger.warning(
+                "plugin_frontend_static_dir_failed",
+                plugin=type(plugin).__name__,
+                exc_info=True,
+            )
+            self.send_error(404)
+            return
+        if static_dir is None:
+            self.send_error(404)
+            return
+
+        static_dir = Path(static_dir).resolve()
+        if not static_dir.is_dir():
+            self.send_error(404)
+            return
+
+        candidate = (static_dir / rel_path).resolve()
+        try:
+            candidate.relative_to(static_dir)
+        except ValueError:
+            self.send_error(404)
+            return
+        if not candidate.is_file():
+            self.send_error(404)
+            return
+
+        content_type = _PLUGIN_STATIC_CONTENT_TYPES.get(
+            candidate.suffix.lower(), "application/octet-stream"
+        )
+        try:
+            data = candidate.read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+            pass
+
+    def _dispatch_plugin_route(self, route: PluginRoute) -> None:
+        """Build a ``RouteContext``, call a plugin's route handler, and
+        write its ``RouteResponse``.
+
+        Any exception the handler raises becomes a 500
+        ``{"error": ...}`` (logged with a traceback) — a broken plugin
+        route must never crash the server.
+        """
+        from urllib.parse import parse_qs, urlparse
+
+        handler = self.mcp_handler
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+
+        body = b""
+        content_length = int(self.headers.get("Content-Length", 0) or 0)
+        if content_length > 0:
+            try:
+                body = self.rfile.read(content_length)
+            except (ConnectionResetError, ConnectionAbortedError, OSError):
+                body = b""
+
+        project_path = (
+            handler._state.get("project_path") if handler is not None else None
+        )
+        storage = handler._state.get("storage") if handler is not None else None
+
+        ctx = RouteContext(
+            path=parsed.path,
+            query=query,
+            headers=dict(self.headers.items()),
+            body=body,
+            client_address=self.client_address,
+            project_path=project_path or None,
+            storage=storage,
+            server=_build_server_facade(handler, project_path or None),
+        )
+
+        try:
+            response = route.handler(ctx)
+        except Exception as exc:
+            logger.warning(
+                "plugin_route_handler_failed",
+                method=route.method,
+                path=route.path,
+                exc_info=True,
+            )
+            self._send_json(500, {"error": str(exc)})
+            return
+
+        self._send_route_response(response)
+
+    def _send_route_response(self, response: RouteResponse) -> None:
+        """Write a plugin route handler's ``RouteResponse`` to the wire,
+        with the same CORS header the core routes always send."""
+        body = response.body
+        if isinstance(body, dict):
+            body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        else:
+            body_bytes = body
+        try:
+            self.send_response(response.status)
+            self.send_header("Content-Type", response.content_type)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            for key, val in (response.headers or {}).items():
+                self.send_header(key, val)
+            self.end_headers()
+            self.wfile.write(body_bytes)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+            pass
+
     def do_POST(self):
-        """Handle MCP JSON-RPC or proxy to Planka."""
+        """Handle MCP JSON-RPC or proxy to Planka.
+
+        Former core-hardcoded, plugin-owned ingress routes now live on
+        a plugin's own registered routes instead — they reach
+        ``_match_plugin_route`` below like any other plugin route.
+        """
         if self.path != "/mcp":
-            self._handle_planka_proxy_post()
+            plugin_route = _match_plugin_route("POST", self.path)
+            if plugin_route is not None:
+                self._dispatch_plugin_route(plugin_route)
+            else:
+                self._handle_planka_proxy_post()
             return
 
         # REQ-001: measure from transport layer entry to response emission
@@ -1323,7 +2211,10 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             _log_perf(params.get("name", ""), (time.perf_counter() - start) * 1000)
 
     def do_OPTIONS(self):
-        """CORS preflight for MCP and Planka proxy."""
+        """CORS preflight for MCP, Planka proxy, and any plugin-registered
+        route — this handler doesn't branch on ``self.path`` at all, so
+        every route (core or plugin) already gets the same permissive
+        CORS preflight response."""
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -1441,6 +2332,30 @@ def mcp_server(
 
     handler = MCPHandler(project_path=project_path, writable=writable, adapter=adapter)
 
+    # Pre-declared so it's always bound below, even if resolving it raises
+    # — `_start_plugin_services` (phase 11.1, further down) reuses it.
+    storage = None
+    try:
+        if project_path is not None:
+            state = handler._get_state(str(project_path))
+            storage = state.get("storage")
+    except Exception:
+        logger.warning("mcp_server_storage_resolve_failed", exc_info=True)
+
+    # ── Plugin services — a plugin's own background services (e.g. an
+    #    in-server runner/worker manager) register and start here, see
+    #    SpecEditorPlugin.register_services — called
+    #    for every plugin after core startup (each plugin decides for
+    #    itself, from ServiceContext, whether it has anything to start),
+    #    stopped on interpreter exit. See SpecEditorPlugin.register_services.
+    try:
+        _start_plugin_services(project_path, storage, transport, writable)
+        import atexit
+
+        atexit.register(_stop_plugin_services)
+    except Exception:
+        logger.warning("plugin_services_startup_failed", exc_info=True)
+
     if transport == "http":
         run_with_auto_restart(lambda: run_http_server(handler, host, port))
     elif transport == "socket":
@@ -1525,6 +2440,96 @@ def _is_run_active_schema() -> dict:
     }
 
 
-def _search_semantic_schema() -> dict:
-    from src.mcp.tools_semantic import search_semantic_schema
-    return search_semantic_schema()
+def _journal_query_schema() -> dict:
+    from src.mcp.journal_tools import journal_query_schema
+    return journal_query_schema()
+
+
+def _projection_get_schema() -> dict:
+    from src.mcp.journal_tools import projection_get_schema
+    return projection_get_schema()
+
+
+def _list_environments_schema() -> dict:
+    from src.mcp.journal_tools import list_environments_schema
+    return list_environments_schema()
+
+
+
+
+
+
+
+
+
+
+
+
+def _changeset_get_schema() -> dict:
+    """``changeset_get``'s schema — spec-only (3 scopes) by default.
+
+    A plugin that registers its own ``"changeset_get"`` schema via
+    ``register_mcp_tool_schemas()`` (with a richer, multi-scope
+    description) overrides this one: the
+    generic plugin-schema loop in ``_build_schemas`` normally prefers a
+    builtin/static schema over a plugin's for the same name (so a rogue
+    plugin can't silently redescribe a core tool), so this specific,
+    intentional override is handled here instead, by simply preferring
+    the first plugin that declares the same name. Its runtime *handler*
+    is overridden the same way, independently, via
+    ``SpecEditorPlugin.register_mcp_server_tools`` — see that method's
+    docstring and ``docs/PLUGINS.md``.
+    """
+    from src.hooks import get_plugins
+
+    for plugin in get_plugins():
+        try:
+            plugin_schemas = plugin.register_mcp_tool_schemas()
+        except Exception:
+            continue
+        for schema in plugin_schemas or []:
+            if schema.get("name") == "changeset_get":
+                return schema
+
+    from src.mcp.diff_tools import changeset_get_schema
+    return changeset_get_schema()
+
+
+def _element_at_schema() -> dict:
+    from src.mcp.diff_tools import element_at_schema
+    return element_at_schema()
+
+
+def _element_versions_schema() -> dict:
+    from src.mcp.diff_tools import element_versions_schema
+    return element_versions_schema()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def _registry_get_schema() -> dict:
+    from src.mcp.registry_tools import registry_get_schema
+    return registry_get_schema()
+
+
+def _agent_health_schema() -> dict:
+    from src.mcp.registry_tools import agent_health_schema
+    return agent_health_schema()

@@ -11,7 +11,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-
 # ── Channel type taxonomy ──────────────────────────────────────────
 
 
@@ -63,6 +62,16 @@ class LogItem(BaseModel):
     trace_id: str | None = None
     count: int = 1
     raw: dict[str, Any] = Field(default_factory=dict)
+    environment: str | None = Field(
+        default=None,
+        description="Element id of the environment that produced this line "
+        "(e.g. 'ENV-prod') — stamped by the owning LogChannel from its config",
+    )
+    signature: str = Field(
+        default="",
+        description="Dedup hash of (module, level, normalized message[:200]) — "
+        "see src.channels.log_signature.log_signature",
+    )
 
 
 # ── Channel configuration (driven by local.yaml) ───────────────────

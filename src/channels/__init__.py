@@ -79,13 +79,25 @@ class ExternalChannel(ABC):
 # ── Factory ─────────────────────────────────────────────────────────
 
 
-def create_channel(config: ChannelConfig) -> ExternalChannel | None:
+def create_channel(
+    config: ChannelConfig, project_path: str | None = None
+) -> ExternalChannel | None:
     """Create a channel instance from configuration.
 
     Channel type → backend mapping is data-driven: we look up the
     channel kind and instantiate the appropriate backend class.
-    Specific backends (telegram, jira, grafana_loki) are tried first;
-    if no backend is found, a LogChannel fallback is used for development.
+    Specific backends (telegram, jira, ...) are tried first; if no
+    backend is found, a per-kind fallback is used for development.
+
+    ``project_path``, when known, is forwarded to backend classes whose
+    constructor accepts it (log-channel backends such as Grafana Loki or
+    file_log — both Pro-plugin-provided — resolve default state-file
+    paths and stamp journal events against the right project from it).
+    This is duck-typed (``TypeError`` on the extra kwarg falls back to
+    the no-``project_path`` constructor call) rather than an
+    ``isinstance``/``issubclass`` check against a specific base class,
+    so core never needs to import a log-channel base class that only
+    Pro-plugin backends subclass.
 
     Returns None if the channel is disabled.
     """
@@ -96,8 +108,14 @@ def create_channel(config: ChannelConfig) -> ExternalChannel | None:
 
     backend_class = _BACKEND_REGISTRY.get(config.type)
     if backend_class is None:
-        # Fallback: use a log-based noop channel for unrecognised types
+        # Fallback: use a per-kind noop channel for unrecognised types
         backend_class = _FALLBACKS.get(config.kind, _LogFallbackChannel)
+
+    if project_path is not None:
+        try:
+            return backend_class(config, project_path=project_path)
+        except TypeError:
+            pass  # backend's constructor doesn't accept project_path
 
     return backend_class(config)
 
@@ -140,28 +158,26 @@ def _ensure_backends() -> None:
     except ImportError:
         pass
 
-    try:
-        from src.channels.backends.grafana_loki_log import GrafanaLokiLogChannel
-        register_backend("grafana_loki", GrafanaLokiLogChannel)
-    except ImportError:
-        pass
+    # grafana_loki / file_log (log channels) and trello / plankanban
+    # (tracker channels) are plugin-provided ops backends — they
+    # self-register via ``register_backend()`` from the plugin's own
+    # module when that plugin is installed, so core no longer imports
+    # them directly here.
 
     try:
-        from src.channels.backends.slack_discord_chat import SlackChatChannel, DiscordChatChannel
+        from src.channels.backends.slack_discord_chat import (
+            DiscordChatChannel,
+            SlackChatChannel,
+        )
         register_backend("slack", SlackChatChannel)
         register_backend("discord", DiscordChatChannel)
     except ImportError:
         pass
 
     try:
-        from src.channels.backends.trello_plankanban_tracker import TrelloTrackerChannel, PlankanbanTrackerChannel
-        register_backend("trello", TrelloTrackerChannel)
-        register_backend("plankanban", PlankanbanTrackerChannel)
-    except ImportError:
-        pass
-
-    try:
-        from src.channels.backends.github_issues_tracker import GitHubIssuesTrackerChannel
+        from src.channels.backends.github_issues_tracker import (
+            GitHubIssuesTrackerChannel,
+        )
         register_backend("github_issues", GitHubIssuesTrackerChannel)
     except ImportError:
         pass
@@ -181,14 +197,18 @@ def register_backend(channel_type: str, backend_class: type[ExternalChannel]) ->
 
 
 # ── Fallback (noop) implementations for development ──────────────────
+#
+# No LOG fallback is registered here: ``LogChannel``/``NoopLogChannel``
+# are plugin-owned, along with the ops log backends. An
+# unconfigured/unrecognised LOG-kind channel falls through to the
+# generic ``_LogFallbackChannel`` below via ``_FALLBACKS.get(kind,
+# _LogFallbackChannel)`` in ``create_channel()``.
 
 from src.channels.chat_channel import ChatChannel, LogChatChannel
-from src.channels.log_channel import LogChannel, NoopLogChannel
-from src.channels.tracker_channel import TrackerChannel, NoopTrackerChannel
+from src.channels.tracker_channel import NoopTrackerChannel, TrackerChannel
 
 _FALLBACKS[ChannelKind.CHAT] = LogChatChannel
 _FALLBACKS[ChannelKind.TRACKER] = NoopTrackerChannel
-_FALLBACKS[ChannelKind.LOG] = NoopLogChannel
 
 
 class _LogFallbackChannel(ExternalChannel):
