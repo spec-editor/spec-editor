@@ -1,0 +1,12 @@
+# The Pro profile — core plus every plugin present in the tree.
+#
+# This is what spec-editor does with no profile selected at all, named so
+# that a CI job, a benchmark, or a bug report can state which side of the
+# OSS/Pro boundary it ran on instead of leaving it implied. Keeping both
+# sides explicit is the point: "passes with Pro" and "passes without Pro"
+# become two named runs rather than one run and an assumption.
+#
+# Select it with SPEC_EDITOR_PROFILE=pro. See docs/PLUGIN-PROFILES.md.
+name: pro
+default: on
+plugins: {}

@@ -1,0 +1,33 @@
+# The OSS profile — spec-editor-core on its own.
+#
+# The boundary is drawn by where a plugin comes from, not by its name.
+# Anything shipping inside src/ is core: it is in the package, it is in the
+# test suite, and ChannelPlugin (chat channels for the analytics agents) is
+# core in exactly that sense — the log and tracker backends that plug into
+# it are contributed by plugins, not built in. Anything reached through an
+# entry point or a plugins/ directory is installed alongside, and is what
+# this profile turns off.
+#
+# Saying that once, by source, is what keeps the file correct without
+# maintenance. A built-in added to src/ next month is core and runs here;
+# a plugin dropped into plugins/ is not and does not. Neither case needs
+# anyone to remember to edit this list — which is the failure the
+# 2026-09-20 audit found, in the form of a boundary nobody could execute.
+#
+# Select it with SPEC_EDITOR_PROFILE=oss. See docs/PLUGIN-PROFILES.md.
+name: oss
+
+# Policy for anything not covered below. Never reached in practice — the
+# three known sources are all named — but it makes the intent explicit:
+# under this profile, silence means off.
+default: off
+
+defaults:
+  builtin: on # ships inside src/, therefore core
+  entry_point: off # installed alongside
+  directory: off # dropped into plugins/
+
+# Per-plugin overrides go here and beat the per-source policy above. Empty
+# on purpose: needing an entry would mean the source rule got something
+# wrong, and that is worth noticing rather than papering over.
+plugins: {}
