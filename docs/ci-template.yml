@@ -50,3 +50,48 @@ jobs:
       - name: Verify traceability
         run: spec-editor verify-traceability -p . -c ./src -l python
         continue-on-error: true
+
+  # deploy:
+  #   Two ways to record a deployment against a running spec-editor project
+  #   (see docs/ARCHITECTURE.md "Deployments" for the `deploy_hook:` local.yaml
+  #   config). Pick whichever fits your pipeline — they call the same
+  #   src/deploy/record.py service.
+  #
+  #   runs-on: ubuntu-latest
+  #   needs: [validate]
+  #   if: github.ref == 'refs/heads/main'
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-python@v5
+  #       with:
+  #         python-version: '3.12'
+  #
+  #     # Option A — CLI, when the CI runner has direct filesystem access to
+  #     # the spec-editor project (e.g. it lives in this same repo):
+  #     - name: Install spec-editor
+  #       run: pip install spec-editor
+  #     - name: Record deployment (CLI)
+  #       run: |
+  #         spec-editor deploy-record -p . \
+  #           --env ENV-prod \
+  #           --version "${GITHUB_REF_NAME}" \
+  #           --commit "$(git rev-parse --short HEAD)" \
+  #           --status live \
+  #           --json
+  #
+  #     # Option B — HTTP hook, when spec-editor runs elsewhere (its own host/
+  #     # container) and only exposes `spec-editor mcp --transport http`.
+  #     # Requires `deploy_hook: {enabled: true, secret: ...}` in that
+  #     # project's local.yaml; SECRET below must match it exactly.
+  #     - name: Record deployment (webhook)
+  #       env:
+  #         SECRET: ${{ secrets.SPEC_EDITOR_DEPLOY_HOOK_SECRET }}
+  #         HOOK_URL: https://spec-editor.example.com/hooks/deploy
+  #       run: |
+  #         BODY=$(printf '{"environment":"ENV-prod","version":"%s","commit":"%s","status":"live"}' \
+  #           "${GITHUB_REF_NAME}" "$(git rev-parse --short HEAD)")
+  #         SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')"
+  #         curl -sf -X POST "$HOOK_URL" \
+  #           -H "Content-Type: application/json" \
+  #           -H "X-Spec-Editor-Signature: $SIG" \
+  #           -d "$BODY"

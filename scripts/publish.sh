@@ -56,9 +56,33 @@ npx vsce publish
 echo "  -> https://marketplace.visualstudio.com/items?itemName=spec-editor.spec-editor-vscode"
 cd "$ROOT"
 
-# ── Step 5: Git commit & push ──
+# ── Step 5: Review changes before git commit ──
 echo ""
-echo "[5/5] Git commit & push..."
+echo "[5/6] Reviewing changes before commit..."
+echo ""
+
+# Show all modified and untracked files (excluding gitignored)
+echo "--- Modified files ---"
+git diff --name-status
+echo ""
+echo "--- Untracked files (not gitignored) ---"
+git ls-files --others --exclude-standard
+echo ""
+
+# Show full diff for review
+echo "--- Full diff ---"
+git diff
+echo ""
+
+read -p "Review complete. Proceed with commit? [y/N] " REVIEW_OK
+if [[ ! "$REVIEW_OK" =~ ^[Yy]$ ]]; then
+    echo "Aborted before commit."
+    exit 0
+fi
+
+# ── Step 6: Git commit & push ──
+echo ""
+echo "[6/6] Git commit & push..."
 git add VERSION pyproject.toml packages/vscode-extension/package.json \
         packages/vscode-extension/spec-editor-vscode-*.vsix 2>/dev/null || true
 if git diff --cached --quiet; then

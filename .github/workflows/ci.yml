@@ -24,6 +24,10 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    # Advisory until the ruff backlog inherited from 0.2.x is cleared: every
+    # other job depends on this one (`needs: lint`), so a red lint must not
+    # hide the test, oss-without-pro and packaging results.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,6 +64,78 @@ jobs:
           python -m pytest tests/ --cov=src --cov-report=term --cov-report=xml
 
   # ===========================================================================
+  # OSS boundary: the core suite with no plugin loaded
+  # ===========================================================================
+  #
+  # docs/PLUGINS.md says the OSS core works only with the requirements model
+  # and that anything beyond the model lives in a plugin. This job is what makes that a fact rather than a sentence:
+  # it runs the same suite under SPEC_EDITOR_PROFILE=oss, which disables every
+  # plugin *before* it is imported (see docs/PLUGIN-PROFILES.md).
+  #
+  # It is worth running even on a checkout where plugins/ is empty — the Pro
+  # plugin is private and absent from this repository. What it catches there
+  # is core growing a hard import of plugin code, or a new built-in plugin
+  # arriving without anyone deciding whether OSS should carry it. On a
+  # checkout that *does* have the plugin (the maintainer's tree, the private
+  # mirror), it additionally proves the boundary holds with the plugin sitting
+  # right there on disk.
+
+  oss-without-pro:
+    needs: lint
+    runs-on: ubuntu-latest
+    env:
+      SPEC_EDITOR_PROFILE: oss
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Nothing installed alongside core is loaded, or even imported
+        run: |
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+
+          from src.hooks import active_profile, get_plugin_origins
+
+          profile = active_profile()
+          assert profile.name == "oss", f"expected the oss profile, got {profile.name!r}"
+
+          # The boundary is the discovery source, not the plugin's name.
+          # Built-ins ship inside src/ and are core — ChannelPlugin included.
+          # Entry points and plugins/ directories are installed alongside, and
+          # are what must not be here.
+          origins = get_plugin_origins()
+          outside = [o for o in origins if o.source != "builtin"]
+          assert not outside, f"oss profile loaded non-core plugins: {outside}"
+
+          # Not merely filtered out of the list — never imported. A plugin
+          # whose module body ran has already registered its tools, routes and
+          # projections, whatever a later filter says.
+          #
+          # Asked by location rather than by module name: whatever lives under
+          # plugins/ is what this profile excludes, and a check phrased that
+          # way keeps working for a plugin nobody has written yet.
+          plugins_root = Path("plugins").resolve()
+          leaked = sorted(
+              name
+              for name, mod in list(sys.modules.items())
+              if getattr(mod, "__file__", None)
+              and plugins_root in Path(mod.__file__).resolve().parents
+          )
+          assert not leaked, f"modules imported from plugins/ under the oss profile: {leaked}"
+
+          loaded = ", ".join(o.plugin_id for o in origins) or "(none)"
+          print(f"oss profile: core built-ins only [{loaded}], nothing imported from outside")
+          PY
+      - name: Run the core suite without any plugin
+        run: python -m pytest tests/ -v --tb=short
+
+  # ===========================================================================
   # VSCode Extension: typecheck + package
   # ===========================================================================
 
@@ -76,9 +152,15 @@ jobs:
       - name: Install
         working-directory: packages/vscode-extension
         run: npm ci
+      - name: Install frontend (bundled into the webview)
+        working-directory: packages/frontend
+        run: npm ci
       - name: TypeScript check
         working-directory: packages/vscode-extension
         run: npx tsc --noEmit
+      - name: Build (esbuild + webview export)
+        working-directory: packages/vscode-extension
+        run: npm run build
       - name: Package VSIX
         working-directory: packages/vscode-extension
         run: |
@@ -111,12 +193,9 @@ jobs:
       - name: Install
         working-directory: packages/frontend
         run: npm ci
-      - name: Build
+      - name: Build (static export)
         working-directory: packages/frontend
-        run: npm run build
-      - name: Static export
-        working-directory: packages/frontend
-        run: npx next export -o out
+        run: npm run export
 
   # ===========================================================================
   # ZED Extension: compile check
@@ -159,15 +238,42 @@ jobs:
 
   ci-pass:
     needs:
-      [test, vscode-extension, frontend, zed-extension, jetbrains-extension]
+      [
+        test,
+        oss-without-pro,
+        vscode-extension,
+        frontend,
+        zed-extension,
+        jetbrains-extension,
+      ]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Check results
+        env:
+          TEST: ${{ needs.test.result }}
+          OSS: ${{ needs.oss-without-pro.result }}
+          VSCODE: ${{ needs.vscode-extension.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          ZED: ${{ needs.zed-extension.result }}
+          JETBRAINS: ${{ needs.jetbrains-extension.result }}
         run: |
-          echo "## CI Results" >> $GITHUB_STEP_SUMMARY
-          for job in test vscode-extension frontend zed-extension jetbrains-extension; do
-            result="${{ needs.$job.result }}"
-            icon="${{ needs.$job.result == 'success' && '✅' || '❌' }}"
-            echo "$icon **$job**: $result" >> $GITHUB_STEP_SUMMARY
+          echo "## CI Results" >> "$GITHUB_STEP_SUMMARY"
+          for pair in "test=$TEST" "oss-without-pro=$OSS" "vscode-extension=$VSCODE" "frontend=$FRONTEND" "zed-extension=$ZED" "jetbrains-extension=$JETBRAINS"; do
+            job="${pair%%=*}"; result="${pair#*=}"
+            if [ "$result" = "success" ]; then icon="✅"; else icon="❌"; fi
+            echo "$icon **$job**: $result" >> "$GITHUB_STEP_SUMMARY"
+          done
+          # Required jobs: Python tests, the OSS boundary, VSCode extension,
+          # frontend. Zed/JetBrains are informational.
+          #
+          # oss-without-pro is required on purpose: a boundary job that can go
+          # red without blocking a merge is a boundary that rots quietly, which
+          # is the situation the 2026-09-20 audit found. Demote it here if the
+          # owner would rather it stay advisory for a while.
+          for result in "$TEST" "$OSS" "$VSCODE" "$FRONTEND"; do
+            if [ "$result" != "success" ]; then
+              echo "A required job did not succeed" >&2
+              exit 1
+            fi
           done

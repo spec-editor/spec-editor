@@ -5,7 +5,6 @@ Runs automatically after ``pip install spec-editor``.
 Skips silently if ``code`` CLI is not found.
 """
 
-import os
 import shutil
 import subprocess
 import sys
@@ -13,16 +12,30 @@ from pathlib import Path
 
 
 def _find_vsix() -> Path | None:
-    """Locate the bundled .vsix file."""
-    candidates = [
-        Path(__file__).resolve().parent / "spec-editor-vscode-0.1.0.vsix",
-        # Also check relative to the package data directory
-        Path(sys.prefix) / "share" / "spec-editor" / "spec-editor-vscode-0.1.0.vsix",
+    """Locate the bundled .vsix file (newest version wins).
+
+    Looked up next to this script, in the extension package directory of a
+    source checkout, and in the wheel's data directory
+    (``<prefix>/share/spec-editor``, see ``pyproject.toml`` ``data-files``).
+    """
+    here = Path(__file__).resolve().parent
+    search_dirs = [
+        here,
+        here.parent / "packages" / "vscode-extension",
+        Path(sys.prefix) / "share" / "spec-editor",
     ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return None
+    found: list[Path] = []
+    for d in search_dirs:
+        if d.is_dir():
+            found.extend(d.glob("spec-editor-vscode-*.vsix"))
+    if not found:
+        return None
+
+    def version_key(p: Path) -> tuple[int, ...]:
+        stem = p.stem.removeprefix("spec-editor-vscode-")
+        return tuple(int(x) if x.isdigit() else 0 for x in stem.split("."))
+
+    return max(found, key=version_key)
 
 
 def _code_available() -> bool:
