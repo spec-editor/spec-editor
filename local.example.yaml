@@ -10,11 +10,6 @@ project_path: /absolute/path/to/your/project
 project_slug: my-project
 
 # ============================================================================
-# Redis (required for cycle/Pro modes)
-# ============================================================================
-queue_url: redis://localhost:6379
-
-# ============================================================================
 # MCP Server
 # ============================================================================
 mcp:
@@ -26,8 +21,26 @@ mcp:
 # LLM Provider
 # ============================================================================
 llm:
-  provider: deepseek              # deepseek | openai | anthropic | ollama
+  provider: deepseek              # deepseek | openai | anthropic | ollama | claude-code
   model: deepseek/deepseek-v4-pro
+
+# claude-code — routes through the local `claude` CLI under your Claude
+# Code subscription login (no API key; run `claude login` once). See
+# docs/FAQ.md "Can I use my Claude Code subscription instead of API keys?"
+#
+# llm:
+#   provider: claude-code
+#   model: sonnet                  # or: opus, fable, haiku (claude --help)
+
+# fake — e2e tests / demos ONLY, never for real agent work: no network, no
+# subprocess, no API key. Deterministically replies "echo: <last user
+# message>" (src/providers/fake_provider.py::FakeEchoProvider). Lets the
+# web UI's Agents > Chat tab (and any other chat/LLM-backed flow) be
+# exercised in Playwright/CI without real LLM credentials.
+#
+# llm:
+#   provider: fake
+#   model: echo
 
 # ============================================================================
 # Secrets Provider — where API keys are resolved from
@@ -64,38 +77,28 @@ llm:
 #   backend: noop
 
 # ============================================================================
-# Coding Templates — code generation template engine
+# Agent Memory — layered system-prompt memory (persona/customer/personal/
+# episodic/task); see docs/ARCHITECTURE.md "Memory Provider"
 # ============================================================================
-# Backends: none (default, raw LLM) | jinja2 | copier
+# Backends: file (default, ON) | none
+# Kill switch: env SPEC_EDITOR_MEMORY=0 disables memory regardless of backend.
 #
-# templates:
-#   backend: none
+# memory:
+#   backend: file
+#   customer_limit: 1500   # chars, shared CUSTOMER.md
+#   personal_limit: 2200   # chars, per-agent MEMORY.md
+#   episodic: true         # FTS5 (or LIKE-scan fallback) recall over the journal
 
 # ============================================================================
-# Architecture Enforcement — CI gate for code patterns
+# License (core) — Pro/Cloud tier validation
 # ============================================================================
-# Backends: pytest (default) | pytest_arch | import_linter | none
-#
-# enforcement:
-#   backend: pytest
-#   strict: true
-
-# ============================================================================
-# License — Pro and Cloud tier configuration
-# ============================================================================
-# Backends: noop (default, Free tier) | gumroad | file
+# Backends: noop (default, always valid) | gumroad | file
 #
 # license:
-#   backend: noop                           # noop | gumroad | file
-#   key: ""                                 # GumRoad license key (XXXX-XXXX-XXXX-XXXX)
-#   product_id: ""                          # GumRoad product permalink ID
-#   cloud_token_key: ""                     # Cloud proxy token key
-#   cloud_proxy_url: ""                     # Cloud proxy base URL
-#   cache_path: "~/.spec-editor/license.cache"
-#   cache_ttl_days: 7
-#   offline_validation: false
-#
-#   # For air-gapped deployments:
-#   # backend: file
-#   # file_path: "./.license"
-#   # public_key: ""                        # Ed25519 public key (base64)
+#   backend: noop
+
+# ============================================================================
+# Plugin-specific keys
+# ============================================================================
+# A plugin may read its own keys from this file — see that plugin's
+# documentation for what it expects under `local.yaml`.

@@ -76,8 +76,8 @@ agent skills that populate them. Create your own or use the built-in waterfall.
 - An **active memory layer** — AI agents debate, maintain, and evolve project knowledge
 - A methodology engine — define your own aspects, relationships, and agent skills in YAML
 - An architectural code generator — produces structured code from patterns (hexagonal, DDD, MVC)
-- An MCP server — 20+ tools for external AI agents to read and search your specification
-- A VS Code extension + web UI — browse specs visually, no terminal required
+- An MCP server — 40+ tools for external AI agents to read, search, and drive your specification
+- A VS Code extension + web UI — tree view, diagrams, trace map, and inline validation, no terminal required
 
 **It is NOT:**
 - A replacement for human decision-making — agents debate, humans decide
@@ -92,7 +92,7 @@ agent skills that populate them. Create your own or use the built-in waterfall.
 
 - **Business analysts** — turn stakeholder interviews and vague docs into structured specs
 - **System analysts** — decompose requirements into modules, data models, and API contracts
-- **Engineering teams** — need traceability from requirements to deployed code
+- **Engineering teams** — need traceability across the whole requirements model
 - **Technical PMs** — tired of Word docs and Jira tickets drifting apart over time
 - **AI-assisted developers** — using Cursor, Claude Code, or Zed — give your coding agent full spec context
 - **AI agent developers** — give your agents a shared, persistent memory of project requirements, decisions, and code contracts via MCP
@@ -194,16 +194,19 @@ Add to your agent's MCP config (`.mcp.json`):
 
 | Tool | Description |
 |------|-------------|
-| `get_context_for_file` | Spec context for a code file via `@implements` |
-| `search_elements` | Full-text and semantic search across requirements |
+| `search_elements` | Full-text search across requirements |
 | `read_element` | Read any specification element by ID |
 | `list_all_elements` | Browse entire specification |
+| `run_validate` / `run_metrics` | Check methodology compliance / compute spec metrics |
+| `changeset_get` / `element_at` / `element_versions` | Diff and version history for any element |
 
-Add `@implements("REQ-ID")` decorators to your code — the agent
-automatically pulls linked requirements into its context. This gives
-AI coding assistants supercharged debugging: they see not just your code,
-but the exact requirements it was built to satisfy. Bugs get traced
-back to spec elements instantly.
+Full tool list: [readme_mcp.md](readme_mcp.md). Plugins can add further
+tools on top of these.
+
+Add `@implements("REQ-ID")` decorators to your code, then run
+`spec-editor context --file <path>` to pull the linked requirements into
+context — a fast way to trace a bug back to the spec element it was built
+to satisfy.
 
 Full API reference: [readme_mcp.md](readme_mcp.md)
 
@@ -214,7 +217,7 @@ Full API reference: [readme_mcp.md](readme_mcp.md)
 Install from the `.vsix` file included in the repository:
 
 ```bash
-code --install-extension packages/vscode-extension/spec-editor-vscode-0.1.0.vsix
+code --install-extension packages/vscode-extension/spec-editor-vscode-1.4.0.vsix
 ```
 
 **What you get:**
@@ -231,10 +234,15 @@ The extension automatically connects to the MCP server started by `spec-editor m
 Launch a browser-based interface to explore your specification visually:
 
 ```bash
-cd packages/frontend/out
-python3 -m http.server 3000
-# Open http://localhost:3000
+spec-editor mcp --transport http --port 8088   # terminal 1 — MCP server (or `make dev-http`)
+make web                                       # terminal 2 — static export on the fixed port
+# Open http://127.0.0.1:3080
 ```
+
+The local web version always lives on **port 3080** (`WEB_PORT` in the
+Makefile) and talks to the MCP server on 8088. Do not serve the static export
+on port 3000: the frontend treats 3000 as the nginx-proxied Docker deployment
+and routes MCP calls through `/api/mcp` instead of `127.0.0.1:8088`.
 
 Or with Docker (configured during `spec-editor init`):
 
@@ -244,6 +252,23 @@ docker compose up -d
 
 Ideal for team reviews, stakeholder walkthroughs, and non-technical users.
 A web-cloud version is coming!
+
+**What's in it:** a left sidebar with a **Reqs** tab — the element tree,
+following whichever aspect chip you clicked, with a filter box and an
+"Only this aspect" toggle — and an **Agents** tab. A grouped view
+switcher covers the **Spec** views (Diagram, Trace map) and the
+**Agents** views (Agents, Runs, Prompts), each reachable via a
+`?view=<mode>` link you can bookmark or share. The Diagram view pans,
+zooms (toolbar or scroll wheel), and drills into an element's own
+sub-diagram on double click. The Agents view's inspector is tabbed:
+**Chat** with an agent directly from the browser, **Tasks**/**Log** to
+see what it's working on and what it actually did, **Questions** to
+answer what it's asked you. And you can create, edit, and delete
+elements — and edit their relationships — from the UI itself, no editor
+required.
+
+A commercial plugin can add further tabs and view groups on top of this —
+see [Pro plugin](#pro-plugin) below.
 
 ---
 
@@ -288,8 +313,9 @@ A web-cloud version is coming!
 │                     ▼                                        │
 │  ┌──────────────────────────────────────┐                    │
 │  │           MCP SERVER                  │                    │
-│  │  19 tools — read_element,            │                    │
-│  │  search_elements, list_aspect, ...   │                    │
+│  │  40+ tools — read_element,           │                    │
+│  │  search_elements, run_validate,      │                    │
+│  │  changeset_get, ...                   │                    │
 │  └──────────────────┬───────────────────┘                    │
 │                     ▼                                        │
 │  ┌──────────────────────────────────────┐                    │
@@ -315,7 +341,7 @@ A web-cloud version is coming!
 | **Pluggable methodologies** | Define any set of aspects, relationships, and agent skills in YAML — not locked into one framework |
 | **Skill-based helpers** | Agents spawn specialised helpers: scenario decomposer, UI navigator, metrics linker |
 | **Architectural codegen** | Generates code following patterns: hexagonal, DDD, clean architecture, MVC |
-| **MCP server** | 20+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation |
+| **MCP server** | 40+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
 | **Export formats** | SRS (IEEE 830), TRLC (BMW), OpenAPI 3.0, Jira CSV, styled HTML |
 | **Git-native** | Everything is Markdown + YAML in git — version, diff, merge, blame |
 | **Pluggable subsystems** | Swappable backends for ingestion, visualization, storage, secrets, events, auth, and notifications |
@@ -342,13 +368,14 @@ for the waterfall example.
 
 ### Reverse Engineering
 
-Already have code but no spec? Use `reengineer` mode to extract requirements
-from an existing codebase:
+Already have code but no spec? Run agents in reengineer mode to extract
+requirements from an existing codebase:
 
 ```bash
-spec-editor reengineer ./my-codebase   # reads @implements, docstrings, types
-spec-editor run                        # agents fill in the gaps
+spec-editor run --reengineer --code-dir ./my-codebase
 ```
+
+The code-scanning tools this mode uses come from a plugin.
 
 Supported languages: Python, TypeScript, JavaScript, Go, Java, Kotlin, Rust.
 
@@ -364,8 +391,38 @@ spec-editor view -p ./my-project         # Interactive Mermaid graph
 spec-editor validate -p ./my-project     # Validate specification
 spec-editor status -p ./my-project       # Show spec status
 spec-editor export -p ./my-project       # Export to SRS/TRLC/OpenAPI/Jira/HTML
-spec-editor mcp                          # Start MCP server (20+ tools)
+spec-editor mcp                          # Start MCP server (40+ tools)
+
+spec-editor migrate -p ./my-project      # Upgrade an existing project to the latest conventions
+spec-editor sync -p ./my-project         # Bidirectional sync with tracker channels
+spec-editor diff -p ./my-project --run RUN_ID  # Show what changed (--run/--change/--element/--since)
 ```
+
+A commercial plugin extends the core beyond the requirements model; the
+extension points are documented in docs/PLUGINS.md.
+
+---
+
+## Diff, versions, and roles
+
+Every element write is content-addressed, and the same `ChangeSet` /
+`DiffPanel` shows up wherever "what changed" matters — a run's own result,
+an element's full version history, or a spec-wide window of activity.
+
+- **Diff everywhere** — `spec-editor diff --run/--change/--element/--since`,
+  read-only MCP `changeset_get`/`element_at`/`element_versions`, and the
+  frontend `DiffPanel` wired into Runs and Trace map; in VS Code, "Show
+  changes"/"Show History" open a native `vscode.diff`.
+- **Roles from the methodology** — `methodology.yaml` can declare `roles:`
+  (name/skills/aspects/llm_profile); the analysis-agent registry becomes
+  the union of methodology roles and `agents.yaml: roles:` overrides.
+- **e2e-kit and scenario videos** — `packages/e2e` records Playwright
+  scenarios as mp4s (see `packages/e2e/SCENARIOS.md`) alongside the checks
+  that prove the same pass.
+
+**Run on your Claude Code subscription.** The `claude-code` LLM provider
+shells out to your locally installed `claude` CLI, authenticated by
+`claude login`, no API key needed (see Configuration below).
 
 ---
 
@@ -392,6 +449,21 @@ More configuration options are available through the VS Code extension:
 `Ctrl+Shift+P` → type `Spec Editor` to access settings, project switching,
 and MCP controls.
 
+**Run on your Claude Code subscription.** No API key? Set
+`provider: claude-code` instead — it runs your locally installed `claude`
+CLI headless, authenticated by `claude login`:
+
+```yaml
+agents:
+  agent_1:
+    provider: claude-code
+    model: opus       # or: sonnet, fable, haiku — see `claude --help`
+```
+
+`spec-editor init` skips the API-key prompt for this provider. Details and
+limits: [docs/FAQ.md](docs/FAQ.md), "Can I use my Claude Code subscription
+instead of API keys?".
+
 ---
 
 ## Contributing
@@ -406,12 +478,25 @@ Got ideas? **Open an issue** or **submit a PR** — we review everything.
 
 ---
 
+## Pro Plugin
+
+A commercial plugin extends the core beyond the requirements model —
+through the same extension points described in
+[docs/PLUGINS.md](docs/PLUGINS.md). The OSS core never imports plugin
+code directly; it works standalone as a requirements and methodology tool
+with or without it.
+
+---
+
 ## Documentation
 
 - [Quickstart](docs/QUICKSTART.md) — 5-minute setup
+- [Upgrading from 0.2.x to 1.4](docs/MIGRATION-1.4.md) — migrating an existing 0.2.x project
 - [Architecture](docs/ARCHITECTURE.md) — pipeline, components, CLI reference
+- [Plugins](docs/PLUGINS.md) — the plugin extension points (e.g. the Pro plugin)
 - [MCP API Reference](readme_mcp.md) — MCP server tools
 - [Extension Integration](docs/EXTENSION_INTEGRATION.md) — VS Code + MCP setup
+- [e2e Scenarios](packages/e2e/SCENARIOS.md) — Playwright scenario suite + demo videos
 - [Contributing Prompts](docs/CONTRIBUTING_PROMPTS.md) — how to improve agent quality
 - [CONTRIBUTING.md](CONTRIBUTING.md) — code contributions
 - [CHANGELOG.md](CHANGELOG.md) — release history

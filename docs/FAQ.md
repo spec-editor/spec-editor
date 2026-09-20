@@ -60,6 +60,39 @@ agents:
 
 Set `OPENAI_API_KEY` in `.env`. Works with any OpenAI-compatible API.
 
+### Can I use my Claude Code subscription instead of API keys?
+
+Yes. Set `provider: claude-code` in `agents.yaml` (or `local.yaml`'s `llm:`
+block) — it shells out to your locally installed `claude` CLI in headless
+mode, authenticated with `claude login`, so no `ANTHROPIC_API_KEY` (or any
+key) is needed:
+
+```yaml
+agents:
+  agent_1:
+    provider: claude-code
+    model: opus       # or: sonnet, fable, haiku — see `claude --help`
+  agent_2:
+    provider: claude-code
+    model: sonnet
+```
+
+`spec-editor init` skips the API-key question for this provider.
+
+Limits to know about:
+
+- **No tool calling.** Every call runs with the CLI's built-in tools
+  disabled, so an agent using `claude-code` never calls functions — the
+  analysis supervisor automatically runs in no-tools mode for it (same
+  fallback every other non-tool-calling provider already uses).
+- **No temperature/max_tokens control.** The CLI has no equivalent flags;
+  both are silently ignored.
+- **Cost is whatever the Claude Code CLI itself reports** for that call
+  (its own `total_cost_usd`), not a metered invoice you can reconcile —
+  see "How are LLM costs estimated, and can I trust the numbers?" below.
+- **Your subscription's own rate limits apply** — spec-editor doesn't add
+  or lift any.
+
 ### Does it work offline?
 
 Not yet for AI generation. The offline `.license` file validation
@@ -112,3 +145,70 @@ The API request took too long. Try:
 
 This is expected in the OSS version. GumRoad license validation requires
 the Pro plugin. The Free tier uses offline or noop validation by default.
+
+---
+
+### How do I disable the journal or memory?
+
+Set the environment variable `SPEC_EDITOR_JOURNAL=0` to disable the event
+journal entirely, or `SPEC_EDITOR_MEMORY=0` to disable the memory layers
+regardless of the configured backend. Both are read at the point of use, so
+they take effect immediately — no config file change needed.
+
+### How are LLM costs estimated, and can I trust the numbers?
+
+`cost_usd` on `agent_stats`/journal events is computed by matching the
+model id against `data/llm_prices.yaml` (glob patterns, first match wins),
+optionally overridden per-project via `local.yaml: llm_prices:` or per-agent
+via `agents.yaml`'s `llm.price:`. These are the best-known **public list
+prices** at the time the table was written — they don't reflect volume
+discounts, enterprise pricing, or promotions, and providers change prices
+without notice. Treat them as a dashboard estimate, never as a substitute
+for your provider's actual invoice.
+
+---
+
+## Diff & versions
+
+### How do I see what an agent changed?
+
+`spec-editor diff --run <run_id>` shows every element that run touched —
+fields/attributes before→after, relationships added/removed, and a unified
+diff of the body — because every element write is content-addressed
+(`journal/blobs/`) and journaled with `before_hash`/`after_hash`. Scope to
+a whole change instead of one run with `--change IMP-ID`, to one element's
+full history with `--element ID`, or to a time window with `--since`. The
+same data renders as a `DiffPanel` in the Runs and Trace map views — no
+CLI needed if you're already in VS Code or the web UI.
+
+### How do I record scenario videos?
+
+`cd packages/e2e && ./run.sh --demo` runs the Playwright scenario suite
+(`packages/e2e/SCENARIOS.md`) and records each scenario as it's checked,
+landing mp4 + vertical mp4 + poster + `summary.md` under
+`packages/e2e/runs/<timestamp>/` (`runs/latest` always points at the
+newest). `./run.sh --demo --grep S1` films just one scenario; `./run.sh`
+without `--demo` runs the same checks without recording.
+
+## Pro plugin
+
+### What does the Pro plugin add?
+
+A commercial plugin that extends the core beyond the requirements model.
+The extension points it uses are documented in [PLUGINS.md](PLUGINS.md);
+the OSS core never imports it and works standalone without it.
+
+## Web UI
+
+### Where's the chat with an agent, and the task log?
+
+Open the **Agents** view, select an agent, and use the inspector's tabs:
+**Chat** sends a message through `spec_editor_system chat` (one stateless
+LLM call per turn — the browser keeps the conversation in `localStorage`,
+never in the journal); **Tasks** lists that agent's queued/running/done/
+failed tasks; clicking one opens **Log**, that task's whole journal
+timeline (its own run plus anything it delegated), with a calls/cost/
+duration summary; **Questions** shows what it's asked you, answered
+inline. The same three tabs are reachable straight from the left
+sidebar's Agents tab — click a task or a question under an agent there
+and the Agents view opens on the matching tab.

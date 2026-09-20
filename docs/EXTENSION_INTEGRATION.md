@@ -12,7 +12,7 @@ The architecture follows a **hub-and-spoke** model:
                   ┌─────────────────────────────────┐
                   │     spec-editor MCP Server       │
                   │     (Python, JSON-RPC/HTTP)      │
-                  │     22 tools + SSE events        │
+                  │     44 tools + SSE events        │
                   └────────────┬────────────────────┘
                                │
           ┌────────────────────┼────────────────────┐
@@ -172,7 +172,7 @@ The MCP server broadcasts events via SSE (`/events` endpoint):
 | Event               | Trigger                              | Payload                                    |
 |---------------------|--------------------------------------|--------------------------------------------|
 | `element_updated`   | Element created/updated/deleted      | `{action, elementId, aspect}`              |
-| `project_switched`  | `switch_project` tool called         | `{project, prevProject}`                   |
+| `project_switched`  | project changed in the extension     | `{project, prevProject}`                   |
 | `diagram_generated` | `generate_diagram` tool called       | `{aspect, diagram_type}`                   |
 | `connected`         | New SSE client connects              | `{clientCount}`                            |
 
@@ -230,7 +230,7 @@ GitHub Actions workflow:
 
 ## Accessing MCP Tools from GitHub Copilot
 
-The spec-editor MCP server registers **48 tools** that become available to GitHub Copilot
+The spec-editor MCP server registers **44 tools** that become available to GitHub Copilot
 when the `.vscode/mcp.json` file is present in the workspace root.
 
 ### How to verify
@@ -247,14 +247,11 @@ Key tools for code analysis and spec navigation:
 | `search_elements` | `mcp_spec-editor-m_search_elements` | Full-text search across all spec elements |
 | `find_related` | `mcp_spec-editor-m_find_related` | Find elements related to a given element |
 | `get_file_tree` | `mcp_spec-editor-m_get_file_tree` | List project file structure (skips node_modules) |
-| `search_code` | `mcp_spec-editor-m_search_code` | Grep across code files with language filters |
 | `list_all_elements` | `mcp_spec-editor-m_list_all_elements` | List all specification elements |
 | `get_methodology` | `mcp_spec-editor-m_get_methodology` | Get the methodology description |
 | `run_validate` | `mcp_spec-editor-m_run_validate` | Run specification validation |
 | `run_metrics` | `mcp_spec-editor-m_run_metrics` | Compute connectivity and quality metrics |
 | `generate_diagram` | `mcp_spec-editor-m_generate_diagram` | Generate a Mermaid diagram for an aspect |
-| `search_symbol` | `mcp_spec-editor-m_search_symbol` | Search for code symbols (classes, functions) by name. Returns name, kind, file, line, decorators, docstring. |
-| `annotate_code` | `mcp_spec-editor-m_annotate_code` | Auto-annotate code with @implements decorators |
 | `write_element` | `mcp_spec-editor-m_write_element` | Create or update a specification element |
 | `add_relationship` | `mcp_spec-editor-m_add_relationship` | Add a relationship between elements |
 
@@ -272,10 +269,30 @@ Key tools for code analysis and spec navigation:
 - If `.vscode/mcp.json` is missing: reload the window — the extension will create it
 - If the server fails to start: check the output panel "Spec Editor" for errors
 
+## Diff & Change History
+
+Two commands, both resolving to a native `vscode.diff`:
+
+- **`specEditor.showChanges`** ("Show changes") — on a run item in the tree:
+  opens a QuickPick of the elements that run's `ChangeSet` touched, then
+  diffs the picked element's before/after version.
+- **`specEditor.showChangesForElement`** ("Show History") — on any element
+  in the Reqs tree: opens a QuickPick of that element's own version
+  history (`element_versions`), then diffs the two picked versions.
+
+Both are backed by a `spec-editor-blob:` `TextDocumentContentProvider`
+(`packages/vscode-extension/src/blobDocuments.ts`,
+`vscode.workspace.registerTextDocumentContentProvider`) that resolves a
+`spec-editor-blob:/<element_id>/<hash>.md?label=<before|after>` URI to one
+stored element version's raw text via the `element_at` MCP tool — the
+same read-only tool the frontend `DiffPanel`'s "open version" action uses.
+
+A commercial plugin extends the core beyond the requirements model; the
+extension points are documented in docs/PLUGINS.md.
+
 ## References
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — system architecture
-- [TEST_COVERAGE.md](./TEST_COVERAGE.md) — test matrix
 - [readme_mcp.md](../readme_mcp.md) — MCP tools reference
 - `src/ui/adapters/base.py` — Python adapter interface
 - `packages/frontend/src/adapters/IEditorAdapter.ts` — TypeScript adapter interface
