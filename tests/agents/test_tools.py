@@ -1,8 +1,10 @@
 """ToolRegistry tests — tool registry."""
 
+from pathlib import Path
+
 import pytest
 
-from src.agents.tools import get_tool_definitions
+from src.agents.tools import _get_provider_for_project, get_tool_definitions
 from src.providers.base import ToolDef
 
 
@@ -48,39 +50,12 @@ class TestToolRegistry:
         }
         assert required.issubset(names), f"Missing: {required - names}"
 
-    def test_code_verification_tools_present(self):
-        """New code verification tools are registered in RO."""
-        ro_names = {t.name for t in get_tool_definitions(writable=False)}
-        required = {"verify_implements", "verify_traceability", "annotate_code"}
-        assert required.issubset(ro_names), f"Missing: {required - ro_names}"
-
-    def test_code_verification_tools_not_in_write(self):
-        """Verification tools are read-only only."""
-        all_tools = get_tool_definitions(writable=True)
-        ro_tools = get_tool_definitions(writable=False)
-        rw_names = {t.name for t in all_tools} - {t.name for t in ro_tools}
-        code_tools = {"verify_implements", "verify_traceability", "annotate_code"}
-        for name in code_tools:
-            assert name not in rw_names, f"{name} should not be write-only"
-
-    def test_verify_implements_schema_has_required_params(self):
-        """verify_implements requires code_dir and file_path."""
-        tools = {t.name: t for t in get_tool_definitions(writable=False)}
-        tool = tools["verify_implements"]
-        assert "code_dir" in tool.parameters.get("required", [])
-        assert "file_path" in tool.parameters.get("required", [])
-
-    def test_verify_traceability_schema_has_code_dir(self):
-        """verify_traceability requires code_dir."""
-        tools = {t.name: t for t in get_tool_definitions(writable=False)}
-        tool = tools["verify_traceability"]
-        assert "code_dir" in tool.parameters.get("required", [])
-
-    def test_annotate_code_schema_has_code_dir(self):
-        """annotate_code requires code_dir."""
-        tools = {t.name: t for t in get_tool_definitions(writable=False)}
-        tool = tools["annotate_code"]
-        assert "code_dir" in tool.parameters.get("required", [])
+    # test_code_verification_tools_present/_not_in_write and the
+    # verify_implements/verify_traceability/annotate_code schema-shape
+    # checks are covered by the plugin's own test suite — those three
+    # tools' ToolDefs moved out of get_tool_definitions() into the
+    # plugin's own CODE_TOOL_SCHEMAS (see docs/PLUGINS.md "Tool schemas
+    # moved, not just handlers").
 
     def test_every_tool_has_valid_json_schema(self):
         """Every tool has a valid JSON schema for parameters."""
@@ -95,3 +70,112 @@ class TestToolRegistry:
                     assert req in params.get("properties", {}), (
                         f"{tool.name}: required '{req}' not in properties"
                     )
+
+
+class TestGetProviderForProject:
+    """_get_provider_for_project: local.yaml `agents:` vs top-level `llm:`."""
+
+    def test_top_level_llm_block_is_honored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        (tmp_path / "local.yaml").write_text(
+            "llm:\n"
+            "  provider: deepseek\n"
+            "  model: deepseek/deepseek-v4-pro\n",
+            encoding="utf-8",
+        )
+        captured: dict = {}
+
+        def _fake_create_provider(config, settings=None):
+            captured["provider"] = config.provider
+            captured["model"] = config.model
+            return object()
+
+        monkeypatch.setattr(
+            "src.config.settings.create_provider", _fake_create_provider
+        )
+
+        _get_provider_for_project(str(tmp_path))
+
+        assert captured["provider"] == "deepseek"
+        assert captured["model"] == "deepseek/deepseek-v4-pro"
+
+    def test_explicit_agents_block_wins_over_llm_block(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        (tmp_path / "local.yaml").write_text(
+            "llm:\n"
+            "  provider: deepseek\n"
+            "  model: deepseek/deepseek-v4-pro\n"
+            "agents:\n"
+            "  agent_1:\n"
+            "    provider: anthropic\n"
+            "    model: claude-sonnet-4\n",
+            encoding="utf-8",
+        )
+        captured: dict = {}
+
+        def _fake_create_provider(config, settings=None):
+            captured["provider"] = config.provider
+            captured["model"] = config.model
+            return object()
+
+        monkeypatch.setattr(
+            "src.config.settings.create_provider", _fake_create_provider
+        )
+
+        _get_provider_for_project(str(tmp_path))
+
+        assert captured["provider"] == "anthropic"
+        assert captured["model"] == "claude-sonnet-4"
+
+    def test_llm_block_temperature_and_max_tokens_passed_through(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        (tmp_path / "local.yaml").write_text(
+            "llm:\n"
+            "  provider: deepseek\n"
+            "  model: deepseek/deepseek-v4-pro\n"
+            "  temperature: 0.4\n"
+            "  max_tokens: 2048\n",
+            encoding="utf-8",
+        )
+        captured: dict = {}
+
+        def _fake_create_provider(config, settings=None):
+            captured["temperature"] = config.temperature
+            captured["max_tokens"] = config.max_tokens
+            return object()
+
+        monkeypatch.setattr(
+            "src.config.settings.create_provider", _fake_create_provider
+        )
+
+        _get_provider_for_project(str(tmp_path))
+
+        assert captured["temperature"] == 0.4
+        assert captured["max_tokens"] == 2048
+
+    def test_no_local_yaml_falls_back_to_env_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        for var in (
+            "SPEC_EDITOR__AGENT_1__PROVIDER",
+            "SPEC_EDITOR__AGENT_1__MODEL",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        captured: dict = {}
+
+        def _fake_create_provider(config, settings=None):
+            captured["provider"] = config.provider
+            captured["model"] = config.model
+            return object()
+
+        monkeypatch.setattr(
+            "src.config.settings.create_provider", _fake_create_provider
+        )
+
+        _get_provider_for_project(str(tmp_path))
+
+        assert captured["provider"] == "openai"
+        assert captured["model"] == "gpt-4o"

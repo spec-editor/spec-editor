@@ -1,5 +1,8 @@
 """Mermaid.js renderer — renders spec graph as interactive HTML."""
 
+import html as _html
+import os
+import tempfile
 import webbrowser
 from pathlib import Path
 
@@ -181,12 +184,13 @@ class MermaidRenderer:
         elif aspect_name:
             title += f" — {aspect_name}"
 
+        safe_title = _html.escape(title)
         html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title}</title>
+<title>{safe_title}</title>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <style>
   body {{ margin: 0; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; }}
@@ -198,21 +202,21 @@ class MermaidRenderer:
 </style>
 </head>
 <body>
-<h1>{title}</h1>
+<h1>{safe_title}</h1>
 <div class="mermaid">
 {mermaid}
 </div>
 <div class="legend">
 {self._build_legend()}
 </div>
-<script>mermaid.initialize({{ startOnLoad: true, theme: 'dark', securityLevel: 'loose' }});</script>
+<script>mermaid.initialize({{ startOnLoad: true, theme: 'dark', securityLevel: 'strict' }});</script>
 </body>
 </html>"""
 
         if output_path is None:
-            import tempfile
-
-            output_path = Path(tempfile.mktemp(suffix=".html"))
+            fd, tmp_name = tempfile.mkstemp(suffix=".html")
+            os.close(fd)
+            output_path = Path(tmp_name)
             auto_open = True
         else:
             auto_open = False
@@ -682,8 +686,44 @@ class MermaidRenderer:
 
         return "\n".join(lines)
 
+    # Mermaid's timeline grammar treats ``:`` (period/event separator) and
+    # ``;``/``#`` as syntax, and a line break ends a statement — a title such
+    # as "ran reengineer …, got the following error: " broke the whole
+    # diagram with "Parse error … got 'INVALID'". Labels are sanitized via
+    # ``_timeline_text`` everywhere below, and that must stay.
+    #
+    # Mermaid lays a timeline's periods out horizontally and stacks each
+    # period's events vertically underneath it — one period per ELEMENT
+    # (the original approach) turned a 41-element aspect (e.g. "sources")
+    # into a 41-column strip with unreadable labels. Periods are now the
+    # element TYPES (``element_type``, as declared by the methodology),
+    # ordered by how many elements have that type (most common first); the
+    # elements themselves become the events listed under their type's
+    # column, as "ID – title". A period's extra events (beyond the first)
+    # are emitted using Mermaid's documented blank-period continuation
+    # syntax (``    : event``, no period label repeated) rather than
+    # repeating the period text.
+    _TIMELINE_MAX_PER_SECTION = 30
+    _TIMELINE_MAX_EVENTS_PER_PERIOD = 12
+    _TIMELINE_LABEL_LEN = 40
+
+    @classmethod
+    def _timeline_text(cls, text: str, limit: int | None = None) -> str:
+        cleaned = " ".join(str(text or "").replace(":", " -").replace(";", ",").replace("#", " ").split())
+        limit = limit or cls._TIMELINE_LABEL_LEN
+        if len(cleaned) > limit:
+            cleaned = cleaned[: limit - 1].rstrip() + "…"
+        return cleaned or "-"
+
+    @classmethod
+    def _timeline_event_text(cls, e: dict) -> str:
+        """Sanitized "ID – title" label for one element's event line."""
+        eid = cls._timeline_text(e["id"])
+        title = cls._timeline_text(e.get("title") or e["id"])
+        return f"{eid} – {title}"
+
     def _build_timeline(self, elements: list[dict]) -> str:
-        """Build a timeline grouped by aspect."""
+        """Build a timeline grouped by aspect; periods are element types."""
         lines = ["timeline", "  title Specification Elements"]
 
         # Group by aspect
@@ -693,12 +733,57 @@ class MermaidRenderer:
             by_aspect.setdefault(aspect, []).append(el)
 
         for aspect, els in sorted(by_aspect.items()):
-            ids = ", ".join(e["id"] for e in els)
-            titles = "; ".join(e.get("title", e["id"])[:30] for e in els)
-            lines.append(f"  section {aspect}")
-            lines.append(f"    {ids} : {titles}")
+            lines.append(f"  section {self._timeline_text(aspect)}")
+            lines.extend(self._build_timeline_section(els))
 
         return "\n".join(lines)
+
+    def _build_timeline_section(self, els: list[dict]) -> list[str]:
+        """Periods = element types (most common first); events = elements.
+
+        ``_TIMELINE_MAX_PER_SECTION`` caps the total number of event lines
+        emitted for the whole section — the same cap the old one-period-
+        per-element code applied per aspect, now applied as a total across
+        all type columns. ``_TIMELINE_MAX_EVENTS_PER_PERIOD`` additionally
+        caps how many elements are listed under any single type before the
+        rest collapse into a trailing "+N more" event.
+        """
+        by_type: dict[str, list[dict]] = {}
+        for e in els:
+            etype = e.get("element_type") or "other"
+            by_type.setdefault(etype, []).append(e)
+        ordered_types = sorted(by_type.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+
+        lines: list[str] = []
+        shown_total = 0
+        cap = self._TIMELINE_MAX_PER_SECTION
+        dropped_types = 0
+        dropped_elements = 0
+        for etype, type_els in ordered_types:
+            if shown_total >= cap:
+                # The section cap was already reached by earlier (larger)
+                # types — don't silently drop these ones without a trace;
+                # fold them into a trailing summary line below instead.
+                dropped_types += 1
+                dropped_elements += len(type_els)
+                continue
+            period = self._timeline_text(etype)
+            budget = min(self._TIMELINE_MAX_EVENTS_PER_PERIOD, cap - shown_total)
+            display = type_els[:budget]
+            for i, e in enumerate(display):
+                prefix = f"{period} : " if i == 0 else ": "
+                lines.append(f"    {prefix}{self._timeline_event_text(e)}")
+            shown_total += len(display)
+            rest = len(type_els) - len(display)
+            if rest > 0:
+                lines.append(f"    : +{rest} more")
+                shown_total += 1
+
+        if dropped_types:
+            noun = "type" if dropped_types == 1 else "types"
+            lines.append(f"    : +{dropped_elements} more ({dropped_types} more {noun})")
+
+        return lines
 
     def _build_sankey(self, elements: list[dict], el_by_id: dict[str, dict]) -> str:
         """Build a Sankey diagram showing relationships between aspects.

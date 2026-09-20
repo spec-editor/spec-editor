@@ -4,8 +4,7 @@ import contextvars
 from pathlib import Path
 from typing import Any, Callable
 
-from src.config.methodology import Methodology, get_aspect
-from src.context.builder import ContextBuilder
+from src.config.methodology import Methodology, get_aspect, get_element_type
 from src.mcp.metrics import MetricsReport, compute_metrics
 from src.mcp.validator import ValidationReport, validate
 from src.providers.base import ToolDef
@@ -17,8 +16,6 @@ from src.storage.models import (
     Provenance,
     RelationshipEntry,
 )
-
-from src.agents.constants import DEFAULT_REASONING_MODEL
 
 # ── Auth context ────────────────────────────────────────────────────
 
@@ -75,79 +72,6 @@ def _check_auth(storage: Any, resource: str, action: str) -> bool:
         return True  # Auth failure — allow (fail-open for backward compat)
 
 
-async def set_log_config_tool(
-    level: str = "",
-    modules: list[str] | None = None,
-    elements: list[str] | None = None,
-    silenced: list[str] | None = None,
-) -> dict:
-    """Update runtime logging configuration in local.yaml.
-
-    Allows agents (PM, coding, QA) to control which modules/elements
-    are logged during a debug cycle. Changes take effect within 5 seconds
-    (TTL cache expiry of the logging backend).
-
-    Args:
-        level: Minimum severity (debug, info, warning, error). Empty = no change.
-        modules: Only log these MOD-* IDs. Empty list = log all. None = no change.
-        elements: Only log events for these element IDs. Empty list = log all. None = no change.
-        silenced: Never log these MOD-* IDs. Empty list = none silenced. None = no change.
-    """
-    project_path = _tool_project_path.get("")
-    if not project_path:
-        return {"status": "error", "message": "No project context — set_log_config requires MCP caller context"}
-
-    import yaml
-    from pathlib import Path
-
-    yaml_path = Path(project_path) / "local.yaml"
-    if not yaml_path.exists():
-        return {"status": "error", "message": f"local.yaml not found at {project_path}"}
-
-    try:
-        data = yaml.safe_load(yaml_path.read_text()) or {}
-    except Exception:
-        data = {}
-
-    logging_cfg = data.get("logging", {})
-    changed = []
-
-    if level:
-        if level not in ("debug", "info", "warning", "error"):
-            return {"status": "error", "message": f"Invalid level: {level}. Use debug, info, warning, or error."}
-        logging_cfg["level"] = level
-        changed.append(f"level={level}")
-
-    if modules is not None:
-        logging_cfg["modules"] = list(modules)
-        changed.append(f"modules={modules}")
-
-    if elements is not None:
-        logging_cfg["elements"] = list(elements)
-        changed.append(f"elements={len(elements)} element(s)")
-
-    if silenced is not None:
-        logging_cfg["silenced"] = list(silenced)
-        changed.append(f"silenced={len(silenced)} module(s)")
-
-    data["logging"] = logging_cfg
-
-    # Write back atomically
-    import tempfile, os
-    fd, tmp = tempfile.mkstemp(dir=str(yaml_path.parent), suffix=".yaml")
-    try:
-        with os.fdopen(fd, "w") as f:
-            yaml.dump(data, f, allow_unicode=True, default_flow_style=False)
-        os.replace(tmp, str(yaml_path))
-    except Exception:
-        os.unlink(tmp)
-        raise
-
-    return {
-        "status": "ok",
-        "message": f"Logging config updated: {', '.join(changed)}",
-        "current": logging_cfg,
-    }
 
 
 # ======================================================================
@@ -248,8 +172,9 @@ async def list_all_elements(
         offset: Number of results to skip (0 = start)
         limit: Max results to return (0 = all)
     """
-    # Rebuild index to pick up disk changes from external tools (reengineer CLI etc.)
-    storage._rebuild_index()
+    # Refresh index to pick up disk changes from external tools (reengineer CLI etc.)
+    # — cheap fingerprint check, only rebuilds when the aspects tree actually changed.
+    storage.refresh_if_changed()
     elements = storage.list_all(offset=offset, limit=limit)
     total = storage.count_all()
     return {"total": total, "elements": [e.model_dump() for e in elements]}
@@ -306,7 +231,19 @@ async def get_methodology_tool(methodology: Methodology) -> dict:
                 "title": a.title,
                 "default_diagram": a.default_diagram,
                 "element_types": [
-                    {"name": et.name, "title": et.title} for et in a.element_types
+                    {
+                        "name": et.name,
+                        "title": et.title,
+                        # Declared parent + attributes (methodology is the
+                        # single source of truth): the web editing form
+                        # builds its fields from these.
+                        "parent": et.parent,
+                        "attributes": [
+                            {"name": attr.name, "type": attr.type, "title": attr.title}
+                            for attr in (et.attributes or [])
+                        ],
+                    }
+                    for et in a.element_types
                 ],
                 "relationship_types": [
                     {
@@ -321,14 +258,17 @@ async def get_methodology_tool(methodology: Methodology) -> dict:
             }
             for a in methodology.aspects
         ],
+        "roles": [
+            {
+                "name": r.name,
+                "title": r.title,
+                "skills": list(r.skills or []),
+                "aspects": list(r.aspects or []),
+                "analysis": bool(getattr(r, "analysis", False)),
+            }
+            for r in (getattr(methodology, "roles", None) or [])
+        ],
     }
-
-
-async def get_context_for_file_tool(storage, file_path: str) -> dict:
-    """Build spec context for a code file (MCP tool handler)."""
-    builder = ContextBuilder(storage)
-    ctx = builder.for_file(Path(file_path))
-    return {"context": ctx}
 
 
 async def run_validate_tool(storage: StorageAdapter, methodology: Methodology) -> dict:
@@ -356,21 +296,66 @@ def _generate_id(storage: StorageAdapter, prefix: str) -> str:
 
 
 def _get_provider_for_project(project_path: str = ""):
-    """Create an LLM provider for a project, trying local.yaml then env."""
+    """Create an LLM provider for a project.
+
+    Precedence:
+      1. local.yaml's ``agents:`` block (or legacy top-level ``agent_1:``) —
+         via :meth:`AgentsConfig.from_yaml`.
+      2. local.yaml's top-level ``llm: {provider, model, temperature?,
+         max_tokens?}`` block — the documented default route (see
+         ``local.example.yaml``) — honored only when (1) has no explicit
+         ``agent_1`` config of its own, so an explicit ``agents:`` block
+         always wins.
+      3. Env vars (``SPEC_EDITOR__AGENT_1__*``) / hardcoded gpt-4o default.
+    """
     import os
     from pathlib import Path
 
+    import yaml
+
     from src.config.settings import AgentConfig, AgentsConfig, create_provider
 
-    # Try to load agent config from project's local.yaml
     if project_path:
         local_yaml = Path(project_path) / "local.yaml"
         if local_yaml.exists():
+            raw: dict = {}
             try:
-                agents_config = AgentsConfig.from_yaml(local_yaml)
-                return create_provider(agents_config.agent_1)
+                loaded = yaml.safe_load(local_yaml.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
             except Exception:
-                pass
+                raw = {}
+
+            agents_data = raw.get("agents", raw)
+            has_agent_1 = isinstance(agents_data, dict) and isinstance(
+                agents_data.get("agent_1"), dict
+            )
+            if has_agent_1:
+                try:
+                    agents_config = AgentsConfig.from_yaml(local_yaml)
+                    return create_provider(agents_config.agent_1)
+                except Exception:
+                    pass
+
+            # No explicit agents.agent_1 config — honor the documented
+            # default route (top-level llm:) before falling any further.
+            llm_block = raw.get("llm")
+            if (
+                isinstance(llm_block, dict)
+                and llm_block.get("provider")
+                and llm_block.get("model")
+            ):
+                try:
+                    return create_provider(
+                        AgentConfig(
+                            provider=str(llm_block["provider"]),
+                            model=str(llm_block["model"]),
+                            temperature=float(llm_block.get("temperature", 0.7)),
+                            max_tokens=int(llm_block.get("max_tokens", 4096)),
+                        )
+                    )
+                except Exception:
+                    pass
 
     # Fall back to env vars
     agents_config = AgentsConfig(
@@ -521,6 +506,54 @@ async def _check_parent_cycle(
     return False
 
 
+def _coerce_attribute_value(value: Any, type_: str) -> tuple[Any, str | None]:
+    """Coerce/validate a single attribute value against its declared type.
+
+    Returns ``(coerced_value, None)`` on success, or ``(None, error_message)``
+    on a type mismatch that can't be coerced. ``value is None`` (explicit
+    clear) is always allowed and passed through unchanged.
+    """
+    if value is None:
+        return None, None
+
+    if type_ == "number":
+        if isinstance(value, bool):
+            return None, "expected number, got boolean"
+        if isinstance(value, (int, float)):
+            return value, None
+        if isinstance(value, str):
+            try:
+                num = float(value)
+            except ValueError:
+                return None, f"expected number, got non-numeric string {value!r}"
+            return (int(num) if num.is_integer() else num), None
+        return None, f"expected number, got {type(value).__name__}"
+
+    if type_ == "boolean":
+        if isinstance(value, bool):
+            return value, None
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true", None
+        return None, f"expected boolean, got {value!r}"
+
+    if type_ == "object":
+        if isinstance(value, dict):
+            return value, None
+        return None, f"expected object, got {type(value).__name__}"
+
+    if type_ == "list":
+        if isinstance(value, list):
+            return value, None
+        return None, f"expected list, got {type(value).__name__}"
+
+    # "string" (default) — accept any JSON scalar and coerce to str.
+    if isinstance(value, str):
+        return value, None
+    if isinstance(value, (dict, list)):
+        return None, f"expected string, got {type(value).__name__}"
+    return str(value), None
+
+
 async def write_element_tool(
     storage: StorageAdapter,
     methodology: Methodology,
@@ -536,6 +569,7 @@ async def write_element_tool(
     status: str = "draft",
     provenance_source: str | None = None,
     derived_from: list[str] | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> dict:
     """Create a new or update an existing specification element.
 
@@ -594,6 +628,31 @@ async def write_element_tool(
             "element_id": id,
             "message": f"Unknown element_type '{element_type}' in aspect '{aspect}'. Valid types: {', '.join(valid_types)}",
         }
+
+    # ── Validate + coerce attributes against the methodology ──
+    coerced_attributes: dict[str, Any] = {}
+    if attributes:
+        et_def_for_attrs = get_element_type(methodology, aspect, element_type)
+        declared = {a.name: a for a in (et_def_for_attrs.attributes if et_def_for_attrs else [])}
+        unknown = sorted(k for k in attributes if k not in declared)
+        if unknown:
+            return {
+                "status": "error",
+                "element_id": id,
+                "message": (
+                    f"Unknown attribute(s) {unknown} for element_type '{element_type}' "
+                    f"in aspect '{aspect}'. Declared attributes: {sorted(declared)}"
+                ),
+            }
+        for key, value in attributes.items():
+            coerced, err = _coerce_attribute_value(value, declared[key].type)
+            if err:
+                return {
+                    "status": "error",
+                    "element_id": id,
+                    "message": f"Attribute '{key}': {err}",
+                }
+            coerced_attributes[key] = coerced
 
     # ── Validate parent via methodology hierarchy ──
     from src.config.methodology import get_hierarchy
@@ -665,6 +724,11 @@ async def write_element_tool(
                     content = existing.content
                 if derived_from is None and existing.derived_from:
                     derived_from = existing.derived_from
+                # Same rule as tags: omitted (None) inherits, an explicit {}
+                # clears. Before 1.4 an update without `attributes` silently
+                # wiped the declared attributes (found by the web editor, 9.6).
+                if attributes is None and existing.attributes:
+                    coerced_attributes = dict(existing.attributes)
             except Exception:
                 pass
 
@@ -694,6 +758,7 @@ async def write_element_tool(
             status=ElementStatus(status),
             provenance=prov,
             derived_from=derived_from or [],
+            attributes=coerced_attributes,
         )
         storage.write_element(element)
 
@@ -865,34 +930,8 @@ async def remove_relationship_tool(
         return {"status": "error", "message": f"Element '{source_id}' not found"}
 
 
-async def report_complete(
-    storage: StorageAdapter | None = None, ci_threshold: float = 0.7
-) -> dict:
-    """Report that the agent considers the requirements complete.
-    Checks metrics: rejects if connectivity < ci_threshold or there are orphans."""
-    if storage:
-        from src.mcp.metrics import compute_metrics
-
-        m = compute_metrics(storage)
-        issues = []
-        if m.connectivity_index < ci_threshold:
-            issues.append(
-                f"connectivity_index={m.connectivity_index:.2f} (need >= {ci_threshold})"
-            )
-        if m.orphan_elements > 0:
-            issues.append(f"orphan_elements={m.orphan_elements} (need 0)")
-        if issues:
-            return {
-                "status": "error",
-                "declaration": "rejected",
-                "message": f"Cannot complete: {', '.join(issues)}. Continue working.",
-            }
-    return {"status": "ok", "declaration": "complete"}
 
 
-async def escalate(reason: str) -> dict:
-    """Escalate a conflict to the orchestrator."""
-    return {"status": "ok", "declaration": "conflict", "reason": reason}
 
 
 async def request_clarification(question: str) -> dict:
@@ -954,274 +993,35 @@ def _resolve_module(storage: StorageAdapter, element_id: str) -> str:
     return sorted(aspects)[0] if aspects else "?"
 
 
-async def fix_bugs_parallel_tool(
-    storage: StorageAdapter,
-    project_path: str = "",
-    model: str = DEFAULT_REASONING_MODEL,
-    max_parallel: int = 5,
-) -> dict:
-    """Push all active SRC-BUG-* elements to the coding agent queue.
-
-    Each bug becomes a separate task in Redis for parallel processing
-    by multiple coding agent workers.  The workers pick up tasks
-    independently - achieving true parallelism across workers.
-
-    Args:
-        model: LLM model to use for coding
-        max_parallel: Max concurrent tasks to dispatch (Redis cap)
-    """
-    from pathlib import Path
-
-    from src.agents.task_queue import AbstractTaskQueue
-    from src.config import get_logger
-
-    _log = get_logger(__name__)
-
-    elements = storage.list_all()
-    bugs = [
-        e
-        for e in elements
-        if getattr(e, "status", "") == "reviewed"
-        and "permanent_blocked" not in getattr(e, "tags", [])
-        and "dispatched" not in getattr(e, "tags", [])
-    ]
-
-    if not bugs:
-        return {"status": "ok", "dispatched": 0, "message": "No active bugs"}
-
-    # Resolve queue URL from project config (with project prefix)
-    from src.agents.events import get_queue_url
-
-    pp = Path(project_path) if project_path else Path(".")
-    queue_url = get_queue_url(pp)
-
-    # ── One task per module: resolve dispatched modules ──
-    busy_modules: set[str] = set()
-    for e in elements:
-        if "dispatched" in getattr(e, "tags", []):
-            mod = _resolve_module(storage, e.id) if hasattr(e, "id") else "?"
-            busy_modules.add(mod)
-
-    # Push tasks to Redis (respect max_parallel cap, 1 per module)
-    queue = AbstractTaskQueue.connect(queue_url)
-    await queue.connect()
-
-    dispatched = 0
-    errors = 0
-    modules: dict[str, int] = {}
-    skipped_busy = 0
-    for bug in bugs:
-        if dispatched >= max_parallel:
-            break
-
-        # Skip if module is busy (already has a dispatched or in-progress task)
-        mod = _resolve_module(storage, bug.id) if hasattr(bug, "id") else "?"
-        if mod in busy_modules:
-            skipped_busy += 1
-            continue
-        busy_modules.add(mod)  # reserve this module for the current batch
-        try:
-            modules[mod] = modules.get(mod, 0) + 1
-
-            # ElementSummary has no .content — the coding agent reads the full
-            # element via read_element when processing, so this is just context.
-            content = getattr(bug, "content", None)
-            # The requirement this bug targets — used to find test_{target}_*.py
-            affected_id = bug.derived_from[0] if (hasattr(bug, "derived_from") and bug.derived_from) else ""
-            task_payload = {
-                "bug_id": bug.id,
-                "leaf_id": affected_id,
-                "task": (
-                    f"Fix {bug.id} (attempt 1/3): {bug.title}\n\n"
-                    f"{content or ''}\n\n"
-                    f"PROJECT: {project_path}\n"
-                    f"Read FILES TO CHECK mentioned above before making changes.\n"
-                    f"Use bash to run: python -m pytest tests/ -q to verify fixes."
-                ),
-                "model": model,
-                "attempt": 1,
-            }
-            tid = await queue.push("coding", task_payload)
-            # Mark as dispatched to prevent re-dispatch on next iteration
-            try:
-                full = storage.read_element(bug.id)
-                if "dispatched" not in (full.tags or []):
-                    full.tags = (full.tags or []) + ["dispatched"]
-                    storage.write_element(full)
-            except Exception:
-                pass  # best-effort — coding agent will clear 'dispatched' on start
-            _log.info(
-                "fix_bugs_dispatched",
-                bug_id=bug.id,
-                task_id=tid,
-            )
-            dispatched += 1
-        except Exception as exc:
-            errors += 1
-            _log.error(
-                "fix_bugs_dispatch_error",
-                bug_id=bug.id,
-                error=str(exc),
-            )
-
-    await queue.close()
-    return {
-        "status": "ok",
-        "dispatched": dispatched,
-        "errors": errors,
-        "skipped_busy": skipped_busy,
-        "queue": queue_url,
-        "remaining": len(bugs) - dispatched - skipped_busy,
-        "modules": modules,
-    }
 
 
-async def cleanup_fixed_bugs_tool(storage: StorageAdapter) -> dict:
-    """Archive SRC-BUG-* elements with status='deprecated'.
-
-    Instead of permanent deletion, deprecated bugs are MOVED to
-    aspects/_deleted/ as JSON snapshots.  This preserves the full
-    element data (including decisions, derived_from links, and
-    traceability audit trail) while removing the .md file from
-    the active aspects/ tree.
-
-    Returns count of archived bugs.
-    """
-    import json as _json
-    from datetime import datetime, timezone
-    from pathlib import Path as _Path
-
-    from src.config import get_logger
-
-    _log = get_logger(__name__)
-
-    elements = storage.list_all()
-    bugs = [
-        e
-        for e in elements
-        if e.id.startswith("SRC-BUG-") and getattr(e, "status", "") == "deprecated"
-    ]
-
-    # Resolve project root from storage path
-    proj_root = _Path(storage._project_path) if hasattr(storage, "_project_path") else _Path.cwd()
-    deleted_dir = proj_root / "aspects" / "_deleted"
-    deleted_dir.mkdir(parents=True, exist_ok=True)
-
-    archived = 0
-    errors = 0
-    for bug in bugs:
-        try:
-            # Read full element before archiving
-            full = storage.read_element(bug.id)
-            ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-
-            # Serialize to JSON snapshot
-            snapshot = {
-                "id": full.id,
-                "aspect": full.aspect,
-                "element_type": full.element_type,
-                "title": full.title,
-                "status": full.status.value if hasattr(full.status, "value") else str(full.status),
-                "tags": list(full.tags or []),
-                "derived_from": list(full.derived_from or []),
-                "content": full.content or "",
-                "relationships": {
-                    k: [{"target": e.target, "role": e.role} for e in v]
-                    for k, v in (full.relationships or {}).items()
-                },
-                "archived_at": datetime.now(timezone.utc).isoformat(),
-                "reason": "deprecated_by_cleanup",
-            }
-
-            snapshot_path = deleted_dir / f"{bug.id}_{ts}.json"
-            snapshot_path.write_text(_json.dumps(snapshot, indent=2, ensure_ascii=False))
-
-            # Remove the .md file from the active tree
-            storage.delete_element(bug.id)
-            archived += 1
-            _log.info("cleanup_archived_bug", bug_id=bug.id, snapshot=str(snapshot_path))
-        except Exception as exc:
-            errors += 1
-            _log.error(
-                "cleanup_archive_bug_error", bug_id=bug.id, error=str(exc)
-            )
-
-    return {
-        "status": "ok",
-        "archived": archived,
-        "errors": errors,
-        "remaining": len(bugs) - archived,
-    }
 
 
-async def notify_analysts_confirmed_tool(
-    storage: StorageAdapter,
-    project_path: str = "",
-) -> dict:
-    """Push confirmed SRC-BUG-* elements to analyst-manager for spec review.
 
-    After a bug is fixed and confirmed by QA, analysts must verify that
-    the essence of the fix is recorded in the structured requirements.
-    Once verified, the analyst sets the bug status to 'deprecated',
-    which allows cleanup_fixed_bugs to safely delete it.
 
-    This prevents losing implementation knowledge when bugs are deleted.
-    """
-    from src.agents.task_queue import AbstractTaskQueue
-    from src.agents.events import get_queue_url
+# ======================================================================
+# Delegation tools (src.agents.delegation) — agent-facing wrappers around
+# DelegationService; see delegation.py's module docstring for the full
+# decompose/select/delegate/accept protocol these implement.
+# Kept out of the server-mediated-only write tools on purpose — those
+# must never reach an agent (see docs/PLUGINS.md).
+# ======================================================================
 
-    elements = storage.list_all()
-    confirmed = [
-        e
-        for e in elements
-        if e.id.startswith("SRC-BUG-") and getattr(e, "status", "") == "confirmed"
-    ]
 
-    if not confirmed:
-        return {"status": "ok", "notified": 0, "message": "No confirmed bugs"}
 
-    pp = Path(project_path) if project_path else Path(".")
-    queue_url = get_queue_url(pp)
-    queue = AbstractTaskQueue.connect(queue_url)
-    await queue.connect()
 
-    notified = 0
-    errors = 0
-    for bug in confirmed:
-        try:
-            # Resolve the affected requirement
-            affected_id = (
-                bug.derived_from[0]
-                if (hasattr(bug, "derived_from") and bug.derived_from)
-                else ""
-            )
-            await queue.push(
-                "analyst-manager",
-                {
-                    "action": "review_confirmed_bug",
-                    "bug_id": bug.id,
-                    "bug_title": bug.title,
-                    "bug_content": (getattr(bug, "content", None) or "")[:3000],
-                    "affected_requirement": affected_id,
-                    "instruction": (
-                        f"Bug {bug.id} has been fixed and confirmed by QA. "
-                        f"Review the fix and ensure the implementation details "
-                        f"are reflected in the structured requirements (spec elements). "
-                        f"Update the spec if needed, then set {bug.id} status to 'deprecated'."
-                    ),
-                },
-            )
-            notified += 1
-        except Exception as exc:
-            errors += 1
 
-    await queue.close()
-    return {
-        "status": "ok",
-        "notified": notified,
-        "errors": errors,
-        "bugs": [b.id for b in confirmed],
-    }
+
+
+
+
+
+
+
+
+
+
+
 
 
 # ======================================================================
@@ -1319,16 +1119,11 @@ RO_TOOLS: list[ToolDef] = [
         description="[Spec] Compute connectivity metrics.",
         parameters=_params({}),
     ),
-    ToolDef(
-        name="get_context_for_file",
-        description="[Spec] Build specification context for a code file. Parses @implements annotations and loads referenced requirements with related elements.",
-        parameters=_params(
-            {
-                "file_path": {"type": "string", "description": "Path to the code file"},
-            },
-            ["file_path"],
-        ),
-    ),
+    # get_context_for_file/gates_pending: both schema AND handler are
+    # plugin-owned — a plugin's own register_mcp_tool_schemas() adds them
+    # back (readonly=True) when installed, so tools/list genuinely shows
+    # no plugin-owned tools without a plugin installed (see
+    # docs/PLUGINS.md).
 ]
 
 from src.agents.tools_code import CODE_RO_TOOLS, add_code_tools_handlers  # noqa: E402
@@ -1379,6 +1174,13 @@ RW_TOOLS: list[ToolDef] = [
                     "items": {"type": "string"},
                     "description": "IDs of source requirements (SRC-*) from which the element is derived",
                 },
+                "attributes": {
+                    "type": "object",
+                    "description": (
+                        "Type-specific attributes declared by the methodology "
+                        "for this element type; see get_methodology"
+                    ),
+                },
             },
             ["aspect", "element_type", "id", "title", "derived_from"],
         ),
@@ -1423,138 +1225,23 @@ RW_TOOLS: list[ToolDef] = [
         ),
     ),
     ToolDef(
-        name="report_complete",
-        description="Declare requirements completeness.",
-        parameters=_params({}),
-    ),
-    ToolDef(
-        name="escalate",
-        description="Escalate a conflict.",
-        parameters=_params({"reason": {"type": "string"}}, ["reason"]),
-    ),
-    ToolDef(
-        name="cleanup_fixed_bugs",
-        description="Delete SRC-BUG-* elements with status='deprecated' (analyst-approved for deletion). Only deprecated bugs are safe to delete — their implementation knowledge has been recorded in the spec.",
-        parameters=_params({}),
-    ),
-    ToolDef(
-        name="notify_analysts_confirmed",
-        description="Push confirmed SRC-BUG-* elements to analyst-manager for spec review. Analysts verify the fix is reflected in requirements, then deprecate the bug.",
-        parameters=_params({}),
-    ),
-    ToolDef(
-        name="fix_bugs_parallel",
-        description="Push all active SRC-BUG-* elements to the coding agent Redis queue for parallel processing by multiple workers.",
-        parameters=_params(
-            {
-                "model": {"type": "string", "description": "LLM model for coding"},
-                "max_parallel": {"type": "integer", "description": "Max concurrent tasks"},
-            }
-        ),
-    ),
-    ToolDef(
         name="request_clarification",
         description="Request clarification from a person.",
         parameters=_params({"question": {"type": "string"}}, ["question"]),
     ),
-    ToolDef(
-        name="set_log_config",
-        description="Update runtime logging configuration. Control which modules/elements are logged during a debug cycle. Changes take effect within 5 seconds.",
-        parameters=_params(
-            {
-                "level": {"type": "string", "description": "Minimum severity: debug, info, warning, error (empty = no change)"},
-                "modules": {"type": "array", "items": {"type": "string"}, "description": "Only log these MOD-* IDs (empty list = log all, null = no change)"},
-                "elements": {"type": "array", "items": {"type": "string"}, "description": "Only log for these element IDs (empty list = log all, null = no change)"},
-                "silenced": {"type": "array", "items": {"type": "string"}, "description": "Never log these MOD-* IDs (empty list = none silenced, null = no change)"},
-            }
-        ),
-    ),
+    # report_complete/escalate/cleanup_fixed_bugs/notify_analysts_confirmed/
+    # fix_bugs_parallel/set_log_config: both schema AND handler are
+    # plugin-owned — see docs/PLUGINS.md.
 ]
 
 RW_TOOLS.extend(QUESTIONS_RW_TOOLS)
 
-# Cycle tools (Phase 2-5)
-CYCLE_TOOLS: list[ToolDef] = [
-    ToolDef(
-        name="run_cycle",
-        description="[Cycle] Run the full cycle: collect logs, find bugs, create SRC-BUG-* elements, update specification. Returns summary with bugs found and spec changes.",
-        parameters=_params(
-            {
-                "project_path": {
-                    "type": "string",
-                    "description": "Path to spec-editor project",
-                },
-                "logs_path": {
-                    "type": "string",
-                    "description": "Path to application logs directory (default: logs/)",
-                },
-                "modules": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional list of module IDs to process",
-                },
-                "since": {
-                    "type": "string",
-                    "description": "ISO date to start analysis from",
-                },
-                "analyze_only": {
-                    "type": "boolean",
-                    "description": "Stop after analysis phase",
-                },
-                "dry_run": {
-                    "type": "boolean",
-                    "description": "Preview without writing",
-                },
-            }
-        ),
-    ),
-    ToolDef(
-        name="run_log_analysis",
-        description="[Cycle] Analyze structured production logs and generate bug reports. Use before ingest_bugs.",
-        parameters=_params(
-            {
-                "project_path": {"type": "string", "description": "Path to project"},
-                "since": {"type": "string", "description": "ISO date"},
-                "module_id": {
-                    "type": "string",
-                    "description": "Optional module filter",
-                },
-            }
-        ),
-    ),
-    ToolDef(
-        name="ingest_bugs",
-        description="[Cycle] Convert bug reports (bugs_*.md) into SRC-BUG-* specification elements.",
-        parameters=_params(
-            {
-                "project_path": {"type": "string", "description": "Path to project"},
-                "dry_run": {
-                    "type": "boolean",
-                    "description": "Preview without writing",
-                },
-            }
-        ),
-    ),
-    ToolDef(
-        name="update_spec_from_bugs",
-        description="[Cycle] Update specification from SRC-BUG-* elements. Creates NFR requirements and scenario steps.",
-        parameters=_params(
-            {
-                "bug_id": {
-                    "type": "string",
-                    "description": "Specific bug to process (optional)",
-                },
-                "dry_run": {
-                    "type": "boolean",
-                    "description": "Preview without writing",
-                },
-            }
-        ),
-    ),
-]
-
-# Only add cycle tools if the module is available
-RW_TOOLS.extend(CYCLE_TOOLS)
+# plan_change/select_assignee/delegate_task/accept_result/compose_team
+# (manager/delegation tools) and run_cycle/run_log_analysis/ingest_bugs/
+# update_spec_from_bugs (cycle tools) are plugin-owned, schema and
+# handler both — see docs/PLUGINS.md. What used to be DELEGATION_TOOLS/
+# CYCLE_TOOLS module-level lists here no longer exist; a plugin supplies
+# their schemas via register_mcp_tool_schemas().
 
 
 def get_tool_definitions(writable: bool = False) -> list[ToolDef]:
@@ -1594,9 +1281,6 @@ def build_read_only_handlers(
         "get_methodology": lambda **__: get_methodology_tool(methodology),
         "run_validate": lambda **__: run_validate_tool(storage, methodology),
         "run_metrics": lambda **__: run_metrics_tool(storage),
-        "get_context_for_file": lambda file_path="": get_context_for_file_tool(
-            storage, file_path
-        ),
     }
     add_question_tools_handlers(handlers, sd)
     add_code_tools_handlers(
@@ -1608,6 +1292,43 @@ def build_read_only_handlers(
         agent_for_compact,
         srs_template_path,
     )
+
+    # Plugin-provided handlers for the RO_TOOLS/CODE_RO_TOOLS entries
+    # whose implementation is plugin-owned — only these (read-only, or
+    # already write-capable-in-read-only-mode, e.g.
+    # verify_implements/annotate_code) names, never a plugin's true
+    # WRITE tools (plan_change, fix_bugs_parallel, ...), which must stay
+    # absent from a read-only handler set.
+    _RO_PLUGIN_TOOL_NAMES = (
+        "get_context_for_file",
+        "gates_pending",
+        "request_helper",
+        "search_code",
+        "get_file_tree",
+        "read_lints",
+        "verify_implements",
+        "verify_traceability",
+        "annotate_code",
+        "search_symbol",
+        "search_semantic",
+    )
+    try:
+        from pathlib import Path
+
+        from src.hooks import get_plugins
+
+        pp = str(Path(sd).parent) if sd else ""
+        for plugin in get_plugins():
+            try:
+                extra = plugin.register_mcp_tools(storage, pp)
+            except Exception:
+                continue
+            for name in _RO_PLUGIN_TOOL_NAMES:
+                if name in (extra or {}):
+                    handlers[name] = extra[name]
+    except ImportError:
+        pass
+
     return handlers
 
 
@@ -1620,7 +1341,17 @@ def build_all_handlers(
     srs_template_path: str = "srs_template.yaml",
     ci_threshold: float = 0.7,
 ) -> dict[str, Callable]:
-    """Build a handler dict for all tools (read + write)."""
+    """Build a handler dict for all tools (read + write).
+
+    A set of write-capable manager tools (``plan_change``,
+    ``select_assignee``, ``delegate_task``, ``accept_result``,
+    ``compose_team``, ``escalate``, ``report_complete``,
+    ``cleanup_fixed_bugs``, ``notify_analysts_confirmed``,
+    ``fix_bugs_parallel``, ``set_log_config``, ``gates_pending``) is
+    plugin-owned — they are no longer wired here; a plugin registers
+    them (when installed) via the generic
+    ``plugin.register_mcp_tools(storage, pp)`` call below.
+    """
     _sd = source_dir or ""
 
     handlers = build_read_only_handlers(
@@ -1638,32 +1369,16 @@ def build_all_handlers(
                 storage, **kw, methodology=methodology
             ),
             "remove_relationship": lambda **kw: remove_relationship_tool(storage, **kw),
-            "report_complete": lambda: report_complete(storage, ci_threshold),
-            "escalate": lambda reason: escalate(reason),
             "request_clarification": lambda question: request_clarification(question),
-            "cleanup_fixed_bugs": lambda: cleanup_fixed_bugs_tool(storage),
-            "notify_analysts_confirmed": lambda: notify_analysts_confirmed_tool(
-                storage,
-                project_path=str(getattr(storage, "_project_path", "")),
-            ),
-            "fix_bugs_parallel": lambda model="", max_parallel=5: fix_bugs_parallel_tool(
-                storage,
-                project_path=str(getattr(storage, "_project_path", "")),
-                model=model or DEFAULT_REASONING_MODEL,
-                max_parallel=max_parallel,
-            ),
         }
     )
     add_question_tools_handlers(handlers, _sd)
 
-    # ── Runtime logging control ──
-    handlers["set_log_config"] = (
-        lambda level="", modules=None, elements=None, silenced=None: set_log_config_tool(
-            level=level, modules=modules, elements=elements, silenced=silenced
-        )
-    )
-
-    # Plugin-provided tools (discovered via hooks, e.g., cycle tools).
+    # Plugin-provided tools (discovered via hooks — cycle tools and
+    # manager tools such as plan_change/select_assignee/delegate_task/
+    # accept_result/compose_team/escalate/report_complete/
+    # cleanup_fixed_bugs/notify_analysts_confirmed/fix_bugs_parallel/
+    # set_log_config/gates_pending; see docs/PLUGINS.md).
     # Derive project path from source_dir: source_dir is typically
     #   "{project_path}/source", so parent is the project root.
     try:
