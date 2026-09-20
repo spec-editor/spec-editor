@@ -125,7 +125,7 @@ deploy.yaml
 paid-methodologies/
 # Cloud token proxy backend (paid)
 cloud-proxy/
-plugins/cycle/
+plugins/
 # GumRoad API integration (paid)
 src/licensing/gumroad.py
 
@@ -246,3 +246,7 @@ packages/e2e/replays/
 .claude/worktrees/
 proxy/
 *.tsbuildinfo
+
+# Runtime state of the dogfooding project in this checkout
+questions.jsonl
+dry_run_output/
