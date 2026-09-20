@@ -159,7 +159,7 @@
         theme: "dark",
         maxEdges: 3000,
         maxTextSize: 90000,
-        securityLevel: "loose",
+        securityLevel: "strict",
         suppressErrorRendering: true,
         themeVariables: {
           primaryColor: "#4A90D9",

@@ -2,6 +2,9 @@ import * as vscode from "vscode";
 import { ChildProcess, spawn } from "child_process";
 import * as path from "path";
 import * as fs_log from "fs";
+import { BlobDocumentProvider, BLOB_SCHEME, buildBlobUriString } from "./blobDocuments";
+import { ProContribution, ProHostApi, ProTreeSection, OpsLikeProvider } from "./proHostApi";
+import { loadProModule } from "./proLoader";
 
 const MCP_PORT = 8088;
 
@@ -228,8 +231,9 @@ let mcpReady: Promise<void> = Promise.resolve();
 let extensionContext: vscode.ExtensionContext;
 let treeProvider: SpecTreeProvider;
 let treeView: vscode.TreeView<SpecTreeItem>;
-let currentTab: "reqs" | "agents" = "reqs";
+let currentTab: "reqs" | "agents" | "ops" = "reqs";
 let agentTreeProvider: AgentTreeProvider;
+let opsTreeProvider: OpsLikeProvider;
 let tabbedProvider: TabbedProvider;
 let activePanel: vscode.WebviewPanel | undefined;
 let statusBar: vscode.StatusBarItem;
@@ -239,6 +243,39 @@ let runTerminal: vscode.Terminal | undefined;
 let runActive: boolean = false;
 let sseReconnectTimer: NodeJS.Timeout | undefined;
 let sseDebounceTimer: NodeJS.Timeout | undefined;
+
+// ── Pro plugin loading (phase 11.3b) ──────────────────────────────────
+// The OSS extension ships only the Spec functionality; the Ops tab,
+// `reengineer`, implementation-team task pause, and a range of other
+// Pro-only capabilities load at runtime from a plugin's VS Code bundle,
+// once `GET /capabilities` reports one (see `proHostApi.ts`/`proLoader.ts`).
+let proContribution: ProContribution | undefined;
+let proWarningShown = false;
+/** Handlers a loaded Pro module registered for the command ids OSS
+ * pre-registers a routed stub for below (see `registerProRoutedCommand`).
+ * Empty until Pro loads — every routed command shows "Available with
+ * the spec-editor Pro plugin" until then. */
+const proCommandHandlers = new Map<string, (...args: any[]) => any>();
+/** URI-path prefixes a loaded plugin module handles — see the
+ * `vscode.window.registerUriHandler` call below. */
+const proUriRoutes: Array<{ prefix: string; fn: (uri: vscode.Uri) => void }> = [];
+
+/** Register `id` once, at activation, dispatching to whatever handler a
+ * loaded Pro module registered for it (via `ProHostApi.registerCommand`)
+ * — or a one-line "Available with the spec-editor Pro plugin" message
+ * when none has (module not loaded yet, load failed, or no plugin at
+ * all). `package.json` still declares `id` unconditionally — VS Code
+ * needs static command contributions regardless of which module ends up
+ * handling the click. */
+function registerProRoutedCommand(id: string): vscode.Disposable {
+  return vscode.commands.registerCommand(id, async (...args: any[]) => {
+    const handler = proCommandHandlers.get(id);
+    if (handler) return handler(...args);
+    vscode.window.showInformationMessage(
+      "Available with the spec-editor Pro plugin.",
+    );
+  });
+}
 
 function _setPendingChanges(): void {
   logEvent("TRACE", "_setPendingChanges: setting pendingChanges=true");
@@ -617,6 +654,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("specEditor.tabAgents", async () => {
       switchTab("agents");
     }),
+    vscode.commands.registerCommand("specEditor.tabOps", async () => {
+      switchTab("ops");
+    }),
     vscode.commands.registerCommand("specEditor.openAgentChat", async (agentKey: string) => {
       openAgentChat(agentKey);
     }),
@@ -629,17 +669,56 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         typeof arg === "string" ? arg : arg?.agentKey || "";
       if (agentKey) await toggleAgentPaused(agentKey);
     }),
-    vscode.commands.registerCommand("specEditor.toggleTaskPaused", async (arg: any) => {
-      const taskId: string =
-        typeof arg === "string" ? arg : arg?.taskId || "";
-      if (taskId) await toggleTaskPaused(taskId);
-    }),
+    // ── Pro-routed commands (Ops tab, implementation-team task pause,
+    // and a range of other Pro-only capabilities) — package.json
+    // declares all of these ids since VS Code needs static
+    // contributions; each shows "Available with the spec-editor Pro
+    // plugin" until the plugin's VS Code bundle registers its real
+    // handler (see
+    // `registerProRoutedCommand`/`proCommandHandlers` and `proHostApi.ts`).
+    registerProRoutedCommand("specEditor.toggleTaskPaused"),
+    registerProRoutedCommand("specEditor.showChanges"),
+    vscode.commands.registerCommand(
+      "specEditor.showChangesForElement",
+      async (...args: any[]) => {
+        // Same "context menu passes the tree item, command palette passes
+        // a plain id string" convention as specEditor.editElement above.
+        let elementId: string = args[0];
+        if (typeof elementId !== "string") {
+          const item: SpecTreeItem | undefined = args[0];
+          elementId = item?.id || "";
+        }
+        await showHistoryForElement(elementId);
+      },
+    ),
+    registerProRoutedCommand("specEditor.showCodeForElement"),
     vscode.commands.registerCommand("specEditor.refreshTree", async () => {
       logEvent("INFO", "refreshTree: manual refresh triggered");
-      await treeProvider.loadElements();
+      await Promise.all([treeProvider.loadElements(), opsTreeProvider.refresh()]);
       vscode.window.showInformationMessage(
         `Tree refreshed: ${treeProvider.elements.length} elements`,
       );
+    }),
+  );
+
+  // vscode://spec-editor.spec-editor-vscode/<prefix>/... deep links (the
+  // VSCode counterpart of the web `?view=&element=` one). The registration
+  // itself stays OSS (package.json declares `onUri`); each path prefix is
+  // resolved by whichever plugin module registered it through
+  // `proUriRoutes` (see `registerUriRoute` in `buildProHostApi`). A link
+  // nobody handles gets one generic message rather than a silent no-op.
+  context.subscriptions.push(
+    vscode.window.registerUriHandler({
+      handleUri(uri: vscode.Uri) {
+        const route = proUriRoutes.find((r) => uri.path.startsWith(r.prefix));
+        if (route) {
+          route.fn(uri);
+          return;
+        }
+        vscode.window.showWarningMessage(
+          `Spec Editor: no installed plugin handles the link ${uri.path}.`,
+        );
+      },
     }),
   );
 
@@ -1163,7 +1242,10 @@ status: ${el.status || "draft"}
       }
 
       // Show quick pick to answer questions
-      const items = openQuestions.map((q: any) => ({
+      // Typed explicitly: `openQuestions` is `any`, and an untyped `items`
+      // makes `showQuickPick` resolve to its string overload — then
+      // `selected.question` fails to type-check.
+      const items: Array<vscode.QuickPickItem & { question: any }> = openQuestions.map((q: any) => ({
         label: `$(comment) ${q.agent}: ${q.question.substring(0, 100)}`,
         description: q.id,
         detail: q.options?.length ? `Options: ${q.options.join(", ")}` : "Free text answer",
@@ -1200,39 +1282,13 @@ status: ${el.status || "draft"}
         }
       }
     }),
-    vscode.commands.registerCommand("specEditor.reengineer", async () => {
-      if (runActive) {
-        vscode.window.showInformationMessage(
-          "Spec Editor is already running. Use Stop button to cancel.",
-        );
-        return;
-      }
-      const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      if (!wsRoot) {
-        vscode.window.showErrorMessage("No workspace folder open");
-        return;
-      }
-      const cli = resolveSpecEditorCli();
-      runTerminal = vscode.window.createTerminal({
-        name: "Spec Editor Reengineer",
-        hideFromUser: false,
-        env: buildRunEnv(),
-      });
-      runActive = true;
-      vscode.commands.executeCommand("setContext", "specEditor.runActive", true);
-      statusBar.text = "$(sync~spin) Spec Editor — Reengineer";
-      statusBar.command = "specEditor.stopRun";
-      statusBar.tooltip = "Reengineer is running — click to stop";
-      statusBar.color = new vscode.ThemeColor("statusBarItem.warningForeground");
-      runTerminal.sendText(
-        `${cli} run --reengineer -c "${wsRoot}" -p "${wsRoot}"`,
-      );
-      runTerminal.show();
-      outputChannel.info(
-        `[Reengineer] ${cli} run --reengineer -c "${wsRoot}" -p "${wsRoot}"`,
-      );
-      logEvent("INFO", `specEditor.reengineer: started`);
-    }),
+    // `reengineer` drives the implementation team (reads existing code,
+    // drafts/updates elements from it) — Pro-routed, same as the other
+    // Pro-routed commands above. `run`/`runPending`/`stopRun`
+    // below stay OSS: they drive the analysis-team dialogue, and
+    // `stopRun` is generic over whichever command started the shared
+    // run state (see `runControl` in `buildProHostApi`).
+    registerProRoutedCommand("specEditor.reengineer"),
     vscode.commands.registerCommand("specEditor.exportSpec", async () => {
       const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (!wsRoot) {
@@ -1593,7 +1649,8 @@ status: ${el.status || "draft"}
 
   treeProvider = new SpecTreeProvider();
   agentTreeProvider = new AgentTreeProvider();
-  tabbedProvider = new TabbedProvider(treeProvider, agentTreeProvider);
+  opsTreeProvider = new OpsPlaceholderProvider();
+  tabbedProvider = new TabbedProvider(treeProvider, agentTreeProvider, opsTreeProvider);
   treeView = vscode.window.createTreeView("specEditor.treeView", {
     treeDataProvider: tabbedProvider,
     dragAndDropController: new SpecDragDropController(),
@@ -1601,6 +1658,21 @@ status: ${el.status || "draft"}
   });
   treeView.message = "Loading…";
   context.subscriptions.push(treeView);
+
+  // `spec-editor-blob:` scheme (task 6.2c): resolves one stored element
+  // version (via `element_at`) for `vscode.diff` — see
+  // `specEditor.showChangesForElement` ("Show history") below. Element
+  // versions are spec-level (core `element_versions`/`element_at` MCP
+  // tools, no plugin dependency), so this stays OSS. The code-aware
+  // counterpart (`spec-editor-git:`, Phase 7.5) is Pro — registered via
+  // `registerDocumentProvider` once the plugin's VS Code contribution
+  // loads (see `buildProHostApi`/`tryLoadProModule` below).
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(
+      BLOB_SCHEME,
+      new BlobDocumentProvider(callMcp),
+    ),
+  );
 
   // ── Chat Participant: intercept Copilot prompts ──
   try {
@@ -1770,10 +1842,14 @@ status: ${el.status || "draft"}
     );
   }
 
-  // After MCP server starts, connect SSE for live updates
+  // After MCP server starts, connect SSE for live updates, and try
+  // loading a Pro plugin's VS Code contribution (phase 11.3b).
   mcpReady.then(() => {
     if (mcpConnected) {
       setTimeout(connectSSE, 2000); // Wait 2s for server to be fully ready
+      tryLoadProModule().catch((e: any) =>
+        logEvent("WARN", `tryLoadProModule: unexpected failure: ${e?.message || e}`),
+      );
     } else {
       logEvent("WARN", "Skipping SSE connect because MCP is not connected");
     }
@@ -1781,6 +1857,189 @@ status: ${el.status || "draft"}
 
   // ── Register LM tools: expose spec-editor MCP tools to Copilot directly ──
   _registerLmTools(context);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Pro plugin loading (phase 11.3b) — fetch /capabilities, require() the
+// plugin's VS Code bundle if it reports one, and activate it against a
+// ProHostApi built from this module's own state/helpers.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Minimal `GET <url>` → parsed JSON, matching `callMcpRaw`'s use of
+ * Node's own `http` module (no extra dependency). */
+function httpGetJson(url: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const http = require("http");
+    const req = http.get(url, (res: any) => {
+      let data = "";
+      res.on("data", (chunk: string) => (data += chunk));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(data));
+        } catch (e: any) {
+          reject(new Error(`Invalid JSON from ${url}: ${e.message}`));
+        }
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** Build the `ProHostApi` passed to a Pro module's `activate()` — every
+ * field is a thin wrapper around state/helpers this file already owns,
+ * so OSS behavior is unchanged whether or not a plugin ever loads. */
+function buildProHostApi(): ProHostApi {
+  return {
+    vscode,
+    context: extensionContext,
+    mcp: {
+      callTool: (name, args) => callMcp(name, args || {}),
+      callToolJson: async (name, args) => {
+        const raw = await callMcp(name, args || {});
+        return JSON.parse(raw);
+      },
+      get port() {
+        return activeMcpPort || mcpPort;
+      },
+      get baseUrl() {
+        return `http://127.0.0.1:${activeMcpPort || mcpPort}`;
+      },
+    },
+    log: {
+      info: (m) => {
+        outputChannel.info(`[Pro] ${m}`);
+        logEvent("INFO", `[Pro] ${m}`);
+      },
+      warn: (m) => {
+        outputChannel.warn(`[Pro] ${m}`);
+        logEvent("WARN", `[Pro] ${m}`);
+      },
+      error: (m) => {
+        outputChannel.error(`[Pro] ${m}`);
+        logEvent("ERROR", `[Pro] ${m}`);
+      },
+    },
+    registerTreeSection: (section: ProTreeSection) => {
+      if (section.tabId === "ops") {
+        opsTreeProvider = section.provider;
+        tabbedProvider.setOpsProvider(opsTreeProvider);
+        if (currentTab === "ops") tabbedProvider.refresh();
+      }
+    },
+    registerCommand: (id, fn) => {
+      proCommandHandlers.set(id, fn);
+      return { dispose: () => proCommandHandlers.delete(id) };
+    },
+    registerUriRoute: (prefix, fn) => {
+      proUriRoutes.push({ prefix, fn });
+    },
+    registerDocumentProvider: (scheme, provider) => {
+      const d = vscode.workspace.registerTextDocumentContentProvider(scheme, provider);
+      extensionContext.subscriptions.push(d);
+      return d;
+    },
+    refreshTrees: () => {
+      treeProvider.loadElements();
+      agentTreeProvider.refresh();
+      Promise.resolve(opsTreeProvider.refresh()).catch(() => {});
+    },
+    openElement: async (id) => {
+      await vscode.commands.executeCommand("specEditor.viewDiagram", id);
+    },
+    activateTab: (tabId) => switchTab(tabId),
+    workspaceRoot: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+    cli: {
+      resolve: () => resolveSpecEditorCli(),
+      buildRunEnv: () => buildRunEnv(),
+    },
+    runControl: {
+      isActive: () => runActive,
+      begin: (shellCommand, opts) => {
+        runTerminal = vscode.window.createTerminal({
+          name: opts.name,
+          hideFromUser: false,
+          env: buildRunEnv(),
+        });
+        runActive = true;
+        vscode.commands.executeCommand("setContext", "specEditor.runActive", true);
+        statusBar.text = opts.statusText;
+        statusBar.command = "specEditor.stopRun";
+        statusBar.tooltip = opts.tooltip;
+        statusBar.color = new vscode.ThemeColor("statusBarItem.warningForeground");
+        runTerminal.sendText(shellCommand);
+        runTerminal.show();
+      },
+      end: () => {
+        runActive = false;
+        runTerminal = undefined;
+        vscode.commands.executeCommand("setContext", "specEditor.runActive", false);
+        statusBar.text = "$(checklist) Spec Editor";
+        statusBar.command = "specEditor._quickOpen";
+        statusBar.tooltip = "Spec Editor ready";
+        statusBar.color = undefined;
+      },
+    },
+    blob: {
+      scheme: BLOB_SCHEME,
+      buildUriString: buildBlobUriString,
+    },
+    agentTasks: {
+      isPaused: (taskId) => agentTreeProvider.pausedTasks.has(taskId),
+      setPaused: (taskId, paused) => {
+        if (paused) agentTreeProvider.pausedTasks.add(taskId);
+        else agentTreeProvider.pausedTasks.delete(taskId);
+        agentTreeProvider.refresh();
+      },
+    },
+  };
+}
+
+/** Fetch `/capabilities`, and if any plugin reports a `vscode.entry_path`
+ * on disk, `require()` it and activate it. Never throws — every failure
+ * (no plugin, fetch error, bad module) is logged, and shown to the user
+ * at most once per activation (a Pro module failing to load should never
+ * be noisy on every reload/reconnect). */
+async function tryLoadProModule(): Promise<void> {
+  if (proContribution) return; // already loaded this activation
+  let caps: any;
+  try {
+    caps = await httpGetJson(`http://127.0.0.1:${activeMcpPort || mcpPort}/capabilities`);
+  } catch (e: any) {
+    logEvent("WARN", `tryLoadProModule: /capabilities fetch failed: ${e?.message || e}`);
+    return;
+  }
+  const coreVersion: string = caps?.core?.version || "0.0.0";
+  const plugins: any[] = Array.isArray(caps?.plugins) ? caps.plugins : [];
+  const withVscode = plugins.find((p) => p?.vscode?.entry_path);
+  if (!withVscode) {
+    logEvent("INFO", "tryLoadProModule: no plugin reports a vscode.entry_path");
+    return;
+  }
+  const entryPath: string = withVscode.vscode.entry_path;
+  const api = buildProHostApi();
+  const result = loadProModule(entryPath, api, coreVersion);
+  if (!result.ok) {
+    logEvent("WARN", `tryLoadProModule: ${result.reason}`);
+    if (!proWarningShown) {
+      proWarningShown = true;
+      vscode.window.showWarningMessage(
+        `Spec Editor: Pro plugin failed to load — ${result.reason}`,
+      );
+    }
+    return;
+  }
+  proContribution = result.contribution || {};
+  extensionContext.subscriptions.push({
+    dispose: () => {
+      try {
+        proContribution?.dispose?.();
+      } catch {
+        // best-effort cleanup on deactivate
+      }
+    },
+  });
+  logEvent("OK", `tryLoadProModule: activated ${entryPath}`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2406,8 +2665,17 @@ async function startMcpServer(
     mcpProcess.stderr?.on("data", (d: Buffer) => {
       const text = d.toString().trim();
       if (text) {
-        logEvent("ERROR", `[MCP stderr] ${text}`);
-        outputChannel.error(`[MCP] ${text}`);
+        // The MCP server writes ordinary status lines to stderr (stdout is
+        // reserved for the JSON-RPC stream). Only lines that look like real
+        // errors are tagged ERROR; the rest are INFO so the e2e log scan
+        // does not fail on the "server listening" banner.
+        const looksLikeError = /\b(error|traceback|exception|failed|critical)\b/i.test(text);
+        logEvent(looksLikeError ? "ERROR" : "INFO", `[MCP stderr] ${text}`);
+        if (looksLikeError) {
+          outputChannel.error(`[MCP] ${text}`);
+        } else {
+          outputChannel.debug(`[MCP] ${text}`);
+        }
       }
     });
 
@@ -3897,7 +4165,7 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
           new AgentTreeItem(
             `${t.name} (${(t.agents || []).length})`,
             "team",
-            vscode.TreeItemCollapsibleState.Expanded,
+            vscode.TreeItemCollapsibleState.Collapsed,
           ),
       );
     }
@@ -3973,16 +4241,127 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
 }
 
 // ──────────────────────────────────────────────────────────────────
-// Tabbed provider — delegates between Reqs (elements) and Agents trees
+// Ops tab (tab 3): a range of Pro-only capabilities (phase 11.3b). OSS
+// shows this placeholder until the plugin's VS Code contribution
+// registers the real tree via
+// `ProHostApi.registerTreeSection({tabId: "ops", ...})` (see
+// `buildProHostApi` above and the plugin's VS Code module).
 // ──────────────────────────────────────────────────────────────────
 
-class TabbedProvider implements vscode.TreeDataProvider<SpecTreeItem | AgentTreeItem> {
-  _onDidChangeTreeData = new vscode.EventEmitter<SpecTreeItem | AgentTreeItem | undefined | void>();
+class OpsPlaceholderProvider implements OpsLikeProvider {
+  _onDidChangeTreeData = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
   onDidChangeTreeData = this._onDidChangeTreeData.event;
+
+  getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  getParent(_element: vscode.TreeItem): vscode.ProviderResult<vscode.TreeItem> {
+    return undefined;
+  }
+
+  getChildren(element?: vscode.TreeItem): vscode.ProviderResult<vscode.TreeItem[]> {
+    if (element) return [];
+    const item = new vscode.TreeItem(
+      "Ops is available with the spec-editor Pro plugin",
+      vscode.TreeItemCollapsibleState.None,
+    );
+    item.iconPath = new vscode.ThemeIcon("info");
+    return [item];
+  }
+
+  refresh(): void {
+    this._onDidChangeTreeData.fire(undefined);
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Diff: "Show history" (main element tree, `specEditor.showChangesForElement`)
+// -> `vscode.diff` over `spec-editor-blob:` URIs (element versions,
+// core `element_versions`/`element_at` MCP tools — no plugin
+// dependency, so this stays OSS). "Show changes" (Ops tree) and
+// code-aware diffing are Pro — see the plugin's VS Code module.
+// ──────────────────────────────────────────────────────────────────
+
+/** Open a native `vscode.diff` between two `spec-editor-blob:` URIs for
+ * one element's before/after hashes. `null` for either hash (created: no
+ * before; deleted: no after) resolves to an empty document via
+ * `BlobDocumentProvider` rather than a real `element_at` call. */
+async function openDeltaDiff(
+  elementId: string,
+  beforeHash: string | null,
+  afterHash: string | null,
+): Promise<void> {
+  const beforeUri = vscode.Uri.parse(buildBlobUriString(elementId, beforeHash, "before"));
+  const afterUri = vscode.Uri.parse(buildBlobUriString(elementId, afterHash, "after"));
+  await vscode.commands.executeCommand(
+    "vscode.diff",
+    beforeUri,
+    afterUri,
+    `${elementId} · before ↔ after`,
+  );
+}
+
+/** "Show history" (main element tree, `specEditor.showChangesForElement`):
+ * QuickPick of `element_versions`, open the picked version as a diff
+ * against its own predecessor (before_hash -> after_hash of that same
+ * version — i.e. exactly what changed *at* that version, not cumulative
+ * drift from HEAD). */
+async function showHistoryForElement(elementId: string | undefined): Promise<void> {
+  if (!elementId) {
+    vscode.window.showWarningMessage("Spec Editor: no element selected.");
+    return;
+  }
+  let versionsResult: any;
+  try {
+    const raw = await callMcp("element_versions", { element_id: elementId });
+    versionsResult = JSON.parse(raw);
+  } catch (e: any) {
+    vscode.window.showErrorMessage(
+      `Spec Editor: failed to load version history: ${e?.message || e}`,
+    );
+    return;
+  }
+  const versions: any[] = Array.isArray(versionsResult?.versions) ? versionsResult.versions : [];
+  if (versions.length === 0) {
+    vscode.window.showInformationMessage(`Spec Editor: no version history for ${elementId}.`);
+    return;
+  }
+  const items = versions
+    .slice()
+    .reverse() // newest first
+    .map((v) => ({
+      label: `${v.action ?? "unknown"} · seq ${v.seq}`,
+      description: `${v.ts ?? ""} · ${v.agent ?? "unknown"}${v.run_id ? ` · run ${v.run_id}` : ""}`,
+      version: v,
+    }));
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: `Version history for ${elementId}`,
+  });
+  if (!picked) return;
+  await openDeltaDiff(elementId, picked.version.before_hash ?? null, picked.version.after_hash ?? null);
+}
+
+// "Show code" (`specEditor.showCodeForElement`) needs the plugin's own
+// `code_at`-backed `changeset_get(include_code=true)`, so it's Pro-only —
+// see the plugin's VS Code module (`parseLinkedFilePath`,
+// `showCodeForElement`, `openLinkedCodeFile`) and the routed stub
+// registered above.
+
+// ──────────────────────────────────────────────────────────────────
+// Tabbed provider — delegates between Reqs (elements), Agents and Ops trees
+// ──────────────────────────────────────────────────────────────────
+
+class TabbedProvider implements vscode.TreeDataProvider<SpecTreeItem | AgentTreeItem | vscode.TreeItem> {
+  _onDidChangeTreeData = new vscode.EventEmitter<SpecTreeItem | AgentTreeItem | vscode.TreeItem | undefined | void>();
+  onDidChangeTreeData = this._onDidChangeTreeData.event;
+
+  private opsSub: vscode.Disposable | undefined;
 
   constructor(
     private spec: SpecTreeProvider,
     private agents: AgentTreeProvider,
+    private ops: OpsLikeProvider,
   ) {
     // Re-fire the active sub-provider's events through our own emitter
     this.spec.onDidChangeTreeData(() => {
@@ -3991,18 +4370,37 @@ class TabbedProvider implements vscode.TreeDataProvider<SpecTreeItem | AgentTree
     this.agents.onDidChangeTreeData(() => {
       if (currentTab === "agents") this._onDidChangeTreeData.fire(undefined);
     });
+    this._subscribeOps();
   }
 
-  private get current(): SpecTreeProvider | AgentTreeProvider {
-    return currentTab === "agents" ? this.agents : this.spec;
+  private _subscribeOps(): void {
+    this.opsSub?.dispose();
+    this.opsSub = this.ops.onDidChangeTreeData(() => {
+      if (currentTab === "ops") this._onDidChangeTreeData.fire(undefined);
+    });
   }
 
-  getTreeItem(element: any): vscode.TreeItem {
+  /** Swap in a new Ops provider (the plugin's real `OpsTreeProvider`,
+   * replacing the OSS placeholder) once `registerTreeSection` runs — see
+   * `buildProHostApi`. Re-subscribes to the new provider's own change
+   * events so the tree still refreshes correctly. */
+  setOpsProvider(ops: OpsLikeProvider): void {
+    this.ops = ops;
+    this._subscribeOps();
+  }
+
+  private get current(): SpecTreeProvider | AgentTreeProvider | OpsLikeProvider {
+    if (currentTab === "agents") return this.agents;
+    if (currentTab === "ops") return this.ops;
+    return this.spec;
+  }
+
+  getTreeItem(element: any): vscode.TreeItem | Thenable<vscode.TreeItem> {
     return this.current.getTreeItem(element);
   }
 
   getParent(element: any): vscode.ProviderResult<any> {
-    return this.current.getParent(element);
+    return this.current.getParent?.(element);
   }
 
   getChildren(element?: any): vscode.ProviderResult<any[]> {
@@ -4018,11 +4416,13 @@ class TabbedProvider implements vscode.TreeDataProvider<SpecTreeItem | AgentTree
 // Tab switching + agent actions
 // ──────────────────────────────────────────────────────────────────
 
-function switchTab(tab: "reqs" | "agents"): void {
+function switchTab(tab: "reqs" | "agents" | "ops"): void {
   currentTab = tab;
   vscode.commands.executeCommand("setContext", "specEditor.tab", tab);
   if (tab === "agents") {
     agentTreeProvider.load();
+  } else if (tab === "ops") {
+    opsTreeProvider.refresh();
   }
   tabbedProvider.refresh();
   logEvent("INFO", `switchTab: ${tab}`);
@@ -4049,25 +4449,14 @@ async function toggleAgentPaused(agentKey: string): Promise<void> {
   agentTreeProvider.refresh();
 }
 
-async function toggleTaskPaused(taskId: string): Promise<void> {
-  const isPaused = agentTreeProvider.pausedTasks.has(taskId);
-  try {
-    await callMcp("spec_editor_system", {
-      command: "set_task_paused",
-      task_id: taskId,
-      paused: !isPaused,
-      project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
-    });
-  } catch {
-    // ignore — pause state still reflected locally
-  }
-  if (!isPaused) {
-    agentTreeProvider.pausedTasks.add(taskId);
-  } else {
-    agentTreeProvider.pausedTasks.delete(taskId);
-  }
-  agentTreeProvider.refresh();
-}
+// `toggleTaskPaused` (`specEditor.toggleTaskPaused`) drives the plugin's
+// `set_task_paused` — Pro-only, routed above. It mutates
+// `agentTreeProvider.pausedTasks`/calls `.refresh()` through
+// `ProHostApi.agentTasks` (see `buildProHostApi`) rather than through a
+// shared module reference — see the plugin's VS Code module.
+// The task rows themselves (`AgentTreeProvider`'s Incoming/Outgoing
+// actions below) stay OSS: without the plugin, `list_tasks` simply isn't
+// a registered `spec_editor_system` subcommand, so they render empty.
 
 async function getAgentDetails(agentKey: string): Promise<any | undefined> {
   try {

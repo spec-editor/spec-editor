@@ -18,7 +18,8 @@
     "onCommand:specEditor.open",
     "onCommand:specEditor.newProject",
     "onCommand:specEditor.viewDiagram",
-    "onCommand:specEditor.exportSpec"
+    "onCommand:specEditor.exportSpec",
+    "onUri"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -112,6 +113,10 @@
         "title": "Agents"
       },
       {
+        "command": "specEditor.tabOps",
+        "title": "Ops"
+      },
+      {
         "command": "specEditor.openAgentChat",
         "title": "Spec Editor: Chat with Agent"
       },
@@ -126,6 +131,21 @@
       {
         "command": "specEditor.toggleTaskPaused",
         "title": "Spec Editor: Pause/Resume Task"
+      },
+      {
+        "command": "specEditor.showChanges",
+        "title": "Show changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "specEditor.showChangesForElement",
+        "title": "Spec Editor: Show History",
+        "icon": "$(history)"
+      },
+      {
+        "command": "specEditor.showCodeForElement",
+        "title": "Spec Editor: Show Code",
+        "icon": "$(code)"
       },
       {
         "command": "specEditor.exportSpec",
@@ -214,7 +234,8 @@
               "deepseek",
               "google",
               "groq",
-              "ollama"
+              "ollama",
+              "claude-code"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
@@ -222,7 +243,8 @@
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
               "Groq (fast inference — Llama, Mixtral)",
-              "Ollama (local models)"
+              "Ollama (local models)",
+              "Claude Code CLI (your Claude Code subscription — no API key)"
             ],
             "order": 5,
             "markdownDescription": "LLM provider for the reasoning model (used by analyst, PM, and coding agents for complex tasks)."
@@ -283,7 +305,8 @@
               "deepseek",
               "google",
               "groq",
-              "ollama"
+              "ollama",
+              "claude-code"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
@@ -291,10 +314,11 @@
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
               "Groq (fast inference — Llama, Mixtral)",
-              "Ollama (local models)"
+              "Ollama (local models)",
+              "Claude Code CLI (your Claude Code subscription — no API key)"
             ],
             "order": 5,
-            "markdownDescription": "LLM provider for the chat model (used by DevOps for deployment scripts and simpler tasks)."
+            "markdownDescription": "LLM provider for the chat model (used for simpler, cheaper tasks)."
           },
           "specEditor.chatModel.model": {
             "type": "string",
@@ -352,7 +376,8 @@
               "deepseek",
               "google",
               "groq",
-              "ollama"
+              "ollama",
+              "claude-code"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
@@ -360,7 +385,8 @@
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
               "Groq (fast inference — Llama, Mixtral)",
-              "Ollama (local models)"
+              "Ollama (local models)",
+              "Claude Code CLI (your Claude Code subscription — no API key)"
             ],
             "order": 5,
             "markdownDescription": "LLM provider for this agent."
@@ -571,6 +597,11 @@
           "command": "specEditor.tabAgents",
           "when": "view == specEditor.treeView",
           "group": "navigation@1"
+        },
+        {
+          "command": "specEditor.tabOps",
+          "when": "view == specEditor.treeView",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -590,6 +621,16 @@
           "group": "1_modify@2"
         },
         {
+          "command": "specEditor.showChangesForElement",
+          "when": "view == specEditor.treeView && viewItem == element",
+          "group": "1_modify@3"
+        },
+        {
+          "command": "specEditor.showCodeForElement",
+          "when": "view == specEditor.treeView && viewItem == element",
+          "group": "1_modify@4"
+        },
+        {
           "command": "specEditor.toggleAgentPaused",
           "when": "view == specEditor.treeView && viewItem == agentRunning",
           "group": "inline"
@@ -607,6 +648,21 @@
         {
           "command": "specEditor.toggleTaskPaused",
           "when": "view == specEditor.treeView && viewItem == taskPaused",
+          "group": "inline"
+        },
+        {
+          "command": "specEditor.showChanges",
+          "when": "view == specEditor.treeView && viewItem == change",
+          "group": "inline"
+        },
+        {
+          "command": "specEditor.showChanges",
+          "when": "view == specEditor.treeView && viewItem == deployment",
+          "group": "inline"
+        },
+        {
+          "command": "specEditor.showChanges",
+          "when": "view == specEditor.treeView && viewItem == journal-event",
           "group": "inline"
         }
       ]
@@ -629,17 +685,23 @@
     "watch": "node esbuild.config.js --watch",
     "build": "node esbuild.config.js --production && cp src/bridge.js dist/ && cd ../frontend && npm run export && cp -r out ../vscode-extension/dist/",
     "typecheck": "tsc --noEmit",
-    "package": "npm run build && vsce package --no-dependencies && code --install-extension spec-editor-vscode-*.vsix --force",
+    "package": "npm run build && vsce package --no-dependencies && code --install-extension spec-editor-vscode-$npm_package_version.vsix --force",
     "lint": "eslint src/",
-    "test-e2e": "node src/test/runTests.js"
+    "lint:fix": "eslint src/ --fix",
+    "test-e2e": "node src/test/runTests.js",
+    "test-unit": "esbuild src/blobDocuments.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/blobDocuments.test.js && esbuild src/proLoader.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/proLoader.test.js && node --test src/test/blobDocuments.node.test.js src/test/proLoader.node.test.js"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/mocha": "^10.0.0",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
-    "@vscode/test-electron": "^3.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.70.0",
+    "@typescript-eslint/parser": "^8.70.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.9.2",
     "esbuild": "^0.24.0",
+    "eslint": "^10.11.0",
     "mocha": "^10.0.0",
     "typescript": "^5.3.0"
   }

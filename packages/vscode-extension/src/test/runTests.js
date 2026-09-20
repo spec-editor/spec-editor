@@ -8,10 +8,38 @@
  */
 const { runTests } = require("@vscode/test-electron");
 const path = require("path");
+const fs = require("fs");
 const { execSync } = require("child_process");
 const http = require("http");
 
 const MCP_PORT = 8088;
+
+/**
+ * Remove element files left behind in the E2E test workspace (Product/aspects)
+ * by a previous run. The suite creates/deletes elements (e.g. "modules" entries
+ * with auto-generated ids like MOD-001) without fully cleaning up after itself;
+ * leftovers accumulate across runs and can collide with ids generated in a
+ * later run, causing intermittent failures such as a newly created element
+ * not showing up in list_all_elements. Only touches Product/aspects, never
+ * methodology.yaml or anything outside the fixture workspace.
+ */
+function cleanTestWorkspace() {
+  const aspectsDir = path.resolve(__dirname, "../../../../Product/aspects");
+  try {
+    const entries = fs.readdirSync(aspectsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      fs.rmSync(path.join(aspectsDir, entry.name), {
+        recursive: true,
+        force: true,
+      });
+    }
+    console.log(
+      "Cleaned test workspace: " + aspectsDir + " (" + entries.length + " entries removed)",
+    );
+  } catch {
+    // aspects/ doesn't exist yet — nothing to clean
+  }
+}
 
 /** Kill any process on MCP_PORT and stop Docker if it owns the port. */
 function ensurePortFree() {
@@ -65,9 +93,25 @@ function ensurePortFree() {
 
 async function main() {
   try {
+    // If this script itself is run from a terminal hosted inside VS Code
+    // (e.g. VS Code's own integrated terminal, or an extension host such as
+    // Claude Code's), VS Code sets ELECTRON_RUN_AS_NODE=1 in the shell env.
+    // @vscode/test-electron spawns the downloaded VS Code/Electron binary
+    // inheriting process.env, so that flag leaks into the child and makes
+    // the packaged app run as a bare Node process instead of launching the
+    // UI — it then tries to require() the workspace path positional arg as
+    // a script, failing with "Cannot find module '<workspace>'". Strip it
+    // (and the parent VS Code IPC hook, which could otherwise cause the
+    // spawned instance to try to attach to the host window) before
+    // launching so the test instance always starts as a real, standalone
+    // VS Code app. See https://github.com/microsoft/vscode-test/issues/79.
+    delete process.env.ELECTRON_RUN_AS_NODE;
+    delete process.env.VSCODE_IPC_HOOK;
+
     // Pre-test cleanup: ensure MCP port is free (kill local + Docker)
     console.log("Cleaning up before tests...");
     await ensurePortFree();
+    cleanTestWorkspace();
     // Path to the extension
     const extensionDevelopmentPath = path.resolve(__dirname, "../../");
 

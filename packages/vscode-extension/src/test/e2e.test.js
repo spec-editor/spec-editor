@@ -97,6 +97,33 @@ async function run() {
       assert.ok(spec.length >= 6, "Expected >=6, got " + spec.length);
     }),
 
+    // ── Diff (task 6.2c): "Show changes" / "Show history" commands ────
+    check("Command: showChanges is registered", async function () {
+      var cmds = await vscode.commands.getCommands(true);
+      assert.ok(
+        cmds.indexOf("specEditor.showChanges") !== -1,
+        "specEditor.showChanges should be registered",
+      );
+    }),
+
+    check("Command: showChangesForElement is registered", async function () {
+      var cmds = await vscode.commands.getCommands(true);
+      assert.ok(
+        cmds.indexOf("specEditor.showChangesForElement") !== -1,
+        "specEditor.showChangesForElement should be registered",
+      );
+    }),
+
+    // ── Code deltas (phase 7.5): "Show code" command + spec-editor-git:
+    // content provider (showChanges above also lists code deltas now). ──
+    check("Command: showCodeForElement is registered", async function () {
+      var cmds = await vscode.commands.getCommands(true);
+      assert.ok(
+        cmds.indexOf("specEditor.showCodeForElement") !== -1,
+        "specEditor.showCodeForElement should be registered",
+      );
+    }),
+
     check("Configuration has defaults", function () {
       assert.strictEqual(typeof cfg.get("mcpPort"), "number");
       assert.strictEqual(typeof cfg.get("pythonPath"), "string");
@@ -249,14 +276,14 @@ async function run() {
         "pythonPath",
         "autoStartMcp",
         "mcpMode",
-        "agent1.provider",
-        "agent1.model",
-        "agent1.temperature",
-        "agent1.maxTokens",
-        "agent2.provider",
-        "agent2.model",
-        "agent2.temperature",
-        "agent2.maxTokens",
+        "reasoningModel.provider",
+        "reasoningModel.model",
+        "reasoningModel.temperature",
+        "reasoningModel.maxTokens",
+        "chatModel.provider",
+        "chatModel.model",
+        "chatModel.temperature",
+        "chatModel.maxTokens",
         "orchestrator.provider",
         "orchestrator.model",
         "orchestrator.temperature",
@@ -283,6 +310,7 @@ async function run() {
     // ── Project lifecycle ────────────────────────────────────────────
     check("Scenario: auto-init creates methodology.yaml", function () {
       // After autoStartMcp, the workspace (Product/) should have methodology.yaml
+      var fs = require("fs");
       var path = require("path");
       var projDir = path.resolve(__dirname, "..", "..", "..", "..", "Product");
       var exists = fs.existsSync(projDir + "/methodology.yaml");
@@ -747,6 +775,7 @@ async function run() {
 
     // ── Project switching ────────────────────────────────────────────
     check("Status bar: updates on project switch", async function () {
+      var path = require("path");
       // Wait for MCP to be truly ready (not just spawned)
       var ready = false;
       for (var i = 0; i < 15; i++) {
@@ -805,6 +834,7 @@ async function run() {
     check("Scenario: project persists in workspaceState", async function () {
       // Simulate: user opens project, reload happens, project restores.
       // 1. Switch to project (this saves lastProject)
+      var path = require("path");
       var projectPath = path.resolve(__dirname, "..", "..", "..", "..", "Product");
       await vscode.commands.executeCommand(
         "specEditor._testSwitchProject",
