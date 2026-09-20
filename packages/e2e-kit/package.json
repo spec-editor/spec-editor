@@ -1,0 +1,39 @@
+{
+  "name": "@spec-editor/e2e-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Demo video capture and shared e2e utilities on top of Playwright",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./timeline": {
+      "types": "./dist/timeline.d.ts",
+      "default": "./dist/timeline.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "node --test test/*.test.ts",
+    "prepare": "npm run build"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.59"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
