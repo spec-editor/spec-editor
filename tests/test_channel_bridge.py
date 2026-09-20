@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import pytest
 
-
 # =========================================================================
 # ChannelEvent model tests
 # =========================================================================
@@ -414,81 +413,11 @@ def _try_redis_ping() -> bool:
 # =========================================================================
 
 
-class TestCycleWithChannels:
-    """Verify that sync_external_channels and route_channel_events steps work."""
-
-    def test_engine_has_channel_steps_registered(self):
-        """The engine's tool registry includes channel-related steps."""
-        from spec_editor_cycle.engine import WorkflowEngine
-        from src.storage.filesystem import FilesystemStorage
-
-        storage = FilesystemStorage(".")
-        engine = WorkflowEngine(storage, ".")
-
-        assert "sync_external_channels" in engine._handlers
-        assert "route_channel_events" in engine._handlers
-        assert callable(engine._handlers["sync_external_channels"])
-        assert callable(engine._handlers["route_channel_events"])
-
-    def test_sync_external_no_local_yaml(self):
-        """When no local.yaml exists, sync returns empty result gracefully."""
-        import tempfile
-        from pathlib import Path
-
-        from spec_editor_cycle.engine import WorkflowEngine
-        from src.storage.filesystem import FilesystemStorage
-
-        with tempfile.TemporaryDirectory() as td:
-            storage = FilesystemStorage(Path(td))
-            engine = WorkflowEngine(storage, td)
-
-            import asyncio
-            result = asyncio.run(engine._sync_external_channels(project_path=td))
-
-            assert result["channels_synced"] == 0
-            assert result["items_pulled"] == 0
-            assert "message" in result
-
-    def test_route_channel_events_no_buffered(self):
-        """When no events are buffered, routing returns empty."""
-        import tempfile
-        from pathlib import Path
-
-        from spec_editor_cycle.engine import WorkflowEngine
-        from src.storage.filesystem import FilesystemStorage
-
-        with tempfile.TemporaryDirectory() as td:
-            storage = FilesystemStorage(Path(td))
-            engine = WorkflowEngine(storage, td)
-            engine._pending_channel_events = []
-
-            import asyncio
-            result = asyncio.run(engine._route_channel_events(project_path=td))
-
-            assert result["routed"] == 0
-            assert "message" in result
-
-    def test_event_buffer_cleared_after_sync(self):
-        """After sync_external_channels, buffer is emptied (non-destructive)."""
-        from pathlib import Path
-
-        from spec_editor_cycle.engine import WorkflowEngine
-        from src.storage.filesystem import FilesystemStorage
-
-        storage = FilesystemStorage(Path("."))
-        engine = WorkflowEngine(storage, ".")
-
-        # Simulate events accumulated during a cycle
-        engine._record_event("dispatched", "SRC-001", "Test", "reviewed", "dispatched", "msg")
-        engine._record_event("test_failed", "SRC-002", "Fail", "", "", "3 failures", "error")
-        assert len(engine._pending_channel_events) == 2
-
-        # Sync should capture and clear
-        import asyncio
-        asyncio.run(engine._sync_external_channels(project_path="."))
-
-        # Buffer is now empty
-        assert len(engine._pending_channel_events) == 0
+class TestChannelConfigValidation:
+    """The class this used to live in moved to the plugin's own test
+    suite — its other methods all exercised the plugin's own workflow
+    engine; this one is pure core (``ChannelConfig.validate_configs``),
+    so it stays."""
 
     def test_config_validation_catches_errors(self):
         """Config validation detects missing fields and invalid kinds."""

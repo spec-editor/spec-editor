@@ -8,7 +8,6 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-
 # =========================================================================
 # Data model tests
 # =========================================================================
@@ -242,22 +241,25 @@ class TestExternalChannelABC:
         assert ExternalChannel is not None
 
     def test_abc_has_pull(self):
-        from src.channels import ExternalChannel
         import inspect
+
+        from src.channels import ExternalChannel
 
         assert hasattr(ExternalChannel, "pull")
         assert inspect.iscoroutinefunction(ExternalChannel.pull)
 
     def test_abc_has_push(self):
-        from src.channels import ExternalChannel
         import inspect
+
+        from src.channels import ExternalChannel
 
         assert hasattr(ExternalChannel, "push")
         assert inspect.iscoroutinefunction(ExternalChannel.push)
 
     def test_abc_has_validate_connection(self):
-        from src.channels import ExternalChannel
         import inspect
+
+        from src.channels import ExternalChannel
 
         assert hasattr(ExternalChannel, "validate_connection")
         assert inspect.iscoroutinefunction(ExternalChannel.validate_connection)
@@ -304,19 +306,14 @@ class TestTrackerChannelABC:
         assert TrackerChannel.kind == "tracker"
 
 
-class TestLogChannelABC:
-    """LogChannel ABC — for streaming event channels."""
-
-    def test_inherits_external_channel(self):
-        from src.channels import ExternalChannel
-        from src.channels.log_channel import LogChannel
-
-        assert issubclass(LogChannel, ExternalChannel)
-
-    def test_kind_is_log(self):
-        from src.channels.log_channel import LogChannel
-
-        assert LogChannel.kind == "log"
+# ``LogChannel`` and its two structural checks now live with the plugin that
+# owns them, in that plugin's own test suite. They used to sit here behind an
+# ``importorskip``, which made this suite *skip* them when the plugin was
+# absent rather than not having them — and a skipped test is
+# indistinguishable from a passing one in a summary line, so the boundary it
+# appeared to draw was not one. Core keeps the CHAT and TRACKER abstractions
+# above and the factory below; the LOG kind belongs to whatever contributes
+# it, tests included.
 
 
 # =========================================================================
@@ -376,8 +373,8 @@ class TestProGating:
 
     def test_free_tier_skips_pro_plugin(self):
         """On FREE tier, pro_required plugins are not loaded."""
-        from src.licensing.models import ProductTier
         from src.hooks import SpecEditorPlugin
+        from src.licensing.models import ProductTier
 
         # Simulate plugin discovery filtering
         plugin = SpecEditorPlugin()
@@ -390,8 +387,8 @@ class TestProGating:
 
     def test_pro_tier_loads_pro_plugin(self):
         """On PRO tier, pro_required plugins are loaded."""
-        from src.licensing.models import ProductTier
         from src.hooks import SpecEditorPlugin
+        from src.licensing.models import ProductTier
 
         plugin = SpecEditorPlugin()
         plugin.pro_required = True

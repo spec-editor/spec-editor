@@ -79,7 +79,7 @@ class TelegramChatChannel(ChatChannel):
         watcher = TelegramWatcher(hook_config)
 
         import asyncio
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
 
         # Fetch messages from the last hour by default
         since = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -127,8 +127,9 @@ class TelegramChatChannel(ChatChannel):
         text = f"{prefix} [{event.element_id}] {event.message}"
 
         try:
-            from telethon import TelegramClient
             import asyncio
+
+            from telethon import TelegramClient
 
             api_id = int(self._config.config.get("api_id", 0))
             api_hash = str(self._config.config.get("api_hash", ""))

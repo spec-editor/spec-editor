@@ -15,3 +15,10 @@ workflow:
       params:
         command: "export JH=$(cat /tmp/spec-editor-java-home 2>/dev/null) && export JAVA_HOME=${JH:-/opt/homebrew/opt/openjdk@17} && export PATH=$JAVA_HOME/bin:$PATH && cd android && ./gradlew assembleDebug 2>&1 && echo BUILD_OK || (echo BUILD_FAILED; exit 1)"
       description: "Build Android APK using persisted JAVA_HOME"
+
+    - id: record_deployment
+      tool: terminal
+      params:
+        command: "spec-editor deploy-record -p . --env ${SPEC_EDITOR_DEPLOY_ENV:-ENV-test} --commit $(git rev-parse --short HEAD) --status live --json || true"
+      description: "Record this deployment as a `deployment` element (best-effort — never fails the workflow)"
+      continue_on_failure: true

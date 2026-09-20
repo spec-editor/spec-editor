@@ -6,10 +6,11 @@
 
 workflow:
   name: cycle_loop
-  version: "12.0"
+  version: "12.3"
   description: >
     Unified loop: health → generate code for reviewed specs → fix bugs
-    → run targeted tests → accept → deploy → recheck → escalate.
+    → run targeted tests → accept → deploy → verify on test → recheck
+    → observe promotions → escalate.
 
   state:
     logs_path: "logs/"
@@ -19,6 +20,18 @@ workflow:
     - id: sync_channels_in
       tool: sync_external_channels
       description: "Pull cards/issues from Planka, Jira, Trello → publish to event bridge. Push pending lifecycle events back."
+
+    # ── Ingest production incidents (log channels → SRC-BUG-*) ──
+    - id: ingest_incidents
+      tool: ingest_incidents
+      description: "Pull log channels → SRC-BUG-* with env/signature → trace violates"
+      continue_on_failure: true
+
+    # ── Formulator: traced incidents → validated change-request artifacts ──
+    - id: formulate_changes
+      tool: formulate_change
+      description: "Traced SRC-BUG-* → IMP-CR-*/TC-CR-* change request + acceptance criteria → formulate gate"
+      continue_on_failure: true
 
     # ── Scan for issues ──
     - id: health_check
@@ -71,10 +84,22 @@ workflow:
       when: "{{need_deploy}}"
       description: "DevOps: build & deploy"
 
+    # ── Verifier: prove change-requests on the test stand (stage 5) ──
+    - id: verify_changes
+      tool: verify_change
+      description: "Run acceptance TCs + re-check incident recurrence for IMP-CR-* deployed to test → promote gate on pass"
+      continue_on_failure: true
+
     # ── Sync channels: push all lifecycle events back ──
     - id: sync_channels_out
       tool: sync_external_channels
       description: "Push status changes back to Planka, Jira, Trello. Pull any new cards."
+
+    # ── Promoter: close incidents by observation once promoted (stage 6) ──
+    - id: observe_promotions
+      tool: observe_promotion
+      description: "Post-promotion observation window: close (no recurrence) or reopen (recurrence found) origin incidents"
+      continue_on_failure: true
 
     # ── Always: recover blocked bugs ──
     - id: recheck

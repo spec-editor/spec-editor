@@ -28,9 +28,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.channels.http_helpers import get_aiohttp, http_get, http_post
 from src.channels.models import ChannelConfig, LifecycleEvent, TrackerItem
 from src.channels.tracker_channel import TrackerChannel
-from src.channels.http_helpers import get_aiohttp, http_get, http_post
 
 
 class JiraTrackerChannel(TrackerChannel):

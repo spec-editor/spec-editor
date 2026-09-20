@@ -15,11 +15,12 @@ Configuration (local.yaml):
 """
 
 from __future__ import annotations
+
 from typing import Any
 
 from src.channels.chat_channel import ChatChannel
-from src.channels.models import ChannelConfig, ChatItem, LifecycleEvent
 from src.channels.http_helpers import get_aiohttp, http_get, http_post
+from src.channels.models import ChannelConfig, ChatItem, LifecycleEvent
 
 
 class SlackChatChannel(ChatChannel):
