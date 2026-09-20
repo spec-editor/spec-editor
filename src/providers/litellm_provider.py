@@ -21,6 +21,90 @@ logger = get_logger(__name__)
 _REQUEST_TIMEOUT = 90
 
 
+def _get_field(raw: Any, key: str, default: Any = None) -> Any:
+    """Read ``key`` from ``raw``, which may be a dict or an object (attribute access).
+
+    litellm returns response/usage objects; the cloud-proxy HTTP path
+    hands back plain dicts. Never raises — missing/odd shapes just fall
+    back to ``default``.
+    """
+    try:
+        if isinstance(raw, dict):
+            return raw.get(key, default)
+        return getattr(raw, key, default)
+    except Exception:
+        return default
+
+
+def extract_usage(raw: Any) -> LLMUsage:
+    """Parse a provider "usage" object/dict into :class:`LLMUsage`.
+
+    Accepts several shapes (dict or attribute access on both ``raw`` and
+    any nested field), and never raises — an unrecognized or partially
+    missing shape just yields zeros for the fields it lacks:
+
+    - Base (all providers): ``prompt_tokens`` / ``completion_tokens`` /
+      ``total_tokens``.
+    - Anthropic-style: ``cache_read_input_tokens`` (→ cache_read) and
+      ``cache_creation_input_tokens`` (→ cache_write).
+    - OpenAI-style: ``prompt_tokens_details.cached_tokens`` (→ cache_read).
+    - DeepSeek-style: ``prompt_cache_hit_tokens`` (→ cache_read) and
+      ``prompt_cache_miss_tokens`` (→ cache_write, only when no other
+      cache-write info was found — a cache miss is not really a cache
+      write, it's the best signal DeepSeek gives us when nothing else is
+      available).
+    """
+    if raw is None:
+        return LLMUsage()
+
+    try:
+        prompt_tokens = int(_get_field(raw, "prompt_tokens", 0) or 0)
+        completion_tokens = int(_get_field(raw, "completion_tokens", 0) or 0)
+        total_tokens = int(_get_field(raw, "total_tokens", 0) or 0)
+    except Exception:
+        prompt_tokens = completion_tokens = total_tokens = 0
+
+    cache_read_tokens = 0
+    cache_write_tokens = 0
+
+    try:
+        # Anthropic-style top-level fields.
+        anthropic_read = _get_field(raw, "cache_read_input_tokens")
+        anthropic_write = _get_field(raw, "cache_creation_input_tokens")
+        if anthropic_read:
+            cache_read_tokens = int(anthropic_read)
+        if anthropic_write:
+            cache_write_tokens = int(anthropic_write)
+
+        # OpenAI-style nested details.
+        if not cache_read_tokens:
+            details = _get_field(raw, "prompt_tokens_details")
+            if details is not None:
+                cached = _get_field(details, "cached_tokens")
+                if cached:
+                    cache_read_tokens = int(cached)
+
+        # DeepSeek-style hit/miss counters.
+        if not cache_read_tokens:
+            hit = _get_field(raw, "prompt_cache_hit_tokens")
+            if hit:
+                cache_read_tokens = int(hit)
+        if not cache_write_tokens:
+            miss = _get_field(raw, "prompt_cache_miss_tokens")
+            if miss:
+                cache_write_tokens = int(miss)
+    except Exception:
+        pass  # cache fields are best-effort; base usage above still stands
+
+    return LLMUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_write_tokens=cache_write_tokens,
+    )
+
+
 def _safe_json_loads(text: str | None) -> dict[str, Any]:
     """Parse tool-call arguments JSON, tolerating truncation/malformation.
 
@@ -74,6 +158,11 @@ class LiteLLMProvider(LLMProvider):
         self._cloud_proxy_url = cloud_proxy_url
         self._cloud_token = cloud_token
         self._extra_kwargs = kwargs
+
+    @property
+    def model(self) -> str:
+        """This provider's model id (for cost-estimation lookups etc.)."""
+        return self._model
 
     @property
     def uses_cloud_proxy(self) -> bool:
@@ -278,11 +367,7 @@ class LiteLLMProvider(LLMProvider):
             ]
 
         usage_data = data.get("usage", {})
-        usage = LLMUsage(
-            prompt_tokens=usage_data.get("prompt_tokens", 0),
-            completion_tokens=usage_data.get("completion_tokens", 0),
-            total_tokens=usage_data.get("total_tokens", 0),
-        )
+        usage = extract_usage(usage_data)
 
         reasoning = message.get("reasoning_content", None)
 
@@ -376,11 +461,7 @@ class LiteLLMProvider(LLMProvider):
 
         usage = LLMUsage()
         if hasattr(response, "usage") and response.usage:
-            usage = LLMUsage(
-                prompt_tokens=response.usage.prompt_tokens or 0,
-                completion_tokens=response.usage.completion_tokens or 0,
-                total_tokens=response.usage.total_tokens or 0,
-            )
+            usage = extract_usage(response.usage)
 
         logger.info(
             "litellm_call",

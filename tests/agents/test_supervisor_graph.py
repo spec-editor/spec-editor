@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.agents.supervisor_graph import SupervisorGraph, TeamState
-from src.tracing import implements
 from src.config.settings import AgentsConfig
 from src.providers.base import (
     LLMProvider,
@@ -31,7 +30,7 @@ from src.providers.base import (
     ToolDef,
 )
 from src.storage.adapter import StorageAdapter
-
+from src.tracing import implements
 
 # ======================================================================
 # @implements annotation

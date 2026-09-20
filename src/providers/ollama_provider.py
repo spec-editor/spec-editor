@@ -44,6 +44,11 @@ class OllamaProvider(LLMProvider):
         self._url = f"{host}/api/chat"
         self._request_timeout = request_timeout
 
+    @property
+    def model(self) -> str:
+        """This provider's model id (for cost-estimation lookups etc.)."""
+        return self._model
+
     async def complete(
         self,
         messages: list[Message],

@@ -2,9 +2,11 @@
 
 Replaces DialogueManager + MessageBus for LangGraph mode.
 Architecture:
-  supervisor → runs agent_1 and agent_2 in parallel via asyncio.gather
+  supervisor → runs N analysis agents in parallel via asyncio.gather
+  (the legacy Agent 1 / Agent 2 pair when nothing is configured — see
+  AgentRegistry / _resolve_agent_keys — or a v2 agents.yaml team)
   Each agent does a full LLM+tools loop within its task
-  Supervisor waits for both, then reassesses metrics and continues/ends
+  Supervisor waits for all of them, then reassesses metrics and continues/ends
 
 Key: agents run in PARALLEL within each round via asyncio.gather,
 sharing the same storage (thread-safe via filesystem writes).
@@ -13,9 +15,11 @@ sharing the same storage (thread-safe via filesystem writes).
 import asyncio
 import json
 import operator
+import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Callable, Literal
 
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -23,7 +27,6 @@ from typing_extensions import TypedDict
 
 from src.agents.provider import AgentProvider, AgentRunResult
 from src.config import get_logger
-from src.tracing import implements
 from src.config.settings import AgentsConfig
 from src.mcp.metrics import MetricsReport, compute_metrics
 from src.providers.base import (
@@ -36,8 +39,57 @@ from src.providers.base import (
     ToolDef,
 )
 from src.storage.adapter import StorageAdapter
+from src.tracing import implements
+
+if TYPE_CHECKING:
+    from src.agents.registry import AgentRegistry, AgentSpec, TeamSpec
 
 logger = get_logger(__name__)
+
+# ──────────────────────────────────────────────────────────────────
+# N-agent generalization: the legacy Agent 1 / Agent 2 pair is now just
+# the default resolution of a registry-driven agent set. See
+# SupervisorGraph._resolve_agent_keys for the selection rule.
+# ──────────────────────────────────────────────────────────────────
+
+_LEGACY_AGENT_KEYS: list[str] = ["analytic-1", "analytic-2"]
+
+# Roles shaped like the default analysis pair ("agent-1", "agent-2", ...).
+# A registry team qualifies as an "analysis team" (the default team, when
+# none is specified) if at least one of its members has such a role.
+_ANALYSIS_ROLE_RE = re.compile(r"^agent-\d+$")
+
+# _build_context still accepts the pre-refactor semantic names "agent_1"/
+# "agent_2" (some callers/tests use them) as aliases for the two default
+# registry keys, so the legacy prompt text keeps being selected for them.
+_LEGACY_CONTEXT_ALIASES: dict[str, str] = {
+    "agent_1": "analytic-1",
+    "agent_2": "analytic-2",
+}
+
+
+@dataclass
+class AgentSlot:
+    """Everything needed to run one analysis agent's turn.
+
+    ``legacy_provider_slot`` is deliberately not a live provider instance:
+    providers are built fresh every round inside ``_agent_loop`` (via
+    ``SupervisorGraph._make_provider``), matching pre-refactor behavior
+    exactly — including how a ``provider_factory`` that raises is
+    tolerated per-round by ``asyncio.gather(..., return_exceptions=True)``
+    rather than failing at graph construction time. The field is
+    "agent_1"/"agent_2" for the legacy pair (call ``self._provider_factory``
+    with that literal string, unchanged), or ``None`` for any other (v2
+    registry) agent, which instead prefers ``create_provider_for_agent``.
+    """
+
+    key: str
+    spec: "AgentSpec | None"
+    display_name: str
+    prompt: str
+    tools: list[ToolDef]
+    handlers: dict[str, Callable]
+    legacy_provider_slot: str | None
 
 
 class TeamState(TypedDict):
@@ -48,11 +100,14 @@ class TeamState(TypedDict):
     total_calls: int  # cumulative LLM calls across whole team
     total_writes: int  # cumulative writes (elements + relationships)
     total_cost: float  # cumulative cost across whole team
-    # Per-agent counters (for logging only, not budgeting)
-    agent1_calls: int
-    agent2_calls: int
-    agent1_cost: float
-    agent2_cost: float
+    # Per-agent counters (for logging only, not budgeting), keyed by
+    # registry agent key (e.g. "analytic-1"). Each value has shape
+    # {"calls": int, "cost": float, "task": str, "active": bool}.
+    # Replaces the old fixed agent1_calls/agent2_calls/agent1_cost/
+    # agent2_cost/agent1_task/agent2_task fields — see
+    # SupervisorGraph._migrate_checkpoint_agents for old-checkpoint
+    # backward compatibility.
+    agents: dict[str, dict]
     # Metrics tracked across the team
     last_metrics: dict | None
     prev_metrics: dict | None  # metrics from previous round for staleness detection
@@ -64,9 +119,6 @@ class TeamState(TypedDict):
     max_time_seconds: float
     status: str  # "running", "complete", "timeout", "stalled"
     last_activity: float
-    # Agent-specific task messages
-    agent1_task: str
-    agent2_task: str
 
 
 @implements("CA-003")
@@ -94,6 +146,8 @@ class SupervisorGraph:
         project_path: Path | None = None,
         source_dir: str = "",
         ci_threshold: float | None = None,
+        team: str | None = None,
+        agent_keys: list[str] | None = None,
     ) -> None:
         self._storage = storage
         self._config = config
@@ -112,7 +166,262 @@ class SupervisorGraph:
         self._graph: CompiledStateGraph | None = None
         self._helper_counter = 0
         self._helper_tasks: list[asyncio.Task] = []
+
+        # ── N-agent generalization ──
+        # self._agent_keys: ordered registry keys of the analysis agents to
+        # run (default: the legacy Agent 1/Agent 2 pair — see
+        # _resolve_agent_keys for the exact rule).
+        # self._agents: built slot (provider/prompt/tools/handlers) per key.
+        registry = self._load_registry()
+        self._agent_keys: list[str] = self._resolve_agent_keys(
+            registry, team, agent_keys
+        )
+        self._agents: dict[str, AgentSlot] = {
+            key: self._build_agent_slot(key, registry.get_agent(key))
+            for key in self._agent_keys
+        }
+
         self._build_graph()
+
+    # ═══════════════════════════════════════════════════════════════
+    # Registry-driven agent set (N-agent generalization)
+    # ═══════════════════════════════════════════════════════════════
+
+    def _load_registry(self) -> "AgentRegistry":
+        """Load the agent registry for ``self._project_path``.
+
+        Falls back to the hardcoded defaults (identical content to the
+        registry's ``AgentRegistry.from_dict({})``) when no project path
+        is set, or the project's ``agents.yaml`` fails to load/validate —
+        this method never raises.
+        """
+        from src.agents.registry import AgentRegistry
+
+        if not self._project_path:
+            return AgentRegistry.from_dict({})
+        try:
+            return AgentRegistry.load(self._project_path)
+        except Exception:
+            return AgentRegistry.from_dict({})
+
+    def _resolve_agent_keys(
+        self,
+        registry: "AgentRegistry",
+        team: str | None,
+        agent_keys: list[str] | None,
+    ) -> list[str]:
+        """Resolve the ordered set of analysis-agent keys to run.
+
+        Precedence:
+          1. ``agent_keys``, verbatim, if given.
+          2. ``team``'s members whose role looks like "agent-<N>" (the
+             shape of the legacy Agent 1 / Agent 2 pair — see
+             ``_ANALYSIS_ROLE_RE``), if ``team`` is given and resolves to
+             at least one such member.
+          3. No ``team`` given: the first registry team (declaration
+             order) that has such members. For the hardcoded defaults
+             (``AgentRegistry`` with no v2 ``agents.yaml``) this is the
+             "product" team's analytic-1 (role "agent-1") / analytic-2
+             (role "agent-2") — i.e. identical to today when nothing is
+             configured.
+          4. Contract 6.4e — no team qualified under 2/3 (a methodology-
+             driven v2 registry, e.g. from ``spec-editor init``, declares
+             roles by their own domain names — "analyst", "developer",
+             ... — not the legacy "agent-<N>" shape, so 2/3 never match
+             it): every registry agent whose ``role_ref`` (or ``role``,
+             when no ``role_ref`` is set) names a methodology role with
+             ``analysis: true``, in registry declaration order. This is
+             ``compose_team``'s third call site (see
+             ``Product/v1-design-and-plan.md``'s owner decision 8) — it
+             only *selects* among already-registered agents, never
+             composes a new one.
+          5. Otherwise (no team qualifies, and no analysis-role agents
+             exist either): the legacy hardcoded pair
+             ``["analytic-1", "analytic-2"]``, so behavior/tests are
+             unchanged even for a registry that doesn't define either.
+        """
+        if agent_keys:
+            return list(agent_keys)
+
+        def _analysis_members(team_spec: "TeamSpec") -> list[str]:
+            members = []
+            for key in team_spec.agents:
+                agent = registry.get_agent(key)
+                if agent is not None and _ANALYSIS_ROLE_RE.match(agent.role or ""):
+                    members.append(key)
+            return members
+
+        if team:
+            team_spec = registry.get_team(team)
+            if team_spec is not None:
+                members = _analysis_members(team_spec)
+                if members:
+                    return members
+        else:
+            for team_spec in registry.list_teams():
+                members = _analysis_members(team_spec)
+                if members:
+                    return members
+
+        analysis_role_agents = self._analysis_role_agents(registry)
+        if analysis_role_agents:
+            return analysis_role_agents
+
+        return list(_LEGACY_AGENT_KEYS)
+
+    @staticmethod
+    def _analysis_role_agents(registry: "AgentRegistry") -> list[str]:
+        """Registry agents whose ``role_ref`` (or ``role``, when no
+        ``role_ref`` is set) names a role with ``analysis: true``, in
+        ``registry.list_agents()`` declaration order (contract 6.4e).
+        """
+        result: list[str] = []
+        for agent in registry.list_agents():
+            role_name = agent.role_ref or agent.role
+            if not role_name:
+                continue
+            role = registry.get_role(role_name)
+            if role is not None and role.analysis:
+                result.append(agent.key)
+        return result
+
+    def _build_agent_slot(self, key: str, spec: "AgentSpec | None") -> AgentSlot:
+        """Build the provider/prompt/tools/handlers for one analysis agent.
+
+        The two legacy keys reuse the exact objects passed into the
+        constructor (``agent1_prompt``/``agent2_tools``/``agent1_handlers``/
+        etc.) so behavior for the default pair is unchanged. Any other
+        (v2 registry) agent key gets its prompt/tools resolved from its
+        skill via ``_resolve_extra_agent`` (the same skill-lookup
+        mechanism ``_spawn_helper`` already uses for helper agents).
+        """
+        if key == "analytic-1":
+            return AgentSlot(
+                key=key,
+                spec=spec,
+                display_name="Agent 1",
+                prompt=self._agent1_prompt,
+                tools=self._agent1_tools,
+                handlers=self._agent1_handlers,
+                legacy_provider_slot="agent_1",
+            )
+        if key == "analytic-2":
+            return AgentSlot(
+                key=key,
+                spec=spec,
+                display_name="Agent 2",
+                prompt=self._agent2_prompt,
+                tools=self._agent2_tools,
+                handlers=self._agent2_handlers,
+                legacy_provider_slot="agent_2",
+            )
+
+        prompt, tools, handlers = self._resolve_extra_agent(spec)
+        return AgentSlot(
+            key=key,
+            spec=spec,
+            display_name=(spec.name if spec is not None else key),
+            prompt=prompt,
+            tools=tools,
+            handlers=handlers,
+            legacy_provider_slot=None,
+        )
+
+    def _resolve_extra_agent(
+        self, spec: "AgentSpec | None"
+    ) -> tuple[str, list[ToolDef], dict[str, Callable]]:
+        """Resolve prompt/tools/handlers for an agent beyond the legacy pair.
+
+        Mirrors ``_spawn_helper``'s existing skill lookup: tries the
+        agent's first declared skill for a prompt + tool-name restriction,
+        and otherwise falls back to Agent 1's full prompt/tools/handlers
+        (same fallback ``_spawn_helper`` uses when no skill is found).
+        """
+        skill_prompt = ""
+        skill_tool_names: set[str] | None = None
+        skill_name = spec.skills[0] if spec is not None and spec.skills else None
+
+        if skill_name and self._project_path:
+            try:
+                from src.config.skills import SkillsRegistry
+
+                skills_dir = Path(self._project_path) / "skills"
+                file_path = Path(self._project_path) / "skills.yaml"
+                skills_paths: list[Path] = []
+                if skills_dir.is_dir():
+                    skills_paths.append(skills_dir)
+                if file_path.exists():
+                    skills_paths.append(file_path)
+                if skills_paths:
+                    skills_registry = SkillsRegistry(skills_paths)
+                    skill = skills_registry.get(skill_name)
+                    if skill:
+                        skill_prompt = skill.prompt
+                        skill_tool_names = set(skill.tools) if skill.tools else None
+            except Exception:
+                pass
+
+        prompt = skill_prompt or self._agent1_prompt
+        tools = list(self._agent1_tools)
+        handlers = dict(self._agent1_handlers)
+        if skill_tool_names:
+            tools = [t for t in tools if t.name in skill_tool_names]
+            handlers = {k: v for k, v in handlers.items() if k in skill_tool_names}
+        return prompt, tools, handlers
+
+    def _make_provider(self, agent_key: str) -> LLMProvider:
+        """Build a fresh LLM provider for ``agent_key`` for this round.
+
+        Matches pre-refactor behavior of building a new provider on every
+        ``_agent_loop`` call rather than caching one — this is what lets
+        ``asyncio.gather(..., return_exceptions=True)`` tolerate a failing
+        ``provider_factory``/registry lookup per-round instead of at
+        graph construction time.
+
+        Precedence: the legacy pair always uses
+        ``self._provider_factory("agent_1"/"agent_2")`` unchanged. Any
+        other agent prefers the registry-aware
+        ``create_provider_for_agent`` and falls back to
+        ``self._provider_factory(agent_key)`` (today's config path) if
+        that raises or no project path is set.
+        """
+        slot = self._agents.get(agent_key)
+        legacy_slot = slot.legacy_provider_slot if slot is not None else None
+        if legacy_slot is not None:
+            return self._provider_factory(legacy_slot)
+
+        if self._project_path is not None:
+            try:
+                from src.providers import create_provider_for_agent
+
+                return create_provider_for_agent(self._project_path, agent_key)
+            except Exception:
+                pass
+        return self._provider_factory(agent_key)
+
+    @staticmethod
+    def _agent_activation_rule(
+        role: str, creation_needed: bool, linking_needed: bool
+    ) -> bool:
+        """Per-agent activation, generalizing the legacy agent1_active/
+        agent2_active rule to every configured analysis agent.
+
+        - role "agent-1" (the default creator/analyst role): active when
+          there is uncovered work — missing aspects or low connectivity.
+          Exactly today's ``agent1_active`` condition.
+        - role "agent-2" (the default cross-aspect linker role): active
+          when there are orphan elements to connect. Exactly today's
+          ``agent2_active`` condition.
+        - any other role (a team with more than the two default analysis
+          agents, or a role that isn't shaped like "agent-<N>"): active
+          on EITHER condition — an unspecialized agent picks up whichever
+          kind of work is available.
+        """
+        if role == "agent-1":
+            return creation_needed
+        if role == "agent-2":
+            return linking_needed
+        return creation_needed or linking_needed
 
     def _build_graph(self) -> None:
         """Build the graph.
@@ -154,13 +463,14 @@ class SupervisorGraph:
 
         # Try to restore from checkpoint
         checkpoint = self._load_checkpoint() if resume else None
+        agents_state: dict[str, dict] = {}
         if checkpoint:
             initial_messages = checkpoint.get("messages", [])
+            agents_state = self._migrate_checkpoint_agents(checkpoint)
             logger.info(
                 "checkpoint_restored",
                 round=checkpoint.get("round_num", 0),
-                calls_a1=checkpoint.get("agent1_calls", 0),
-                calls_a2=checkpoint.get("agent2_calls", 0),
+                calls={key: a.get("calls", 0) for key, a in agents_state.items()},
                 elements=checkpoint.get("last_metrics", {}).get("total_elements", "?"),
             )
             print(
@@ -175,15 +485,43 @@ class SupervisorGraph:
                 {"role": "user", "content": initial_task},
             ]
 
+        # Ensure every currently configured agent has an entry — covers a
+        # fresh run (agents_state starts empty) and a checkpoint that
+        # predates one of today's configured agent keys.
+        for key in self._agent_keys:
+            agents_state.setdefault(
+                key, {"calls": 0, "cost": 0.0, "task": "", "active": False}
+            )
+
+        # Invariant: total_calls/total_cost must equal the sum of the
+        # per-agent counters. A restored checkpoint's own total_calls/
+        # total_cost fields are only used when they agree with that sum —
+        # an old or corrupted checkpoint that disagrees (e.g. one written
+        # by the pre-fix double-counting code) is overridden by the sum,
+        # with a warning, rather than propagating a stale figure.
+        sum_calls = sum(a.get("calls", 0) for a in agents_state.values())
+        sum_cost = sum(a.get("cost", 0.0) for a in agents_state.values())
+        if checkpoint:
+            checkpoint_calls = checkpoint.get("total_calls", 0)
+            checkpoint_cost = checkpoint.get("total_cost", 0.0)
+            if checkpoint_calls != sum_calls or abs(checkpoint_cost - sum_cost) > 1e-9:
+                logger.warning(
+                    "checkpoint_total_mismatch",
+                    checkpoint_total_calls=checkpoint_calls,
+                    sum_agents_calls=sum_calls,
+                    checkpoint_total_cost=checkpoint_cost,
+                    sum_agents_cost=sum_cost,
+                )
+            total_calls, total_cost = sum_calls, sum_cost
+        else:
+            total_calls, total_cost = 0, 0.0
+
         initial_state: TeamState = {
             "messages": initial_messages,
-            "total_calls": checkpoint.get("total_calls", 0) if checkpoint else 0,
+            "total_calls": total_calls,
             "total_writes": checkpoint.get("total_writes", 0) if checkpoint else 0,
-            "total_cost": checkpoint.get("total_cost", 0.0) if checkpoint else 0.0,
-            "agent1_calls": checkpoint.get("agent1_calls", 0) if checkpoint else 0,
-            "agent2_calls": checkpoint.get("agent2_calls", 0) if checkpoint else 0,
-            "agent1_cost": checkpoint.get("agent1_cost", 0.0) if checkpoint else 0.0,
-            "agent2_cost": checkpoint.get("agent2_cost", 0.0) if checkpoint else 0.0,
+            "total_cost": total_cost,
+            "agents": agents_state,
             "last_metrics": checkpoint.get("last_metrics") if checkpoint else None,
             "prev_metrics": checkpoint.get("prev_metrics") if checkpoint else None,
             "stale_count": checkpoint.get("stale_count", 0) if checkpoint else 0,
@@ -193,8 +531,6 @@ class SupervisorGraph:
             "max_time_seconds": self._config.max_time_minutes * 60,
             "status": "running",
             "last_activity": start_time,
-            "agent1_task": "",
-            "agent2_task": "",
         }
 
         # Only delete checkpoint on fresh start — resume keeps it for crash recovery
@@ -205,14 +541,51 @@ class SupervisorGraph:
             result = await self._graph.ainvoke(initial_state)
         except Exception as exc:
             logger.error("supervisor_graph_error", error=str(exc))
-            # Save checkpoint on crash for recovery
-            self._save_checkpoint(initial_state)
-            result = {"status": "error", "error": str(exc)}
+            # Keep the per-round checkpoint written by _supervisor_node so that
+            # --resume can recover; overwriting it with initial_state and then
+            # deleting it (the previous behaviour) made recovery impossible.
+            return {"status": "error", "error": str(exc)}
 
         # Clean up checkpoint on successful completion (both fresh and resume)
         self._delete_checkpoint()
 
         return result
+
+    @staticmethod
+    def _migrate_checkpoint_agents(checkpoint: dict) -> dict[str, dict]:
+        """Migrate a checkpoint's per-agent counters to the ``agents`` shape.
+
+        New-format checkpoints already have an ``agents`` dict and are
+        returned as a shallow copy, unchanged. Old-format checkpoints
+        (pre-N-agent-refactor) carry flat ``agent1_calls``/``agent2_calls``/
+        ``agent1_cost``/``agent2_cost``/``agent1_task``/``agent2_task``
+        fields; these are migrated onto ``analytic-1``/``analytic-2`` (the
+        ``agent_1``/``agent_2`` targets in
+        ``src.agents.registry.LEGACY_KEY_MAP``).
+        """
+        from src.agents.registry import LEGACY_KEY_MAP
+
+        existing = checkpoint.get("agents")
+        if isinstance(existing, dict):
+            return dict(existing)
+
+        agents: dict[str, dict] = {}
+        for legacy_prefix, default_key in (
+            ("agent1", LEGACY_KEY_MAP["agent_1"]),
+            ("agent2", LEGACY_KEY_MAP["agent_2"]),
+        ):
+            calls = checkpoint.get(f"{legacy_prefix}_calls")
+            cost = checkpoint.get(f"{legacy_prefix}_cost")
+            task = checkpoint.get(f"{legacy_prefix}_task")
+            if calls is None and cost is None and task is None:
+                continue
+            agents[default_key] = {
+                "calls": calls or 0,
+                "cost": cost or 0.0,
+                "task": task or "",
+                "active": False,
+            }
+        return agents
 
     # ═══════════════════════════════════════════════════════════════
     # Supervisor Node
@@ -375,38 +748,57 @@ class SupervisorGraph:
 
         # ── Decide which agents to activate ──
 
-        agent1_active = False
-        agent2_active = False
-
         metrics_aspects = metrics.get("aspects", {})
         missing_aspects = self._get_missing_aspects(metrics_aspects)
+        creation_needed = bool(missing_aspects) or connectivity < 0.5
+        linking_needed = orphans > 0 and non_src > 0
 
-        if missing_aspects or connectivity < 0.5:
-            agent1_active = True
-        if orphans > 0 and non_src > 0:
-            agent2_active = True
+        # Per-agent activation — generalizes the legacy agent1_active/
+        # agent2_active rule (see _agent_activation_rule) to every
+        # configured analysis agent, in self._agent_keys order.
+        active: dict[str, bool] = {}
+        for key in self._agent_keys:
+            slot = self._agents[key]
+            role = slot.spec.role if slot.spec is not None else ""
+            active[key] = self._agent_activation_rule(
+                role, creation_needed, linking_needed
+            )
 
-        # If nothing specific, let both work
-        if not agent1_active and not agent2_active:
-            agent1_active = True
-            agent2_active = True
+        # If nothing specific, let every agent work (same fallback as before).
+        if not any(active.values()):
+            active = dict.fromkeys(self._agent_keys, True)
 
-        # Don't activate agents with no prompt/tools (disabled).
-        if not self._agent2_prompt or not self._agent2_tools:
-            agent2_active = False
+        # Don't activate agents with no prompt/tools (disabled) —
+        # generalizes the legacy "no Agent 2 prompt/tools -> agent2
+        # disabled" check to every agent.
+        for key in self._agent_keys:
+            slot = self._agents[key]
+            if active.get(key) and (not slot.prompt or not slot.tools):
+                active[key] = False
 
         # ── Prepare and run ──
 
         new_round = state["round_num"] + 1
 
-        agent1_task = self._build_context(metrics, "agent_1") if agent1_active else ""
-        agent2_task = self._build_context(metrics, "agent_2") if agent2_active else ""
+        agents_state = state.setdefault("agents", {})
+        for key in self._agent_keys:
+            agent_state = agents_state.setdefault(
+                key, {"calls": 0, "cost": 0.0, "task": "", "active": False}
+            )
+            agent_state["active"] = active.get(key, False)
+            agent_state["task"] = (
+                self._build_context(metrics, key) if active.get(key) else ""
+            )
+
+        active_keys = [key for key in self._agent_keys if active.get(key)]
+        active_label = (
+            " + ".join(self._agents[key].display_name for key in active_keys)
+            if active_keys
+            else "(none)"
+        )
 
         print(
-            f"\n[SUPERVISOR] Round {new_round}: "
-            f"{'Agent 1' if agent1_active else ''}"
-            f"{' + ' if agent1_active and agent2_active else ''}"
-            f"{'Agent 2' if agent2_active else ''}"
+            f"\n[SUPERVISOR] Round {new_round}: {active_label}"
             f" | {total} el, {metrics.get('total_relationships', 0)} rel, "
             f"CI={connectivity:.2f}, orphans={orphans}"
             f" | ${cost_per_write:.4f}/write"
@@ -421,41 +813,23 @@ class SupervisorGraph:
         async def _spawner(role: str, task: str) -> dict:
             return await self._spawn_helper(role, task, shared_messages)
 
-        a1_handlers = dict(self._agent1_handlers)
-        a1_handlers["request_helper"] = _spawner
-        a2_handlers = dict(self._agent2_handlers)
-        a2_handlers["request_helper"] = _spawner
-
         # Per-round budget: soft cap prevents single round from going wild
-        per_agent_budget = max(10, self._max_llm_calls // (2 if agent1_active and agent2_active else 1))
+        per_agent_budget = max(10, self._max_llm_calls // max(len(active_keys), 1))
 
         tasks = []
-        if agent1_active:
+        for key in active_keys:
+            slot = self._agents[key]
+            handlers = dict(slot.handlers)
+            handlers["request_helper"] = _spawner
             tasks.append(
                 self._agent_loop(
                     state=state,
-                    agent_name="Agent 1",
-                    system_prompt=self._agent1_prompt,
-                    tools=self._agent1_tools,
-                    handlers=a1_handlers,
-                    call_count_key="agent1_calls",
-                    cost_key="agent1_cost",
-                    task=agent1_task,
-                    shared_messages=shared_messages,
-                    max_calls=per_agent_budget,
-                )
-            )
-        if agent2_active:
-            tasks.append(
-                self._agent_loop(
-                    state=state,
-                    agent_name="Agent 2",
-                    system_prompt=self._agent2_prompt,
-                    tools=self._agent2_tools,
-                    handlers=a2_handlers,
-                    call_count_key="agent2_calls",
-                    cost_key="agent2_cost",
-                    task=agent2_task,
+                    agent_key=key,
+                    agent_name=slot.display_name,
+                    system_prompt=slot.prompt,
+                    tools=slot.tools,
+                    handlers=handlers,
+                    task=agents_state[key]["task"],
                     shared_messages=shared_messages,
                     max_calls=per_agent_budget,
                 )
@@ -464,37 +838,34 @@ class SupervisorGraph:
         # Wait for all agents in parallel
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        # Aggregate results — accumulate team-level counters.
-        # Each agent returns absolute team totals (snapshot + its delta).
-        # We take the last non-exception result as the authoritative state.
+        # Aggregate results — accumulate team-level counters from each
+        # agent's exact per-round deltas only. Invariant maintained here:
+        # total_cost == sum(agents[*].cost) (and likewise for total_calls)
+        # at every round boundary — never re-add an agent's past cumulative
+        # cost/calls, which is what the pre-fix code did.
         team_deltas = {"total_calls": 0, "total_writes": 0, "total_cost": 0.0}
-        for i, result in enumerate(results):
+        for key, result in zip(active_keys, results, strict=True):
             if isinstance(result, Exception):
-                logger.error("agent_loop_error", agent=i + 1, error=str(result))
+                logger.error("agent_loop_error", agent=key, error=str(result))
                 continue
             if isinstance(result, dict):
-                # Track per-agent deltas for accurate logging
-                a1_delta = result.get("_a1_calls_delta", 0)
-                a2_delta = result.get("_a2_calls_delta", 0)
-                a1_cost_delta = result.get("_a1_cost_delta", 0.0)
-                a2_cost_delta = result.get("_a2_cost_delta", 0.0)
+                agent_state = agents_state.setdefault(
+                    key, {"calls": 0, "cost": 0.0, "task": "", "active": False}
+                )
+                calls_delta = result.get("calls_delta", 0)
+                cost_delta = result.get("cost_delta", 0.0)
+                writes_delta = result.get("writes_delta", 0)
+                agent_state["calls"] = agent_state.get("calls", 0) + calls_delta
+                agent_state["cost"] = agent_state.get("cost", 0.0) + cost_delta
 
-                state["agent1_calls"] = state.get("agent1_calls", 0) + a1_delta
-                state["agent2_calls"] = state.get("agent2_calls", 0) + a2_delta
-                state["agent1_cost"] = state.get("agent1_cost", 0.0) + a1_cost_delta
-                state["agent2_cost"] = state.get("agent2_cost", 0.0) + a2_cost_delta
+                # Team totals: sum of this round's deltas over active agents.
+                team_deltas["total_calls"] += calls_delta
+                team_deltas["total_cost"] += cost_delta
+                team_deltas["total_writes"] += writes_delta
 
-                # Team totals: accumulate deltas from all agents
-                for key in ("total_calls", "total_writes", "total_cost"):
-                    if key in result:
-                        team_deltas[key] = max(
-                            team_deltas[key],
-                            result[key] - state.get(key, 0),
-                        )
-
-        # Apply accumulated team deltas
-        for key in ("total_calls", "total_writes", "total_cost"):
-            state[key] = state.get(key, 0) + team_deltas[key]
+        # Apply accumulated team deltas — the only mutation of team totals.
+        for tkey in ("total_calls", "total_writes", "total_cost"):
+            state[tkey] = state.get(tkey, 0) + team_deltas[tkey]
 
         # Save checkpoint after round for crash recovery
         self._save_checkpoint(state)
@@ -506,10 +877,7 @@ class SupervisorGraph:
             "total_calls": state.get("total_calls", 0),
             "total_writes": state.get("total_writes", 0),
             "total_cost": state.get("total_cost", 0.0),
-            "agent1_calls": state.get("agent1_calls", 0),
-            "agent2_calls": state.get("agent2_calls", 0),
-            "agent1_cost": state.get("agent1_cost", 0.0),
-            "agent2_cost": state.get("agent2_cost", 0.0),
+            "agents": agents_state,
             "stale_count": state.get("stale_count", 0),
             "prev_metrics": state.get("prev_metrics"),
             "status": "running",
@@ -522,34 +890,38 @@ class SupervisorGraph:
     async def _agent_loop(
         self,
         state: TeamState,
+        agent_key: str,
         agent_name: str,
         system_prompt: str,
         tools: list[ToolDef],
         handlers: dict[str, Callable],
-        call_count_key: str,
-        cost_key: str,
         task: str,
         shared_messages: list[dict],
         max_calls: int = 10,
     ) -> dict:
         """Run a full LLM+tools loop for one agent.
 
-        Returns a dict with updated counters.
+        Returns this round's exact deltas (``calls_delta``/``cost_delta``/
+        ``writes_delta``, computed from this round's LLM responses only)
+        plus the agent's new cumulative ``calls``/``cost`` counters. The
+        caller (``_supervisor_node``) must add only the deltas onto team
+        and per-agent totals, preserving the invariant
+        ``total_cost == sum(agents[*].cost)`` at every round boundary.
         Messages are written directly to shared_messages so the sibling
         agent sees them in real-time.
         """
         from src.agents.base import _call_handler, _format_tool_result
 
-        provider = self._provider_factory(
-            "agent_1" if agent_name == "Agent 1" else "agent_2"
-        )
+        provider = self._make_provider(agent_key)
 
         max_calls_this_round = max_calls
         calls_this_round = 0
         consecutive_noop = 0
         round_writes = 0
-        local_calls = state[call_count_key]
-        local_cost = state[cost_key]
+        round_cost = 0.0
+        agent_snapshot = state.get("agents", {}).get(agent_key, {})
+        local_calls = agent_snapshot.get("calls", 0)
+        local_cost = agent_snapshot.get("cost", 0.0)
 
         # Add task message to shared bus immediately so sibling sees it
         if task:
@@ -631,6 +1003,7 @@ class SupervisorGraph:
             completion_tokens = response.usage.completion_tokens
             cost = (prompt_tokens * 0.14 + completion_tokens * 0.28) / 1_000_000
             local_cost += cost
+            round_cost += cost
 
             # Reasoning
             if response.content and response.content.strip():
@@ -766,16 +1139,17 @@ class SupervisorGraph:
                 flush=True,
             )
 
-        # Return team-level aggregates: current counters + this round's delta
-        is_agent1 = call_count_key == "agent1_calls"
+        # Return this round's exact deltas plus this agent's new cumulative
+        # counters — see the docstring invariant. ``calls``/``cost`` are
+        # this agent's new all-time totals (for logging/inspection only);
+        # the deltas are what the caller must add to team/per-agent state.
         return {
-            "total_calls": state.get("total_calls", 0) + calls_this_round,
-            "total_writes": state.get("total_writes", 0) + round_writes,
-            "total_cost": state.get("total_cost", 0.0) + local_cost,
-            "_a1_calls_delta": calls_this_round if is_agent1 else 0,
-            "_a2_calls_delta": 0 if is_agent1 else calls_this_round,
-            "_a1_cost_delta": local_cost if is_agent1 else 0.0,
-            "_a2_cost_delta": 0.0 if is_agent1 else local_cost,
+            "agent_key": agent_key,
+            "calls_delta": calls_this_round,
+            "cost_delta": round_cost,
+            "writes_delta": round_writes,
+            "calls": local_calls,
+            "cost": local_cost,
         }
 
     # ═══════════════════════════════════════════════════════════════
@@ -1121,8 +1495,19 @@ class SupervisorGraph:
             return "finalize"
         return "supervisor"
 
-    def _build_context(self, metrics: dict, agent: str) -> str:
-        """Build a contextual message for the agent before its turn."""
+    def _build_context(self, metrics: dict, agent_key: str) -> str:
+        """Build a contextual message for the agent before its turn.
+
+        ``agent_key`` is a registry agent key (e.g. "analytic-1"), or one
+        of the legacy semantic aliases "agent_1"/"agent_2" — accepted via
+        ``_LEGACY_CONTEXT_ALIASES`` so existing callers/tests that still
+        use the old semantic names keep working. The two default agents
+        (analytic-1/analytic-2) get the exact legacy prompt text,
+        unchanged; any other (v2 registry) agent gets a generic context
+        built from its own ``AgentSpec.aspects`` focus (see
+        ``_build_generic_context``).
+        """
+        agent_key = _LEGACY_CONTEXT_ALIASES.get(agent_key, agent_key)
         total = metrics.get("total_elements", 0)
         rels = metrics.get("total_relationships", 0)
         ci = metrics.get("connectivity_index", 0)
@@ -1149,7 +1534,7 @@ class SupervisorGraph:
         # Determine mode: full run (many draft, few reviewed) or incremental
         is_incremental = reviewed_count > draft_count and reviewed_count > 5
 
-        if agent == "agent_1":
+        if agent_key == "analytic-1":
             if missing:
                 missing_str = ", ".join(f"{a} ({c})" for a, c in missing.items())
                 return (
@@ -1185,7 +1570,7 @@ class SupervisorGraph:
                     f"If orphans > 0 — let Agent 2 link them.\n"
                     f"If ready — call report_complete."
                 )
-        else:  # agent_2
+        elif agent_key == "analytic-2":
             orphan_ids = self._get_orphan_ids()
             orphan_ids_str = (
                 ", ".join(orphan_ids[:50])
@@ -1238,6 +1623,48 @@ class SupervisorGraph:
                 f"Call run_metrics to track progress. "
                 f"When orphans == 0 AND unparented == 0 — call report_complete."
             )
+        else:
+            return self._build_generic_context(agent_key, metrics, missing, status_line)
+
+    def _build_generic_context(
+        self, agent_key: str, metrics: dict, missing: dict, status_line: str
+    ) -> str:
+        """Generic per-agent turn context for a v2 registry agent beyond
+        the legacy Agent 1/Agent 2 pair — focuses it on its own
+        ``AgentSpec.aspects`` instead of the hardcoded agent_1/agent_2
+        branches above.
+        """
+        total = metrics.get("total_elements", 0)
+        rels = metrics.get("total_relationships", 0)
+        ci = metrics.get("connectivity_index", 0)
+        orphans = metrics.get("orphan_elements", 0)
+
+        slot = self._agents.get(agent_key)
+        focus = list(slot.spec.aspects) if slot is not None and slot.spec is not None else []
+        own_missing = {a: c for a, c in missing.items() if not focus or a in focus}
+        focus_str = ", ".join(focus) if focus else "all aspects"
+
+        if own_missing:
+            missing_str = ", ".join(f"{a} ({c})" for a, c in own_missing.items())
+            work = (
+                f"MISSING (your focus: {focus_str}): {missing_str}. "
+                f"Create elements for these."
+            )
+        elif orphans > 0:
+            work = (
+                "No missing aspects in your focus. Help link orphan elements "
+                "via add_relationship."
+            )
+        else:
+            work = "No missing aspects in your focus. If ready, call report_complete."
+
+        return (
+            f"[Supervisor → {agent_key}] YOUR TURN.\n"
+            f"State: {total} elements, {rels} relationships, "
+            f"CI={ci:.2f}, orphans={orphans}.\n"
+            f"Statuses: {status_line}.\n"
+            f"{work}"
+        )
 
     def _get_missing_aspects(self, aspects: dict) -> dict:
         """Return aspects with 0 elements."""
@@ -1321,9 +1748,10 @@ class SupervisorGraph:
             pass
 
         m = state.get("last_metrics", {})
-        cost = state.get("agent1_cost", 0) + state.get("agent2_cost", 0)
-        a1_calls = state.get("agent1_calls", 0)
-        a2_calls = state.get("agent2_calls", 0)
+        agents_state = state.get("agents", {})
+        cost = sum(a.get("cost", 0.0) for a in agents_state.values())
+        agent_calls = {key: a.get("calls", 0) for key, a in agents_state.items()}
+        total_agent_calls = sum(agent_calls.values())
         round_num = state.get("round_num", 0)
 
         # Structured log for machine consumption
@@ -1336,9 +1764,8 @@ class SupervisorGraph:
             orphans=m.get("orphan_elements", 0),
             promoted_draft_to_reviewed=finalized,
             rounds=round_num,
-            agent1_calls=a1_calls,
-            agent2_calls=a2_calls,
-            total_calls=a1_calls + a2_calls,
+            agent_calls=agent_calls,
+            total_calls=total_agent_calls,
             cost_usd=round(cost, 4),
             aspects=m.get("aspects", {}),
             statuses=m.get("by_status", {}),
@@ -1354,8 +1781,8 @@ class SupervisorGraph:
         print(f"  Promoted draft→reviewed: {finalized}")
         print(f"  Rounds: {round_num}")
         print(f"  Total cost: ${cost:.4f}")
-        print(f"  Agent 1 calls: {a1_calls}")
-        print(f"  Agent 2 calls: {a2_calls}")
+        for key, calls in agent_calls.items():
+            print(f"  {key} calls: {calls}")
 
         # Per-aspect summary
         aspects = m.get("aspects", {})
@@ -1438,10 +1865,7 @@ class SupervisorGraph:
                 "total_calls": state.get("total_calls", 0),
                 "total_writes": state.get("total_writes", 0),
                 "total_cost": state.get("total_cost", 0.0),
-                "agent1_calls": state.get("agent1_calls", 0),
-                "agent2_calls": state.get("agent2_calls", 0),
-                "agent1_cost": state.get("agent1_cost", 0.0),
-                "agent2_cost": state.get("agent2_cost", 0.0),
+                "agents": state.get("agents", {}),
                 "last_metrics": state.get("last_metrics"),
                 "round_num": state.get("round_num", 0),
                 "status": state.get("status", "running"),

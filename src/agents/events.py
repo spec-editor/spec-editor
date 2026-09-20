@@ -14,8 +14,6 @@ Channels (auto-prefixed with project_slug):
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import time
 from pathlib import Path
 
@@ -150,81 +148,3 @@ def _get_project_slug(project_path: Path) -> str:
         if slug:
             return slug
     return project_path.name.replace(" ", "-").replace(".", "-")
-
-
-def ensure_redis_available(project_path: str | Path, timeout: float = 10.0) -> None:
-    """Ensure Redis is reachable for the current project queue.
-
-    If Redis is configured and unavailable, try to start it via Docker
-    Compose if a compose file exists. Otherwise raise a RuntimeError.
-    """
-    url = get_queue_url(project_path)
-    if not url.startswith("redis://") and not url.startswith("rediss://"):
-        return
-
-    from src.agents.task_queue import RedisTaskQueue
-
-    queue = RedisTaskQueue(url)
-    if queue.ping():
-        return
-
-    compose_path = _find_redis_docker_compose(Path(project_path))
-    if compose_path is None:
-        raise RuntimeError(
-            f"Redis unavailable at {url}. Start Redis or check queue_url in local.yaml."
-        )
-
-    if shutil.which("docker") is None and shutil.which("docker-compose") is None:
-        raise RuntimeError(
-            f"Redis unavailable at {url}. Docker is not installed, so spec-editor cannot auto-start Redis. "
-            f"Install Docker or start Redis manually, then run: docker compose -f {compose_path.name} up -d redis"
-        )
-
-    if not _start_redis_via_docker(compose_path):
-        raise RuntimeError(
-            f"Redis unavailable at {url}. Failed to start Redis via Docker Compose ({compose_path.name}). "
-            "Start Redis manually and re-run."
-        )
-
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if queue.ping():
-            return
-        time.sleep(1)
-
-    raise RuntimeError(
-        f"Redis unavailable at {url} after starting Docker Compose. "
-        f"Check Redis logs or run 'docker compose -f {compose_path.name} logs -f redis'."
-    )
-
-
-def _find_redis_docker_compose(project_path: Path) -> Path | None:
-    for filename in ("docker-compose.dev.yml", "docker-compose.yml"):
-        path = project_path / filename
-        if path.exists():
-            return path
-    return None
-
-
-def _start_redis_via_docker(compose_path: Path) -> bool:
-    for cmd in (
-        ["docker", "compose", "-f", str(compose_path), "up", "-d", "redis"],
-        ["docker-compose", "-f", str(compose_path), "up", "-d", "redis"],
-    ):
-        if shutil.which(cmd[0]) is None:
-            continue
-        try:
-            subprocess.run(
-                cmd,
-                cwd=str(compose_path.parent),
-                capture_output=True,
-                check=True,
-                text=True,
-                timeout=30,
-            )
-            return True
-        except subprocess.CalledProcessError:
-            continue
-        except FileNotFoundError:
-            continue
-    return False

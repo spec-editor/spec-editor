@@ -85,6 +85,8 @@ class LLMUsage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 class LLMResponse(BaseModel):
@@ -101,6 +103,20 @@ class LLMResponse(BaseModel):
     usage: LLMUsage = Field(default_factory=LLMUsage)
     reasoning_content: str | None = Field(
         default=None, description="Thinking content (DeepSeek V4 Pro)"
+    )
+    cost_usd: float | None = Field(
+        default=None,
+        description=(
+            "Authoritative provider-reported cost for this call, when the "
+            "provider itself knows the real figure (e.g. ClaudeCodeProvider "
+            "reads the Claude Code CLI's own total_cost_usd) instead of "
+            "estimating it from a static price table. None when the "
+            "provider has no such figure — the normal case — in which "
+            "callers fall back to src.providers.pricing.PriceTable "
+            "estimation (see src/agents/base.py). Not yet consumed by that "
+            "estimation path itself; today it is informational/for direct "
+            "callers and tests only."
+        ),
     )
 
 

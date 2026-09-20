@@ -1,10 +1,15 @@
 """Base agent class with LLM and smart context compaction."""
 
+import hashlib
 import json
+import time
 from typing import Any, Callable
 
 from src.agents.compaction import ContextCompactor
 from src.config import get_logger
+from src.journal.context import emit as journal_emit
+from src.journal.context import get_run_context
+from src.memory.manager import MemoryManager
 from src.providers.base import (
     LLMProvider,
     LLMResponse,
@@ -14,6 +19,7 @@ from src.providers.base import (
     ToolCall,
     ToolDef,
 )
+from src.providers.pricing import PriceTable
 
 logger = get_logger(__name__)
 
@@ -88,6 +94,8 @@ class BaseAgent:
         tool_handlers: dict[str, Callable],
         max_llm_calls: int = 30,
         token_budget: int = 50000,
+        memory: MemoryManager | None = None,
+        price_table: PriceTable | None = None,
     ) -> None:
         self.name = name
         self._provider = provider
@@ -98,6 +106,14 @@ class BaseAgent:
             max_llm_calls=max_llm_calls, token_budget=token_budget
         )
         self._max_llm_calls = max_llm_calls
+        self._memory = memory
+        # Optional: caller-supplied price table (e.g. one built with a
+        # specific LLMRoute's own price override — see
+        # src.providers.pricing.PriceTable.load). When None, run() lazily
+        # loads one from the ambient run context's project_path (falling
+        # back to the bundled data/llm_prices.yaml defaults when no
+        # project_path is set) — once per run() call, not per LLM call.
+        self._price_table = price_table
 
     async def run(
         self,
@@ -108,18 +124,35 @@ class BaseAgent:
         """Send a message to the agent and get a response."""
         messages: list[Message] = []
 
-        if not conversation_history:
-            messages.append(
-                Message(role=MessageRole.SYSTEM, content=self._system_prompt)
+        if self._memory is not None:
+            assembled = self._memory.assemble(
+                persona=self._system_prompt, query=user_message
             )
+            system_text = assembled.text
+            prefix_hash = assembled.prefix_hash
+        else:
+            system_text = self._system_prompt
+            prefix_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()[:16]
+            system_chars = len(system_text)
+            journal_emit(
+                "prompt/assembled",
+                {
+                    "layers": [
+                        {"name": "system", "chars": system_chars, "hash": prefix_hash}
+                    ],
+                    "total_chars": system_chars,
+                },
+                agent=self.name,
+            )
+
+        if not conversation_history:
+            messages.append(Message(role=MessageRole.SYSTEM, content=system_text))
             if trace_callback:
-                trace_callback(f"[{self.name}] SYSTEM PROMPT:\n{self._system_prompt}")
+                trace_callback(f"[{self.name}] SYSTEM PROMPT:\n{system_text}")
         else:
             has_system = any(m.role == MessageRole.SYSTEM for m in conversation_history)
             if not has_system:
-                messages.append(
-                    Message(role=MessageRole.SYSTEM, content=self._system_prompt)
-                )
+                messages.append(Message(role=MessageRole.SYSTEM, content=system_text))
 
             for msg in conversation_history:
                 if msg.role == MessageRole.TOOL:
@@ -144,7 +177,12 @@ class BaseAgent:
         if trace_callback:
             trace_callback(f"[{self.name}] TASK:\n{user_message}")
 
-        tools = self._tools if self._provider.supports_tools() else None
+        all_tools = (
+            [*self._tools, *self._memory.tool_schemas()]
+            if self._memory is not None
+            else self._tools
+        )
+        tools = all_tools if self._provider.supports_tools() else None
         _total_calls = 0
         _hard_limit = self._max_llm_calls * 3  # hard limit per single run() call
         _total_writes = 0  # total elements + relationships created
@@ -152,6 +190,15 @@ class BaseAgent:
         _consecutive_noop = 0  # consecutive calls without productive actions
         _cumulative_prompt = 0  # accumulated prompt tokens (not reset)
         _cumulative_completion = 0  # accumulated completion tokens
+
+        # Resolved once per run() call (not per LLM call — avoids re-reading
+        # YAML on every loop iteration): caller-supplied price_table, else
+        # lazily loaded from the ambient run context's project_path (falls
+        # back to the bundled data/llm_prices.yaml defaults when no
+        # project_path is set).
+        price_table = self._price_table
+        if price_table is None:
+            price_table = PriceTable.load(get_run_context().get("project_path"))
 
         while True:
             if _total_calls >= _hard_limit:
@@ -167,7 +214,64 @@ class BaseAgent:
                     usage=LLMUsage(),
                 )
 
-            response = await self._provider.complete(messages=messages, tools=tools)
+            _call_start = time.monotonic()
+            try:
+                response = await self._provider.complete(messages=messages, tools=tools)
+            except Exception as exc:
+                journal_emit(
+                    "llm/call-finished",
+                    {
+                        "model": getattr(self._provider, "_model", None),
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                        "cost_usd": 0.0,
+                        "duration_ms": round((time.monotonic() - _call_start) * 1000),
+                        "status": "error",
+                        "error_type": exc.__class__.__name__,
+                        "has_tool_calls": False,
+                        "prefix_hash": prefix_hash,
+                        "attempt": 1,
+                    },
+                    agent=self.name,
+                )
+                raise
+
+            # Model of the route that actually served this call (for
+            # ProfileProvider, the last-used route — see its `.model`
+            # property) — used both for the persisted cost_usd and for the
+            # trace-display rates below.
+            model_name = getattr(self._provider, "model", None)
+            price_entry = price_table.entry_for(model_name)
+            input_rate = price_entry.input_per_m if price_entry else 0.0
+            output_rate = price_entry.output_per_m if price_entry else 0.0
+            # A provider that reports its own cost (Claude Code's total_cost_usd)
+            # is authoritative; the price table is the estimate for the rest.
+            _reported_cost = getattr(response, "cost_usd", None)
+            cost_usd = (
+                float(_reported_cost)
+                if _reported_cost is not None
+                else (price_table.estimate_cost(model_name, response.usage) or 0.0)
+            )
+
+            journal_emit(
+                "llm/call-finished",
+                {
+                    "model": getattr(self._provider, "_model", None),
+                    "prompt_tokens": response.usage.prompt_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "cache_read_tokens": response.usage.cache_read_tokens,
+                    "cache_write_tokens": response.usage.cache_write_tokens,
+                    "cost_usd": cost_usd,
+                    "duration_ms": round((time.monotonic() - _call_start) * 1000),
+                    "status": "ok",
+                    "has_tool_calls": bool(response.tool_calls),
+                    "prefix_hash": prefix_hash,
+                    "attempt": 1,
+                },
+                agent=self.name,
+            )
             _total_calls += 1  # count only successful API calls
 
             # Record tokens and plan
@@ -177,7 +281,7 @@ class BaseAgent:
             _cumulative_prompt += response.usage.prompt_tokens
             _cumulative_completion += response.usage.completion_tokens
             _cumulative_cost = (
-                _cumulative_prompt * 0.14 + _cumulative_completion * 0.28
+                _cumulative_prompt * input_rate + _cumulative_completion * output_rate
             ) / 1_000_000
             if response.content and not response.tool_calls:
                 self._compactor.record_plan(response.content)
@@ -189,8 +293,8 @@ class BaseAgent:
                     + self._compactor._total_completion_tokens
                 )
                 cost = (
-                    self._compactor._total_prompt_tokens * 0.14
-                    + self._compactor._total_completion_tokens * 0.28
+                    self._compactor._total_prompt_tokens * input_rate
+                    + self._compactor._total_completion_tokens * output_rate
                 ) / 1_000_000
                 if response.content:
                     print(
@@ -249,8 +353,8 @@ class BaseAgent:
                 + self._compactor._total_completion_tokens
             )
             cost = (
-                self._compactor._total_prompt_tokens * 0.14
-                + self._compactor._total_completion_tokens * 0.28
+                self._compactor._total_prompt_tokens * input_rate
+                + self._compactor._total_completion_tokens * output_rate
             ) / 1_000_000
             cper = (
                 f", ${_cumulative_cost / max(_total_writes, 1):.4f}/write"
@@ -351,7 +455,15 @@ class BaseAgent:
 
             # Check: time to compact context?
             if self._compactor.should_compact():
-                messages = self._compactor.compact(messages, reason="")
+                preserve = ""
+                if self._memory is not None:
+                    try:
+                        preserve = self._memory.on_pre_compress(messages)
+                    except Exception:
+                        preserve = ""
+                messages = self._compactor.compact(
+                    messages, reason="", preserve=preserve
+                )
                 logger.info(
                     "context_compacted",
                     agent=self.name,
@@ -367,9 +479,33 @@ class BaseAgent:
 
     async def _execute_tools(self, tool_calls: list[ToolCall]) -> list[Message]:
         tool_messages: list[Message] = []
+        memory_tool_names = (
+            {t.name for t in self._memory.tool_schemas()}
+            if self._memory is not None
+            else set()
+        )
 
         for tc in tool_calls:
             logger.debug("tool_call", agent=self.name, tool=tc.name)
+
+            if tc.name in memory_tool_names and self._memory is not None:
+                try:
+                    content = self._memory.handle_tool_call(tc.name, tc.arguments)
+                except Exception as exc:
+                    content = json.dumps({"error": str(exc)})
+                    logger.error(
+                        "memory_tool_error",
+                        agent=self.name,
+                        tool=tc.name,
+                        error=str(exc),
+                    )
+                self._compactor.record_tool_call(tc.name, tc.arguments, None)
+                tool_messages.append(
+                    Message(
+                        role=MessageRole.TOOL, content=content, tool_call_id=tc.id
+                    )
+                )
+                continue
 
             handler = self._tool_handlers.get(tc.name)
             if handler is None:

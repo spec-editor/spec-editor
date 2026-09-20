@@ -1,0 +1,347 @@
+{
+  "get_agent_coder": {
+    "aspects": [
+      "implementation"
+    ],
+    "description": "Implements requirements and fixes bugs.",
+    "key": "coder",
+    "name": "Coder",
+    "role": "coding",
+    "skills": [
+      "coding_agent"
+    ],
+    "system_prompt_source": "skill:coding_agent",
+    "team": "project",
+    "team_name": "Project Team"
+  },
+  "get_agent_details_coder_noproj": {
+    "aspects": [
+      "implementation"
+    ],
+    "description": "Implements requirements and fixes bugs.",
+    "key": "coder",
+    "name": "Coder",
+    "role": "coding",
+    "skills": [
+      {
+        "loaded": false,
+        "name": "coding_agent",
+        "prompt": ""
+      }
+    ],
+    "stats": {
+      "llm_calls": 0,
+      "started_at": null,
+      "tasks_done": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "updated_at": null
+    },
+    "system_prompt": "",
+    "system_prompt_source": "skill:coding_agent",
+    "team": "project",
+    "team_name": "Project Team"
+  },
+  "get_agent_missing": null,
+  "list_agents": [
+    {
+      "aspects": [
+        "sources",
+        "modules",
+        "user_scenarios",
+        "user_interface",
+        "data_entities",
+        "non_functional",
+        "implementation",
+        "metrics"
+      ],
+      "description": "Coordinates analysts and reviews confirmed bugs against the spec.",
+      "key": "product-mgr",
+      "name": "Product Mgr",
+      "role": "analyst-manager",
+      "skills": [],
+      "system_prompt_source": "",
+      "team": "product",
+      "team_name": "Product Team"
+    },
+    {
+      "aspects": [
+        "sources",
+        "modules",
+        "user_scenarios",
+        "user_interface",
+        "data_entities",
+        "non_functional"
+      ],
+      "description": "Primary analyst \u2014 creates specification elements from sources.",
+      "key": "analytic-1",
+      "name": "Analytic 1",
+      "role": "agent-1",
+      "skills": [
+        "system_analyst"
+      ],
+      "system_prompt_source": "prompts:spec_agent",
+      "team": "product",
+      "team_name": "Product Team"
+    },
+    {
+      "aspects": [
+        "sources",
+        "modules",
+        "user_scenarios",
+        "user_interface",
+        "data_entities",
+        "non_functional",
+        "implementation",
+        "metrics"
+      ],
+      "description": "Cross-aspect linker \u2014 creates relationships between elements.",
+      "key": "analytic-2",
+      "name": "Analytic 2",
+      "role": "agent-2",
+      "skills": [
+        "cross_aspect_agent"
+      ],
+      "system_prompt_source": "prompts:cross_aspect_agent",
+      "team": "product",
+      "team_name": "Product Team"
+    },
+    {
+      "aspects": [
+        "sources",
+        "modules",
+        "user_scenarios",
+        "user_interface",
+        "data_entities",
+        "non_functional",
+        "implementation",
+        "metrics"
+      ],
+      "description": "Coordinates the feedback loop: collect \u2192 analyse \u2192 ingest \u2192 update \u2192 code.",
+      "key": "project-mgr",
+      "name": "Project Mgr",
+      "role": "project-manager",
+      "skills": [
+        "project_manager"
+      ],
+      "system_prompt_source": "skill:project_manager",
+      "team": "project",
+      "team_name": "Project Team"
+    },
+    {
+      "aspects": [
+        "implementation"
+      ],
+      "description": "Implements requirements and fixes bugs.",
+      "key": "coder",
+      "name": "Coder",
+      "role": "coding",
+      "skills": [
+        "coding_agent"
+      ],
+      "system_prompt_source": "skill:coding_agent",
+      "team": "project",
+      "team_name": "Project Team"
+    },
+    {
+      "aspects": [
+        "implementation",
+        "user_scenarios"
+      ],
+      "description": "Tests implementation against requirements.",
+      "key": "qa",
+      "name": "QA",
+      "role": "tester",
+      "skills": [],
+      "system_prompt_source": "role:tester",
+      "team": "project",
+      "team_name": "Project Team"
+    },
+    {
+      "aspects": [
+        "implementation",
+        "non_functional"
+      ],
+      "description": "Builds and deploys artifacts; diagnoses build errors.",
+      "key": "devops",
+      "name": "DevOps",
+      "role": "devops",
+      "skills": [
+        "devops"
+      ],
+      "system_prompt_source": "skill:devops",
+      "team": "project",
+      "team_name": "Project Team"
+    },
+    {
+      "aspects": [
+        "sources"
+      ],
+      "description": "Listens to Copilot chat and auto-captures requirements.",
+      "key": "vscode-copilot",
+      "name": "VSCode",
+      "role": "vscode-copilot",
+      "skills": [],
+      "system_prompt_source": "extension:chat-watcher",
+      "team": "vscode",
+      "team_name": "VSCode"
+    }
+  ],
+  "list_teams": [
+    {
+      "agents": [
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+            "implementation",
+            "metrics"
+          ],
+          "description": "Coordinates analysts and reviews confirmed bugs against the spec.",
+          "key": "product-mgr",
+          "name": "Product Mgr",
+          "role": "analyst-manager",
+          "skills": [],
+          "system_prompt_source": "",
+          "team": "product"
+        },
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional"
+          ],
+          "description": "Primary analyst \u2014 creates specification elements from sources.",
+          "key": "analytic-1",
+          "name": "Analytic 1",
+          "role": "agent-1",
+          "skills": [
+            "system_analyst"
+          ],
+          "system_prompt_source": "prompts:spec_agent",
+          "team": "product"
+        },
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+            "implementation",
+            "metrics"
+          ],
+          "description": "Cross-aspect linker \u2014 creates relationships between elements.",
+          "key": "analytic-2",
+          "name": "Analytic 2",
+          "role": "agent-2",
+          "skills": [
+            "cross_aspect_agent"
+          ],
+          "system_prompt_source": "prompts:cross_aspect_agent",
+          "team": "product"
+        }
+      ],
+      "description": "Requirements analysis and specification creation.",
+      "key": "product",
+      "name": "Product Team"
+    },
+    {
+      "agents": [
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+            "implementation",
+            "metrics"
+          ],
+          "description": "Coordinates the feedback loop: collect \u2192 analyse \u2192 ingest \u2192 update \u2192 code.",
+          "key": "project-mgr",
+          "name": "Project Mgr",
+          "role": "project-manager",
+          "skills": [
+            "project_manager"
+          ],
+          "system_prompt_source": "skill:project_manager",
+          "team": "project"
+        },
+        {
+          "aspects": [
+            "implementation"
+          ],
+          "description": "Implements requirements and fixes bugs.",
+          "key": "coder",
+          "name": "Coder",
+          "role": "coding",
+          "skills": [
+            "coding_agent"
+          ],
+          "system_prompt_source": "skill:coding_agent",
+          "team": "project"
+        },
+        {
+          "aspects": [
+            "implementation",
+            "user_scenarios"
+          ],
+          "description": "Tests implementation against requirements.",
+          "key": "qa",
+          "name": "QA",
+          "role": "tester",
+          "skills": [],
+          "system_prompt_source": "role:tester",
+          "team": "project"
+        },
+        {
+          "aspects": [
+            "implementation",
+            "non_functional"
+          ],
+          "description": "Builds and deploys artifacts; diagnoses build errors.",
+          "key": "devops",
+          "name": "DevOps",
+          "role": "devops",
+          "skills": [
+            "devops"
+          ],
+          "system_prompt_source": "skill:devops",
+          "team": "project"
+        }
+      ],
+      "description": "Implementation, testing, and delivery.",
+      "key": "project",
+      "name": "Project Team"
+    },
+    {
+      "agents": [
+        {
+          "aspects": [
+            "sources"
+          ],
+          "description": "Listens to Copilot chat and auto-captures requirements.",
+          "key": "vscode-copilot",
+          "name": "VSCode",
+          "role": "vscode-copilot",
+          "skills": [],
+          "system_prompt_source": "extension:chat-watcher",
+          "team": "vscode"
+        }
+      ],
+      "description": "Editor-integrated agents capturing requirements from chat.",
+      "key": "vscode",
+      "name": "VSCode"
+    }
+  ]
+}

@@ -36,6 +36,7 @@ class FakeMethodology:
     description = ""
     aspects = []
     skills = []
+    roles = []
 
 
 class TestAgentFactory:

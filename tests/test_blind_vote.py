@@ -51,6 +51,7 @@ class FakeMethodology:
     description = ""
     aspects = []
     skills = []
+    roles = []
 
 
 # ======================================================================

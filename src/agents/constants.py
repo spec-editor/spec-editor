@@ -14,7 +14,7 @@ _VERSION_PATH = Path(__file__).resolve().parent.parent.parent / "VERSION"
 try:
     __version__ = _VERSION_PATH.read_text().strip()
 except (OSError, FileNotFoundError):
-    __version__ = "0.1.0"
+    __version__ = "1.4.0"
 
 # ──────────────────────────────────────────────────────────────────
 # Agent role identifiers
@@ -122,7 +122,13 @@ DEFAULT_HTTP_API_URL = "http://localhost:8080"
 # ──────────────────────────────────────────────────────────────────
 
 DEFAULT_PROVIDER = "deepseek"
-ALL_PROVIDERS: tuple[str, ...] = ("deepseek", "openai", "anthropic", "google", "groq", "ollama")
+# "claude-code" — src.providers.claude_code_provider.ClaudeCodeProvider,
+# shells out to the local `claude` CLI under the user's Claude Code
+# subscription login. No entry in PROVIDER_ENV_VARS below: it needs no
+# API key (see src.config.settings.create_provider).
+ALL_PROVIDERS: tuple[str, ...] = (
+    "deepseek", "openai", "anthropic", "google", "groq", "ollama", "claude-code",
+)
 
 PROVIDER_ENV_VARS: dict[str, str] = {
     "deepseek": "DEEPSEEK_API_KEY",

@@ -75,11 +75,16 @@ class ContextCompactor:
         )
 
     def compact(
-        self, messages: list[Message], reason: str = "Completed"
+        self,
+        messages: list[Message],
+        reason: str = "Completed",
+        preserve: str = "",
     ) -> list[Message]:
         """Compress history into a meaningful summary.
 
-        Keeps: system prompt + summary + last 2 agent messages.
+        Keeps: system prompt + summary + optional ``preserve`` note (e.g.
+        from a memory provider's ``on_pre_compress`` hook) + last 2 agent
+        messages.
         """
         summary = self._build_summary(reason)
         compacted: list[Message] = []
@@ -92,6 +97,12 @@ class ContextCompactor:
 
         # Summary
         compacted.append(Message(role=MessageRole.USER, content=summary, name="system"))
+
+        # Text a memory provider asked to preserve across compaction
+        if preserve:
+            compacted.append(
+                Message(role=MessageRole.USER, content=preserve, name="system")
+            )
 
         # Last "meaningful" messages
         meaningful = [

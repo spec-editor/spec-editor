@@ -28,7 +28,24 @@ class QuestionList:
 
     def __init__(self, project_path: Path) -> None:
         self._path = project_path / "questions.jsonl"
-        self._counter = 0
+        # Seeded from the highest existing "Q-<n>" id already in the file
+        # (0 when the file doesn't exist/has none yet) — NOT a fresh 0 every
+        # time. Every call site constructs a new QuestionList per operation
+        # (see e.g. system_tools.py's `_list_questions`/`_chat_with_agent`,
+        # ask_question_tool), so a plain per-instance counter starting at 0
+        # would hand out "Q-0001" to the first `ask()` of every single
+        # instance — colliding with any question(s) already on disk.
+        self._counter = self._max_existing_counter()
+
+    def _max_existing_counter(self) -> int:
+        max_n = 0
+        for q in self._all():
+            try:
+                n = int(q.id.rsplit("-", 1)[-1])
+            except (ValueError, IndexError):
+                continue
+            max_n = max(max_n, n)
+        return max_n
 
     def ask(
         self, agent: str, question: str, options: list[str] | None = None

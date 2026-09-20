@@ -1,12 +1,18 @@
-"""Hardcoded team and agent registry for the VSCode Agents tree.
+"""Team and agent registry facade for the VSCode Agents tree.
 
-Three teams are currently defined (mapping to backend roles):
-  - Product Team: Product Mgr, Analytic 1, Analytic 2
-  - Project Team: Project Mgr, Coder, QA, DevOps
-  - VSCode:       the VSCode chat-listening agent(s)
+This module used to hold hardcoded ``TEAMS``/``AGENTS`` definitions. It is
+now a thin facade over :mod:`src.agents.registry`, which reads a
+data-driven ``agents.yaml`` (v2 schema — teams, agents, LLM profiles,
+budgets, memory/delegation policy, gates) and falls back to the very same
+hardcoded defaults when no project ``agents.yaml`` is given, or when it is
+absent/legacy. See ``data/agents.example.yaml`` for the v2 schema.
 
-Teams are intentionally hardcoded for now. Making them data-driven
-(teams.yaml / agents.yaml) is a separate, larger topic.
+Every public function here keeps its historical signature and dict shape
+for backward compatibility with existing callers (``src/mcp/system_tools.py``
+in particular, whose output feeds the VS Code "Agents" tree). An optional
+trailing ``project_path`` parameter was added to ``list_teams``,
+``list_agents`` and ``get_agent`` (they did not take one before) — when
+omitted, behavior is identical to before (hardcoded defaults only).
 
 Every agent carries metadata used by the Agents tree and the
 Settings/Chat panels:
@@ -19,240 +25,145 @@ Settings/Chat panels:
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
-# All methodology aspects (order matches methodology.yaml)
-ALL_ASPECTS: list[str] = [
-    "sources",
-    "modules",
-    "user_scenarios",
-    "user_interface",
-    "data_entities",
-    "non_functional",
-    "implementation",
-    "metrics",
+from src.agents.registry import (
+    ALL_ASPECTS,
+    DEFAULT_AGENTS,
+    DEFAULT_TEAMS,
+    AgentRegistry,
+    AgentSpec,
+)
+from src.agents.registry import load_prompt_templates as _load_prompt_templates
+from src.agents.registry import load_skill_prompts as _load_skill_prompts
+from src.agents.registry import read_usage as _read_usage
+
+__all__ = [
+    "ALL_ASPECTS",
+    "TEAMS",
+    "AGENTS",
+    "list_teams",
+    "list_agents",
+    "get_agent",
+    "get_agent_details",
 ]
 
 # ──────────────────────────────────────────────────────────────────
-# Team definitions (hardcoded)
+# Backward-compatible module-level constants.
+#
+# Built from the registry's hardcoded defaults (src/agents/registry.py:
+# DEFAULT_TEAMS / DEFAULT_AGENTS) — deep-copied so nothing here shares
+# mutable state with the registry module.
 # ──────────────────────────────────────────────────────────────────
 
-TEAMS: list[dict[str, Any]] = [
-    {
-        "key": "product",
-        "name": "Product Team",
-        "description": "Requirements analysis and specification creation.",
-        "agents": ["product-mgr", "analytic-1", "analytic-2"],
-    },
-    {
-        "key": "project",
-        "name": "Project Team",
-        "description": "Implementation, testing, and delivery.",
-        "agents": ["project-mgr", "coder", "qa", "devops"],
-    },
-    {
-        "key": "vscode",
-        "name": "VSCode",
-        "description": "Editor-integrated agents capturing requirements from chat.",
-        "agents": ["vscode-copilot"],
-    },
-]
+TEAMS: list[dict[str, Any]] = copy.deepcopy(DEFAULT_TEAMS)
+AGENTS: dict[str, dict[str, Any]] = copy.deepcopy(DEFAULT_AGENTS)
 
-# ──────────────────────────────────────────────────────────────────
-# Agent definitions (hardcoded)
-# ──────────────────────────────────────────────────────────────────
+# The registry used when no (or an empty) project_path is supplied —
+# identical in content to the pre-refactor hardcoded TEAMS/AGENTS.
+_DEFAULT_REGISTRY = AgentRegistry.from_dict({})
 
-AGENTS: dict[str, dict[str, Any]] = {
-    # ── Product Team ──
-    "product-mgr": {
-        "name": "Product Mgr",
-        "team": "product",
-        "role": "analyst-manager",
-        "skills": [],
-        "aspects": ALL_ASPECTS,
-        "description": "Coordinates analysts and reviews confirmed bugs against the spec.",
-        "system_prompt_source": "",
-    },
-    "analytic-1": {
-        "name": "Analytic 1",
-        "team": "product",
-        "role": "agent-1",
-        "skills": ["system_analyst"],
-        "aspects": ["sources", "modules", "user_scenarios", "user_interface",
-                    "data_entities", "non_functional"],
-        "description": "Primary analyst — creates specification elements from sources.",
-        "system_prompt_source": "prompts:spec_agent",
-    },
-    "analytic-2": {
-        "name": "Analytic 2",
-        "team": "product",
-        "role": "agent-2",
-        "skills": ["cross_aspect_agent"],
-        "aspects": ALL_ASPECTS,
-        "description": "Cross-aspect linker — creates relationships between elements.",
-        "system_prompt_source": "prompts:cross_aspect_agent",
-    },
-    # ── Project Team ──
-    "project-mgr": {
-        "name": "Project Mgr",
-        "team": "project",
-        "role": "project-manager",
-        "skills": ["project_manager"],
-        "aspects": ALL_ASPECTS,
-        "description": "Coordinates the feedback loop: collect → analyse → ingest → update → code.",
-        "system_prompt_source": "skill:project_manager",
-    },
-    "coder": {
-        "name": "Coder",
-        "team": "project",
-        "role": "coding",
-        "skills": ["coding_agent"],
-        "aspects": ["implementation"],
-        "description": "Implements requirements and fixes bugs.",
-        "system_prompt_source": "skill:coding_agent",
-    },
-    "qa": {
-        "name": "QA",
-        "team": "project",
-        "role": "tester",
-        "skills": [],
-        "aspects": ["implementation", "user_scenarios"],
-        "description": "Tests implementation against requirements.",
-        "system_prompt_source": "role:tester",
-    },
-    "devops": {
-        "name": "DevOps",
-        "team": "project",
-        "role": "devops",
-        "skills": ["devops"],
-        "aspects": ["implementation", "non_functional"],
-        "description": "Builds and deploys artifacts; diagnoses build errors.",
-        "system_prompt_source": "skill:devops",
-    },
-    # ── VSCode Team ──
-    "vscode-copilot": {
-        "name": "VSCode",
-        "team": "vscode",
-        "role": "vscode-copilot",
-        "skills": [],
-        "aspects": ["sources"],
-        "description": "Listens to Copilot chat and auto-captures requirements.",
-        "system_prompt_source": "extension:chat-watcher",
-    },
-}
+
+def _registry_for(project_path: str | Path = "") -> AgentRegistry:
+    """Return the registry for a project, or the hardcoded-default registry.
+
+    When ``project_path`` is falsy, or the project's agents.yaml fails to
+    load/validate, falls back to the default registry so these query
+    functions never raise.
+    """
+    if not project_path:
+        return _DEFAULT_REGISTRY
+    try:
+        return AgentRegistry.load(project_path)
+    except Exception:
+        return _DEFAULT_REGISTRY
+
+
+def _agent_flat_dict(agent: AgentSpec) -> dict[str, Any]:
+    """Flatten an AgentSpec back into the legacy dict shape.
+
+    Legacy shape: name, team, role, skills, aspects, description,
+    system_prompt_source (+ key/team_name added by callers below). Any
+    other keys captured in ``agent.extra`` are also included so nothing
+    is lost.
+    """
+    entry: dict[str, Any] = {
+        "name": agent.name,
+        "team": agent.team,
+        "role": agent.role,
+        "skills": list(agent.skills),
+        "aspects": list(agent.aspects),
+    }
+    extra = agent.extra or {}
+    entry["description"] = extra.get("description", "")
+    entry["system_prompt_source"] = extra.get("system_prompt_source", "")
+    for k, v in extra.items():
+        if k not in ("description", "system_prompt_source"):
+            entry[k] = v
+    return entry
 
 
 # ──────────────────────────────────────────────────────────────────
 # Query helpers
 # ──────────────────────────────────────────────────────────────────
 
-def list_teams() -> list[dict[str, Any]]:
+def list_teams(project_path: str | Path = "") -> list[dict[str, Any]]:
     """Return teams with their agent keys resolved to agent dicts."""
+    registry = _registry_for(project_path)
     result: list[dict[str, Any]] = []
-    for team in TEAMS:
-        entry = dict(team)
-        entry["agents"] = [
-            {**AGENTS[key], "key": key}
-            for key in team["agents"]
-            if key in AGENTS
-        ]
-        result.append(entry)
+    for team in registry.list_teams():
+        agents: list[dict[str, Any]] = []
+        for key in team.agents:
+            agent = registry.get_agent(key)
+            if agent is None:
+                continue
+            entry = _agent_flat_dict(agent)
+            entry["key"] = key
+            agents.append(entry)
+        result.append({
+            "key": team.key,
+            "name": team.name,
+            "description": team.description,
+            "agents": agents,
+        })
     return result
 
 
-def list_agents() -> list[dict[str, Any]]:
+def list_agents(project_path: str | Path = "") -> list[dict[str, Any]]:
     """Return a flat list of all agents (with team info)."""
+    registry = _registry_for(project_path)
     result: list[dict[str, Any]] = []
-    for key, agent in AGENTS.items():
-        entry = {**agent, "key": key}
-        team = next((t for t in TEAMS if t["key"] == agent["team"]), None)
-        entry["team_name"] = team["name"] if team else agent["team"]
+    for agent in registry.list_agents():
+        entry = _agent_flat_dict(agent)
+        entry["key"] = agent.key
+        team = registry.get_team(agent.team) if agent.team else None
+        entry["team_name"] = team.name if team else agent.team
         result.append(entry)
     return result
 
 
-def get_agent(key: str) -> dict[str, Any] | None:
+def get_agent(key: str, project_path: str | Path = "") -> dict[str, Any] | None:
     """Return a single agent dict (with team name) or None."""
-    agent = AGENTS.get(key)
+    registry = _registry_for(project_path)
+    agent = registry.get_agent(key)
     if agent is None:
         return None
-    entry = {**agent, "key": key}
-    team = next((t for t in TEAMS if t["key"] == agent["team"]), None)
-    entry["team_name"] = team["name"] if team else agent["team"]
+    entry = _agent_flat_dict(agent)
+    entry["key"] = agent.key
+    team = registry.get_team(agent.team) if agent.team else None
+    entry["team_name"] = team.name if team else agent.team
     return entry
 
 
 # ──────────────────────────────────────────────────────────────────
 # Detail resolvers (system prompt, skills, stats)
 # ──────────────────────────────────────────────────────────────────
-
-def _load_skill_prompts(project_path: str | Path) -> dict[str, str]:
-    """Load skill prompts from all known skill sources.
-
-    Uses SkillsRegistry to match the agent's own loading logic:
-      - data/skills/ (individual skill files, e.g. coding.yaml, reengineer.yaml)
-      - data/skills.yaml (flat list, shipped with the package)
-      - <project>/skills.yaml + <project>/skills/ (project overrides)
-    """
-    from src.config.skills import SkillsRegistry
-
-    root = Path(__file__).resolve().parent.parent.parent  # src/agents → src → root
-    sources: list[Path] = []
-    pkg_skills_dir = root / "data" / "skills"
-    pkg_skills_file = root / "data" / "skills.yaml"
-    proj_skills_dir = Path(project_path) / "skills"
-    proj_skills_file = Path(project_path) / "skills.yaml"
-
-    if pkg_skills_dir.is_dir():
-        sources.append(pkg_skills_dir)
-    if pkg_skills_file.exists():
-        sources.append(pkg_skills_file)
-    if proj_skills_dir.is_dir():
-        sources.append(proj_skills_dir)
-    if proj_skills_file.exists():
-        sources.append(proj_skills_file)
-
-    registry = SkillsRegistry(sources if sources else None)
-    return {
-        skill.name: skill.prompt
-        for skill in registry.list()
-    }
-
-
-def _load_prompt_templates(project_path: str | Path) -> dict[str, str]:
-    """Load spec_agent / cross_aspect_agent prompt templates from data/prompts/en.yaml."""
-    import yaml
-
-    root = Path(__file__).resolve().parent.parent.parent
-    prompts_file = root / "data" / "prompts" / "en.yaml"
-    if not prompts_file.exists():
-        return {}
-    try:
-        data = yaml.safe_load(prompts_file.read_text()) or {}
-        return {k: v for k, v in data.items() if isinstance(v, str)}
-    except Exception:
-        return {}
-
-
-def _read_usage(project_path: str | Path, role: str) -> dict[str, Any]:
-    """Read agent usage stats from tasks/{role}/usage.json (if present)."""
-    import json
-
-    usage_file = Path(project_path) / "tasks" / role / "usage.json"
-    if not usage_file.exists():
-        return {}
-    try:
-        data = json.loads(usage_file.read_text())
-        return {
-            "tokens_in": int(data.get("tokens_in", 0)),
-            "tokens_out": int(data.get("tokens_out", 0)),
-            "tasks_done": int(data.get("tasks_done", 0)),
-            "started_at": data.get("started_at"),
-            "updated_at": data.get("updated_at"),
-        }
-    except Exception:
-        return {}
+#
+# _load_skill_prompts, _load_prompt_templates and _read_usage are
+# implemented in src.agents.registry and re-exported here (unchanged
+# names/signatures) so existing importers keep working.
 
 
 def get_agent_details(key: str, project_path: str | Path = "") -> dict[str, Any] | None:
@@ -261,7 +172,7 @@ def get_agent_details(key: str, project_path: str | Path = "") -> dict[str, Any]
     Includes: skills (with prompts), aspects, system prompt (resolved),
     and usage stats (from tasks/{role}/usage.json — empty if absent).
     """
-    agent = get_agent(key)
+    agent = get_agent(key, project_path)
     if agent is None:
         return None
 

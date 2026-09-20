@@ -1,0 +1,252 @@
+# ============================================================================
+# agents.yaml — v2 example (data-driven agent/team registry)
+# ============================================================================
+#
+# Place a file shaped like this at the root of a spec-editor project (i.e.
+# <project>/agents.yaml) to override the built-in default teams/agents.
+# It is loaded by src.agents.registry.AgentRegistry.load(project_path).
+#
+# Detection rule (how spec-editor tells this apart from the legacy format
+# below): a file is treated as v2 if ANY of the following is true:
+#   - top-level `version: 2` is present, OR
+#   - there is a top-level `teams:` list, OR
+#   - `agents:` is a mapping whose values contain a `role:` key.
+# Otherwise the file is treated as the legacy (v1) format and every agent
+# and team falls back to spec-editor's hardcoded defaults (only the legacy
+# `agent_1` / `agent_2` / `orchestrator` model settings are applied on top
+# of the matching default agents — see "Legacy format" at the bottom of
+# this file).
+#
+# A missing agents.yaml is equivalent to legacy/default: every team, agent,
+# skill and aspect defined here is optional to override.
+# ============================================================================
+
+version: 2
+
+# ----------------------------------------------------------------------
+# llm_profiles — named, reusable LLM configurations.
+#
+# Each profile has an ordered fallback `chain` of {provider, model,
+# temperature?, max_tokens?} routes: the first entry is tried, and later
+# entries are fallbacks (e.g. if the primary provider errors or is
+# suspended). `resolve_llm(agent_key)` on the registry returns chain[0]
+# for an agent that references this profile via `llm_profile:`.
+#
+# `suspension` controls automatic circuit-breaking of the profile's routes
+# after repeated failures (each route in `chain` is tracked independently —
+# suspending one route does not affect the others):
+#   enabled         — turn suspension on/off for this profile's routes
+#   failures        — number of failures within `window_s` that suspends
+#                      the failing route
+#   window_s        — sliding window (seconds) over which failures are counted
+#   suspend_s       — how long (seconds) a suspended route stays suspended
+#                      before one recovery attempt is admitted
+#   first_output_s  — deadline (seconds) for a route's call; exceeding it
+#                      abandons that attempt and counts as one failure
+# ----------------------------------------------------------------------
+llm_profiles:
+  reasoning:
+    chain:
+      - {provider: deepseek, model: deepseek/deepseek-reasoner}
+      - {provider: openai, model: gpt-5}
+    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 30}
+  cheap:
+    chain:
+      - {provider: deepseek, model: deepseek/deepseek-chat, temperature: 0.3}
+
+  # claude-code — src.providers.claude_code_provider.ClaudeCodeProvider:
+  # shells out to the local `claude` CLI under your Claude Code
+  # subscription login (no API key). Its model is one of the CLI's own
+  # aliases (opus/sonnet/fable/haiku — see `claude --help`), not a
+  # provider-prefixed id like the routes above. No tool calling — see
+  # docs/FAQ.md "Can I use my Claude Code subscription instead of API
+  # keys?". Falls back to deepseek if the CLI is unavailable/erroring.
+  claude_code_reasoning:
+    chain:
+      - {provider: claude-code, model: opus}
+      - {provider: deepseek, model: deepseek/deepseek-reasoner}
+    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 60}
+
+# ----------------------------------------------------------------------
+# teams — named, ordered groups of agent keys (agent keys must be defined
+# in the `agents:` section below; unknown agent keys are a load error).
+# ----------------------------------------------------------------------
+teams:
+  - key: project
+    name: Project Team
+    description: Implementation, testing, and delivery.
+    agents: [project-mgr, coder-1, coder-2, qa-1, devops]
+
+# ----------------------------------------------------------------------
+# roles — explicit overrides on top of the methodology's own `roles:`
+# (<project>/methodology.yaml) and any plugin-registered roles
+# (SpecEditorPlugin.register_agent_roles()). Loading order (each source
+# overrides the previous one on a name collision): methodology -> plugins
+# -> this section. Keyed by role name; each entry fully replaces that
+# role (no partial merge with a same-named methodology/plugin role).
+#
+#   title         — display title
+#   description   — one-line summary
+#   skills        — skill names (not required to exist in skills.yaml —
+#                   it may define them later; not an error either way)
+#   aspects       — methodology aspects this role focuses on
+#   llm_profile   — name of an entry in `llm_profiles` above
+#   analysis      — participates in the analytical supervisor's rounds
+#                   when no team with analytic members is running
+#   tools         — tool names this role is restricted to (empty = all)
+#
+# Roles are templates for `AgentRegistry.instantiate_role(role_name,
+# key?, **overrides)`, which composes a new AgentSpec (source="composed",
+# role_ref=role_name) — never persisted by itself; persisted agents live
+# in agents.composed.yaml (see below), never rewritten into THIS file.
+# ----------------------------------------------------------------------
+roles:
+  security_reviewer:
+    title: Security Reviewer
+    description: Reviews code changes for security issues before promotion.
+    skills: [security_review]
+    aspects: [implementation, non_functional]
+    llm_profile: reasoning
+
+# ----------------------------------------------------------------------
+# agents — one entry per agent key.
+#
+#   name          — display name (Agents tree / Settings panel)
+#   role          — backend queue role (coding, tester, devops,
+#                   project-manager, analyst-manager, agent-1, agent-2, ...)
+#                   — same vocabulary as the hardcoded defaults
+#   role_ref      — name of an entry in `roles:` (this file, the
+#                   methodology's `roles:`, or a plugin's) this agent was
+#                   composed from/declares itself against. Auto-inferred
+#                   when `role` happens to match a known role name — set
+#                   this explicitly when `role` is a legacy queue-role
+#                   name that differs from the role's own name.
+#   skills        — skill names loaded from skills.yaml / data/skills/*.yaml
+#   aspects       — methodology aspects this agent focuses on
+#   llm_profile   — name of an entry in `llm_profiles` above; the agent
+#                   uses that profile's fallback chain
+#   llm           — (alternative to llm_profile) a single direct
+#                   {provider, model, temperature?, max_tokens?} route,
+#                   e.g. for a one-off override without a shared profile
+#   budget        — resource budget for this agent; any field left out is
+#                   unlimited:
+#                     calls     — max LLM calls
+#                     cost_usd  — max spend in USD
+#                     time_min  — max wall-clock minutes
+#   memory        — memory access policy:
+#                     personal  — has its own persistent memory
+#                     customer  — access to customer/project memory:
+#                                 "none" | "read" | "write"
+#                     episodic  — keeps episodic (per-run) memory
+#   delegation    — delegation policy:
+#                     may_delegate_to — fnmatch glob patterns over agent
+#                                       keys this agent may hand work to
+#                                       (e.g. "qa-*" matches qa-1, qa-2, ...);
+#                                       an agent may never delegate to itself
+#                     max_depth       — max delegation chain depth
+#                     max_children    — max concurrent delegated sub-tasks
+#   gates         — names of approval checkpoints a plugin may enforce before
+#                   this agent acts (the core enforces none; keep it empty)
+#   paused        — if true, the agent is suspended and won't pick up work
+#
+# Any other key not listed above is preserved verbatim under the agent's
+# `extra` field (e.g. free-form notes, UI hints) — nothing is silently
+# dropped.
+#
+# `source` is NOT a key you set here — it's computed by the registry
+# itself ("yaml" for anything defined in this file, "default" for the
+# hardcoded fallback agents, "composed" for agents instantiated from a
+# role via `AgentRegistry.instantiate_role` and persisted through
+# `save_composed` into <project>/agents.composed.yaml — a machine-owned
+# file with the same `agents:`/`teams:` shape as this one, merged in at
+# load time, never hand-edited). `registry_get` reports it per agent.
+# ----------------------------------------------------------------------
+agents:
+  project-mgr:
+    name: Project Manager
+    role: project-manager
+    skills: [manager, project_manager]
+    llm_profile: reasoning
+    delegation:
+      may_delegate_to: ["coder-*", "qa-*", devops]
+      max_depth: 2
+      max_children: 6
+    gates: []
+
+  coder-1:
+    name: Coder 1
+    role: coding
+    skills: [coding, refactor]
+    aspects: [implementation]
+    llm_profile: reasoning
+    budget: {calls: 200, cost_usd: 5.0, time_min: 30}
+    memory: {personal: true, customer: read, episodic: true}
+    delegation: {may_delegate_to: [qa-*], max_depth: 1, max_children: 2}
+    gates: []
+    paused: false
+
+  coder-2:
+    name: Coder 2
+    role: coding
+    skills: [coding]
+    aspects: [implementation]
+    llm_profile: cheap
+    budget: {calls: 200, cost_usd: 5.0, time_min: 30}
+
+  qa-1:
+    name: QA 1
+    role: tester
+    skills: [tester]
+    aspects: [implementation, user_scenarios]
+    llm_profile: cheap
+
+  devops:
+    name: DevOps
+    role: devops
+    skills: [devops]
+    aspects: [implementation, non_functional]
+    llm_profile: cheap
+
+# ----------------------------------------------------------------------
+# Dialogue limits (apply across the whole run, same as the legacy format).
+# ----------------------------------------------------------------------
+max_rounds: 20
+max_time_minutes: 30
+
+# ============================================================================
+# Legacy format (still accepted)
+# ============================================================================
+#
+# spec-editor also accepts the original, simpler agents.yaml shape used
+# before this data-driven registry existed. It is NOT a v2 file (no
+# `version: 2`, no top-level `teams:`, and none of its `agents:` entries
+# has a `role:` key), so it is parsed as legacy:
+#
+#   agents:
+#     agent_1:
+#       provider: deepseek
+#       model: deepseek/deepseek-v4-pro
+#       temperature: 0.7
+#       max_tokens: 4096
+#     agent_2:
+#       provider: deepseek
+#       model: deepseek/deepseek-v4-pro
+#       temperature: 0.7
+#       max_tokens: 4096
+#     orchestrator:
+#       provider: deepseek
+#       model: deepseek/deepseek-v4-pro
+#       temperature: 0.7
+#       max_tokens: 4096
+#   max_rounds: 20
+#   max_time_minutes: 30
+#
+# When a legacy file (or no agents.yaml at all) is found, spec-editor uses
+# its hardcoded default teams/agents (product/project/vscode teams; see
+# src/agents/registry.py: DEFAULT_TEAMS, DEFAULT_AGENTS), and — for a
+# legacy file only — overlays the legacy per-slot model settings onto the
+# matching default agent:
+#   agent_1      -> analytic-1   (role "agent-1")
+#   agent_2      -> analytic-2   (role "agent-2")
+#   orchestrator -> product-mgr  (role "analyst-manager")
+# ============================================================================
