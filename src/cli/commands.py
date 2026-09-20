@@ -81,16 +81,59 @@ def _get_version() -> str:
         return "unknown"
 
 
+def _quiet_logging() -> None:
+    """Route structlog/logging output to stderr for machine-readable runs.
+
+    Mirrors the configuration ``spec-editor run`` (``src/main.py``) and
+    ``spec-editor mcp`` (``src/mcp/server.py``) already apply: without it,
+    structlog has no explicit configuration on the plain CLI path and
+    falls back to its default ``PrintLoggerFactory``, which writes every
+    call (including ``logger.debug(...)``) straight to stdout — the same
+    stream a ``--json`` command prints its payload to.
+    """
+    import logging
+
+    import structlog
+
+    for handler in logging.root.handlers[:]:
+        logging.root.removeHandler(handler)
+    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+
+    structlog.configure(
+        processors=[
+            structlog.stdlib.add_log_level,
+            structlog.dev.ConsoleRenderer(colors=False),
+        ],
+        wrapper_class=structlog.stdlib.BoundLogger,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+    )
+
+
 @click.group()
 @click.version_option(version=_get_version(), prog_name="spec-editor")
 @click.pass_context
 @implements("SRC-008")
 @implements("MOD-005")
 def cli(ctx):
-    """Spec Editor — AI agents for requirements development."""
+    """Spec Editor — AI agents for requirements development.
+
+    Prints a "Project: <path>" (or "No project detected") preamble line
+    before every subcommand runs — suppressed when ``--json`` appears
+    anywhere in the invoked command line (so ``--json`` output stays
+    parseable without slicing) or when the ``SPEC_EDITOR_QUIET``
+    environment variable is set to ``"1"``. In that same quiet mode, log
+    output (structlog has no explicit configuration on this path, so it
+    defaults to printing every call straight to stdout) is redirected to
+    stderr instead, the same way ``spec-editor run``/``spec-editor mcp``
+    already configure it — otherwise it would land in the same stream as
+    the JSON payload and break `json.loads` on the caller's end.
+    """
+    import os
+    import sys
     from pathlib import Path
 
     from rich.console import Console
+
     from src.config.engine import resolve_project_path
 
     cwd = Path.cwd()
@@ -106,6 +149,11 @@ def cli(ctx):
     ctx.ensure_object(dict)
     ctx.obj["project_path"] = str(project) if project else None
 
+    quiet = "--json" in sys.argv or os.environ.get("SPEC_EDITOR_QUIET") == "1"
+    if quiet:
+        _quiet_logging()
+        return
+
     c = Console()
     if project:
         c.print(f"[dim]Project: {project}[/dim]")
@@ -114,16 +162,20 @@ def cli(ctx):
 
 
 # Import submodules to register all @cli.command() decorators
-# (core commands only — plugins register via hooks)
+# (core commands only — a plugin's own commands register via
+# SpecEditorPlugin.register_cli_commands below instead of here; see
+# docs/PLUGINS.md).
 from src.cli import (
     commands_core,  # noqa: E402, F401
-    commands_coverage,  # noqa: E402, F401
+    commands_diff,  # noqa: E402, F401
     commands_edit,  # noqa: E402, F401
     commands_export,  # noqa: E402, F401
     commands_export_helpers,  # noqa: E402, F401
     commands_ingest,  # noqa: E402, F401
     commands_init,  # noqa: E402, F401
     commands_license,  # noqa: E402, F401
+    commands_methodology,  # noqa: E402, F401
+    commands_migrate,  # noqa: E402, F401
     commands_shutdown,  # noqa: E402, F401
     commands_view,  # noqa: E402, F401
 )
@@ -133,7 +185,7 @@ from src.cli.commands_license import license_group
 
 cli.add_command(license_group)
 
-# Plugin CLI commands (cycle, agent, etc.) — discovered via hooks
+# Plugin-owned CLI commands — discovered via hooks; see docs/PLUGINS.md.
 try:
     from src.hooks import get_plugins
 

@@ -27,6 +27,38 @@ class AgentConfig(BaseModel):
     )
 
 
+def _is_v2_agents_yaml(data: dict) -> bool:
+    """Same detection rule as ``src.agents.registry._is_v2`` (kept local to
+    avoid importing the registry from the settings module)."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("version") == 2 or isinstance(data.get("teams"), list):
+        return True
+    agents = data.get("agents")
+    return isinstance(agents, dict) and any(
+        isinstance(v, dict) and v.get("role") for v in agents.values()
+    )
+
+
+def _legacy_agents_from_v2(data: dict) -> dict:
+    """Map v2 ``llm_profiles`` onto the legacy ``agent_1``/``agent_2``/
+    ``orchestrator`` mapping: ``reasoning`` → agent_1 (fallback: the first
+    profile), ``chat`` → agent_2 (fallback: agent_1), orchestrator = agent_1.
+    Each value is the first route of the profile's ``chain``."""
+    profiles = data.get("llm_profiles") or {}
+
+    def _first_route(name: str | None) -> dict | None:
+        if not name or not isinstance(profiles.get(name), dict):
+            return None
+        chain = profiles[name].get("chain") or []
+        return dict(chain[0]) if chain and isinstance(chain[0], dict) else None
+
+    first_name = next(iter(profiles), None) if isinstance(profiles, dict) else None
+    reasoning = _first_route("reasoning") or _first_route(first_name) or {}
+    chat = _first_route("chat") or reasoning
+    return {"agent_1": reasoning, "agent_2": chat, "orchestrator": reasoning}
+
+
 class AgentsConfig(BaseModel):
     """Configuration for all agents and dialogue parameters."""
 
@@ -46,6 +78,13 @@ class AgentsConfig(BaseModel):
             data = yaml.safe_load(f)
 
         agents_data = data.get("agents", data)
+        if _is_v2_agents_yaml(data):
+            # A v2 ``agents.yaml`` (as written by ``spec-editor init`` for a
+            # methodology that declares ``roles:``) has no agent_1/agent_2/
+            # orchestrator keys. Derive the legacy pair from the named LLM
+            # profiles so ``run``/``analyze`` keep the chosen provider/model
+            # instead of silently falling back to the hardcoded defaults.
+            agents_data = _legacy_agents_from_v2(data)
 
         def _agent_from_data(key: str, prefix: str) -> AgentConfig:
             raw = agents_data.get(key, {})
@@ -232,14 +271,62 @@ class Settings(BaseSettings):
 # ------------------------------------------------------------------
 
 
+#: Accepted spellings for the Claude Code CLI provider — see
+#: ``src.providers.claude_code_provider.ClaudeCodeProvider``. ``"claude-code"``
+#: is the canonical name (``src.agents.constants.ALL_PROVIDERS``); the other
+#: two are accepted so a hand-written ``agents.yaml``/``local.yaml`` doesn't
+#: fail on a plausible-looking underscore/no-separator variant.
+_CLAUDE_CODE_PROVIDER_NAMES = frozenset({"claude-code", "claude_code", "claudecode"})
+
+#: ``src.providers.fake_provider.FakeEchoProvider`` — e2e/demo only (see
+#: that module's docstring). Deliberately not added to
+#: ``src.agents.constants.ALL_PROVIDERS`` (the ``spec-editor init`` wizard's
+#: provider choice) — it's reached only by hand-writing ``local.yaml``.
+_FAKE_PROVIDER_NAMES = frozenset({"fake"})
+
+
 def create_provider(config: AgentConfig, settings: "Settings | None" = None):
     """Create an LLM provider from agent configuration.
 
-    Uses the Secrets Provider for API key resolution.
-    Falls back to environment variables if no secrets backend is configured.
-    If a cloud proxy URL and cloud token are configured in license settings,
-    routes through the Spec Editor Cloud Proxy for metered usage.
+    ``config.provider == "fake"`` dispatches to
+    :class:`~src.providers.fake_provider.FakeEchoProvider` — no network, no
+    subprocess, no Secrets Provider lookup; e2e/demo only (see that
+    module's docstring).
+
+    ``config.provider == "claude-code"`` (also accepts ``claude_code``/
+    ``claudecode``) dispatches to :class:`~src.providers.claude_code_provider.ClaudeCodeProvider`
+    instead — it shells out to the local ``claude`` CLI under the user's
+    Claude Code subscription login, so it needs no API key and skips the
+    Secrets Provider lookup entirely. Availability is only logged here
+    (never raised) so a :class:`~src.providers.profiles.ProfileProvider`
+    chain with ``claude-code`` as one of several routes can still fail over
+    to the next route at call time instead of blowing up at construction
+    time when the CLI happens to be missing.
+
+    For every other provider: uses the Secrets Provider for API key
+    resolution, falling back to environment variables if no secrets backend
+    is configured. If a cloud proxy URL and cloud token are configured in
+    license settings, routes through the Spec Editor Cloud Proxy for
+    metered usage.
     """
+    if config.provider in _FAKE_PROVIDER_NAMES:
+        from src.providers.fake_provider import FakeEchoProvider
+
+        return FakeEchoProvider(model=config.model or "echo")
+
+    if config.provider in _CLAUDE_CODE_PROVIDER_NAMES:
+        from src.providers.claude_code_provider import (
+            ClaudeCodeProvider,
+            claude_code_available,
+        )
+
+        available, detail = claude_code_available()
+        if not available:
+            from src.config import get_logger
+
+            get_logger(__name__).warning("claude_code_unavailable", detail=detail)
+        return ClaudeCodeProvider(model=config.model or "sonnet")
+
     from src.providers.litellm_provider import LiteLLMProvider
     from src.secrets import create_secret_provider
 

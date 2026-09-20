@@ -34,18 +34,11 @@ class TestCLICommandsExist:
         result = runner.invoke(cli, ["status", "--help"])
         assert result.exit_code == 0
 
-    def test_log_help(self, runner):
-        result = runner.invoke(cli, ["log", "--help"])
-        assert result.exit_code == 0
+    # test_log_help is covered by the plugin's own test suite ("log" —
+    # a per-agent log tailer — is plugin-owned).
 
     def test_export_help(self, runner):
         result = runner.invoke(cli, ["export", "--help"])
-        assert result.exit_code == 0
-
-    def test_codegen_help(self, runner):
-        """codegen CLI removed."""
-        import pytest; pytest.skip("codegen CLI removed")
-        result = runner.invoke(cli, ["codegen", "--help"])
         assert result.exit_code == 0
 
     def test_analyze_help(self, runner):

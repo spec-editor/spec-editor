@@ -147,9 +147,10 @@ async def _pull_cards_to_elements(
     if not cards:
         return 0, 0
 
+    import frontmatter
+
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus
-    import frontmatter
 
     storage: FilesystemStorage = FilesystemStorage(project_path)
     all_elements = storage.list_all()
@@ -521,15 +522,16 @@ def install_vscode() -> None:
         return
 
     # Find the bundled .vsix
-    candidates = [
-        Path(__file__).resolve().parent.parent / "packages" / "vscode-extension"
-        / "spec-editor-vscode-0.1.0.vsix",
-        Path(sys.prefix) / "share" / "spec-editor" / "spec-editor-vscode-0.1.0.vsix",
+    search_dirs = [
+        Path(__file__).resolve().parent.parent / "packages" / "vscode-extension",
+        Path(sys.prefix) / "share" / "spec-editor",
     ]
     vsix = None
-    for c in candidates:
-        if c.exists():
-            vsix = c
+    for d in search_dirs:
+        # Any bundled version; the newest file wins so a rebuilt .vsix is picked up
+        found = sorted(d.glob("spec-editor-vscode-*.vsix"), key=lambda p: p.stat().st_mtime)
+        if found:
+            vsix = found[-1]
             break
 
     if not vsix:
@@ -1056,22 +1058,36 @@ def run(
         )
 
         # ── Reengineer mode: add code-analysis handlers ──
+        # Reengineering an arbitrary code tree is Pro/code-index territory
+        # (phase 11.2) — core asks every installed plugin for its handler
+        # overrides via the generic SpecEditorPlugin.build_reengineer_tools
+        # hook rather than importing a Pro AgentWorker directly (core must
+        # never import the plugin).
         if reengineer:
-            from src.agents.persistent_agent import AgentWorker
+            from src.hooks import get_plugins
+
             # Use code_dir for scanning tools (default = project root, not spec-editor subfolder)
             _default_code_dir = Path(path).resolve()
             reengineer_code_dir = Path(code_dir).resolve() if code_dir else _default_code_dir
-            _code_worker = AgentWorker(role="reengineer", project_path=str(reengineer_code_dir))
-            if "get_file_tree" not in handlers1:
-                handlers1["get_file_tree"] = _code_worker._tool_get_file_tree
-            if "search_code" not in handlers1:
-                handlers1["search_code"] = _code_worker._tool_search_code
-            if "read_file" not in handlers1:
-                handlers1["read_file"] = _code_worker._tool_read_file
+            _reengineer_tools = None
+            for _plugin in get_plugins():
+                _reengineer_tools = _plugin.build_reengineer_tools(
+                    str(project_path), str(reengineer_code_dir)
+                )
+                if _reengineer_tools:
+                    break
+            if not _reengineer_tools:
+                raise RuntimeError(
+                    "--reengineer requires a plugin that provides code-scanning "
+                    "tools (none implements build_reengineer_tools)"
+                )
+            for _name in ("get_file_tree", "search_code", "read_file"):
+                if _name not in handlers1:
+                    handlers1[_name] = _reengineer_tools.get(_name)
             # Override semantic + symbol search handlers to scan the CODE
             # directory (reengineer_code_dir), not the spec-editor source/ dir.
-            handlers1["search_symbol"] = _code_worker._tool_search_symbol
-            handlers1["search_semantic"] = _code_worker._tool_search_semantic
+            handlers1["search_symbol"] = _reengineer_tools.get("search_symbol")
+            handlers1["search_semantic"] = _reengineer_tools.get("search_semantic")
             # Remove source-document handler
             handlers1.pop("read_source_document", None)
 
@@ -1132,12 +1148,24 @@ def run(
         handlers2.pop("read_source_document", None)
         # ── Reengineer mode: add code-reading handlers for Agent 2 ──
         if reengineer:
-            from src.agents.persistent_agent import AgentWorker
-            _code_worker2 = AgentWorker(role="reengineer", project_path=str(reengineer_code_dir))
+            from src.hooks import get_plugins
+
+            _reengineer_tools2 = None
+            for _plugin in get_plugins():
+                _reengineer_tools2 = _plugin.build_reengineer_tools(
+                    str(project_path), str(reengineer_code_dir)
+                )
+                if _reengineer_tools2:
+                    break
+            if not _reengineer_tools2:
+                raise RuntimeError(
+                    "--reengineer requires a plugin that provides code-scanning "
+                    "tools (none implements build_reengineer_tools)"
+                )
             if "read_file" not in handlers2:
-                handlers2["read_file"] = _code_worker2._tool_read_file
+                handlers2["read_file"] = _reengineer_tools2.get("read_file")
             if "search_code" not in handlers2:
-                handlers2["search_code"] = _code_worker2._tool_search_code
+                handlers2["search_code"] = _reengineer_tools2.get("search_code")
         prompt2 = (
             role2.prompt.format(methodology_description=format_methodology(method))
             if role2.prompt
@@ -1198,9 +1226,8 @@ def run(
         console.print(
             f"  Connectivity: {m.get('connectivity_index', '?')}, Orphans: {m.get('orphan_elements', '?')}"
         )
-        console.print(
-            f"  Cost: ${result.get('agent1_cost', 0) + result.get('agent2_cost', 0):.4f}"
-        )
+        _run_cost = sum(a.get("cost", 0.0) for a in result.get("agents", {}).values())
+        console.print(f"  Cost: ${_run_cost:.4f}")
 
         lock_file.unlink(missing_ok=True)
         return  # Exit early — LangGraph path done
