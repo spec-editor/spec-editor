@@ -1,0 +1,17 @@
+{
+  "name": "spec-editor-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "./run.sh",
+    "test:ci": "./run.sh --no-report",
+    "demo": "./run.sh --demo",
+    "report": "playwright show-report runs/latest/report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0"
+  },
+  "dependencies": {
+    "@spec-editor/e2e-kit": "file:../e2e-kit"
+  }
+}

@@ -11,11 +11,12 @@ References:
 from __future__ import annotations
 
 import json
-import pytest
 import threading
 import time
 from http.client import HTTPConnection
 from pathlib import Path
+
+import pytest
 
 from src.mcp.server import MCPHandler, _MCPHTTPHandler
 

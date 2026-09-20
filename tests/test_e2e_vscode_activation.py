@@ -11,12 +11,13 @@ Unlike lifecycle tests, this tests the actual runtime behavior.
 from __future__ import annotations
 
 import json
-import pytest
 import subprocess
 import sys
 import time
 from http.client import HTTPConnection
 from pathlib import Path
+
+import pytest
 
 # =============================================================================
 # Constants
