@@ -19,8 +19,10 @@ venv/
 # Environment & Secrets — NEVER commit real credentials
 # ──────────────────────────────────────────────────────────────
 .env
-hooks.yaml                     # Real Telegram API keys — use hooks.example.yaml
-local.yaml                    # Real API keys, license keys — use local.example.yaml
+# Real Telegram API keys — use hooks.example.yaml
+hooks.yaml
+# Real API keys, license keys — use local.example.yaml
+local.yaml
 
 # ──────────────────────────────────────────────────────────────
 # IDE / Editor
@@ -80,7 +82,8 @@ source/
 methodology.yaml
 !data/methodology.yaml
 agents.yaml
-skills.yaml                     # Copied from data/skills.yaml by spec-editor init
+# Copied from data/skills.yaml by spec-editor init
+skills.yaml
 
 # ──────────────────────────────────────────────────────────────
 # Ingestion pipeline output
@@ -120,9 +123,11 @@ deploy.yaml
 # Paid / Pro content — NOT in OSS repo
 # ──────────────────────────────────────────────────────────────
 paid-methodologies/
-cloud-proxy/                              # Cloud token proxy backend (paid)
+# Cloud token proxy backend (paid)
+cloud-proxy/
 plugins/cycle/
-src/licensing/gumroad.py                  # GumRoad API integration (paid)
+# GumRoad API integration (paid)
+src/licensing/gumroad.py
 
 # ──────────────────────────────────────────────────────────────
 # Session artifacts
@@ -223,3 +228,21 @@ docs/QA_PLAN.md
 docs/SEARCH_SYMBOL_BENCHMARK.md
 docs/TEST_COVERAGE.md
 nohup.out
+/journal/
+
+# ──────────────────────────────────────────────────────────────
+# e2e (packages/e2e) — run output and generated fixture project
+# ──────────────────────────────────────────────────────────────
+packages/e2e/runs/
+packages/e2e/.fixture/
+packages/e2e/replays/
+
+# Local per-machine configuration lives in local.yaml (ignored above)
+# Backups written by `spec-editor migrate`
+*.bak-*
+
+# Local-only tooling and editor state (never published)
+.claude/skills/
+.claude/worktrees/
+proxy/
+*.tsbuildinfo
