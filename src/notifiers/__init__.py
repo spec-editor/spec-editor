@@ -114,8 +114,8 @@ class SlackNotifier(Notifier):
         metadata: dict[str, Any] | None = None,
     ) -> bool:
         try:
-            import urllib.request
             import json as _json
+            import urllib.request
 
             color = {"info": "#36a64f", "warning": "#ffcc00", "error": "#ff0000"}.get(
                 severity, "#36a64f"
@@ -171,9 +171,9 @@ class TelegramNotifier(Notifier):
         metadata: dict[str, Any] | None = None,
     ) -> bool:
         try:
-            import urllib.request
-            import urllib.parse
             import json as _json
+            import urllib.parse
+            import urllib.request
 
             prefix = {"info": "ℹ️", "warning": "⚠️", "error": "🚨"}.get(severity, "ℹ️")
             text = f"{prefix} *{title}*\n{message}" if title else f"{prefix} {message}"
@@ -232,8 +232,8 @@ class EmailNotifier(Notifier):
     ) -> bool:
         try:
             import smtplib
-            from email.mime.text import MIMEText
             from email.mime.multipart import MIMEMultipart
+            from email.mime.text import MIMEText
 
             msg = MIMEMultipart()
             msg["From"] = self._from

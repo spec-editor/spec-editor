@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 
@@ -109,6 +108,7 @@ class TestExportSRS:
             _make_minimal_project(proj)
 
             from importlib import resources
+
             from src.export.pipeline import pipeline_from_config
             from src.storage.filesystem import FilesystemStorage
 
@@ -137,6 +137,7 @@ class TestExportSRS:
             _make_minimal_project(proj)
 
             from importlib import resources
+
             from src.export.pipeline import pipeline_from_config
             from src.storage.filesystem import FilesystemStorage
 
@@ -170,6 +171,7 @@ class TestExportHTML:
             _make_minimal_project(proj)
 
             from importlib import resources
+
             from src.export.pipeline import pipeline_from_config
             from src.storage.filesystem import FilesystemStorage
 
@@ -203,6 +205,7 @@ class TestExportCLI:
             _make_minimal_project(proj)
 
             from click.testing import CliRunner
+
             from src.cli.commands import cli
 
             runner = CliRunner()
@@ -215,6 +218,7 @@ class TestExportCLI:
 
     def test_export_missing_project(self):
         from click.testing import CliRunner
+
         from src.cli.commands import cli
 
         runner = CliRunner()
@@ -231,6 +235,7 @@ class TestExportCLI:
             _make_minimal_project(proj)
 
             from click.testing import CliRunner
+
             from src.cli.commands import cli
 
             runner = CliRunner()
@@ -257,6 +262,7 @@ class TestExportEmptyProject:
             (proj / "aspects").mkdir()
 
             from importlib import resources
+
             from src.export.pipeline import pipeline_from_config
             from src.storage.filesystem import FilesystemStorage
 

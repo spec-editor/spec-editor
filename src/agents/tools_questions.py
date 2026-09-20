@@ -3,7 +3,8 @@
 from pathlib import Path
 from typing import Callable
 
-from src.providers.base import ToolDef, make_tool_params as _params
+from src.providers.base import ToolDef
+from src.providers.base import make_tool_params as _params
 
 # ======================================================================
 # Tool functions

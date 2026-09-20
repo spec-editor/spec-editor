@@ -19,10 +19,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from src.config.engine import resolve_project_path
-
 import yaml
 
+from src.config.engine import resolve_project_path
 from src.ui.adapters.base import (
     Disposable,
     GitCommit,

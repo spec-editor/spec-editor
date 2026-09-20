@@ -163,8 +163,8 @@ m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && keyMatch(r.obj, p.obj) && keyMat
                 "Install with: pip install casbin"
             )
 
-        import tempfile
         import os
+        import tempfile
 
         # Write model to temp file
         with tempfile.NamedTemporaryFile(

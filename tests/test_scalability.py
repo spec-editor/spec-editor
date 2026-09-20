@@ -388,8 +388,13 @@ class TestLogPerfScalabilityThreshold:
 
     def test_log_perf_below_req003_no_warning(self):
         """_log_perf does not warn about REQ-003 when under 1s."""
-        from src.mcp.server import _log_perf, _SCALABILITY_THRESHOLD_MS, _SCALABILITY_TOOLS
         import logging
+
+        from src.mcp.server import (
+            _SCALABILITY_THRESHOLD_MS,
+            _SCALABILITY_TOOLS,
+            _log_perf,
+        )
         logger = logging.getLogger("src.mcp.server")
         orig = logger.level
         logger.setLevel(logging.WARNING)
@@ -400,8 +405,13 @@ class TestLogPerfScalabilityThreshold:
 
     def test_log_perf_above_req003_warns(self):
         """_log_perf warns about REQ-003 when over 1s."""
-        from src.mcp.server import _log_perf, _SCALABILITY_THRESHOLD_MS, _SCALABILITY_TOOLS
         import logging
+
+        from src.mcp.server import (
+            _SCALABILITY_THRESHOLD_MS,
+            _SCALABILITY_TOOLS,
+            _log_perf,
+        )
         logger = logging.getLogger("src.mcp.server")
         orig = logger.level
         logger.setLevel(logging.WARNING)
