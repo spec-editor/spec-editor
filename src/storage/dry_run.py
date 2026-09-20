@@ -131,10 +131,10 @@ class DryRunStorage(StorageAdapter):
     # Write operations — only to temp storage
     # ------------------------------------------------------------------
 
-    def write_element(self, element: Element) -> None:
+    def write_element(self, element: Element, dedupe_by_title: bool = True) -> None:
         log.info("dry_run_write_element", element_id=element.id, title=element.title)
         try:
-            self._write_storage.write_element(element)
+            self._write_storage.write_element(element, dedupe_by_title=dedupe_by_title)
         except Exception:
             log.exception("dry_run_write_element_failed", element_id=element.id)
             raise
@@ -160,6 +160,21 @@ class DryRunStorage(StorageAdapter):
         """
         self._read_storage._rebuild_index()
         self._write_storage._rebuild_index()
+
+    def refresh_if_changed(self) -> bool:
+        """Refresh both wrapped storages from disk if either changed.
+
+        Cheap fingerprint-gated equivalent of ``_rebuild_index`` above —
+        delegates to each wrapped storage's own ``refresh_if_changed`` when
+        it exposes one (both ``_read_storage`` and ``_write_storage`` are
+        ``FilesystemStorage`` instances, which always do).
+        """
+        changed = False
+        for storage in (self._read_storage, self._write_storage):
+            refresh = getattr(storage, "refresh_if_changed", None)
+            if callable(refresh) and refresh():
+                changed = True
+        return changed
 
     @property
     def output_dir(self) -> Path:

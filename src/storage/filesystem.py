@@ -1,15 +1,20 @@
 """Filesystem storage implementation (.md + YAML frontmatter)."""
 
 import concurrent.futures
+import functools
 import os
 import tempfile
+import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
 from src.agents.events import get_event_bus
 from src.config import get_logger
+from src.config.methodology import load_methodology
 from src.storage.adapter import StorageAdapter
+from src.storage.blobs import BlobStore
 from src.storage.models import (
     Element,
     ElementStatus,
@@ -17,8 +22,18 @@ from src.storage.models import (
     RelationshipEntry,
     element_to_summary,
 )
-from src.storage.parser import parse_md_file, write_md_file
+from src.storage.parser import (
+    _FRONTMATTER_FIELDS,
+    ParseSchema,
+    _is_attribute_key,
+    find_attribute_collisions,
+    parse_md_file,
+    write_md_file,
+)
 from src.tracing import implements
+
+if TYPE_CHECKING:
+    from src.agents.events import EventBus
 
 logger = get_logger(__name__)
 
@@ -32,6 +47,7 @@ _event_bus_cache: dict[str, "EventBus"] = {}
 
 def _fast_parse_file(
     md_file: Path,
+    schema: "ParseSchema | None" = None,
 ) -> tuple[str, Path, str, str, ElementSummary, str] | None:
     """Fast file parsing for index rebuild.
 
@@ -75,6 +91,18 @@ def _fast_parse_file(
     children = fm.get("children", [])
     tags = fm.get("tags", [])
 
+    # Type-specific attributes: any top-level frontmatter key not otherwise
+    # recognized (core field or canonical `relationships` dict) that
+    # classifies as an attribute rather than a relationship shorthand — see
+    # src.storage.parser._is_attribute_key for the shared classification
+    # rules this mirrors.
+    attributes: dict = {}
+    for key, value in fm.items():
+        if key in _FRONTMATTER_FIELDS:
+            continue
+        if _is_attribute_key(key, value, aspect, element_type, schema):
+            attributes[key] = value
+
     relationships_raw = fm.get("relationships", {})
     relationships: dict[str, list[RelationshipEntry]] = {}
     if relationships_raw:
@@ -113,6 +141,7 @@ def _fast_parse_file(
         children=children if isinstance(children, list) else [],
         relationships=relationships,
         tags=tags if isinstance(tags, list) else [],
+        attributes=attributes,
     )
 
     search_text = " ".join([element_id, title or "", content]).lower()
@@ -122,10 +151,11 @@ def _fast_parse_file(
 
 def _fast_parse_file_with_base(
     args: tuple[Path, Path],
+    schema: "ParseSchema | None" = None,
 ) -> tuple[str, Path, str, str, ElementSummary, str] | None:
     """Wrapper: parses file with explicit base path for relative path calculation."""
     md_file, base_path = args
-    result = _fast_parse_file(md_file)
+    result = _fast_parse_file(md_file, schema=schema)
     if result is None:
         return None
     element_id, _, aspect, title, summary, search_text = result
@@ -145,6 +175,50 @@ def _get_cached_event_bus(project_path: str) -> "EventBus | None":
         return bus
     except Exception:
         return None
+
+
+def _journal_append(
+    project_path: str,
+    kind: str,
+    payload: dict,
+    elements: list[str] | None = None,
+) -> None:
+    """Best-effort append to the project's journal.
+
+    Mirrors the fire-and-forget ``_get_cached_event_bus`` + ``bus.publish``
+    pattern above: a journal failure must never break storage. Uses
+    ``get_journal`` directly (storage already knows its own project path)
+    but still stamps ids from the ambient journal run-context.
+    """
+    try:
+        from src.journal import get_journal
+        from src.journal.context import get_run_context
+
+        writer = get_journal(project_path)
+        if writer is None:
+            return
+        ctx = get_run_context()
+        writer.append(
+            kind,
+            payload,
+            run_id=ctx.get("run_id"),
+            parent_run_id=ctx.get("parent_run_id"),
+            agent=ctx.get("agent"),
+            elements=elements or [],
+            env=ctx.get("env"),
+        )
+    except Exception as exc:
+        logger.debug("journal_emit_failed", kind=kind, error=str(exc))
+
+
+def _journal_actor() -> str:
+    """Best-effort: the current agent id from the journal run-context, or 'unknown'."""
+    try:
+        from src.journal.context import get_run_context
+
+        return get_run_context().get("agent") or "unknown"
+    except Exception:
+        return "unknown"
 
 
 @implements("CA-002")
@@ -175,7 +249,55 @@ class FilesystemStorage(StorageAdapter):
         self._title_cache: dict[str, dict[str, str]] = {}
         # Cache: aspect -> set of element_ids for O(1) aspect queries
         self._aspect_index: dict[str, set[str]] = {}
+        # Guards the whole of _rebuild_index (so two concurrent rebuilds
+        # can't interleave) and the in-place cache mutations performed by
+        # writers (write_element / delete_element / parent-sync helpers) —
+        # see _rebuild_index for why this makes concurrent readers safe
+        # without themselves taking the lock.
+        self._rebuild_lock = threading.RLock()
+        # (file_count, max_mtime_ns) fingerprint of the aspects tree as of
+        # the last successful _rebuild_index — see refresh_if_changed().
+        self._last_fingerprint: tuple[int, int] = (-1, -1)
+        # Methodology-derived schema used to classify frontmatter keys as
+        # core fields / declared attributes / relationships (None when the
+        # project has no methodology.yaml — e.g. bare tmp_path in tests).
+        self._schema: ParseSchema | None = None
+        self.reload_schema()
+        # Content-addressed store for element/changed before/after version
+        # text (Phase 6.1a) — honors the same SPEC_EDITOR_JOURNAL=0 kill
+        # switch as the journal itself.
+        self._blobs = BlobStore(self._project_path)
         self._rebuild_index()
+
+    def reload_schema(self) -> None:
+        """(Re)load the parse schema from ``<project>/methodology.yaml``.
+
+        Best-effort: a missing or unparsable methodology.yaml falls back to
+        ``schema=None`` (legacy frontmatter classification only) rather than
+        raising, since many callers build a FilesystemStorage on a bare
+        directory with no methodology.yaml at all.
+        """
+        methodology_path = self._project_path / "methodology.yaml"
+        if not methodology_path.is_file():
+            self._schema = None
+            return
+        try:
+            methodology = load_methodology(methodology_path)
+            self._schema = ParseSchema.from_methodology(methodology)
+        except Exception as exc:
+            logger.debug("schema_load_failed", error=str(exc))
+            self._schema = None
+
+    @property
+    def schema(self) -> ParseSchema | None:
+        """The methodology-derived :class:`ParseSchema` this storage parses with.
+
+        ``None`` when the project has no (loadable) ``methodology.yaml``.
+        Exposed so ``src.diff`` can parse a version's blob text with the
+        exact same attribute/relationship classification the storage
+        itself uses (see ``src/storage/parser.py``: ``parse_md_text``).
+        """
+        return self._schema
 
     # ------------------------------------------------------------------
     # Public interface
@@ -189,25 +311,54 @@ class FilesystemStorage(StorageAdapter):
             KeyError: element not found
         """
         path = self._resolve_path(element_id)
-        return parse_md_file(path)
+        return parse_md_file(path, schema=self._schema)
 
     @implements("REQ-003")
-    def write_element(self, element: Element, strict_refs: bool = False) -> None:
+    def write_element(
+        self,
+        element: Element,
+        strict_refs: bool = False,
+        dedupe_by_title: bool = True,
+    ) -> None:
         """Create or update an element.
 
         When updating an existing element (same ID), only the fields explicitly
         set in the incoming element are updated — existing relationships,
         children, etc. are preserved. This prevents accidental data loss
         when agents update just the status field.
+
+        ``dedupe_by_title`` (default True) controls the same-aspect title-
+        collision merge below for NEW elements (no existing id match) —
+        set it False for system-created elements with their own unique,
+        caller-assigned ids (e.g. plugin-owned element kinds), where
+        merging away a same-titled sibling would silently drop data that
+        was never actually written to disk.
         """
         old_path = self._index.get(element.id)
         old_parent: str | None = None
+        old_status: ElementStatus | None = None
+
+        # Raw on-disk text of the element being updated, captured before any
+        # merge/write touches it — this is the "before" version for the
+        # element/changed hashes below (Phase 6.1b). None for a brand-new
+        # element (nothing to capture).
+        before_text: str | None = None
+        if old_path is not None:
+            try:
+                before_text = (self._aspects_path / old_path).read_text(
+                    encoding="utf-8"
+                )
+            except OSError:
+                before_text = None
 
         # Merge with existing element if updating
         if old_path is not None:
             try:
-                existing = parse_md_file(self._aspects_path / old_path)
+                existing = parse_md_file(
+                    self._aspects_path / old_path, schema=self._schema
+                )
                 old_parent = existing.parent
+                old_status = existing.status
                 # Incoming explicitly set relationships (even if empty — agent
                 # cleared them via remove_relationship). Only preserve existing
                 # when relationships field is genuinely absent (None).
@@ -235,8 +386,30 @@ class FilesystemStorage(StorageAdapter):
                 # Preserve title if incoming is empty
                 if not element.title and existing.title:
                     element.title = existing.title
+                # Merge attributes: incoming keys win, existing keys not
+                # touched by the incoming write are preserved. A caller
+                # clears an attribute explicitly by setting it to None.
+                element.attributes = {**existing.attributes, **element.attributes}
             except Exception:
                 pass  # If we can't read existing, write the new one as-is
+
+        # Drop explicit-clear (None) attribute values now that the merge is
+        # resolved — they must not leak into caches/summaries as "cleared".
+        if element.attributes:
+            element.attributes = {
+                k: v for k, v in element.attributes.items() if v is not None
+            }
+
+        # Attribute names must not collide with a core field or (when the
+        # methodology schema is known) a declared relationship type — such
+        # a collision would silently corrupt that other key on write.
+        collisions = find_attribute_collisions(element.attributes, self._schema)
+        if collisions:
+            raise ValueError(
+                f"Element '{element.id}': attribute name(s) {collisions} collide "
+                f"with a core field or relationship type and cannot be stored "
+                f"as attributes."
+            )
 
         # Check: cannot create an element with an ID that is already taken by another file
         if old_path is None and self.exists(element.id):
@@ -247,11 +420,18 @@ class FilesystemStorage(StorageAdapter):
 
         # Deduplication: if creating a new element (no old_path), check for existing
         # element with same title in same aspect (case-insensitive). If found, merge.
-        if old_path is None:
+        if old_path is None and dedupe_by_title:
             existing_id = self._find_by_title(element.aspect, element.title)
             if existing_id and existing_id != element.id:
                 try:
-                    dup = parse_md_file(self._aspects_path / self._index[existing_id])
+                    dup_old_path = self._aspects_path / self._index[existing_id]
+                    try:
+                        dup_before_text: str | None = dup_old_path.read_text(
+                            encoding="utf-8"
+                        )
+                    except OSError:
+                        dup_before_text = None
+                    dup = parse_md_file(dup_old_path, schema=self._schema)
                     # Merge: content (longer wins), relationships (union),
                     # children (union), derived_from (union)
                     if element.content and len(element.content) > len(
@@ -282,7 +462,8 @@ class FilesystemStorage(StorageAdapter):
                         dup.derived_from = sorted(
                             set(dup.derived_from or []) | set(element.derived_from)
                         )
-                    self._index.pop(dup.id, None)
+                    with self._rebuild_lock:
+                        self._index.pop(dup.id, None)
                     path = self._aspects_path / self._index.get(
                         dup.id, self._make_path(dup)
                     )
@@ -292,29 +473,65 @@ class FilesystemStorage(StorageAdapter):
                         suffix=".md", prefix="spec-", dir=str(path.parent)
                     )
                     try:
-                        write_md_file(Path(tmp_path), dup)
+                        write_md_file(Path(tmp_path), dup, schema=self._schema)
                     finally:
                         os.close(fd)
+                    # Blob written before os.replace (Phase 6.1b): a crash
+                    # between the two never leaves an element/changed event
+                    # without a durable version to point at.
+                    dup_after_text = Path(tmp_path).read_text(encoding="utf-8")
+                    dup_after_hash = self._blobs.put(dup_after_text)
                     os.replace(tmp_path, path)
-                    self._index[dup.id] = self._make_path(dup).relative_to(
-                        self._aspects_path
+                    dup_before_hash = (
+                        self._blobs.put(dup_before_text)
+                        if dup_before_text is not None
+                        else None
                     )
-                    # Update caches after dedup merge
-                    self._summary_cache[dup.id] = element_to_summary(dup)
-                    self._aspect_index.setdefault(dup.aspect, set()).add(dup.id)
-                    self._search_cache[dup.id] = " ".join(
-                        [
-                            dup.id or "",
-                            dup.title or "",
-                            dup.content or "",
-                        ]
-                    ).lower()
-                    self._update_title_cache(dup.id, dup.aspect, dup.title)
-                    logger.info(
+                    # Update caches after dedup merge — locked so a
+                    # concurrent _rebuild_index swap can't clobber this
+                    # in-flight write (see _rebuild_index docstring).
+                    with self._rebuild_lock:
+                        self._index[dup.id] = self._make_path(dup).relative_to(
+                            self._aspects_path
+                        )
+                        self._summary_cache[dup.id] = element_to_summary(dup)
+                        self._aspect_index.setdefault(dup.aspect, set()).add(dup.id)
+                        self._search_cache[dup.id] = " ".join(
+                            [
+                                dup.id or "",
+                                dup.title or "",
+                                dup.content or "",
+                            ]
+                        ).lower()
+                        self._update_title_cache(dup.id, dup.aspect, dup.title)
+                    # Visible by default (not just debug) — a same-titled
+                    # write silently disappearing into an existing element
+                    # is exactly the kind of data loss this needs to
+                    # surface, even though it's the intended behavior for
+                    # LLM-agent-authored elements (see dedupe_by_title).
+                    logger.warning(
                         "dedup_merged",
+                        attempted_id=element.id,
                         new_title=element.title,
                         into=dup.id,
                         aspect=element.aspect,
+                    )
+                    _journal_append(
+                        str(self._project_path),
+                        "element/changed",
+                        {
+                            "element_id": dup.id,
+                            "action": "merged",
+                            "aspect": dup.aspect,
+                            "element_type": dup.element_type,
+                            "status": dup.status.value,
+                            "attempted_id": element.id,
+                            "attempted_title": element.title,
+                            "before_hash": dup_before_hash,
+                            "after_hash": dup_after_hash,
+                            "path": str(path.relative_to(self._aspects_path)),
+                        },
+                        elements=[dup.id],
                     )
                     # Fire-and-forget event publish
                     try:
@@ -335,7 +552,8 @@ class FilesystemStorage(StorageAdapter):
                     logger.warning("dedup_merge_error", error=str(exc))
                     # Fall through to create new element
 
-        self._index.pop(element.id, None)
+        with self._rebuild_lock:
+            self._index.pop(element.id, None)
 
         # Reference validation
         self._validate_references(element, strict=strict_refs)
@@ -354,6 +572,7 @@ class FilesystemStorage(StorageAdapter):
 
         # Atomic write: temp file + rename
         path.parent.mkdir(parents=True, exist_ok=True)
+        after_hash: str | None = None
         try:
             fd, tmp_path = tempfile.mkstemp(
                 suffix=".md",
@@ -361,9 +580,14 @@ class FilesystemStorage(StorageAdapter):
                 dir=str(path.parent),
             )
             try:
-                write_md_file(Path(tmp_path), element)
+                write_md_file(Path(tmp_path), element, schema=self._schema)
             finally:
                 os.close(fd)
+            # Blob written before os.replace (Phase 6.1b): a crash between
+            # the two never leaves an element/changed event without a
+            # durable version to point at.
+            after_text = Path(tmp_path).read_text(encoding="utf-8")
+            after_hash = self._blobs.put(after_text)
             os.replace(tmp_path, path)
         except Exception:
             # On error, delete temp file
@@ -371,20 +595,24 @@ class FilesystemStorage(StorageAdapter):
                 os.unlink(tmp_path)
             raise
 
-        # Update the index with relative path
-        self._index[element.id] = path.relative_to(self._aspects_path)
+        before_hash = self._blobs.put(before_text) if before_text is not None else None
 
-        # Update caches
-        self._summary_cache[element.id] = element_to_summary(element)
-        self._aspect_index.setdefault(element.aspect, set()).add(element.id)
-        self._search_cache[element.id] = " ".join(
-            [
-                element.id or "",
-                element.title or "",
-                element.content or "",
-            ]
-        ).lower()
-        self._update_title_cache(element.id, element.aspect, element.title)
+        # Update the index + caches — locked so a concurrent _rebuild_index
+        # swap can't clobber this in-flight write (see _rebuild_index
+        # docstring); the section is kept to pure in-memory mutations, no
+        # file I/O, so it stays short.
+        with self._rebuild_lock:
+            self._index[element.id] = path.relative_to(self._aspects_path)
+            self._summary_cache[element.id] = element_to_summary(element)
+            self._aspect_index.setdefault(element.aspect, set()).add(element.id)
+            self._search_cache[element.id] = " ".join(
+                [
+                    element.id or "",
+                    element.title or "",
+                    element.content or "",
+                ]
+            ).lower()
+            self._update_title_cache(element.id, element.aspect, element.title)
 
         # Sync parent: remove from old parent if parent changed, add to new parent
         # Note: old_parent was captured during merge phase (before file write)
@@ -392,6 +620,35 @@ class FilesystemStorage(StorageAdapter):
             self._sync_parent_children(element.id, element.parent)
         if old_parent and old_parent != element.parent:
             self._remove_from_parent_children(element.id, old_parent)
+
+        # Fire-and-forget journal events: status transition (if any) + write
+        if old_status is not None and old_status != element.status:
+            _journal_append(
+                str(self._project_path),
+                "status/transition",
+                {
+                    "element_id": element.id,
+                    "old_status": old_status.value,
+                    "new_status": element.status.value,
+                    "by": _journal_actor(),
+                },
+                elements=[element.id],
+            )
+        _journal_append(
+            str(self._project_path),
+            "element/changed",
+            {
+                "element_id": element.id,
+                "action": "created" if old_path is None else "updated",
+                "aspect": element.aspect,
+                "element_type": element.element_type,
+                "status": element.status.value,
+                "before_hash": before_hash,
+                "after_hash": after_hash,
+                "path": str(path.relative_to(self._aspects_path)),
+            },
+            elements=[element.id],
+        )
 
         # Fire-and-forget event publish
         try:
@@ -417,22 +674,34 @@ class FilesystemStorage(StorageAdapter):
         # Remove from parent's children
         element = None
         try:
-            element = parse_md_file(self._aspects_path / path)
+            element = parse_md_file(self._aspects_path / path, schema=self._schema)
             if element.parent:
                 self._remove_from_parent_children(element.id, element.parent)
         except Exception:
             pass  # parent may have already been deleted
 
+        # Raw on-disk text captured before unlinking — the "before" version
+        # for the element/changed hashes below (Phase 6.1b); after_hash is
+        # always None for a delete.
+        try:
+            before_text: str | None = path.read_text(encoding="utf-8")
+        except OSError:
+            before_text = None
+        before_hash = self._blobs.put(before_text) if before_text is not None else None
+
         # Delete the file
         path.unlink(missing_ok=True)
-        self._index.pop(element_id, None)
-        self._summary_cache.pop(element_id, None)
-        self._search_cache.pop(element_id, None)
-        if element:
-            self._remove_title_cache(element.id, element.aspect, element.title)
-            aspect_set = self._aspect_index.get(element.aspect)
-            if aspect_set:
-                aspect_set.discard(element_id)
+        # Cache cleanup — locked so a concurrent _rebuild_index swap can't
+        # clobber this in-flight delete (see _rebuild_index docstring).
+        with self._rebuild_lock:
+            self._index.pop(element_id, None)
+            self._summary_cache.pop(element_id, None)
+            self._search_cache.pop(element_id, None)
+            if element:
+                self._remove_title_cache(element.id, element.aspect, element.title)
+                aspect_set = self._aspect_index.get(element.aspect)
+                if aspect_set:
+                    aspect_set.discard(element_id)
 
         # Remove empty parent directories
         self._cleanup_empty_dirs(path.parent)
@@ -447,6 +716,23 @@ class FilesystemStorage(StorageAdapter):
                     element_id=element_id,
                     dangling_refs_removed=removed_count,
                 )
+
+        # Fire-and-forget journal event
+        _journal_append(
+            str(self._project_path),
+            "element/changed",
+            {
+                "element_id": element_id,
+                "action": "deleted",
+                "aspect": element.aspect if element else "",
+                "element_type": element.element_type if element else "",
+                "status": element.status.value if element else None,
+                "before_hash": before_hash,
+                "after_hash": None,
+                "path": str(path.relative_to(self._aspects_path)),
+            },
+            elements=[element_id],
+        )
 
         # Fire-and-forget event publish
         try:
@@ -693,42 +979,124 @@ class FilesystemStorage(StorageAdapter):
         if aspect_cache and aspect_cache.get(title_lower) == element_id:
             del aspect_cache[title_lower]
 
+    def _fingerprint_aspects(self) -> tuple[int, int]:
+        """Cheap fingerprint of the aspects tree: (md_file_count, max_mtime_ns).
+
+        Uses ``os.scandir`` recursion (an explicit stack, not ``rglob``) so
+        it stays fast — well under 20ms — for 1000+ files. Used by
+        ``refresh_if_changed`` to decide whether a real rebuild is needed.
+        """
+        count = 0
+        max_mtime_ns = 0
+        if not self._aspects_path.is_dir():
+            return (0, 0)
+
+        stack = [str(self._aspects_path)]
+        while stack:
+            current = stack.pop()
+            try:
+                entries = os.scandir(current)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.name.endswith(".md"):
+                            count += 1
+                            mtime_ns = entry.stat(follow_symlinks=False).st_mtime_ns
+                            if mtime_ns > max_mtime_ns:
+                                max_mtime_ns = mtime_ns
+                    except OSError:
+                        continue
+        return (count, max_mtime_ns)
+
+    def refresh_if_changed(self) -> bool:
+        """Rebuild the index only if the on-disk aspects tree actually changed.
+
+        Compares a cheap fingerprint (file count + max mtime) against the
+        one recorded by the last successful rebuild. Callers such as
+        ``list_all_elements`` that want to "pick up disk changes from
+        external tools" on every call should use this instead of an
+        unconditional ``_rebuild_index()`` — it's idempotent and cheap when
+        nothing changed.
+
+        Returns:
+            True if a rebuild was performed, False if the fingerprint was
+            unchanged (index left as-is).
+        """
+        fingerprint = self._fingerprint_aspects()
+        if fingerprint == self._last_fingerprint:
+            logger.debug("index_refresh_skipped", count=len(self._index))
+            return False
+        self._rebuild_index()
+        return True
+
     @implements("REQ-003")
     def _rebuild_index(self) -> None:
         """Rebuild the id -> relative path index and caches.
 
         Uses parallel fast-path YAML parsing (avoids frontmatter library overhead)
         and model_construct (skips Pydantic validation) for 1000+ files (REQ-003).
+
+        Builds into local dicts/sets first and swaps them into the instance
+        attributes atomically (one rebinding assignment per attribute) only
+        at the very end, under ``_rebuild_lock``. A concurrent reader (which
+        does not take the lock) therefore always sees either the complete
+        old index or the complete new one — never a cleared/partial one.
         """
-        self._index.clear()
-        self._summary_cache.clear()
-        self._search_cache.clear()
-        self._title_cache.clear()
-        self._aspect_index.clear()
+        with self._rebuild_lock:
+            if not self._aspects_path.is_dir():
+                self._index = {}
+                self._summary_cache = {}
+                self._search_cache = {}
+                self._title_cache = {}
+                self._aspect_index = {}
+                self._last_fingerprint = (0, 0)
+                return
 
-        if not self._aspects_path.is_dir():
-            return
+            md_files = list(self._aspects_path.rglob("*.md"))
+            # Pass (file, base_path) tuples so relative paths are computed correctly
+            args = [(f, self._aspects_path) for f in md_files]
+            parse_with_schema = functools.partial(
+                _fast_parse_file_with_base, schema=self._schema
+            )
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=_REBUILD_MAX_WORKERS
+            ) as executor:
+                results = list(executor.map(parse_with_schema, args))
 
-        md_files = list(self._aspects_path.rglob("*.md"))
-        # Pass (file, base_path) tuples so relative paths are computed correctly
-        args = [(f, self._aspects_path) for f in md_files]
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=_REBUILD_MAX_WORKERS
-        ) as executor:
-            results = list(executor.map(_fast_parse_file_with_base, args))
+            new_index: dict[str, Path] = {}
+            new_summary_cache: dict[str, ElementSummary] = {}
+            new_search_cache: dict[str, str] = {}
+            new_title_cache: dict[str, dict[str, str]] = {}
+            new_aspect_index: dict[str, set[str]] = {}
 
-        for result in results:
-            if result is None:
-                continue
-            element_id, rel_path, aspect, title, summary, search_text = result
-            self._index[element_id] = rel_path
-            self._summary_cache[element_id] = summary
-            self._search_cache[element_id] = search_text
-            self._update_title_cache(element_id, aspect, title)
-            if aspect:
-                self._aspect_index.setdefault(aspect, set()).add(element_id)
+            for result in results:
+                if result is None:
+                    continue
+                element_id, rel_path, aspect, title, summary, search_text = result
+                new_index[element_id] = rel_path
+                new_summary_cache[element_id] = summary
+                new_search_cache[element_id] = search_text
+                if title:
+                    title_lower = title.strip().lower()
+                    new_title_cache.setdefault(aspect, {})[title_lower] = element_id
+                if aspect:
+                    new_aspect_index.setdefault(aspect, set()).add(element_id)
 
-        logger.debug("index_rebuilt", count=len(self._index))
+            # Atomic swap: each attribute is rebound in a single assignment
+            # (dict/set object replaced wholesale, not mutated in place), so
+            # readers see either the pre-rebuild or post-rebuild snapshot.
+            self._index = new_index
+            self._summary_cache = new_summary_cache
+            self._search_cache = new_search_cache
+            self._title_cache = new_title_cache
+            self._aspect_index = new_aspect_index
+            self._last_fingerprint = self._fingerprint_aspects()
+
+            logger.debug("index_rebuilt", count=len(self._index))
 
     def _check_parent_cycle(self, element_id: str, parent_id: str | None) -> str | None:
         """Check if setting element_id.parent = parent_id would create a cycle.
@@ -775,12 +1143,13 @@ class FilesystemStorage(StorageAdapter):
                 suffix=".md", prefix="spec-", dir=str(parent_path.parent)
             )
             try:
-                write_md_file(Path(tmp_path), parent)
+                write_md_file(Path(tmp_path), parent, schema=self._schema)
             finally:
                 os.close(fd)
             os.replace(tmp_path, parent_path)
-            # Update cache
-            self._summary_cache[parent_id] = element_to_summary(parent)
+            # Update cache (locked — see _rebuild_index docstring)
+            with self._rebuild_lock:
+                self._summary_cache[parent_id] = element_to_summary(parent)
 
     def _remove_from_parent_children(self, child_id: str, parent_id: str) -> None:
         """Remove child_id from parent's children."""
@@ -802,12 +1171,13 @@ class FilesystemStorage(StorageAdapter):
                 suffix=".md", prefix="spec-", dir=str(parent_path.parent)
             )
             try:
-                write_md_file(Path(tmp_path), parent)
+                write_md_file(Path(tmp_path), parent, schema=self._schema)
             finally:
                 os.close(fd)
             os.replace(tmp_path, parent_path)
-            # Update cache
-            self._summary_cache[parent_id] = element_to_summary(parent)
+            # Update cache (locked — see _rebuild_index docstring)
+            with self._rebuild_lock:
+                self._summary_cache[parent_id] = element_to_summary(parent)
 
     def _cleanup_dangling_references(self, deleted_id: str) -> int:
         """Remove all references to *deleted_id* from other elements.
@@ -872,19 +1242,20 @@ class FilesystemStorage(StorageAdapter):
                     suffix=".md", prefix="spec-", dir=str(parent_path.parent)
                 )
                 try:
-                    write_md_file(Path(tmp_path), element)
+                    write_md_file(Path(tmp_path), element, schema=self._schema)
                 finally:
                     os.close(fd)
                 os.replace(tmp_path, parent_path)
-                # Update caches
-                self._summary_cache[eid] = element_to_summary(element)
-                self._search_cache[eid] = " ".join(
-                    [
-                        element.id or "",
-                        element.title or "",
-                        element.content or "",
-                    ]
-                ).lower()
+                # Update caches (locked — see _rebuild_index docstring)
+                with self._rebuild_lock:
+                    self._summary_cache[eid] = element_to_summary(element)
+                    self._search_cache[eid] = " ".join(
+                        [
+                            element.id or "",
+                            element.title or "",
+                            element.content or "",
+                        ]
+                    ).lower()
                 updated_count += 1
 
         return updated_count

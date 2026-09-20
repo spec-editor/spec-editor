@@ -17,8 +17,19 @@ class StorageAdapter(ABC):
         ...
 
     @abstractmethod
-    def write_element(self, element: Element) -> None:
-        """Create or update an element."""
+    def write_element(self, element: Element, dedupe_by_title: bool = True) -> None:
+        """Create or update an element.
+
+        Args:
+            dedupe_by_title: When True (default) and this is a new element
+                (no existing id match), a title collision within the same
+                aspect merges into the existing element instead of creating
+                a new one — see ``FilesystemStorage.write_element``. Pass
+                False for system-created elements with their own unique,
+                caller-assigned ids (e.g. plugin-owned element kinds),
+                where a same-titled sibling is a legitimate new element,
+                not a duplicate to merge away.
+        """
         ...
 
     @abstractmethod
@@ -81,3 +92,18 @@ class StorageAdapter(ABC):
     def exists(self, element_id: str) -> bool:
         """Check if an element exists."""
         ...
+
+    def refresh_if_changed(self) -> bool:
+        """Refresh any cached index from disk if it has changed.
+
+        Default no-op for adapters that don't maintain an in-memory index
+        (e.g. a database-backed adapter where reads always hit fresh
+        state). Adapters that do cache an index from disk (see
+        ``FilesystemStorage``) override this with a cheap fingerprint
+        check so callers can pick up external disk changes without paying
+        for a full rebuild on every call.
+
+        Returns:
+            True if a refresh/rebuild was performed, False otherwise.
+        """
+        return False

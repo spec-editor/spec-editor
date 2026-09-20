@@ -1,5 +1,7 @@
 """Tests for FilesystemStorage adapter (CA-002)."""
 
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -224,6 +226,46 @@ class TestFilesystemStorageMergeOnWrite:
 class TestFilesystemStorageDedup:
     """Deduplication: same title in same aspect merges."""
 
+    def test_dedup_merge_emits_warning_and_journal_event(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # Spy on the module's structlog logger directly rather than via
+        # caplog/capsys: structlog's *destination* (stdout vs. stdlib
+        # logging vs. stderr) is process-global and mutable by other code
+        # under test (e.g. src/cli/commands.py's _quiet_logging), so
+        # asserting on a captured stream would be order-dependent across
+        # the suite. Patching the bound method is destination-agnostic.
+        import src.storage.filesystem as fs_module
+        from src.journal.reader import JournalReader
+
+        warnings: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            fs_module.logger,
+            "warning",
+            lambda event, **kw: warnings.append((event, kw)),
+        )
+
+        store = FilesystemStorage(tmp_path)
+        store.write_element(Element(
+            id="MOD-001", aspect="modules", element_type="module",
+            title="Same Title", status=ElementStatus.DRAFT,
+        ))
+        store.write_element(Element(
+            id="MOD-002", aspect="modules", element_type="module",
+            title="Same Title", status=ElementStatus.DRAFT,
+        ))
+
+        assert any(event == "dedup_merged" for event, _ in warnings)
+
+        events = list(
+            JournalReader(tmp_path).iter_events(kinds=["element/changed"])
+        )
+        merged = [e for e in events if e.payload.get("action") == "merged"]
+        assert len(merged) == 1
+        assert merged[0].payload["element_id"] == "MOD-001"
+        assert merged[0].payload["attempted_id"] == "MOD-002"
+        assert merged[0].elements == ["MOD-001"]
+
     def test_dedup_merges_by_title(self, tmp_path: Path) -> None:
         store = FilesystemStorage(tmp_path)
         el1 = Element(
@@ -318,6 +360,59 @@ class TestFilesystemStorageDedup:
         ))
         assert store.exists("MOD-001") is True
         assert store.exists("UC-001") is True
+
+    def test_dedupe_by_title_false_creates_second_element(
+        self, tmp_path: Path
+    ) -> None:
+        """System-created elements with their own unique ids (deployments,
+        incidents, ...) must not be silently merged away on a title
+        collision — dedupe_by_title=False creates both as separate
+        elements on disk."""
+        store = FilesystemStorage(tmp_path)
+        store.write_element(
+            Element(
+                id="DEP-001", aspect="implementation", element_type="deployment",
+                title="Same Title", status=ElementStatus.REVIEWED,
+            ),
+            dedupe_by_title=False,
+        )
+        store.write_element(
+            Element(
+                id="DEP-002", aspect="implementation", element_type="deployment",
+                title="Same Title", status=ElementStatus.REVIEWED,
+            ),
+            dedupe_by_title=False,
+        )
+
+        assert store.exists("DEP-001") is True
+        assert store.exists("DEP-002") is True
+        assert len(store.list_all()) == 2
+
+    def test_dedupe_by_title_false_still_updates_existing_id(
+        self, tmp_path: Path
+    ) -> None:
+        """dedupe_by_title only affects the title-collision merge for a NEW
+        id — an update to an EXISTING id still updates in place either way."""
+        store = FilesystemStorage(tmp_path)
+        store.write_element(
+            Element(
+                id="DEP-001", aspect="implementation", element_type="deployment",
+                title="Same Title", status=ElementStatus.REVIEWED,
+                content="first",
+            ),
+            dedupe_by_title=False,
+        )
+        store.write_element(
+            Element(
+                id="DEP-001", aspect="implementation", element_type="deployment",
+                title="Same Title", status=ElementStatus.CONFIRMED,
+                content="second",
+            ),
+            dedupe_by_title=False,
+        )
+
+        assert len(store.list_all()) == 1
+        assert store.read_element("DEP-001").content == "second"
 
 
 class TestFilesystemStorageListAndSearch:
@@ -916,3 +1011,83 @@ class TestFilesystemStorageEdgeCases:
         assert loaded.relationships["depends_on"][0].target == "LIB-001"
         assert "applies_to" in loaded.relationships
         assert loaded.relationships["applies_to"][0].target == "REQ-001"
+
+
+class TestRefreshIfChanged:
+    """refresh_if_changed(): cheap fingerprint-gated index refresh.
+
+    Rebuilds only when the on-disk aspects tree (file count + max mtime)
+    differs from the fingerprint recorded by the last full rebuild —
+    see FilesystemStorage._fingerprint_aspects / _rebuild_index.
+    """
+
+    def test_no_change_returns_false(self, tmp_path: Path) -> None:
+        store = FilesystemStorage(tmp_path)
+        store.write_element(Element(
+            id="MOD-001", aspect="modules", element_type="module",
+            title="Module", status=ElementStatus.DRAFT,
+        ))
+        # Sync the fingerprint to the current on-disk state (as a fresh
+        # process opening this project would do), then confirm a refresh
+        # with nothing further changed is a no-op.
+        store._rebuild_index()
+        assert store.refresh_if_changed() is False
+
+    def test_new_external_file_becomes_visible(self, tmp_path: Path) -> None:
+        store = FilesystemStorage(tmp_path)
+        store.write_element(Element(
+            id="MOD-001", aspect="modules", element_type="module",
+            title="Module", status=ElementStatus.DRAFT,
+        ))
+        store._rebuild_index()
+        assert store.refresh_if_changed() is False
+
+        # Bypass storage entirely: write a new .md file directly to disk,
+        # as an external tool (e.g. the reengineer CLI) would.
+        new_file = tmp_path / "aspects" / "modules" / "MOD-002.md"
+        new_file.write_text(
+            "---\nid: MOD-002\naspect: modules\nelement_type: module\n"
+            "title: External\nstatus: draft\n---\nBody text\n",
+            encoding="utf-8",
+        )
+
+        assert store.refresh_if_changed() is True
+        assert store.exists("MOD-002") is True
+        assert store.read_element("MOD-002").title == "External"
+
+    def test_touched_file_newer_mtime_triggers_refresh(self, tmp_path: Path) -> None:
+        store = FilesystemStorage(tmp_path)
+        store.write_element(Element(
+            id="MOD-001", aspect="modules", element_type="module",
+            title="Original", status=ElementStatus.DRAFT,
+        ))
+        store._rebuild_index()
+        assert store.refresh_if_changed() is False
+
+        path = tmp_path / "aspects" / "modules" / "MOD-001.md"
+        text = path.read_text(encoding="utf-8")
+        # Rewrite content directly (bypassing storage) and force a mtime
+        # that is unambiguously newer, regardless of filesystem mtime
+        # resolution granularity.
+        future = time.time() + 5
+        path.write_text(text.replace("Original", "Touched"), encoding="utf-8")
+        os.utime(path, (future, future))
+
+        assert store.refresh_if_changed() is True
+        assert store.read_element("MOD-001").title == "Touched"
+
+    def test_fingerprint_cost_on_1000_files(self, tmp_path: Path) -> None:
+        store = FilesystemStorage(tmp_path)
+        for i in range(1000):
+            store.write_element(Element(
+                id=f"MOD-{i + 1:04d}", aspect="modules", element_type="module",
+                title=f"Module {i + 1}", status=ElementStatus.DRAFT,
+            ))
+        store._rebuild_index()
+
+        start = time.perf_counter()
+        changed = store.refresh_if_changed()
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        print(f"\nrefresh_if_changed fingerprint cost, 1000 files: {elapsed_ms:.2f}ms")
+        assert changed is False
+        assert elapsed_ms < 200, f"fingerprint took {elapsed_ms:.2f}ms (limit 200ms)"

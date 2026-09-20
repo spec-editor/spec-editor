@@ -86,6 +86,11 @@ class Element(BaseModel):
         "Keys: structure, domain_style, ddd_type, template, layer, ports, adapters. "
         "Other agents SHOULD NOT read or modify this field.",
     )
+    attributes: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Type-specific attributes declared by the methodology "
+        "for this element type",
+    )
     content: str = Field(
         default="",
         description="Markdown body of the element (without YAML frontmatter)",
@@ -106,6 +111,7 @@ class ElementSummary(BaseModel):
     derived_from: list[str] = Field(default_factory=list)
     implementation_architect: dict[str, Any] | None = Field(default=None)
     tags: list[str] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 def element_to_summary(element: Element) -> ElementSummary:
@@ -121,4 +127,5 @@ def element_to_summary(element: Element) -> ElementSummary:
         relationships=element.relationships or {},
         derived_from=element.derived_from or [],
         tags=element.tags,
+        attributes=element.attributes or {},
     )
