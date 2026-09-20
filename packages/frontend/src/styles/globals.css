@@ -56,10 +56,18 @@ html, body, #__next {
     z-index: 0;
     overflow: hidden;
     min-height: 0;
+    /* P5 (polish pass) hardening: never let this panel's flex sizing be
+       pulled wider by the (possibly huge, unfit) Mermaid SVG inside it —
+       `.diagram-toolbar` (position:absolute, right:6px) is positioned
+       against `.diagram-viewport` below, so if any ancestor along this
+       chain were ever allowed to grow past the visible viewport, the
+       toolbar would be pushed off past the right edge with it. */
+    min-width: 0;
 }
 .diagram-container {
     width: 100%;
     height: 100%;
+    min-width: 0;
 }
 .diagram-area svg {
     max-width: 100%;
@@ -248,17 +256,157 @@ html, body, #__next {
     overflow: hidden;
 }
 
-/* Toolbar */
-.toolbar {
+/* ── Row 1: app bar — fixed-height, never wraps (UX audit fix,
+   2026-09-20: "the same buttons move to different places while you
+   navigate to different modes" — Nielsen H4). Left slot (sidebar toggle +
+   `SectionTabs`) and right slot (`.appbar-actions`) are pinned to fixed
+   positions by the always-empty, flex:1 centre between them; overflow in
+   either side slot scrolls horizontally instead of wrapping to a second
+   line. ───────────────────────────────────────────────────────────────── */
+.appbar {
     display: flex;
     align-items: center;
+    height: 44px;
+    min-height: 44px;
+    max-height: 44px;
+    padding: 0 12px;
     gap: 8px;
-    padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-panel);
     flex-shrink: 0;
-    flex-wrap: wrap;
 }
+.appbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.appbar-left::-webkit-scrollbar { display: none; }
+.appbar-center { flex: 1; }
+.appbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.appbar-actions::-webkit-scrollbar { display: none; }
+.appbar-actions .edit-toolbar {
+    flex-wrap: nowrap;
+    padding: 0;
+}
+.appbar-actions .edit-toolbar-result,
+.appbar-actions .edit-toolbar-error {
+    white-space: nowrap;
+}
+
+/* Primary navigation (row 1, left slot): exactly Spec/Agents/Ops, always
+   in the same place — replaces the removed `.sidebar-tabs` strip
+   (`WID-013` moved here). */
+.section-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+}
+.section-tab {
+    padding: 4px 14px;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.section-tab:hover { color: var(--text-secondary); }
+.section-tab.active {
+    background: rgba(74, 144, 217, 0.15);
+    color: var(--accent);
+}
+
+/* ── Row 2: view bar — the active section's own sub-view tabs (left),
+   that view's own tools (right of a divider; `overflow-x: auto` so they
+   scroll instead of wrapping), and a fixed-width status slot on the
+   right (the "diagram outdated" control) that never shifts. ──────────── */
+.viewbar {
+    display: flex;
+    align-items: center;
+    height: 40px;
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 12px;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+    overflow: hidden;
+}
+.viewbar-left {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+.viewbar-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--border);
+    flex-shrink: 0;
+}
+.viewbar-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.viewbar-tools::-webkit-scrollbar { display: none; }
+.viewbar-tools .aspect-chips,
+.viewbar-tools .diagram-types {
+    margin-bottom: 0;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 4px;
+}
+/* In the view bar the aspect chips (sidebar collapsed) must match the
+   compact diagram-type chips instead of the large pills the page-level
+   `.chip` was designed for — same row, same visual weight. */
+.viewbar-tools .aspect-chips .chip {
+    font-size: 10px;
+    padding: 3px 8px;
+    text-transform: capitalize;
+}
+.viewbar-status {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    width: 140px;
+}
+
+/* Local navigation (row 2, left slot): the active section's own
+   sub-views, styled like the pre-existing view chips. Never shows
+   another section's views alongside them. */
+.subview-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
 .toolbar-btn {
     padding: 5px 10px;
     background: var(--bg-input);
@@ -289,15 +437,6 @@ html, body, #__next {
     0%,100%{ border-color: var(--warning); }
     50%{ border-color: rgba(255,167,38,0.3); }
 }
-.toolbar-spacer { flex: 1; }
-.toolbar .aspect-chips {
-    margin-bottom: 0;
-    gap: 4px;
-}
-.toolbar .diagram-types {
-    margin-bottom: 0;
-}
-
 /* Main content area */
 .main-content {
     display: flex;
@@ -316,6 +455,9 @@ html, body, #__next {
     flex-direction: column;
     overflow: hidden;
     flex-shrink: 0;
+    /* Owner decision (2026-09-20) #3: anchors the `.panel-resizer` handle
+       to this panel's own inner (right) edge. */
+    position: relative;
 }
 .panel-left .tree { height: 100%; }
 
@@ -341,7 +483,32 @@ html, body, #__next {
     flex-direction: column;
     overflow: hidden;
     flex-shrink: 0;
+    /* Owner decision #3: anchors the `.panel-resizer` handle to this
+       panel's own inner (left) edge. */
+    position: relative;
 }
+
+/* Owner decision (2026-09-20) #3: resizable side panels — a 6px handle on
+   each panel's inner edge (`useResizable.ts` drives the width + drag; this
+   is purely the hit target + hover/active highlight). Sits fully inside
+   the panel's own box (not straddling the border) so `overflow: hidden`
+   above never clips it. */
+.panel-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: col-resize;
+    background: transparent;
+    z-index: 5;
+    touch-action: none;
+}
+.panel-resizer:hover,
+.panel-resizer--active {
+    background: rgba(74, 144, 217, 0.35);
+}
+.panel-left .panel-resizer { right: 0; }
+.panel-right .panel-resizer { left: 0; }
 .panel-header {
     display: flex;
     align-items: center;
@@ -437,6 +604,11 @@ html, body, #__next {
 .metrics-inline .metric-value {
     font-size: 22px;
 }
+.metrics-error-note {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--warning);
+}
 
 /* ── Element Tree styles ───────────────────────────────────────── */
 .tree {
@@ -490,10 +662,37 @@ html, body, #__next {
 .aspect-header:hover {
     background: rgba(255,255,255,0.03);
 }
+.aspect-header:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+/* Owner decision (2026-09-20) #1: the aspect whose diagram is currently
+   shown gets an accent-colored label + a left bar, so with the header row
+   now doubling as the aspect selector (chips hide while the sidebar is
+   open) it's still visible at a glance which aspect is active. */
+.aspect-header.active {
+    color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
+}
+.aspect-header.active .aspect-count {
+    color: var(--accent);
+}
+/* The chevron is now its own nested button (expand/collapse only — the
+   rest of the header row selects the aspect, owner decision #1), so it
+   needs its own button-reset instead of inheriting `.aspect-header`'s. */
 .aspect-chevron {
     font-size: 8px;
     width: 12px;
+    flex-shrink: 0;
     color: var(--text-dim);
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    font-family: inherit;
+}
+.aspect-chevron:hover {
+    color: var(--text-secondary);
 }
 .aspect-count {
     margin-left: auto;
@@ -505,7 +704,9 @@ html, body, #__next {
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 4px 12px 4px 22px;
+    /* Nesting (owner defect fix): indent by tree depth instead of the
+     * old fixed 22px — `ElementTree.tsx` sets `--tree-depth` per row. */
+    padding: 4px 12px 4px calc(8px + var(--tree-depth, 0) * 14px);
     background: none;
     border: none;
     color: var(--text-secondary);
@@ -521,6 +722,39 @@ html, body, #__next {
 .element-item.selected {
     background: rgba(74,144,217,0.12);
     color: var(--accent);
+}
+/* Filter context rows (task: "show matches + ancestors") — an
+ * ancestor shown only to give a matching descendant context, not
+ * because it matches itself. */
+.element-item--context {
+    opacity: 0.55;
+}
+/* Node expand/collapse chevron (nesting, mirrors `.aspect-chevron`) and
+ * its same-width spacer for leaf rows, so ids/titles still line up. */
+.tree-node-toggle {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    font-size: 8px;
+    line-height: 1;
+    padding: 0;
+    cursor: pointer;
+    font-family: inherit;
+}
+.tree-node-toggle:hover {
+    color: var(--text-secondary);
+}
+.tree-node-toggle-spacer {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
 }
 .element-dot {
     width: 7px;
@@ -554,17 +788,23 @@ html, body, #__next {
     align-items: center;
     gap: 8px;
     margin-bottom: 4px;
+    /* P4 (polish pass): with the 320px detail panel, id + status + the
+       Edit/New sibling/Delete actions don't always fit on one line — wrap
+       instead of clipping the actions row off the right edge. */
+    flex-wrap: wrap;
 }
 .detail-id {
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--accent);
     font-weight: 600;
+    min-width: 0;
 }
 .detail-status {
     font-size: 10px;
     text-transform: uppercase;
     font-weight: 600;
+    min-width: 0;
 }
 .detail-title {
     font-size: 16px;
@@ -572,6 +812,7 @@ html, body, #__next {
     color: var(--text);
     margin-bottom: 6px;
     line-height: 1.3;
+    min-width: 0;
 }
 .detail-meta {
     display: flex;
@@ -714,4 +955,2878 @@ html, body, #__next {
 @media (max-width: 650px) {
     .panel-left { display: none; }
     .panel-right { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; }
+}
+
+/* ── Graph canvas (Trace Map + future graph views) ────────────────── */
+.trace-map-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.trace-map-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.trace-map-canvas {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+}
+.trace-map-inspector {
+    width: 320px;
+    min-width: 240px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.graph-canvas {
+    width: 100%;
+    height: 100%;
+}
+/* React Flow paints its own background layer; keep the app's dark ground
+   underneath so there is no flash of the default light theme. */
+.graph-canvas .react-flow {
+    background: var(--bg);
+}
+
+.graph-node-card {
+    width: 220px;
+    min-height: 56px;
+    padding: 6px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-left-width: 4px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    font-family: var(--font);
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+.graph-node-card--selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(74, 144, 217, 0.4);
+}
+.graph-node-card__top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.graph-node-card__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.graph-node-card__id {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-dim);
+}
+.graph-node-card__title {
+    font-size: 11px;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.graph-node-card__aspect {
+    font-size: 9px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+
+/* ── Graph toolbar ─────────────────────────────────────────────────── */
+.graph-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.graph-toolbar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.graph-toolbar-row--controls {
+    gap: 8px;
+}
+.graph-toolbar-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    min-width: 62px;
+    flex-shrink: 0;
+}
+.graph-toolbar-chips {
+    margin-bottom: 0;
+    gap: 4px;
+}
+.graph-toolbar-search {
+    padding: 5px 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    min-width: 160px;
+}
+.graph-toolbar-search:focus { border-color: var(--accent); }
+.graph-toolbar-search::placeholder { color: var(--text-dim); }
+.graph-toolbar-neighborhood {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.graph-toolbar-neighborhood select {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 11px;
+    padding: 3px 4px;
+    font-family: inherit;
+}
+.graph-toolbar-spacer { flex: 1; }
+.graph-toolbar-counts {
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+}
+
+/* ── Graph inspector ───────────────────────────────────────────────── */
+.graph-inspector {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+.graph-inspector-header { padding-bottom: 0; }
+.graph-inspector-health-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border: 1px solid;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.graph-inspector-reason {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+.graph-inspector-edge-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.graph-inspector-edge-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+/* ── Timeline view ("two-environment lane") ─────────────────────────── */
+.timeline-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.timeline-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.timeline-note {
+    font-size: 11px;
+    color: var(--warning);
+    white-space: nowrap;
+}
+.timeline-svg-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg);
+}
+
+/* ── Incident trace view ("backward trace of an incident") ──────── */
+.incident-trace-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.incident-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.incident-picker {
+    flex: 1;
+    overflow: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.incident-picker-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+.incident-picker-item:hover {
+    border-color: var(--error);
+    background: var(--error-bg);
+}
+.incident-responsible {
+    border-bottom: 1px solid var(--border);
+}
+.incident-legend-suspected {
+    font-size: 11px;
+    color: var(--warning);
+    white-space: nowrap;
+}
+
+/* ── Observability matrix view ("requirements observability matrix") ── */
+.observability-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.observability-summary {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.observability-table-container {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg);
+}
+.observability-table {
+    width: 100%;
+    min-width: 640px;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+.observability-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+}
+.observability-table thead th:hover {
+    color: var(--text-secondary);
+}
+.observability-table tbody td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.observability-table tbody tr:hover {
+    background: rgba(74, 144, 217, 0.06);
+}
+.observability-row--blind {
+    background: rgba(255, 167, 38, 0.08);
+}
+.observability-row--error {
+    background: rgba(244, 67, 54, 0.1);
+}
+/* `border-collapse: collapse` makes a border on <tr> itself unreliable
+   across engines, so the left-edge highlight is applied to the first cell
+   instead — that renders consistently everywhere, including the VS Code
+   webview's Chromium. */
+.observability-row--blind td:first-child {
+    border-left: 3px solid var(--warning);
+}
+.observability-row--error td:first-child {
+    border-left: 3px solid var(--error);
+}
+.observability-row--selected {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+.observability-id-link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    cursor: pointer;
+}
+.observability-id-link:hover {
+    text-decoration: underline;
+}
+.observability-blind-chip {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 167, 38, 0.18);
+    color: var(--warning);
+    font-size: 9px;
+    font-family: inherit;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    vertical-align: middle;
+}
+
+/* ── Pipeline view ("change pipeline with gates", picture 11) ──────── */
+.pipeline-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.pipeline-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.pipeline-summary {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.pipeline-note {
+    font-size: 11px;
+    color: var(--warning);
+}
+.pipeline-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.pipeline-board-container {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg);
+}
+.pipeline-board {
+    display: flex;
+    gap: 10px;
+    padding: 12px;
+    height: 100%;
+    min-width: max-content;
+}
+.pipeline-column {
+    display: flex;
+    flex-direction: column;
+    width: 220px;
+    min-width: 220px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+}
+.pipeline-column-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+}
+.pipeline-column-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+.pipeline-column-count {
+    font-size: 11px;
+    color: var(--text-dim);
+    background: var(--bg-input);
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+}
+.pipeline-column-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.pipeline-column-empty {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 11px;
+    padding: 8px 0;
+}
+.pipeline-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.pipeline-card:hover {
+    border-color: var(--accent);
+}
+.pipeline-card--selected {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+    border-color: var(--accent);
+}
+.pipeline-card--rejected {
+    border-left: 3px solid var(--error);
+}
+.pipeline-card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.pipeline-card-id {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+.pipeline-card-title {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+}
+.pipeline-card-gates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.pipeline-card-bugs {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+.pipeline-risk-chip {
+    display: inline-block;
+    min-width: 16px;
+    text-align: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 10px);
+    font-size: 10px;
+    font-weight: 700;
+    color: #fff;
+}
+/* Risk classes A–D come from src/gates/risk.py: score 0–1 = A (lowest),
+   2–3 = B, 4–5 = C, ≥6 = D (highest) — traffic-light order, owner 2026-09-20. */
+.pipeline-risk--a { background: var(--success); }
+.pipeline-risk--b { background: var(--warning); }
+.pipeline-risk--c { background: #fb8c00; }
+.pipeline-risk--d { background: var(--error); }
+.pipeline-gate-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.pipeline-gate-badge--approved {
+    color: var(--success);
+    background: rgba(76, 175, 80, 0.12);
+}
+.pipeline-gate-badge--pending {
+    color: var(--warning);
+    background: rgba(255, 167, 38, 0.12);
+}
+.pipeline-gate-badge--rejected {
+    color: var(--error);
+    background: rgba(244, 67, 54, 0.12);
+}
+.pipeline-inspector {
+    width: 320px;
+    min-width: 240px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+.pipeline-gates-panel {
+    border-top: 1px solid var(--border-subtle);
+}
+.pipeline-gates-note {
+    font-size: 11px;
+    color: var(--text-dim);
+}
+.pipeline-gates-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.pipeline-gate-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    background: var(--bg-input);
+    border-radius: var(--radius-sm);
+}
+.pipeline-gate-row-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.pipeline-gate-meta {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+.pipeline-gate-actions {
+    display: flex;
+    gap: 6px;
+}
+@media (max-width: 900px) {
+    .pipeline-inspector { width: 260px; min-width: 200px; }
+}
+@media (max-width: 650px) {
+    .pipeline-inspector { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; }
+}
+
+/* ── Pipeline plan graph (picture 3, inside the Pipeline inspector) ──── */
+.pipeline-plan-panel {
+    border-top: 1px solid var(--border-subtle);
+}
+.pipeline-plan-graph {
+    height: 340px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    margin-top: 6px;
+}
+
+/* ── Swarm/Changes/Breakpoints overlay toggles (Trace Map) ────────────────
+   Task (polish pass, P3): the three toggle groups used to each be a
+   full-width row of their own; they now share one flex-wrap row
+   (`.trace-map-overlays-toolbar`), each group (`.trace-map-overlay-group`)
+   keeping the same gap/padding the old full-width rows used, separated by
+   a subtle 1px left border instead of stacking full-width. The three
+   `.trace-map-*-toolbar` classes (still on each group, alongside
+   `.trace-map-overlay-group`) are now unstyled markers only. */
+.trace-map-overlays-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+.trace-map-overlay-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+}
+.trace-map-overlay-group:not(:first-child) {
+    border-left: 1px solid var(--border-subtle);
+}
+.graph-node-card--swarm {
+    padding-bottom: 14px;
+}
+.graph-node-card__swarm-label {
+    position: absolute;
+    bottom: 2px;
+    left: 8px;
+    right: 8px;
+    font-size: 9px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ── Agents view ("team org graph", pictures 1 + 6) ──────────────────── */
+.agents-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.agents-header {
+    display: flex;
+    align-items: center;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.agent-inspector {
+    overflow-y: auto;
+}
+.agent-kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 10px;
+    font-size: 11px;
+}
+.agent-kv dt {
+    color: var(--text-dim);
+}
+.agent-kv dd {
+    color: var(--text-secondary);
+    word-break: break-word;
+}
+.agent-chain {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+}
+.agent-chain-step {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 2px 6px;
+}
+.agent-suspended-routes {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 6px;
+}
+.agent-json {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--text-tertiary);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.agent-event-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+}
+
+/* ── Runs view ("delegation tree" + "run comparison", pictures 2 + 7) ── */
+.runs-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.runs-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.runs-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.runs-list {
+    width: 260px;
+    min-width: 200px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+.runs-list-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+}
+.runs-list-item:hover {
+    background: rgba(74, 144, 217, 0.08);
+}
+.runs-list-item--selected {
+    background: rgba(74, 144, 217, 0.15);
+}
+.runs-list-item__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.runs-list-item__main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+.runs-list-item__label {
+    font-size: 12px;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.runs-list-item__meta {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+.runs-list-item__cost {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    flex-shrink: 0;
+}
+.runs-trees {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    overflow: auto;
+}
+.runs-compare {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.runs-compare-panes {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-height: 420px;
+}
+.runs-compare-pane {
+    flex: 1;
+    min-width: 0;
+    min-height: 420px;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border-subtle);
+    position: relative;
+}
+.runs-compare-pane:last-child {
+    border-right: none;
+}
+/* `.runs-compare-pane` is a column flex container (header row + canvas) —
+   without `flex: 1` here the canvas falls back to its `height: 100%`
+   resolving against the *whole* pane instead of the space actually left
+   after the header, so it overflows/squishes instead of filling the
+   pane's 420px min-height. */
+.runs-compare-pane > .graph-canvas {
+    flex: 1;
+    min-height: 0;
+}
+.runs-compare-pane-header {
+    padding: 4px 10px;
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+.runs-diff-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+.runs-diff-table th,
+.runs-diff-table td {
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+}
+.runs-diff-table th {
+    color: var(--text-dim);
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.3px;
+}
+
+/* ── Prompts view ("prompt layer stack" + "memory flow", pictures 4 + 5) ── */
+.prompts-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+}
+.prompts-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.prompts-body {
+    display: flex;
+    gap: 16px;
+    padding: 12px;
+    flex-wrap: wrap;
+}
+.prompts-timeline {
+    flex: 2;
+    min-width: 320px;
+}
+.prompts-side-panel {
+    flex: 1;
+    min-width: 200px;
+}
+.prompt-bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 8px;
+}
+.prompt-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 6px;
+    border-radius: 3px;
+}
+.prompt-bar-row--prefix-broken {
+    background: rgba(244, 67, 54, 0.08);
+    box-shadow: inset 3px 0 0 var(--error);
+}
+.prompt-bar-row__ts {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--text-dim);
+    width: 70px;
+    flex-shrink: 0;
+}
+.prompt-bar-row__track {
+    position: relative;
+    border-radius: 3px;
+    overflow: visible;
+    background: var(--bg-input);
+    flex-shrink: 0;
+}
+.prompt-bar-row__track > div {
+    /* No `overflow: hidden` here — corner rounding comes from each
+       segment's own border-radius (first/last only) so a "changed" ▲
+       marker poking out below a segment (see PromptsView.tsx) isn't
+       clipped. */
+    border-radius: 3px;
+}
+.prompt-bar-row__prefix-broken {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--error);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.prompt-bar-row__total {
+    font-size: 10px;
+    color: var(--text-dim);
+    flex-shrink: 0;
+}
+.prompts-memory-flow {
+    padding: 0 12px 12px;
+}
+.memory-flow-tables {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+.memory-flow-tables .runs-diff-table {
+    flex: 1;
+    min-width: 280px;
+}
+@media (max-width: 700px) {
+    .prompts-body { flex-direction: column; }
+    .prompt-bar-row__track { width: 100% !important; }
+}
+
+/* ── Agents/Runs narrow-width safety ───────────────────────────────── */
+@media (max-width: 900px) {
+    .trace-map-inspector { width: 260px; min-width: 200px; }
+    .runs-list { width: 200px; min-width: 160px; }
+}
+@media (max-width: 650px) {
+    .trace-map-inspector { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; }
+    .runs-body { flex-direction: column; }
+    .runs-list {
+        width: 100%;
+        max-height: 160px;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+    }
+    .runs-compare-panes { flex-direction: column; }
+    .runs-compare-pane {
+        border-right: none;
+        border-bottom: 1px solid var(--border-subtle);
+        min-height: 200px;
+    }
+}
+
+/* ── Pipeline inspector: "Open before/after" link (picture 13 entry point) ── */
+.pipeline-open-beforeafter {
+    border-top: 1px solid var(--border-subtle);
+}
+
+/* ── Before/After view ("before/after the change", picture 13) ─────────────── */
+.beforeafter-view {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+.beforeafter-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-panel);
+    flex-shrink: 0;
+}
+.beforeafter-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.beforeafter-verdict-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: var(--radius-pill, 10px);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.beforeafter-verdict--improved {
+    color: var(--success);
+    background: rgba(76, 175, 80, 0.14);
+}
+.beforeafter-verdict--regressed {
+    color: var(--error);
+    background: rgba(244, 67, 54, 0.14);
+}
+.beforeafter-verdict--unchanged {
+    color: var(--accent);
+    background: rgba(74, 144, 217, 0.14);
+}
+.beforeafter-verdict--insufficient {
+    color: var(--text-dim);
+    background: var(--bg-input);
+}
+.beforeafter-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+.beforeafter-env-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.beforeafter-env-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+}
+.beforeafter-env-card-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.beforeafter-env-name {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--text);
+    font-weight: 600;
+}
+.beforeafter-env-deploy-meta {
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+}
+.beforeafter-columns {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+.beforeafter-column {
+    flex: 1;
+    min-width: 160px;
+}
+.beforeafter-column-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin-bottom: 4px;
+}
+.beforeafter-evaluations {
+    flex-shrink: 0;
+}
+.beforeafter-changes {
+    flex-shrink: 0;
+    border-top: 1px solid var(--border-subtle);
+}
+@media (max-width: 700px) {
+    .beforeafter-columns { flex-direction: column; }
+}
+
+/* ── Diff panel ("one DiffPanel everywhere", Phase 6, Contract 6.2) ─────────── */
+.diff-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.diff-panel--empty { padding: 4px 0; }
+
+.diff-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.diff-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+.diff-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.diff-chip {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.diff-chip--created { color: var(--success); background: rgba(76, 175, 80, 0.12); }
+.diff-chip--updated { color: var(--warning); background: rgba(255, 167, 38, 0.12); }
+.diff-chip--deleted { color: var(--error); background: rgba(244, 67, 54, 0.12); }
+.diff-chip--merged { color: var(--accent); background: rgba(74, 144, 217, 0.12); }
+.diff-chip--muted { color: var(--text-dim); }
+
+.diff-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.diff-filter-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.diff-action-chip {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 10px);
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    cursor: pointer;
+}
+.diff-action-chip:hover { border-color: var(--accent); }
+.diff-action-chip.active {
+    border-color: var(--accent);
+    color: var(--text);
+    background: rgba(74, 144, 217, 0.15);
+}
+.diff-aspect-select,
+.diff-search {
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text);
+}
+.diff-search { flex: 1; min-width: 120px; }
+.diff-filter-empty {
+    font-size: 11px;
+    color: var(--text-dim);
+    padding: 4px 0;
+}
+
+.diff-deltas {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.diff-delta {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+.diff-delta-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.diff-delta-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: var(--text-muted);
+    background: var(--bg-panel);
+}
+.diff-delta-badge--created { color: var(--success); background: rgba(76, 175, 80, 0.12); }
+.diff-delta-badge--updated { color: var(--warning); background: rgba(255, 167, 38, 0.12); }
+.diff-delta-badge--deleted { color: var(--error); background: rgba(244, 67, 54, 0.12); }
+.diff-delta-badge--merged { color: var(--accent); background: rgba(74, 144, 217, 0.12); }
+.diff-delta-badge--unknown { color: var(--text-dim); }
+.diff-delta-id {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+.diff-delta-id--link {
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+.diff-delta-id--link:hover { color: var(--accent); }
+.diff-delta-title {
+    font-size: 11px;
+    color: var(--text-secondary);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.diff-delta-aspect {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+.diff-delta-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.diff-delta-section-title {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    margin-bottom: 3px;
+}
+.diff-delta-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+.diff-delta-table td {
+    padding: 2px 4px;
+    vertical-align: top;
+}
+.diff-delta-table-field {
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-family: var(--font-mono);
+}
+.diff-delta-table-before { color: var(--error); word-break: break-word; }
+.diff-delta-table-after { color: var(--success); word-break: break-word; }
+.diff-delta-table-arrow { color: var(--text-dim); text-align: center; width: 16px; }
+
+.diff-rel-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    list-style: none;
+}
+.diff-rel-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+}
+.diff-rel-item--added { color: var(--success); }
+.diff-rel-item--removed { color: var(--error); }
+.diff-rel-sign { font-weight: 700; }
+.diff-rel-type { color: var(--text-secondary); }
+.diff-rel-arrow { color: var(--text-dim); }
+.diff-rel-target { font-family: var(--font-mono); color: var(--text-tertiary); }
+.diff-rel-role { color: var(--text-dim); font-size: 10px; }
+
+.diff-content {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+.diff-content-row {
+    display: flex;
+    gap: 6px;
+    padding: 0 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.diff-content-row--add { background: rgba(76, 175, 80, 0.12); color: var(--success); }
+.diff-content-row--del { background: rgba(244, 67, 54, 0.12); color: var(--error); }
+.diff-content-row--context { color: var(--text-tertiary); }
+.diff-content-row--skip { color: var(--text-dim); font-style: italic; justify-content: center; }
+.diff-content-gutter {
+    flex-shrink: 0;
+    width: 12px;
+    text-align: center;
+    color: var(--text-dim);
+}
+
+.diff-delta-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.diff-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+}
+.diff-modal {
+    width: min(720px, 90vw);
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+}
+.diff-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+}
+.diff-modal-title {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+}
+.diff-modal-close {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+}
+.diff-modal-close:hover { color: var(--text); }
+.diff-modal-body {
+    flex: 1;
+    overflow: auto;
+    padding: 10px 12px;
+}
+.diff-modal-pre {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* ── Diff panel: "Specification" / "Code" sections (Phase 7.5) ──────────── */
+.diff-filter-kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.diff-kind-chip {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 10px);
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.diff-kind-chip:hover { border-color: var(--accent); }
+.diff-kind-chip.active {
+    border-color: var(--accent);
+    color: var(--text);
+    background: rgba(74, 144, 217, 0.15);
+}
+.diff-section + .diff-section {
+    margin-top: 4px;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+}
+.diff-section-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+.diff-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.diff-section-count {
+    font-size: 10px;
+    color: var(--text-dim);
+    background: var(--bg-input);
+    border-radius: var(--radius-sm);
+    padding: 0 5px;
+}
+
+/* ── Code delta card ────────────────────────────────────────────────────── */
+.diff-delta--code {
+    border-left: 2px solid var(--warning);
+}
+.diff-delta-badge--code {
+    text-transform: none;
+    font-family: var(--font-mono);
+    min-width: 14px;
+    text-align: center;
+}
+.diff-delta-badge--code-A { color: var(--success); background: rgba(76, 175, 80, 0.12); }
+.diff-delta-badge--code-M { color: var(--warning); background: rgba(255, 167, 38, 0.12); }
+.diff-delta-badge--code-D { color: var(--error); background: rgba(244, 67, 54, 0.12); }
+.diff-delta-badge--code-R,
+.diff-delta-badge--code-T { color: var(--accent); background: rgba(74, 144, 217, 0.12); }
+.diff-delta-id--path {
+    font-family: var(--font-mono);
+}
+.diff-delta-lang-badge {
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.diff-delta-frompath {
+    font-size: 10px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+}
+.diff-delta-code-counts {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+}
+.diff-delta-code-added { color: var(--success); }
+.diff-delta-code-deleted { color: var(--error); }
+.diff-delta-notices {
+    display: flex;
+    gap: 8px;
+}
+.diff-delta-notice {
+    font-size: 10px;
+    color: var(--warning);
+    font-style: italic;
+}
+.diff-delta-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+}
+.diff-delta-links-label {
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.diff-delta-link-chip {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-tertiary);
+    border: none;
+}
+.diff-delta-link-chip--link {
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+.diff-delta-link-chip--link:hover { color: var(--accent); }
+
+/* ── ContentDiff: optional before/after line-number gutter ─────────────── */
+.diff-content--lines .diff-content-row {
+    gap: 0;
+}
+.diff-content-linenos {
+    display: flex;
+    flex-shrink: 0;
+    gap: 4px;
+    color: var(--text-dim);
+    font-size: 10px;
+    padding-right: 4px;
+}
+.diff-content-lineno {
+    width: 24px;
+    text-align: right;
+}
+
+/* ── Trace map inspector: code changed behind the selected element ─────── */
+.trace-map-inspector-code {
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* ── Before/After: "Shipped code" summary (Phase 7.5) ────────────────────── */
+.beforeafter-shipped-code {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    border-top: 1px solid var(--border-subtle);
+}
+.beforeafter-shipped-code-summary {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+}
+
+/* ── Diff panel integrations: per-view placement ───────────────────────── */
+.runs-inspector {
+    width: 340px;
+    min-width: 260px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+.runs-inspector-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.pipeline-changes-panel {
+    border-top: 1px solid var(--border-subtle);
+}
+
+/* ── Trace map "Changes" overlay (mirrors the swarm overlay above; layout
+   itself now comes from `.trace-map-overlay-group`, see above) ────────── */
+.trace-map-changes-toolbar select {
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+    color: var(--text);
+}
+.graph-node-card--changes {
+    padding-bottom: 14px;
+}
+/* "code" decoration (Phase 7.5): this element has no delta of its own, but
+   a code delta's linked_elements names it — dashed amber ring (set inline
+   via `outline`, see GraphCanvas.tsx) instead of the solid boxShadow ring
+   used for created/updated/deleted/merged, so the two read as distinct at
+   a glance. */
+.graph-node-card--code {
+    border-left-style: dashed;
+}
+.graph-node-card__changes-label {
+    position: absolute;
+    bottom: 2px;
+    left: 8px;
+    right: 8px;
+    font-size: 9px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.trace-map-inspector-delta {
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+/* ── Agents view: roles reference + team proposals (Contract 6.3c/6.4f) ── */
+.agent-roles-section {
+    border-bottom: 1px solid var(--border-subtle);
+}
+.agent-role-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.agent-role-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11px;
+}
+.agent-role-name {
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+}
+.agent-role-source {
+    font-size: 9px;
+    padding: 0 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-dim);
+}
+.agent-source-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-muted);
+}
+.agent-team-proposals {
+    border-bottom: 1px solid var(--border-subtle);
+}
+.agent-team-proposal-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11px;
+    padding: 2px 0;
+}
+
+/* Task (polish pass, P2): once an agent/proposed-team is selected, Roles/
+   Team proposals move below the tab content as collapsed <details> — see
+   AgentsView.tsx. `.agent-roles-section`/`.agent-team-proposals`'s own
+   `border-bottom` above still applies inside here, so nest the summary's
+   border under them instead of doubling up. */
+.agent-project-section {
+    border-top: 1px solid var(--border-subtle);
+}
+.agent-project-section > summary {
+    padding: 8px 12px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    cursor: pointer;
+    list-style: none;
+}
+.agent-project-section > summary::-webkit-details-marker {
+    display: none;
+}
+.agent-project-section > summary::before {
+    content: "▸";
+    display: inline-block;
+    width: 12px;
+    color: var(--text-dim);
+}
+.agent-project-section[open] > summary::before {
+    content: "▾";
+}
+.agent-project-section > summary:hover {
+    color: var(--text-secondary);
+}
+.agent-project-section .agent-roles-section,
+.agent-project-section .agent-team-proposals {
+    border-bottom: none;
+}
+
+/* ── Breakpoints (task 8.5, "Phase 8" — owner-captured UI feedback) ────── */
+
+.bp-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10px;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill, 10px);
+    white-space: nowrap;
+}
+.bp-badge--sm { font-size: 9px; padding: 0 6px; }
+.bp-badge--pending { color: var(--warning); background: rgba(255, 167, 38, 0.12); }
+.bp-badge--confirmed { color: var(--success); background: rgba(76, 175, 80, 0.12); }
+.bp-badge--exact { color: var(--accent); background: rgba(74, 144, 217, 0.15); }
+
+.bp-pipeline-card { border-left: 3px solid var(--accent); }
+
+.bp-session-group { display: flex; flex-direction: column; gap: 6px; }
+.bp-session-header {
+    text-align: left;
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    cursor: pointer;
+    padding: 2px 0;
+    font-family: inherit;
+}
+.bp-session-header:hover { color: var(--text-secondary); }
+
+.bp-origin-link {
+    font-size: 10px;
+    color: var(--accent);
+    cursor: pointer;
+}
+.bp-origin-link:hover { text-decoration: underline; }
+
+.bp-inspector { overflow-y: auto; }
+.bp-status-ribbon {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0;
+}
+.bp-status-step {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 10px);
+    background: var(--bg-input);
+    color: var(--text-dim);
+}
+.bp-status-step--reached { color: var(--text); background: rgba(74, 144, 217, 0.18); }
+.bp-formulated-link { font-size: 11px; color: var(--text-secondary); margin: 4px 0; }
+
+.bp-kv-table { width: 100%; border-collapse: collapse; font-size: 11px; margin: 4px 0; }
+.bp-kv-table th, .bp-kv-table td {
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 3px 6px;
+    text-align: left;
+    color: var(--text-secondary);
+}
+.bp-kv-key { color: var(--text-dim); white-space: nowrap; width: 40%; }
+.bp-kv-value { word-break: break-word; }
+
+.bp-subhead { font-size: 11px; color: var(--text-dim); margin: 8px 0 2px; }
+.bp-empty-note { font-size: 11px; color: var(--text-dim); }
+.bp-amber-note { font-size: 11px; color: var(--warning); margin: 4px 0; }
+
+.bp-captures-toggle {
+    font-size: 10px;
+    padding: 2px 8px;
+    margin-top: 4px;
+}
+.bp-captures-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    margin-top: 6px;
+    padding-left: 0;
+}
+.bp-capture-item { border-bottom: 1px solid var(--border-subtle); padding-bottom: 4px; }
+.bp-capture-ts { color: var(--text-dim); font-family: var(--font-mono); font-size: 10px; }
+.bp-capture-note { color: var(--text-tertiary); font-size: 10px; margin-top: 2px; }
+
+.bp-screenshot {
+    max-width: 100%;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+
+.bp-about-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.bp-about-chip { font-size: 10px; }
+
+.bp-candidates-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+.bp-candidates-table th, .bp-candidates-table td {
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 4px 6px;
+    text-align: left;
+    color: var(--text-secondary);
+}
+.bp-candidate-actions { display: flex; gap: 4px; white-space: nowrap; }
+.bp-confidence-bar {
+    position: relative;
+    display: inline-block;
+    width: 80px;
+    height: 12px;
+    background: var(--bg-input);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    vertical-align: middle;
+}
+.bp-confidence-fill {
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    background: var(--accent);
+    opacity: 0.6;
+}
+.bp-confidence-label {
+    position: relative;
+    z-index: 1;
+    font-size: 9px;
+    padding-left: 4px;
+    color: var(--text);
+}
+
+.bp-transcript { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.bp-bubble {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+}
+.bp-bubble--owner { border-left: 3px solid var(--accent); }
+.bp-bubble--model { border-left: 3px solid var(--success); }
+.bp-bubble-meta {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    font-size: 9px;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+}
+.bp-bubble-by { font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }
+.bp-bubble-synthetic { font-style: italic; }
+.bp-bubble-text { color: var(--text-secondary); white-space: pre-wrap; }
+.bp-questions {
+    margin: 6px 0 0;
+    padding-left: 16px;
+    color: var(--warning);
+    font-size: 10px;
+}
+
+.bp-draft-card {
+    margin-top: 8px;
+    padding: 8px;
+    background: var(--bg-panel);
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+.bp-draft-intent { font-size: 11px; color: var(--text); font-weight: 600; }
+.bp-draft-affected { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.bp-draft-chip { font-size: 9px; }
+.bp-draft-list {
+    margin: 2px 0 6px;
+    padding-left: 16px;
+    font-size: 10px;
+    color: var(--text-secondary);
+}
+
+.bp-chat-input { display: flex; gap: 6px; margin-top: 8px; }
+.bp-chat-textarea {
+    flex: 1;
+    min-height: 48px;
+    background: var(--bg-input);
+    color: var(--text);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px;
+    font-family: inherit;
+    font-size: 11px;
+    resize: vertical;
+}
+.bp-formulate-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.bp-formulate-hint { font-size: 10px; color: var(--text-dim); }
+.bp-toast { font-size: 11px; color: var(--success); margin-top: 6px; }
+
+/* ── Breakpoints overlay on the Trace Map (density of owner feedback);
+   layout itself now comes from `.trace-map-overlay-group`, see above ── */
+.graph-node-card__bp-badge {
+    position: absolute;
+    top: -8px;
+    right: -8px;
+    font-size: 9px;
+    background: var(--warning);
+    color: #1a1a1a;
+    border-radius: var(--radius-pill, 10px);
+    padding: 1px 5px;
+    line-height: 1.4;
+    z-index: 1;
+}
+.trace-map-inspector-breakpoints { border-top: 1px solid var(--border-subtle); }
+
+/* ── Task 9.3 — Diagram pan/zoom/click/drill-down ──────────────────────
+   MermaidDiagram's own wrapper div owns the pan/zoom transform (never
+   `svg.style.transform` — the VS Code webview's bridge.js may still be
+   attached in that context and manipulates the <svg> directly; this
+   component's transform lives on a sibling div it fully owns). */
+
+.diagram-breadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 4px 2px 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+.diagram-breadcrumb-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.diagram-breadcrumb {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: var(--radius-sm);
+}
+.diagram-breadcrumb:hover {
+    color: var(--text-secondary);
+    background: var(--bg-input);
+}
+.diagram-breadcrumb--current {
+    color: var(--accent);
+    font-weight: 600;
+    cursor: default;
+    padding: 2px 4px;
+}
+.diagram-breadcrumb-sep {
+    color: var(--text-dim);
+}
+.diagram-breadcrumb-up {
+    margin-left: 4px;
+    padding: 2px 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.diagram-breadcrumb-up:hover {
+    border-color: var(--text-dim);
+    color: var(--text);
+}
+
+.diagram-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+}
+.diagram-viewport--panning {
+    cursor: grabbing;
+}
+.diagram-transform {
+    transform-origin: 0 0;
+    will-change: transform;
+}
+.diagram-transform svg {
+    max-width: none;
+    max-height: none;
+}
+
+.diagram-toolbar {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(22, 33, 62, 0.9);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 3px 5px;
+}
+.diagram-toolbar button {
+    width: 24px;
+    height: 22px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text-secondary);
+    cursor: pointer;
+    padding: 0;
+    text-align: center;
+    font-family: inherit;
+}
+.diagram-toolbar button:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.diagram-toolbar-zoom {
+    min-width: 40px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    padding: 0 2px;
+}
+
+/* Hover cursor on clickable nodes, across the diagram-type-specific
+   Mermaid shapes this renderer produces (see nodeIds.ts's module comment
+   for the id conventions). */
+.diagram-area svg [id^="flowchart-"],
+.diagram-area svg [id^="classId-"],
+.diagram-area svg [id^="entity-"] {
+    cursor: pointer;
+}
+
+/* Selected-node highlight (prop `selectedId`) — applied as a plain DOM
+   class on the matching <g id>, never by re-rendering Mermaid. */
+.diagram-node--selected > rect,
+.diagram-node--selected > polygon,
+.diagram-node--selected > circle,
+.diagram-node--selected > ellipse,
+.diagram-node--selected > path,
+.diagram-node--selected .basic.label-container,
+.diagram-node--selected .er.entityBox {
+    stroke: var(--accent) !important;
+    stroke-width: 3px !important;
+    filter: drop-shadow(0 0 6px rgba(74, 144, 217, 0.85));
+}
+
+/* ── Sidebar: content follows the active section (task 9.1; the
+   `.sidebar-tabs` strip itself was removed by the 2026-09-20 UX audit
+   fix — picking a section now happens once, in the app bar's
+   `.section-tabs`, not duplicated here). ─────────────────────────────── */
+.sidebar {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+}
+.sidebar-caption {
+    flex-shrink: 0;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.sidebar-content {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.sidebar-content .tree { height: 100%; }
+
+/* Spec tree's text filter + "Only this aspect" toggle share a row. */
+.tree-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.tree-search input { flex: 1; width: auto; }
+.tree-only-aspect-toggle {
+    flex-shrink: 0;
+    font-size: 10px;
+    padding: 5px 8px;
+    white-space: nowrap;
+}
+
+/* ── AgentsTree / OpsTree: nested rows, sub-group labels (task 9.1) ── */
+.agents-tree-agent-group { display: flex; flex-direction: column; }
+.agents-tree-agent-row {
+    display: flex;
+    align-items: stretch;
+    padding: 0;
+    background: none;
+}
+.agents-tree-expand-btn {
+    flex-shrink: 0;
+    width: 16px;
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 8px;
+    padding-left: 8px;
+}
+.agents-tree-agent-btn {
+    flex: 1;
+    padding-left: 4px;
+}
+.agents-tree-children {
+    display: flex;
+    flex-direction: column;
+    padding-left: 22px;
+}
+.agents-tree-subgroup-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    padding: 4px 12px 2px;
+}
+.agents-tree-task,
+.agents-tree-question {
+    padding-left: 12px;
+}
+.agents-tree-empty {
+    color: var(--text-dim);
+    font-style: italic;
+    cursor: default;
+}
+.agents-tree-empty:hover { background: none; }
+.ops-tree-nested { padding-left: 34px; }
+
+/* =========================================================================
+   Task 9.6 — web-UI editing: create/edit/delete elements, relationships,
+   validate, export. `.edit-*` namespace — `components/edit/*`,
+   `ElementDetail`'s Edit/Delete/"New sibling" controls,
+   `ValidationPanel`'s "Re-run" button. Styled to match the existing
+   `.detail-*` / `.diff-*` / `.toolbar-btn` conventions above (same CSS
+   variables, same button shape) rather than introducing new tokens.
+   ========================================================================= */
+
+.edit-detail-actions {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+    /* P4 (polish pass): allow the actions themselves to wrap to a second
+       line if they still don't fit once `.detail-header-row` has wrapped
+       (e.g. a long id/status at very small panel widths). */
+    flex-wrap: wrap;
+}
+
+.edit-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 6px 0;
+}
+.edit-toolbar-btn {
+    padding: 5px 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+}
+.edit-toolbar-btn:hover { border-color: var(--text-dim); color: var(--text-secondary); }
+.edit-toolbar-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.edit-toolbar-btn--primary {
+    background: rgba(74, 144, 217, 0.15);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.edit-toolbar-btn--danger {
+    background: rgba(244, 67, 54, 0.1);
+    border-color: var(--error);
+    color: var(--error);
+}
+.edit-toolbar-result { font-size: 11px; color: var(--text-muted); }
+.edit-toolbar-result--ok { color: var(--success); }
+.edit-toolbar-result--warn { color: var(--warning); }
+.edit-toolbar-error { font-size: 11px; color: var(--error); }
+
+/* ── Modal shell: EditToolbar's "New element", ElementDetail's "New sibling" ── */
+.edit-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+}
+.edit-modal {
+    width: min(560px, 92vw);
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+}
+.edit-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+}
+.edit-modal-title { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+.edit-modal-close { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 14px; }
+.edit-modal-close:hover { color: var(--text); }
+.edit-modal-body { flex: 1; overflow: auto; padding: 12px; }
+
+/* ── ElementForm ─────────────────────────────────────────────────────── */
+.edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 8px;
+}
+.edit-form-row { display: flex; flex-direction: column; gap: 3px; }
+.edit-form-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.edit-form-static {
+    font-size: 12px;
+    color: var(--text-secondary);
+    padding: 5px 8px;
+    background: var(--bg-input);
+    border-radius: var(--radius-sm);
+    width: fit-content;
+}
+.edit-form-input,
+.edit-form-select,
+.edit-form-textarea {
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 12px;
+    font-family: inherit;
+    padding: 6px 8px;
+}
+.edit-form-input:focus,
+.edit-form-select:focus,
+.edit-form-textarea:focus { border-color: var(--accent); outline: none; }
+.edit-form-input--mono,
+.edit-form-textarea--mono { font-family: var(--font-mono); }
+.edit-form-textarea { resize: vertical; line-height: 1.5; }
+.edit-form-hint { font-size: 10px; color: var(--text-dim); }
+.edit-form-error { font-size: 11px; color: var(--error); }
+.edit-form-error-banner {
+    background: var(--error-bg);
+    color: #faa;
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-size: 12px;
+    margin-top: 4px;
+}
+.edit-form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+.edit-form-attrs {
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.edit-form-attrs-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.edit-form-add-attr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.edit-form-add-attr .edit-form-input { flex: 1; min-width: 120px; }
+
+/* Chips: tags input + SearchPicker's selected-id chips */
+.edit-chips-input { display: flex; flex-direction: column; gap: 6px; }
+.edit-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 4px 2px 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+.edit-chip-id { font-family: var(--font-mono); color: var(--accent); }
+.edit-chip-title {
+    color: var(--text-tertiary);
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.edit-chip-remove {
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 12px;
+    padding: 0 4px;
+    line-height: 1;
+}
+.edit-chip-remove:hover { color: var(--error); }
+
+/* SearchPicker */
+.edit-search-picker { display: flex; flex-direction: column; gap: 6px; }
+.edit-search-picker-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.edit-search-picker-input-wrap { position: relative; }
+.edit-search-picker-input { width: 100%; }
+.edit-search-picker-dropdown {
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    max-height: 200px;
+    overflow-y: auto;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+.edit-search-picker-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    padding: 6px 8px;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+.edit-search-picker-option:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+.edit-search-picker-option-id { font-family: var(--font-mono); color: var(--accent); flex-shrink: 0; }
+.edit-search-picker-option-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-search-picker-empty { padding: 8px; font-size: 11px; color: var(--text-dim); }
+
+/* RelationshipEditor */
+.edit-rel-editor { display: flex; flex-direction: column; gap: 10px; }
+.edit-rel-empty { font-size: 11px; color: var(--text-dim); }
+.edit-rel-group { display: flex; flex-direction: column; gap: 2px; }
+.edit-rel-group-title {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.edit-rel-group-count { font-weight: 400; text-transform: none; }
+.edit-rel-row { display: flex; align-items: center; gap: 4px; }
+.edit-rel-target { flex: 1; }
+.edit-rel-remove {
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: 13px;
+    padding: 2px 6px;
+    line-height: 1;
+    border-radius: var(--radius-sm);
+}
+.edit-rel-remove:hover { color: var(--error); background: rgba(244, 67, 54, 0.1); }
+.edit-rel-add-btn {
+    align-self: flex-start;
+    background: none;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: 11px;
+    padding: 5px 10px;
+    cursor: pointer;
+    font-family: inherit;
+}
+.edit-rel-add-btn:hover { border-color: var(--accent); color: var(--accent); }
+.edit-rel-add-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border-radius: var(--radius-sm);
+}
+.edit-rel-add-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* ConfirmDialog */
+.edit-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 110;
+}
+.edit-confirm-dialog {
+    width: min(420px, 90vw);
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.edit-confirm-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.edit-confirm-message { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
+.edit-confirm-message code { font-family: var(--font-mono); color: var(--accent); }
+.edit-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.edit-confirm-btn {
+    padding: 6px 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+}
+.edit-confirm-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.edit-confirm-btn--primary { border-color: var(--accent); color: var(--accent); }
+.edit-confirm-btn--danger { border-color: var(--error); color: var(--error); background: rgba(244, 67, 54, 0.1); }
+
+/* ── Agents inspector tabs (task 9.4 — Chat/Tasks/Log/Questions) ───────── */
+.agent-inspector-body {
+    display: flex;
+    flex-direction: column;
+}
+.agent-inspector-header-panel {
+    padding-bottom: 6px;
+}
+.agent-inspector-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.agent-inspector-header .detail-section-title {
+    margin-bottom: 0;
+}
+/* ── Task 10.1: in-server workers (worker chip + ▶ Run task form) ──────── */
+.agent-inspector-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.agent-worker-chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.agent-worker-chip-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    white-space: nowrap;
+}
+.run-agent-phases {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.run-agent-phase-option {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-weight: 400;
+    text-transform: none;
+}
+.ops-worker-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.ops-worker-row .toolbar-btn { font-size: 10px; padding: 1px 8px; margin-left: auto; }
+.agent-inspector-tabs {
+    padding: 0 12px;
+    /* 5 tabs (Overview/Chat/Tasks/Log/Questions) don't all fit in the
+     * inspector's ~320px width at once. Horizontal scroll alone (the
+     * pre-P7 approach) still left the last tab ("Questions") visually
+     * clipped to "Question" at the container's edge at 1440x900 — P7
+     * (polish pass) shrinks each tab's padding/font first (below) and
+     * wraps to a second row as a fallback if they still don't all fit,
+     * rather than relying on the user noticing a scrollbar. */
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-wrap: wrap;
+    scrollbar-width: thin;
+}
+.agent-inspector-tabs .bottom-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 6px 8px;
+    font-size: 12px;
+}
+.agent-inspector-tab-content {
+    min-height: 0;
+}
+
+/* ── AgentChat (task 9.4) ──────────────────────────────────────────────── */
+.agent-chat {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+}
+.agent-chat-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.agent-chat-messages {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+.agent-chat-message {
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    font-size: 12px;
+}
+.agent-chat-message--user {
+    background: rgba(74, 144, 217, 0.08);
+    border-color: rgba(74, 144, 217, 0.25);
+}
+.agent-chat-message--error {
+    border-color: var(--error);
+    background: var(--error-bg);
+}
+.agent-chat-message-role {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    margin-bottom: 3px;
+}
+.agent-chat-message-body p { margin: 0 0 6px; line-height: 1.5; color: var(--text-secondary); }
+.agent-chat-message-body p:last-child { margin-bottom: 0; }
+.agent-chat-message-body ul.agent-chat-list {
+    margin: 0 0 6px;
+    padding-left: 18px;
+    color: var(--text-secondary);
+}
+.agent-chat-message-body pre.agent-chat-code {
+    margin: 0 0 6px;
+    padding: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+.agent-chat-message-meta {
+    margin-top: 4px;
+    font-size: 10px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+}
+.agent-chat-input-row {
+    display: flex;
+    gap: 6px;
+    align-items: flex-end;
+}
+.agent-chat-input {
+    flex: 1;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    padding: 6px 8px;
+    resize: vertical;
+}
+.agent-chat-input:focus { border-color: var(--accent); outline: none; }
+
+/* ── AgentTasks (task 9.4) ─────────────────────────────────────────────── */
+.agent-tasks {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.agent-tasks-group { display: flex; flex-direction: column; gap: 6px; }
+.agent-tasks-list { display: flex; flex-direction: column; gap: 6px; }
+.agent-tasks-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+.agent-tasks-row--focused { border-color: var(--accent); }
+.agent-tasks-row-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    background: none;
+    border: none;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+}
+.agent-tasks-title { font-size: 12px; color: var(--text-secondary); }
+.agent-tasks-meta { font-size: 10px; color: var(--text-dim); }
+.agent-tasks-actions { display: flex; gap: 6px; }
+
+/* ── TaskLog (task 9.4) ────────────────────────────────────────────────── */
+.task-log {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.task-log-header { display: flex; flex-direction: column; gap: 6px; }
+.task-log-summary { margin-top: 4px; }
+.task-log-open-runs { margin-top: 2px; }
+.task-log-timeline { display: flex; flex-direction: column; gap: 10px; }
+.task-log-run-group { display: flex; flex-direction: column; gap: 4px; }
+.task-log-run-group-header {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.task-log-event-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.task-log-event-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+}
+.task-log-event-row:hover { background: rgba(255,255,255,0.03); }
+.task-log-event-time {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-dim);
+    flex-shrink: 0;
+    width: 72px;
+}
+.task-log-event-glyph {
+    color: var(--accent);
+    flex-shrink: 0;
+    width: 14px;
+    text-align: center;
+}
+.task-log-event-summary { color: var(--text-secondary); word-break: break-word; }
+
+/* ── AgentQuestions (task 9.4) ─────────────────────────────────────────── */
+.agent-questions {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+.agent-questions-group { display: flex; flex-direction: column; gap: 8px; }
+.agent-question-card {
+    padding: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.agent-question-card--focused { border-color: var(--accent); }
+.agent-question-card--answered { opacity: 0.55; }
+.agent-question-text { font-size: 12px; color: var(--text-secondary); }
+.agent-question-answer-form {
+    display: flex;
+    gap: 6px;
+    align-items: flex-end;
+    margin-top: 4px;
+}
+.agent-question-answer-form .agent-chat-input { font-size: 11px; }
+.agent-question-answer {
+    font-size: 11px;
+    color: var(--success);
+    margin-top: 2px;
+}
+
+/* ── Task 10.0: "close the loop from the web" ──────────────────────────
+   Runner status strip, per-card runner stage badge/▶ advance action, and
+   the "＋ Report bug" button + modal form. */
+
+.pipeline-runner-status {
+    padding: 4px 12px;
+    font-size: 11px;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+}
+
+.pipeline-report-toast {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--success);
+    background: rgba(76, 175, 80, 0.1);
+    border-bottom: 1px solid var(--border);
+}
+.pipeline-report-toast-dismiss {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+}
+.pipeline-report-toast-dismiss:hover { color: var(--text); }
+
+.pipeline-card-runner {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.pipeline-runner-stage-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.pipeline-runner-stage--observed,
+.pipeline-runner-stage--traced { color: var(--warning); background: rgba(255, 167, 38, 0.12); }
+.pipeline-runner-stage--formulated,
+.pipeline-runner-stage--planned { color: var(--accent); background: rgba(74, 144, 217, 0.12); }
+.pipeline-runner-stage--implementing { color: var(--accent); background: rgba(74, 144, 217, 0.18); }
+.pipeline-runner-stage--verified,
+.pipeline-runner-stage--promoted { color: var(--success); background: rgba(76, 175, 80, 0.12); }
+.pipeline-runner-stage--unknown { color: var(--text-dim); }
+
+.pipeline-advance-btn { font-size: 10px; padding: 2px 8px; }
+.pipeline-card-tasks { font-size: 10px; color: var(--text-dim); }
+.pipeline-card-waiting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 10px;
+    color: var(--warning);
+    border-left: 2px solid var(--warning);
+    padding-left: 6px;
+}
+.pipeline-worker-start-btn { font-size: 10px; padding: 2px 8px; flex-shrink: 0; }
+.pipeline-card-error {
+    font-size: 10px;
+    color: var(--error);
+}
+.pipeline-card-detail {
+    font-size: 10px;
+    color: var(--success);
+}
+
+.incident-stage-action {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+/* ── Tooltip (global hover/focus pop-ups — components/Tooltip.tsx) ────── */
+.ui-tooltip {
+    position: fixed;
+    z-index: 10000;
+    max-width: 320px;
+    padding: 6px 10px;
+    font-size: 12px;
+    line-height: 1.4;
+    font-family: var(--font);
+    background: #1a1a1a;
+    color: #f5f5f5;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    pointer-events: none;
+    word-wrap: break-word;
+}
+
+/* ── Plugin load notices (phase 11.3a — shell/PluginLoadNotice.tsx) ─────
+   Small, dismissible, non-blocking toast stack for a failed Pro UI bundle
+   load ("Pro UI failed to load: ..."). Fixed bottom-right, above every
+   panel, but never intercepts clicks outside its own toasts. */
+.plugin-load-notices {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 9000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 360px;
+}
+.plugin-load-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.4;
+    font-family: var(--font);
+    background: var(--bg-panel);
+    color: var(--text);
+    border: 1px solid var(--warning);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+.plugin-load-notice-dismiss {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    padding: 0;
+}
+.plugin-load-notice-dismiss:hover {
+    opacity: 1;
 }

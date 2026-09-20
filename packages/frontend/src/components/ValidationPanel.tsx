@@ -1,9 +1,18 @@
 /**
  * ValidationPanel — specification validation + metrics dashboard.
+ *
+ * Task 9.6 additions: a "Re-run" button (re-runs both `run_validate` and
+ * `run_metrics` — they're fetched together, so a re-run refreshes both
+ * rather than leaving metrics stale next to fresh issues) next to the
+ * summary banner, and an optional `onNavigate` prop — when passed, each
+ * issue's element-id badge becomes clickable, calling
+ * `onNavigate(issue.element_id)` (e.g. to open that element's detail).
+ * Omit `onNavigate` to keep the badge as plain text, unchanged from
+ * before this task.
  */
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import { useMcp } from "@/mcp/McpContext";
 import { LoadingState, ErrorBanner } from "@/components/ui";
 import { colors, font, spacing, radii } from "@/styles/theme";
@@ -35,29 +44,39 @@ interface MetricsResult {
 
 interface Props {
   className?: string;
+  /** When set, an issue's element-id badge becomes clickable (e.g. to open
+   * that element's detail) instead of plain text. */
+  onNavigate?: (elementId: string) => void;
 }
 type Tab = "issues" | "metrics";
 
-export function ValidationPanel({ className }: Props) {
+export function ValidationPanel({ className, onNavigate }: Props) {
   const mcp = useMcp();
   const [validation, setValidation] = useState<ValidationResult | null>(null);
   const [metrics, setMetrics] = useState<MetricsResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("issues");
   const [error, setError] = useState<string | null>(null);
+
+  const runBoth = useCallback(async () => {
+    const [v, m] = await Promise.all([
+      mcp.callToolJson<ValidationResult>("run_validate", {}),
+      mcp.callToolJson<MetricsResult>("run_metrics", {}),
+    ]);
+    return { v, m };
+  }, [mcp]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
-        const [v, m] = await Promise.all([
-          mcp.callToolJson<ValidationResult>("run_validate", {}),
-          mcp.callToolJson<MetricsResult>("run_metrics", {}),
-        ]);
+        const { v, m } = await runBoth();
         if (!cancelled) {
           setValidation(v);
           setMetrics(m);
+          setError(null);
         }
       } catch (err) {
         if (!cancelled)
@@ -71,7 +90,21 @@ export function ValidationPanel({ className }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [mcp]);
+  }, [runBoth]);
+
+  function handleRerun() {
+    setRefreshing(true);
+    runBoth()
+      .then(({ v, m }) => {
+        setValidation(v);
+        setMetrics(m);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : "Failed to run validation");
+      })
+      .finally(() => setRefreshing(false));
+  }
 
   // Normalize server shapes → component expectations
   const allIssues = useMemo(() => {
@@ -115,6 +148,15 @@ export function ValidationPanel({ className }: Props) {
             ? "All checks passed"
             : `${allIssues.length} issue${allIssues.length !== 1 ? "s" : ""} found`}
         </span>
+        <button
+          type="button"
+          style={S.rerunBtn}
+          disabled={refreshing}
+          onClick={handleRerun}
+          data-tip="Fetches fresh validation results and metrics for this panel."
+        >
+          {refreshing ? "Re-running…" : "↻ Re-run"}
+        </button>
       </div>
 
       <div style={S.tabs}>
@@ -123,6 +165,11 @@ export function ValidationPanel({ className }: Props) {
             key={t}
             style={{ ...S.tab, ...(activeTab === t ? S.tabActive : {}) }}
             onClick={() => setActiveTab(t)}
+            data-tip={
+              t === "issues"
+                ? "Show the list of validation errors and warnings."
+                : "Show project-wide metrics: elements, coverage, orphans, cross-aspect links."
+            }
           >
             {t === "issues" ? `Issues (${allIssues.length})` : "Metrics"}
           </button>
@@ -160,8 +207,17 @@ export function ValidationPanel({ className }: Props) {
                   {issue.severity === "error" ? "🔴" : "🟡"}{" "}
                   {(issue.severity || "info").toUpperCase()}
                 </span>
-                {issue.element_id && (
-                  <span style={S.issueEid}>{issue.element_id}</span>
+                {issue.element_id && onNavigate ? (
+                  <button
+                    type="button"
+                    style={S.issueEidLink}
+                    onClick={() => onNavigate(issue.element_id as string)}
+                    data-tip="Open this element's detail."
+                  >
+                    {issue.element_id}
+                  </button>
+                ) : (
+                  issue.element_id && <span style={S.issueEid}>{issue.element_id}</span>
                 )}
               </div>
               {issue.message && <p style={S.issueMsg}>{issue.message}</p>}
@@ -255,6 +311,18 @@ const S = {
     fontWeight: 600,
     color: colors.text.primary,
   },
+  rerunBtn: {
+    marginLeft: "auto",
+    padding: `${spacing.xs}px ${spacing.md}px`,
+    background: colors.bg.input,
+    border: `1px solid ${colors.border.default}`,
+    borderRadius: radii.sm,
+    color: colors.text.muted,
+    fontSize: font.size.sm,
+    fontFamily: "inherit",
+    cursor: "pointer",
+    whiteSpace: "nowrap" as const,
+  },
   tabs: { display: "flex", borderBottom: `1px solid ${colors.border.default}` },
   tab: {
     flex: 1,
@@ -293,6 +361,16 @@ const S = {
     fontFamily: font.mono,
     fontSize: font.size.md,
     color: colors.accent.primary,
+  },
+  issueEidLink: {
+    fontFamily: font.mono,
+    fontSize: font.size.md,
+    color: colors.accent.primary,
+    background: "none",
+    border: "none",
+    padding: 0,
+    cursor: "pointer",
+    textDecoration: "underline",
   },
   issueMsg: {
     margin: 0,

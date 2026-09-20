@@ -13,7 +13,7 @@ interface EmptyStateProps {
 
 export function LoadingState({ message = "Loading..." }: LoadingStateProps) {
   return (
-    <div className="loading-state">
+    <div className="loading-state" data-spec-id="WID-011">
       <div className="spinner" />
       <p>{message}</p>
     </div>
@@ -22,7 +22,7 @@ export function LoadingState({ message = "Loading..." }: LoadingStateProps) {
 
 export function ErrorBanner({ message, hint }: ErrorBannerProps) {
   return (
-    <div className="error-state">
+    <div className="error-state" data-spec-id="WID-011">
       <p>⚠️ {message}</p>
       {hint && <p className="hint">{hint}</p>}
     </div>
@@ -31,7 +31,7 @@ export function ErrorBanner({ message, hint }: ErrorBannerProps) {
 
 export function EmptyState({ message }: EmptyStateProps) {
   return (
-    <div className="empty-state">
+    <div className="empty-state" data-spec-id="WID-011">
       <p>{message}</p>
     </div>
   );

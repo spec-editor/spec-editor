@@ -1,6 +1,6 @@
 {
   "name": "spec-editor-frontend",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "description": "Spec Editor — interactive requirements specification browser",
   "scripts": {
@@ -8,18 +8,24 @@
     "build": "next build",
     "export": "STATIC_EXPORT=true next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.1",
+    "@xyflow/react": "^12.11.6",
+    "mermaid": "^10.9.0",
     "next": "^15.0.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "mermaid": "^10.9.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "typescript": "^5.3.0"
+    "@vitest/coverage-v8": "^3.2.7",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.3.0",
+    "vitest": "^3.2.7"
   }
 }

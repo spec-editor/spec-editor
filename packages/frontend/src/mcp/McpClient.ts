@@ -192,6 +192,41 @@ export function getMcpUrl(): string {
   return result;
 }
 
+/**
+ * Base URL for a plugin-owned HTTP ingress (task 9.5): `GET
+ * /breakpoints/ui-config`, `POST /hooks/breakpoint`, `GET
+ * /hooks/breakpoint/<id>/status` — same MCP HTTP server `getMcpUrl()`
+ * talks to, minus the `/mcp` suffix (those routes live at the server
+ * root, not under `/mcp`). Mirrors `getMcpUrl()`'s three cases:
+ *
+ * - VSCode/JetBrains webview: no real HTTP endpoint exists there (the
+ *   bridge only proxies JSON-RPC `tools/call`, see `bridge.js`) — returns
+ *   `null`, and the plugin's own UI hides the affordance that depends on
+ *   this for that case (no loopback available in the VS Code webview).
+ * - Behind nginx (Docker): `/api` (`nginx.conf` proxies `/api/breakpoints/`
+ *   and `/api/hooks/` to the MCP server's own routes of the same name,
+ *   alongside its existing `/api/mcp`/`/api/events`).
+ * - Standalone browser (default) or `window.__SPEC_EDITOR_MCP_PORT__`:
+ *   `http://127.0.0.1:<port>`.
+ */
+export function getMcpBaseUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as Record<string, unknown>;
+  if (
+    window.location.protocol === "vscode-webview:" ||
+    typeof (win as any).acquireVsCodeApi !== "undefined"
+  ) {
+    return null;
+  }
+  if (win.__SPEC_EDITOR_MCP_PORT__) {
+    return `http://127.0.0.1:${win.__SPEC_EDITOR_MCP_PORT__}`;
+  }
+  if (win.__SPEC_EDITOR_NGINX_PROXY__ || isBehindNginx()) {
+    return "/api";
+  }
+  return `http://127.0.0.1:${MCP_PORT}`;
+}
+
 function isBehindNginx(): boolean {
   if (typeof window !== "undefined") {
     const port = window.location.port;
