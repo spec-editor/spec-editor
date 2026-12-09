@@ -38,7 +38,7 @@ dependencies = [
     "PyJWT[crypto]>=2.10,<3",
     # @implements REQ-273: one tree-sitter stack shared with the plugin.
     "tree-sitter>=0.23",
-    "tree-sitter-language-pack>=1.10",
+    "tree-sitter-language-pack>=1.10,<2",
     "numpy>=2.0",
     "ladybug>=0.22",
     # @implements COM-2851: PEP 440 comparison of release versions.
@@ -131,7 +131,7 @@ markers = ["slow: long-running tests excluded from the default run, run by the r
 # To run serially, use: pytest -n 0
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.lint.isort]
 known-first-party = ["src", "data", "tests"]

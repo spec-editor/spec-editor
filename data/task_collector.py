@@ -87,9 +87,11 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import fsum
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 from data.difficulty_accuracy import encode_edited_file
 from data.difficulty_policy import DifficultyPolicy
@@ -249,7 +251,7 @@ def _coding_mode(value: Any) -> CodingMode | None:
         return None
 
 
-def _validated[M: BaseModel](model: type[M], raw: Any) -> M | None:
+def _validated(model: type[_ModelT], raw: Any) -> _ModelT | None:
     """``raw`` as ``model``, or ``None`` if it is not one.
 
     A malformed payload costs its own field, never the fold: a projection

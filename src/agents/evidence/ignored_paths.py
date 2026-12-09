@@ -55,7 +55,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from os import PathLike
-from typing import Any
+from typing import Any, TypeVar
 
 from src.tracing import implements, implements_module
 
@@ -235,11 +235,14 @@ def keep_project_paths(paths: Iterable[str | PathLike[str]]) -> tuple[str, ...]:
     return tuple(str(path) for path in paths if not is_ignored(path))
 
 
+_FragmentT = TypeVar("_FragmentT")
+
+
 @implements("COM-267")
-def keep_project_fragments[FragmentT](
-    fragments: Iterable[FragmentT],
-    path_of: Callable[[FragmentT], str | PathLike[str]],
-) -> tuple[FragmentT, ...]:
+def keep_project_fragments(
+    fragments: Iterable[_FragmentT],
+    path_of: Callable[[_FragmentT], str | PathLike[str]],
+) -> tuple[_FragmentT, ...]:
     """``fragments`` whose path survives :func:`is_ignored`, in order.
 
     The pack's side of the shared list: whatever a fragment is — a model, a

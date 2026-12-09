@@ -203,21 +203,23 @@ pub fn classify(fm: &PyValue, schema: &Schema) -> (PyValue, PyValue) {
     let element_type = fm.get("element_type").and_then(PyValue::text).unwrap_or("");
     // SRC-BUG-1631: the verification time is an attribute, never a relationship;
     // a legacy `relationships: {tested_at: [{target: <ts>}]}` record becomes one.
-    if let PyValue::Map(entries) = &mut relationships {
-        if let Some(at) = entries.iter().position(|(k, _)| k.text() == Some("tested_at")) {
-            let (_, legacy) = entries.remove(at);
-            if legacy.truthy() {
-                let first = match &legacy {
-                    PyValue::Seq(items) => items.first().cloned().unwrap_or(PyValue::Null),
-                    other => other.clone(),
-                };
-                let stamp = match &first {
-                    PyValue::Map(_) => first.get("target").cloned().unwrap_or(PyValue::Null),
-                    other => other.clone(),
-                };
-                if stamp.truthy() {
-                    attributes.put("tested_at", stamp);
-                }
+    if let PyValue::Map(entries) = &mut relationships
+        && let Some(at) = entries
+            .iter()
+            .position(|(k, _)| k.text() == Some("tested_at"))
+    {
+        let (_, legacy) = entries.remove(at);
+        if legacy.truthy() {
+            let first = match &legacy {
+                PyValue::Seq(items) => items.first().cloned().unwrap_or(PyValue::Null),
+                other => other.clone(),
+            };
+            let stamp = match &first {
+                PyValue::Map(_) => first.get("target").cloned().unwrap_or(PyValue::Null),
+                other => other.clone(),
+            };
+            if stamp.truthy() {
+                attributes.put("tested_at", stamp);
             }
         }
     }
@@ -337,9 +339,11 @@ pub fn parse_text(
             other => {
                 return Err(format!(
                     "unknown element status {:?} in {}",
-                    other.map(str::to_owned).unwrap_or_else(|| format!("{value:?}")),
+                    other
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{value:?}")),
                     path.display()
-                ))
+                ));
             }
         },
     };
@@ -715,25 +719,51 @@ mod tests {
     use super::*;
     pub(super) fn test_schema() -> Schema {
         Schema {
-            statuses: ["draft", "reviewed", "tested", "confirmed", "blocked", "deprecated"]
-                .map(String::from)
-                .into(),
+            statuses: [
+                "draft",
+                "reviewed",
+                "tested",
+                "confirmed",
+                "blocked",
+                "deprecated",
+            ]
+            .map(String::from)
+            .into(),
             ..Schema::default()
         }
     }
     /// @implements COM-2469
     #[test]
     fn status_comes_from_schema_and_unknown_is_an_error_not_draft() {
-        let stamp = Stamp { mtime_ns: 1, size: 1 };
+        let stamp = Stamp {
+            mtime_ns: 1,
+            size: 1,
+        };
         let path = Path::new("A.md");
         let parse = |status: &str, schema: &Schema| {
-            parse_text(path, &format!("---\nid: A\nstatus: {status}\n---\nx\n"), stamp, schema)
+            parse_text(
+                path,
+                &format!("---\nid: A\nstatus: {status}\n---\nx\n"),
+                stamp,
+                schema,
+            )
         };
         let record = parse("tested", &test_schema()).unwrap().unwrap();
-        assert_eq!(record.summary().unwrap().get("status").and_then(PyValue::text), Some("tested"));
+        assert_eq!(
+            record
+                .summary()
+                .unwrap()
+                .get("status")
+                .and_then(PyValue::text),
+            Some("tested")
+        );
         let err = parse("fixed", &test_schema()).unwrap_err();
         assert!(err.contains("fixed"), "{err}");
-        assert!(parse("tested", &Schema::default()).unwrap_err().contains("tested"));
+        assert!(
+            parse("tested", &Schema::default())
+                .unwrap_err()
+                .contains("tested")
+        );
     }
     #[test]
     fn stale_walk_stamp_retries_before_publishing_a_record() {
@@ -835,8 +865,8 @@ mod tests {
 }
 #[cfg(test)]
 mod raw_mode_tests {
-    use super::*;
     use super::tests::test_schema;
+    use super::*;
     /// @implements SRC-BUG-1637
     #[test]
     fn tested_at_is_an_attribute_in_native_summaries() {

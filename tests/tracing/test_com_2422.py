@@ -1,9 +1,8 @@
-import time
 from pathlib import Path
 
 import pytest
 
-from src.tracing import implements, implements_module, verifies
+from src.tracing import verifies
 
 
 @verifies("COM-2422.finish_operation_event", note="an empty result is journaled")

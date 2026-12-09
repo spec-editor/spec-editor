@@ -127,7 +127,12 @@ fn py_to_typed_at(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<PyValue> {
     if let Ok(values) = value.cast::<PyDict>() {
         return values
             .iter()
-            .map(|(k, v)| Ok((py_to_typed_at(&k, depth + 1)?, py_to_typed_at(&v, depth + 1)?)))
+            .map(|(k, v)| {
+                Ok((
+                    py_to_typed_at(&k, depth + 1)?,
+                    py_to_typed_at(&v, depth + 1)?,
+                ))
+            })
             .collect::<PyResult<Vec<_>>>()
             .map(PyValue::Map);
     }

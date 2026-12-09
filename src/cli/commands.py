@@ -337,8 +337,13 @@ def format_provider_unavailable(exc: BaseException) -> str | None:
     from src.providers.factory import NoPoolAccountError
 
     limited = getattr(exc, "limited", None)
-    if isinstance(exc, NoPoolAccountError) and isinstance(exc, click.ClickException):
-        message = exc.format_message()  # the preflight's own line (COM-2730)
+    format_message = getattr(exc, "format_message", None)
+    if (
+        isinstance(exc, NoPoolAccountError)
+        and isinstance(exc, click.ClickException)
+        and callable(format_message)
+    ):
+        message = str(format_message())  # the preflight's own line (COM-2730)
     elif isinstance(exc, NoPoolAccountError):
         message = (
             "No account is usable; add one with "

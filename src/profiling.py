@@ -225,7 +225,6 @@ def dump_all_thread_stacks(out: Any, *, pid: int | None = None) -> int:
     import os
     import sys
     import threading
-    from types import FrameType
 
     current_tid = threading.get_ident()
     frames = sys._current_frames()

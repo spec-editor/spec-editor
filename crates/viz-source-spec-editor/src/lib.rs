@@ -575,13 +575,7 @@ mod tests {
         assert!(edges.iter().any(|e| e.role == "runtime"));
         assert!(edges.iter().any(|e| e.role == "build"));
         assert!(edges.iter().any(|e| e.unresolved));
-        assert!(
-            !project
-                .snapshot
-                .aspects
-                .iter()
-                .any(|a| a.id == "decisions")
-        );
+        assert!(!project.snapshot.aspects.iter().any(|a| a.id == "decisions"));
         assert_eq!(
             project.details["COM-001"].attributes["description"],
             "A declared string attribute"

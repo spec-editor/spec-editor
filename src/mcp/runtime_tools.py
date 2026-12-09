@@ -607,7 +607,6 @@ def list_trace(
     """
     from src.storage.trace_config import (
         TraceStorageUnavailableError,
-        resolve_trace_level,
     )
     from src.storage.trace_config import (
         list_trace as _store_list_trace,

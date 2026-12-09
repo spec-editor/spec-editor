@@ -5,7 +5,7 @@ from pathlib import Path as _Path
 
 import pytest
 
-from src.tracing import implements, implements_module, verifies
+from src.tracing import verifies
 
 _HERE = str(_Path(__file__).resolve().parent)
 if _HERE not in _sys.path:

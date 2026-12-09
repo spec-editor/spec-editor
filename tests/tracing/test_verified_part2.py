@@ -1,5 +1,4 @@
 import sys as _sys
-import threading
 import time
 from pathlib import Path
 from pathlib import Path as _Path
@@ -9,7 +8,7 @@ from test_verified_part3 import (
     test_storage_ops_off_by_default as _ref_test_storage_ops_off_by_default,
 )
 
-from src.tracing import implements, implements_module, verifies
+from src.tracing import verifies
 
 _HERE = str(_Path(__file__).resolve().parent)
 if _HERE not in _sys.path:
