@@ -44,7 +44,6 @@ class NullExtension:
 
 
 @runtime_checkable
-@implements("COM-637")
 class DeliveryPoint(Protocol):
     """What the core asks of the delivery pipeline (``None`` when nothing is registered)."""
 
@@ -155,7 +154,6 @@ class DeliveryPoint(Protocol):
 
 
 @runtime_checkable
-@implements("COM-637")
 class OpsPoint(Protocol):
     """The Ops journal's action record (nothing is recorded when nothing is registered)."""
 
@@ -183,7 +181,6 @@ class AttributionPoint(Protocol):
 
 
 @runtime_checkable
-@implements("COM-638")
 class SkillsMemoryPoint(Protocol):
     """Skills memory as delegation sees it (``None`` = no skills, no hints)."""
 

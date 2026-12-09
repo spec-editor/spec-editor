@@ -1,5 +1,10 @@
-import { defineConfig } from "vitest/config";
+import fs from "node:fs";
 import path from "node:path";
+import { defineConfig } from "vitest/config";
+
+const atlasVitestInstalled = fs.existsSync(
+  path.resolve(__dirname, "../../plugins/atlas/node_modules/vitest"),
+);
 
 // Local-time tests (timeline, duty summary) are written for UTC+3. The zone is
 // pinned in the main process, before any worker starts: a per-project `env`
@@ -39,7 +44,7 @@ export default defineConfig({
       // Acceptance commands started here may name Atlas tests by their
       // repository path (plugins/atlas/src/...).
       // @implements REQ-382
-      "../../plugins/atlas",
+      ...(atlasVitestInstalled ? ["../../plugins/atlas"] : []),
     ],
   },
   resolve: {

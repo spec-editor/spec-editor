@@ -1308,10 +1308,11 @@ def test_reengineer_unstarted_task_removed(tmp_path):
     assert [c["task_id"] for c in calls if c["command"] == "cancel_task"] == ["T1"]
 
 
-def test_reengineer_unstarted_task_removal_command(tmp_path):
+def test_reengineer_unstarted_task_removal_command(tmp_path, monkeypatch):
     """@verifies COM-2731: failed removal names a working CLI repair."""
     import shlex
 
+    monkeypatch.setenv("COLUMNS", "300")
     out, _, _ = _reengineer_refused(tmp_path, {"status": "error", "message": "busy"})
     assert out.exit_code != 0, out.output
     text = " ".join(out.output.split())

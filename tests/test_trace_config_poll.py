@@ -58,7 +58,13 @@ def test_span_events_carry_polled_level_after_set_trace(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setenv("SPEC_EDITOR_LOG_BEGIN_END", "1")
     monkeypatch.setattr(
-        tracing, "emit_op_event", lambda *a, **f: seen.append(f.get("trace_level"))
+        tracing,
+        "emit_op_event",
+        lambda *a, **f: (
+            seen.append(f.get("trace_level"))
+            if f.get("address") == "MOD-102.run"
+            else None
+        ),
     )
     with tracing.start_span("MOD-102.run"):
         pass
