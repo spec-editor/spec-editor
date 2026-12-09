@@ -35,7 +35,9 @@ def test_gc_maintain_concurrent_screen_load():
         gc.unfreeze()
 
 
-def test_gc_maintain_no_full_collection_in_request():
+def test_gc_maintain_no_full_collection_in_request(monkeypatch):
+    monkeypatch.setattr(gc_maintain, "_last_full_at", None)
+    monkeypatch.setattr(gc_maintain, "_in_flight", 0)
     gc_maintain.gc_maintain("freeze")
     try:
         assert gc.get_threshold()[0] == 100_000

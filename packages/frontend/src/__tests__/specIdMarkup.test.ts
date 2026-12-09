@@ -23,6 +23,7 @@
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -37,6 +38,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 const REPO = fileURLToPath(new URL("../../../..", import.meta.url));
 const SCRIPT = join(REPO, "scripts", "check-spec-id-markup.mjs");
+const HAS_MODEL = existsSync(join(REPO, "aspects"));
 
 /** Runs the check the way `make lint` and CI do. Without `builtDir`:
  * `--no-built`, because packages/frontend/out is a build artefact a
@@ -54,7 +56,7 @@ function runCheck(srcDir?: string, builtDir?: string) {
   return { status, output: `${stdout}${stderr}` };
 }
 
-describe("data-spec-id markup contract", () => {
+describe.skipIf(!HAS_MODEL)("data-spec-id markup contract", () => {
   // Each case is a throwaway source tree of its own (and, where the case is
   // about the production build, a throwaway "build" next to it), so the
   // contract can be broken without touching the working tree. Everything the

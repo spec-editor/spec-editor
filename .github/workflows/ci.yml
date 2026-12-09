@@ -111,7 +111,7 @@ jobs:
           done
       - name: Tests without the plugin
         working-directory: ${{ runner.temp }}/snapshot
-        run: python -m pytest tests/ -v --tb=short
+        run: python -m pytest tests/ -n auto -v --tb=short
 
   # @implements REQ-280: the built core wheel installs on the oldest and newest declared Python.
   # @implements REQ-472: "3.14" names the minor line without a patch, so setup-python takes the newest 3.14 patch release.
@@ -160,12 +160,13 @@ jobs:
       - name: mcp install client adapters (COM-1321, COM-1322)
         run: python -m pytest tests/cli/test_mcp_install.py -v --tb=short
       - name: Run tests
-        run: python -m pytest tests/ -v --tb=short
-      - name: Coverage report
+        if: matrix.python-version != '3.12'
+        run: python -m pytest tests/ -n auto -v --tb=short
+      - name: Run tests with coverage
         if: matrix.python-version == '3.12'
         run: |
           pip install pytest-cov
-          python -m pytest tests/ --cov=src --cov-report=term --cov-report=xml
+          python -m pytest tests/ -n auto -v --tb=short --cov=src --cov-report=term --cov-report=xml
 
   # ===========================================================================
   # OSS boundary: the core suite with no plugin loaded
@@ -251,7 +252,7 @@ jobs:
           print(f"oss profile: core built-ins only [{loaded}], nothing imported from outside")
           PY
       - name: Run the core suite without any plugin
-        run: python -m pytest tests/ -v --tb=short
+        run: python -m pytest tests/ -n auto -v --tb=short
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -507,6 +508,7 @@ jobs:
           vsce package --no-dependencies
       - name: E2E tests (headless)
         working-directory: packages/vscode-extension
+        timeout-minutes: 5
         run: xvfb-run -a npm run test-e2e
         continue-on-error: true
       - name: Upload VSIX artifact

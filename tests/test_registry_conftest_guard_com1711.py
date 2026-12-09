@@ -181,6 +181,7 @@ def test_registry_conftest_guard_ignores_foreign_process_writes(
     )
     proc = pytester.popen(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--dist=loadgroup"],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )

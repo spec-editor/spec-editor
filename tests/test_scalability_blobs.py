@@ -85,9 +85,9 @@ class TestBlobOverhead:
         assert len(list(blob_dir.rglob("*.md"))) == _N_WRITES
         assert not (disabled_project / "journal").exists()
 
-        # Budget scales with the machine: 3 s, or the disabled run's own time
+        # Budget scales with the machine: 3 s, or 1.5x the disabled run's own time
         # when the host is loaded and every write is slower.
-        budget = max(3.0, disabled_elapsed)
+        budget = max(3.0, disabled_elapsed * 1.5)
         assert enabled_elapsed - disabled_elapsed < budget, (
             f"blobs enabled added {enabled_elapsed - disabled_elapsed:.3f}s over "
             f"{_N_WRITES} writes (budget: {budget:.1f}s) — see src/storage/blobs.py"

@@ -92,6 +92,9 @@ def test_provider_unavailable_one_line(failure, monkeypatch, tmp_path):
 
 @verifies("COM-2875")
 def test_unrelated_error_is_not_reported_as_provider_unavailable(monkeypatch):
+    from src.cli.registry import COMMANDS
+
+    monkeypatch.setattr("src.cli.registry.COMMANDS", dict(COMMANDS))
     root = _PluginCommandsGroup("test")
 
     @root.command()

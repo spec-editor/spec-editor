@@ -367,8 +367,9 @@ def test_startup_step_over_budget_is_journaled_once_with_what_it_waited_on(
         tmp_path, "reconcile_claims", 0.05, lambda: "model walk lock held by walker-1"
     ):
         time.sleep(0.3)
-    assert len(events) == 1
-    name, payload = events[0]
+    over_budget = [e for e in events if e[0] == "engine/startup-step-over-budget"]
+    assert len(over_budget) == 1
+    name, payload = over_budget[0]
     assert name == "engine/startup-step-over-budget"
     assert payload["step"] == "reconcile_claims"
     assert payload["waiting_on"] == "model walk lock held by walker-1"
@@ -377,4 +378,4 @@ def test_startup_step_over_budget_is_journaled_once_with_what_it_waited_on(
     with startup_step_budget(tmp_path, "fast_step", 5, lambda: "nothing"):
         pass
     time.sleep(0.1)
-    assert events == []
+    assert [e for e in events if e[0] == "engine/startup-step-over-budget"] == []

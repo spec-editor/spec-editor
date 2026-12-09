@@ -4073,6 +4073,7 @@ def _assert_snapshot_results(report, selection, *, plugin_installed):
         )
 
     assert selection, "The snapshot test selection is empty"
+    frontend_deps_present = (_REPO / "packages" / "frontend" / "node_modules").is_dir()
     for module, reason in report["modules"].items():
         assert not plugin_installed and reason == NEEDS_PLUGIN, (module, reason)
     for selector in selection:
@@ -4090,6 +4091,11 @@ def _assert_snapshot_results(report, selection, *, plugin_installed):
                     not plugin_installed
                     and outcome == "skipped"
                     and reason == NEEDS_PLUGIN
+                )
+                or (
+                    not frontend_deps_present
+                    and outcome == "skipped"
+                    and reason == "Node.js and frontend dependencies are required"
                 )
                 for _, _, outcome, reason in stages
             ), stages

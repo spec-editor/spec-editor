@@ -1935,7 +1935,10 @@ def test_reengineer_hint_valid_command(
     if connectivity:
         assert argv[2:] == ["--ci", "0.9", *([] if in_folder else target)]
     else:
-        assert argv[2:] == [*([] if deep else ["--deep"]), *target]
+        assert argv[2:] == [
+            *([] if deep else ["--deep"]),
+            *([] if in_folder else target),
+        ]
     command = cli.commands["reengineer"]
     with command.make_context("reengineer", argv[2:]) as ctx:
         assert Path(ctx.params["code_dir"]).resolve() == code.resolve()

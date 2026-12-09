@@ -390,11 +390,9 @@ impl Store {
         };
         // Tighten the original scalar bounds. Two competing lower predicates
         // can make the stable planner restart at the weaker bound per page.
-        for (expr, n) in [("e.seq>=", lower)] {
-            if let Some(n) = n {
-                clauses.push(format!("{expr}?"));
-                args.push(n.into())
-            }
+        if let Some(n) = lower {
+            clauses.push("e.seq>=?".into());
+            args.push(n.into());
         }
         for (expr, s) in [(">=", since), ("<=", q.until_ts.as_ref())] {
             if let Some(s) = s {

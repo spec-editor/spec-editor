@@ -96,6 +96,9 @@ def test_storage_ops_off_by_default(monkeypatch, tmp_path, where):
     monkeypatch.setattr(tracing, "_host_trace_cache", {})
     monkeypatch.setattr(tracing, "_ancestor_chain_cache", {})
     monkeypatch.setattr(tracing, "_TRACE_CONFIG_POLL_INTERVAL_S", 0.0)
+    tracing.refresh_armed_state(
+        {"MOD-004.read_element:ok": 1, "MOD-004.append_event:ok": 1}
+    )
     storage = FilesystemStorage(tmp_path)
     events = _record_admitted(monkeypatch)
 

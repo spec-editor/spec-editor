@@ -134,10 +134,8 @@ impl Store {
                 .map_err(err)?;
         }
         // Nullable fields preserve their exact presence and spelling in the compact remainder.
-        for (n, key) in [(3, "host")] {
-            if cols[n].is_some() {
-                rest.as_object_mut().unwrap().remove(key);
-            }
+        if cols[3].is_some() {
+            rest.as_object_mut().unwrap().remove("host");
         }
         if run.is_some() {
             rest.as_object_mut().unwrap().remove("run_id");

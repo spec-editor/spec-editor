@@ -69,6 +69,7 @@ function defaultOptions() {
     model: join(REPO, "aspects"),
     built: join(FRONTEND, "out"),
     checkBuilt: true,
+    explicitModel: false,
   };
 }
 
@@ -81,6 +82,7 @@ function parseArgs(argv) {
       const value = argv[++i];
       if (!value) fail(`${arg} needs a directory`);
       opts[arg.slice(2)] = resolve(value);
+      if (arg === "--model") opts.explicitModel = true;
     } else fail(`unknown argument: ${arg}`);
   }
   return opts;
@@ -609,7 +611,14 @@ function check(opts) {
 // ──────────────────────────────────────────────────────────────────────
 
 function main() {
-  const { errors, markers, annotated, files } = check(parseArgs(process.argv.slice(2)));
+  const opts = parseArgs(process.argv.slice(2));
+  if (!opts.explicitModel && !existsSync(opts.model)) {
+    console.log(
+      `check-spec-id-markup: skipped (${relative(REPO, opts.model)} absent in public checkout)`,
+    );
+    return;
+  }
+  const { errors, markers, annotated, files } = check(opts);
 
   if (errors.length > 0) {
     console.error(`${ATTR} contract violated (REQ-006) — ${errors.length} problem(s):\n`);

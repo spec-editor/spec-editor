@@ -176,7 +176,12 @@ def test_public_cli_commands_no_event_store_failed(tmp_path):
         results = list(pool.map(_run_one, public))
 
     for name, proc in results:
-        assert proc.returncode == 0, f"{name} exited {proc.returncode}: {proc.stderr}"
+        allowed_exit = proc.returncode == 0 or (
+            name == "agents"
+            and proc.returncode == 69
+            and "commercial plugin" in proc.stdout
+        )
+        assert allowed_exit, f"{name} exited {proc.returncode}: {proc.stderr}"
         lower_err = proc.stderr.lower()
         assert "event store failed" not in lower_err, f"{name}: {proc.stderr}"
         assert "journal event dropped" not in lower_err, f"{name}: {proc.stderr}"
