@@ -358,7 +358,7 @@ fn scalar(value: String, style: TScalarStyle, tag: Option<Tag>) -> Result<PyValu
                         ts.push_str("+00:00")
                     } else {
                         let z = zone.as_str();
-                        let (h, m) = z[1..].split_once(':').map_or((&z[1..], "0"), |p| p);
+                        let (h, m) = z[1..].split_once(':').unwrap_or((&z[1..], "0"));
                         let h = h.parse::<u32>().map_err(|e| e.to_string())?;
                         let m = m.parse::<u32>().map_err(|e| e.to_string())?;
                         if h > 23 || m > 59 {

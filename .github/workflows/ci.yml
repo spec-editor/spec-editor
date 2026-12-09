@@ -45,7 +45,7 @@ jobs:
       # @implements COM-997 — config references must resolve to plugins/.
       - name: Plugin reference lint (COM-997)
         run: |
-          pip install pyyaml
+          pip install -e .
           python scripts/lint_plugin_references.py
       # @implements COM-1372 — every delivery flag needs a reader and a toggle test.
       - name: Delivery flag readers (COM-1372)
