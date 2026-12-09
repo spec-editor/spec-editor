@@ -1,6 +1,5 @@
 """Tests for PromptLoader — multilingual agent prompts."""
 
-import tempfile
 from pathlib import Path
 
 import yaml
@@ -25,13 +24,13 @@ SAMPLE_EN = {
 }
 
 SAMPLE_RU = {
-    "spec_agent": "Ты — старший аналитик.\nМетодология: {methodology_description}",
-    "orchestrator": "Ты — оркестратор.\nОцени раунд {round_num}.",
-    "classifier": "Это требование? Ответь ДА или НЕТ.",
-    "extractor": "Извлеки требование из:\n{text}",
-    "deprecation": "Найди ID для deprecate:\n{requirements}",
-    "diff_engine": "Сравни новые и существующие требования.",
-    "helper_spawn": "Ты — помощник. Роль: {role}. Задача: {task}.",
+    "spec_agent": "\u0422\u044b — \u0441\u0442\u0430\u0440\u0448\u0438\u0439 \u0430\u043d\u0430\u043b\u0438\u0442\u0438\u043a.\n\u041c\u0435\u0442\u043e\u0434\u043e\u043b\u043e\u0433\u0438\u044f: {methodology_description}",
+    "orchestrator": "\u0422\u044b — \u043e\u0440\u043a\u0435\u0441\u0442\u0440\u0430\u0442\u043e\u0440.\n\u041e\u0446\u0435\u043d\u0438 \u0440\u0430\u0443\u043d\u0434 {round_num}.",
+    "classifier": "\u042d\u0442\u043e \u0442\u0440\u0435\u0431\u043e\u0432\u0430\u043d\u0438\u0435? \u041e\u0442\u0432\u0435\u0442\u044c \u0414\u0410 \u0438\u043b\u0438 \u041d\u0415\u0422.",
+    "extractor": "\u0418\u0437\u0432\u043b\u0435\u043a\u0438 \u0442\u0440\u0435\u0431\u043e\u0432\u0430\u043d\u0438\u0435 \u0438\u0437:\n{text}",
+    "deprecation": "\u041d\u0430\u0439\u0434\u0438 ID \u0434\u043b\u044f deprecate:\n{requirements}",
+    "diff_engine": "\u0421\u0440\u0430\u0432\u043d\u0438 \u043d\u043e\u0432\u044b\u0435 \u0438 \u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u044e\u0449\u0438\u0435 \u0442\u0440\u0435\u0431\u043e\u0432\u0430\u043d\u0438\u044f.",
+    "helper_spawn": "\u0422\u044b — \u043f\u043e\u043c\u043e\u0449\u043d\u0438\u043a. \u0420\u043e\u043b\u044c: {role}. \u0417\u0430\u0434\u0430\u0447\u0430: {task}.",
 }
 
 
@@ -82,7 +81,10 @@ class TestPromptLoaderGet:
 
         loader = PromptLoader(prompts_dir=prompts_dir, language="ru")
         result = loader.get("spec_agent")
-        assert "старший аналитик" in result
+        assert (
+            "\u0441\u0442\u0430\u0440\u0448\u0438\u0439 \u0430\u043d\u0430\u043b\u0438\u0442\u0438\u043a"
+            in result
+        )
 
     def test_get_with_format_kwargs(self, tmp_path):
         prompts_dir = tmp_path / "prompts"
@@ -136,7 +138,10 @@ class TestPromptLoaderLanguages:
         loader.set_language("ru")
         assert loader.language == "ru"
         result = loader.get("spec_agent")
-        assert "старший аналитик" in result
+        assert (
+            "\u0441\u0442\u0430\u0440\u0448\u0438\u0439 \u0430\u043d\u0430\u043b\u0438\u0442\u0438\u043a"
+            in result
+        )
 
 
 class TestPromptKeys:
@@ -209,3 +214,44 @@ class TestRealPromptFiles:
                     f"{lang}/{key}: format vars differ. "
                     f"EN: {en_vars[key]}, {lang.upper()}: {lang_vars}"
                 )
+
+
+class TestMCPPromptDefinitions:
+    """DSC-015: MCP prompt definitions are served without touching storage."""
+
+    def test_list_keys(self, tmp_path):
+        prompts_dir = tmp_path / "prompts"
+        _write_yaml(prompts_dir / "en.yaml", SAMPLE_EN)
+        loader = PromptLoader(prompts_dir=prompts_dir)
+        assert set(loader.list_keys()) == set(SAMPLE_EN)
+
+    def test_prompts_list_with_empty_project(self, tmp_path):
+        import shutil
+
+        from src.config._data_path import data_path
+        from src.mcp.server import MCPHandler
+
+        # Initialized project with no elements — storage is empty.
+        shutil.copy(
+            data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
+        )
+        handler = MCPHandler(project_path=tmp_path, writable=False)
+        caps = handler.handle_request("initialize", {})["capabilities"]
+        assert "prompts" in caps
+
+        result = handler.handle_request("prompts/list", {})
+        assert not result.get("isError"), result
+        by_name = {p["name"]: p for p in result["prompts"]}
+        assert "spec_agent" in by_name
+        assert {a["name"] for a in by_name["spec_agent"]["arguments"]}
+
+    def test_prompts_get_without_project(self):
+        from src.mcp.server import MCPHandler
+
+        handler = MCPHandler(writable=False)
+        result = handler.handle_request("prompts/get", {"name": "classifier"})
+        assert not result.get("isError"), result
+        assert result["messages"][0]["content"]["text"]
+
+        missing = handler.handle_request("prompts/get", {"name": "nope"})
+        assert missing.get("isError") is True

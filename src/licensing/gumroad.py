@@ -18,14 +18,12 @@ Flow:
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
-from pydantic import ValidationError
 
 from src.licensing.cache import LicenseCache
 from src.licensing.models import (
@@ -110,12 +108,12 @@ class GumRoadLicenseProvider:
         # 2. Hit GumRoad API
         try:
             status = await self._verify_online(license_key, pid, increment_uses)
-        except (httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, httpx.HTTPError, OSError) as exc:
             logger.warning("GumRoad API unreachable: %s", exc)
             # Try stale cache (beyond normal TTL but within grace period)
-            status = self._check_stale_cache(license_key)
-            if status is not None:
-                return status
+            stale = self._check_stale_cache(license_key)
+            if stale is not None:
+                return stale
             # No stale cache — return a permissive status to avoid
             # locking users out due to transient network issues.
             # Callers should decide policy: fail-open or fail-closed.
@@ -314,15 +312,12 @@ class GumRoadLicenseProvider:
             if pid.lower() in product_name.lower():
                 return tier
 
-        # Heuristic: product name contains "pro" → PRO, "cloud" → CLOUD
+        # Heuristic: product name contains "cloud" or "token" → CLOUD
         name_lower = product_name.lower()
         if "cloud" in name_lower or "token" in name_lower:
             return ProductTier.CLOUD
-        if "pro" in name_lower:
-            return ProductTier.PRO
-
-        # Default: valid license → PRO
-        return ProductTier.PRO
+        # Default: valid license → PAID
+        return ProductTier.PAID
 
     def _check_stale_cache(self, license_key: str) -> LicenseStatus | None:
         """Check cache beyond normal TTL but within grace period.
@@ -337,7 +332,7 @@ class GumRoadLicenseProvider:
 
         # Read raw cache data to check stale entries
         import json
-        from datetime import datetime, timedelta, timezone
+        from datetime import timedelta
 
         try:
             with open(self._cache._path, encoding="utf-8") as f:
@@ -351,7 +346,7 @@ class GumRoadLicenseProvider:
 
         cached_at = datetime.fromisoformat(entry["cached_at"])
         grace_expiry = cached_at + timedelta(hours=self._stale_grace)
-        if datetime.now(timezone.utc) <= grace_expiry:
+        if datetime.now(UTC) <= grace_expiry:
             logger.info("Using stale cache for %s (within grace period)", license_key)
             return LicenseStatus(**entry["status"])
 

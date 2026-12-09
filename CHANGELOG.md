@@ -2,13 +2,73 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.0] — 2026-12-08
+
+<!-- @implements COM-613 -->
+<!-- @implements COM-2018 -->
+<!-- @implements REQ-010 -->
+
+Public version number is now 2.0. `VERSION`, `pyproject.toml`, the editor extensions and the documentation all name 2.0.
+
+Release 2.0 makes the base scenario work from the command line: in an existing project folder, `spec-editor init` (every question has a default) creates the model, and `spec-editor reengineer`, part of the free version, then models the code that is already there. The CLI was reorganised into command groups, the journal moved to a single SQLite store, and the documentation now names only commands that exist.
+
+### Added
+
+- `spec-editor init` is interactive with a default for every question: provider and models (including `claude-code` and ChatGPT subscription), module choices, catalog or generated methodology and its language, and hosts. It can add a Claude Code login (with its own configuration directory) to the model pool, and, at the end, offers MCP registration separately for each detected client (claude-code, codex, vscode, opencode and the others), naming the file it would write; every offer defaults to no. In a folder that already holds code it creates only the model, not `source/`, `tests/` or a git repository, and ends with a table of next commands.
+- `spec-editor reengineer [CODE_DIR]` models the existing code of a folder (default: the current one). It prints the scope first, shows progress by phase (`--phases structure,devops,api,ui,behaviour`, `--deep`), waits without a fixed timeout, and ends with the elements written per aspect and the coverage. Exit code 0 means done, 2 partial, 1 failed; in a folder that is not a project it prints one hint to run `spec-editor init` and creates nothing. `--dry-run` only describes the scope. Reengineering is part of the free version.
+- `spec-editor mcp install [--client NAME | --all] [--remove] [--dry-run]` registers the project's MCP server in claude-code, claude-desktop, codex, gemini, cursor, vscode, windsurf, zed, opencode or jetbrains. It writes only its own entry, is idempotent, and reports the file and the change.
+- `spec-editor ui` serves the built web interface on 127.0.0.1 (default: the port of the project's registry record; `--port`, `--no-open`, `--json`), attaches to the project's MCP server or starts one, prints the address and opens the browser. The frontend ships inside the Python package.
+- `spec-editor source` group: `add` (file, inline text, or `--channel type[:name]`; every added source is analysed automatically, elements and links reach the model and questions reach the Inbox), `list`, `sync`, `listen`, `import`, `archive`, `unarchive` and `cleanup`.
+- `spec-editor element add` creates one element and prints `<id> <path>` (`--type`, `--title`, `--parent`, `--check`, `--dry-run`); `element write-many` writes several in one call.
+- `spec-editor account` group: connect a ChatGPT subscription with `login`, `models`, `status`, `probe` and `logout`, or add an account of any provider with `setup` and list accounts and their project shares with `show`. No API key is needed.
+- `spec-editor agents` group (`start`, `stop`, `restart`, `status`, `slots`, `cancel`) to run and inspect the project's worker processes (the workers come with the commercial plugin), and `spec-editor questions list|answer|dismiss` for agent questions.
+- Element status `tested` between `reviewed` and `confirmed`: passing acceptance criteria settles an element as `tested`; `confirmed` means it was seen working in the running system. See `docs/STATUSES.md`.
+- `spec-editor profile targets|capture` records CPU or GIL profiles of spec-editor processes into the project (Speedscope format).
+- `spec-editor trace get|list|set`, `spec-editor config host|modules`, `spec-editor plugins list|enable|disable|set`, `spec-editor memory pending|approve|reject|rollback|log|rebuild-episodic` and `spec-editor stats tools` for host trace levels, hosts and module choices, plugin selection, role-memory approval and tool-usage statistics.
+- `spec-editor validate --scope model|links|all` and `validate --fix` (moves misplaced element files onto their parent-chain paths). The commercial plugin has a user manual export, assembled from the model's scenarios and screens.
+- Settings layers (package defaults, installation host, project `local.yaml`, `~/.spec-editor/user.yaml`, `SPEC_EDITOR__*` environment) behind one loader; `validate` reports misplaced keys and `spec-editor migrate settings` moves them.
+- Episodic memory is a bounded SQLite FTS5 index with payload truncation, retention and size limits, switched off with `memory.episodic: false`.
+- Opt-in OpenAI-compatible endpoints `/v1/chat/completions` and `/v1/models` for external chat clients (`SPEC_EDITOR__OPENAI_API__ENABLED=true`); both answer 404 while disabled.
+- Claude Code plugin definition in the repository (`.claude-plugin/`, `.mcp.json`, skills `check-traceability` and `write-source`), and `scripts/check_plugin_submission.py` to verify it offline.
+- Packaging: `make build-editor-packages` builds the VS Code, JetBrains and Zed packages from one snapshot, with checksums and a receipt. Python 3.11 to 3.15 is supported; embedding search is an optional `embeddings` extra.
+
+### Changed
+
+- Commands moved into groups with a single spelling: `run` is `agents start`, `analyze` is `source add`, `sync` is `source sync`, `methodologies` is `methodology list`, top-level `deprecate` and `restore` are `element deprecate` and `element restore`, and `questions` is now a group. Documentation names only commands that exist.
+- Running `spec-editor` with no command opens a menu of actions (`--no-menu` prints the usage text; `--all-commands` lists every command).
+- Quick Start uses `spec-editor init -p my-project --with-example`, `spec-editor ui` and `spec-editor source add`; the web interface is served by `spec-editor ui` (there is no `make web` target).
+- The journal, projections and search index share one SQLite file with WAL (`runtime/events.db`). Move an existing project with `spec-editor migrate journal-store` (and `journal-store-rollback`); both support `--dry-run`, and the migration keeps a rollback snapshot and writes a before/after report.
+- `spec-editor migrate` gained steps for settings, project identity, live evidence, markers, violates links and decision records, in addition to the earlier methodology and journal steps.
+- The VS Code extension adds the `specEditor` server to the workspace-root `.mcp.json`.
+- The composition profiles are `oss` and `full` (`SPEC_EDITOR_PROFILE=oss|full`).
+- Sources and requirements have a documented lifecycle: fully delivered, partly delivered, obsolete, or cleaned up (`docs/STATUSES.md`).
+- The VS Code extension, `plugin.json` and the documentation are at version 2.0.
+- The README and documentation state that this is a beta version.
+- Public documentation describes current formats without promises to read old formats; `docs/MIGRATION-1.4.md` is now the upgrade guide to 2.0.
+
+### Fixed
+
+- Documentation no longer lists commands or make targets that do not exist; the MCP port is read from each project's host record instead of being hard-coded.
+- Commands that start the project's processes and then queue agent work wait until the project's MCP server answers, so the first `spec-editor reengineer` of a new project no longer fails before the server is up.
+- The Claude Code login question of `spec-editor init` defaults to yes, so the default answers give the project a model account.
+- `spec-editor source import` detects the file format when `--format` is not given, and `--dry-run` lists the elements it would write.
+- Journal archival now indexes `journal_event_elements(seq)` so deleting archived rows runs in logarithmic time instead of scanning the side table on every row.
+- Episodic index page-budget checks query SQLite `dbstat` per object name rather than scanning the entire journal database on each indexing batch.
+- The MCP server core (`src/mcp/server.py`) was split into focused submodules behind a thin facade, and large-projection snapshot saves are deferred to the background projection writer after startup.
+
+### Removed
+
+- The `cloud-proxy/` directory.
+- The `langgraph` and `langchain-core` dependencies.
+- The old top-level commands `run`, `analyze`, `sync`, `methodologies`, `shutdown` and `decisions`, and `license cloud-balance`, replaced as listed under Changed.
+
 ## [1.4.0] — 2026-09-20
 
 Summary of everything that changed in the open-source requirements-model editor since the last public release, 0.2.2. (Versions 1.0.0 through 1.3.0 were internal releases and were never published; this entry folds all of that work into one public release.)
 
 ### Added
 
-- Methodology catalog and generator: `spec-editor methodologies` prints the bundled catalog (domain/tags/roles/aspects per template); `spec-editor init` matches a project's domain against it and proposes the best template, or generates a new one (`spec-editor methodology generate --domain TEXT`), always host-validated before anything is written.
+- Methodology catalog and generator: `spec-editor methodology list` prints the bundled catalog (domain/tags/roles/aspects per template); `spec-editor init` matches a project's domain against it and proposes the best template, or generates a new one (`spec-editor methodology generate --domain TEXT`), always host-validated before anything is written.
 - Methodology v1 fields — a declared `parent:` hierarchy per element type, schema-aware `attributes`, `roles:`, and a `domain:`/`tags:` header — plus `spec-editor migrate`, an idempotent command that upgrades an existing project to the current methodology and tooling conventions.
 - Append-only journal (`src/journal/`): a crash-safe JSONL event log with on-disk cached projections, and read-only MCP `journal_query`/`projection_get`.
 - Element versions and spec diff: content-addressed storage of every element version; `spec-editor diff --run/--change/--element/--since` and read-only MCP tools for element version history and diffs; a `DiffPanel` in the web UI, and a VS Code "Show History" command.
@@ -19,13 +79,13 @@ Summary of everything that changed in the open-source requirements-model editor 
 - Content-addressed blob and asset storage for element version text and binary attachments.
 - Web UI: the left sidebar tree doubles as the aspect selector; a grouped view switcher; pan/zoom/click/drill-down on the diagram with breadcrumbs; a trace map; inline element create/edit/delete with a methodology-driven form; hover/focus tooltips on every control; resizable left/right panels; `make web` serves the UI on a fixed port (3080).
 - VS Code extension: element diff/history commands, and an optional module loader so a separately installed plugin can contribute its own commands without the core extension depending on it.
-- Plugin extension points: a `SpecEditorPlugin` base class covering HTTP routes, projections, event kinds, services, system commands, declared capabilities, a frontend manifest, and a VS Code contribution — plus composition profiles selected via `SPEC_EDITOR_PROFILE=oss|pro` (`oss` loads the open-source core alone; `pro` also loads entry-point and directory plugins), configured under `data/profiles/*.yaml`, that turn externally contributed commands and tools on or off as a group.
-- `e2e-kit` (screencast capture) and a Playwright end-to-end suite covering the core flows; a mandatory CI job (`oss-without-pro`) runs the core suite under the `oss` profile, to keep the open-source path independently green; a public-tree audit script (`scripts/check_public_tree.py`) flags files, non-English text, or missing `.gitignore` entries before a publish.
+- Plugin extension points: a `SpecEditorPlugin` base class covering HTTP routes, projections, event kinds, services, system commands, declared capabilities, a frontend manifest, and a VS Code contribution — plus composition profiles selected via `SPEC_EDITOR_PROFILE=oss|full` (`oss` loads the open-source core alone; `full` also loads entry-point and directory plugins), configured under `data/profiles/*.yaml`, that turn externally contributed commands and tools on or off as a group.
+- `e2e-kit` (screencast capture) and a Playwright end-to-end suite covering the core flows; a mandatory CI job (`oss-core-only`) runs the core suite under the `oss` profile, to keep the open-source path independently green; a public-tree audit script (`scripts/check_public_tree.py`) flags files, non-English text, or missing `.gitignore` entries before a publish.
 
 ### Changed
 
-- `element/changed` events gain optional `before_hash`/`after_hash`/`path` fields — purely additive; older stored events still read back fine.
-- `agents.yaml` is still read exactly as before; a v2 file may also declare `roles:` overrides, merged with the machine-owned `agents.composed.yaml` at load time.
+- `element/changed` events carry `before_hash`/`after_hash`/`path` fields.
+- `agents.yaml` declares `roles:` overrides, merged with the machine-owned `agents.composed.yaml` at load time.
 - CLI/MCP output is quieter under `--json`: the project-path banner and default log output are redirected to stderr so JSON stays parseable; also honors `SPEC_EDITOR_QUIET=1`.
 - The in-memory element index now only rebuilds when the on-disk specification actually changed (a file-count/mtime fingerprint), instead of on every read.
 - `get_root_types` derives root element types from the declared `parent:` hierarchy instead of a positional heuristic.
@@ -98,7 +158,7 @@ Version `1.4.0` everywhere; `spec-editor-vscode-1.4.0.vsix` built. See `docs/MIG
 - YAML-frontmatter storage with markdown content
 - Bidirectional code traceability via `@implements` decorator
 - 19 MCP tools for external AI agents (Zed, Claude Code, Cursor)
-- CLI: `init`, `run`, `validate`, `status`, `export`, `analyze`, `questions`, `mcp`
+- CLI: project initialization, validation, status, export, source management and MCP access
 - Ingestion pipeline: Telegram → preprocessor → analyzer → SRC elements
 - TypeScript/JavaScript parser (tree-sitter AST)
 - Python parser (stdlib `ast`)

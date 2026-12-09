@@ -3,6 +3,24 @@
 **Date**: 2025-06-11
 **Status**: In progress
 
+## Build packages from a pinned revision
+
+Run `make build-editor-packages PINNED_BUILD="$HOME/.spec-editor/builds/se/current"`
+to build the VSIX, JetBrains plugin ZIP and Zed extension ZIP from one snapshot.
+The command resolves `current` once, builds in a temporary directory, and prints
+each package's full revision. Artifacts and a `packages.json` receipt with SHA-256
+checksums are written to `dist/editors/<revision>/`. Each package also contains
+`revision.txt`; the VS Code and JetBrains webviews are freshly exported from that
+same snapshot. Nothing is installed or published by this command.
+
+The snapshot must contain the editor sources, frontend, scripts, and the local
+`e2e`/`e2e-kit` build dependencies. Installed plugin UI sources used by the
+frontend's typecheck are copied from that same snapshot. An incomplete snapshot
+is rejected; create a new pinned build before packaging it.
+Prerequisites are Node.js 22.12+, npm, JDK 17+, Cargo and
+the `wasm32-wasip1` Rust target. `make test-editor-packages` exercises the packaging
+flow and verifies that all packages report and contain the same pinned revision.
+
 ## Overview
 
 Spec Editor provides a unified MCP-based API that all editor extensions consume.
@@ -180,16 +198,23 @@ All extensions subscribe to these events for real-time UI updates.
 
 ## Port Standardization
 
-All components use **port 8088** as the universal default:
+Port **8088** is the default MCP port, but each deployed stand takes its ports
+from its `HOST-*` element. In this project's local blue/green setup:
 
-| Component             | File                          | Constant                    |
-|-----------------------|-------------------------------|-----------------------------|
-| MCP Server (Python)   | `src/mcp/server.py`           | `_DEFAULT_MCP_PORT = 8088`  |
-| Frontend (Next.js)    | `packages/frontend/next.config.js` | `MCP_PORT = 8088`     |
-| Frontend (McpClient)  | `packages/frontend/src/mcp/McpClient.ts` | `MCP_PORT = 8088` |
-| VSCode Extension      | `packages/vscode-extension/src/extension.ts` | `MCP_PORT = 8088` |
-| JetBrains Extension   | `packages/jetbrains-extension/...` | `val mcpPort = 8088`   |
-| Makefile              | `Makefile`                    | `MCP_PORT := 8088`          |
+| Stand | Configuration | MCP port | UI port |
+|-------|---------------|----------|---------|
+| Pinned control build (blue) | `HOST-control` | 8088 | 3000 |
+| Local preview build (green) | `HOST-local` | 8089 | 3080 |
+
+The local deploy reads `HOST-local.attributes.mcp_port` and injects it into the
+static export as `window.__SPEC_EDITOR_MCP_PORT__`; `McpClient` uses that value.
+Next.js uses the supplied `SPEC_MCP_URL` for its `/api/mcp` proxy. Neither
+frontend path hard-codes 8088. Changing the preview to 8088 would collide with
+the control server; the deploy rejects that configuration.
+
+An open preview tab can report `Failed to fetch` while a deployment stops and
+restarts the green MCP listener. That message alone does not establish a wrong
+port: check the configured host, listener and browser network failures.
 
 Tests use distinct ports (9088, 18123) to avoid conflicts.
 
@@ -231,12 +256,12 @@ GitHub Actions workflow:
 ## Accessing MCP Tools from GitHub Copilot
 
 The spec-editor MCP server registers **44 tools** that become available to GitHub Copilot
-when the `.vscode/mcp.json` file is present in the workspace root.
+when the `.mcp.json` file in the workspace root defines the `specEditor` server.
 
 ### How to verify
 
 After the VSCode extension activates and the MCP server starts, Copilot can call
-spec-editor tools directly. The tools appear with the prefix `mcp_spec-editor-m_`
+the Spec Editor tools directly. The tools appear with the prefix `mcp_spec-editor-m_`
 in the model's tool palette.
 
 Key tools for code analysis and spec navigation:
@@ -257,8 +282,8 @@ Key tools for code analysis and spec navigation:
 
 ### Prerequisites
 
-1. `.vscode/mcp.json` must exist in the workspace root. The VSCode extension
-   auto-creates this on first activation if missing.
+1. `.mcp.json` in the workspace root must define `specEditor`. The VSCode extension
+   adds it (merging into an existing file) on activation if missing.
 2. The MCP server must be running (extension auto-starts it).
 3. Reload the VSCode window after the first activation to pick up the tools.
 
@@ -266,8 +291,25 @@ Key tools for code analysis and spec navigation:
 
 - If tools don't appear: check the MCP server is running on port 8088
   (`curl http://127.0.0.1:8088/mcp -X POST -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`)
-- If `.vscode/mcp.json` is missing: reload the window — the extension will create it
+- If `.mcp.json` lacks `specEditor`: reload the window — the extension will create it
 - If the server fails to start: check the output panel "Spec Editor" for errors
+
+## Registering the MCP server in agent clients (`spec-editor mcp install`)
+
+`spec-editor mcp install [--client <name> | --all] [-p <project>] [--dry-run] [--remove]`
+writes only the spec-editor entry into the client's config (idempotent; other
+servers and keys are untouched; `--remove` deletes only our entry). Without
+`--client`/`--all` it acts on the detected clients. `spec-editor init` offers it at the end.
+Each init question names the client configuration file, defaults to yes for
+files inside the project folder and to no for files outside it, and previews
+what it would add before changing an existing file; non-interactive init leaves
+client configurations alone. Init defers installation
+registry and port writes to service startup. Shared client files keep one entry
+per project, and install reports the file and the change. Project-local client
+files containing machine paths and `tasks/` are git-ignored.
+
+Supported clients (`--client` names): claude-code, claude-desktop, codex, gemini,
+cursor, vscode, windsurf, zed, opencode, jetbrains.
 
 ## Diff & Change History
 

@@ -15,11 +15,14 @@ guess why a methodology was suggested.
 
 from __future__ import annotations
 
+import os
 import re
 
 from pydantic import BaseModel, Field
 
+from src.config.languages import SUPPORTED_LANGUAGES
 from src.config.methodology import MethodologyManager, load_methodology
+from src.tracing import implements
 
 _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
@@ -42,6 +45,8 @@ class CatalogEntry(BaseModel):
     description: str = ""
     domain: str = ""
     tags: list[str] = Field(default_factory=list)
+    language: str = "en"
+    label: str = ""
     roles_count: int = 0
     aspects: list[str] = Field(default_factory=list)
     error: str | None = Field(
@@ -53,6 +58,62 @@ class CatalogEntry(BaseModel):
             "silently vanishing."
         ),
     )
+
+
+_LANGUAGES = SUPPORTED_LANGUAGES
+
+
+def _language_of(stem: str, tags: list[str]) -> str:
+    """Language code of a version: the language tag, else English."""
+    for tag in tags:
+        if tag in _LANGUAGES:
+            return tag
+    return "en"
+
+
+@implements("COM-1313", note="one row per (name, language) version, each")
+def list_methodology_versions(manager: MethodologyManager) -> list[CatalogEntry]:
+    """
+    with a distinct ``label`` (English name plus language)."""
+    return describe_catalog(manager)
+
+
+@implements("COM-1313", note="load the file of the chosen (name, language).")
+def load_methodology_version(manager: MethodologyManager, name: str, language: str):
+    """"""
+    for entry in describe_catalog(manager):
+        if entry.error is None and entry.title == name and entry.language == language:
+            return manager.load(entry.name)
+    raise FileNotFoundError(f"Methodology '{name}' in language '{language}' not found")
+
+
+@implements("COM-1313", note="language code of the locale (``ru_RU.UTF-8`` ->")
+def locale_language(locale_name: str | None = None) -> str:
+    """
+    ``ru``); English when the locale is unset or has no bundled version."""
+    if locale_name is None:
+        import locale
+
+        locale_name = locale.getlocale()[0] or os.environ.get("LANG", "")
+    code = re.split(r"[_.@-]", locale_name or "")[0].lower()
+    return code if code in _LANGUAGES else "en"
+
+
+@implements("COM-1313", note="file stem of the version of ``stem``'s")
+def version_stem(entries: list[CatalogEntry], stem: str, language: str) -> str:
+    """
+    methodology in ``language``; ``stem`` itself when that language has none."""
+    base = next((e for e in entries if e.name == stem and e.error is None), None)
+    if base is None:
+        return stem
+    for entry in entries:
+        if (
+            entry.error is None
+            and entry.title == base.title
+            and entry.language == language
+        ):
+            return entry.name
+    return stem
 
 
 def describe_catalog(manager: MethodologyManager) -> list[CatalogEntry]:
@@ -71,6 +132,7 @@ def describe_catalog(manager: MethodologyManager) -> list[CatalogEntry]:
         except Exception as exc:  # noqa: BLE001 — a broken template must not crash the catalog
             entries.append(CatalogEntry(name=name, title=name, error=str(exc)))
             continue
+        lang = _language_of(name, method.tags)
         entries.append(
             CatalogEntry(
                 name=name,
@@ -78,6 +140,8 @@ def describe_catalog(manager: MethodologyManager) -> list[CatalogEntry]:
                 description=method.description,
                 domain=method.domain,
                 tags=list(method.tags),
+                language=lang,
+                label=f"{method.name} ({lang})",
                 roles_count=len(method.roles),
                 aspects=[aspect.name for aspect in method.aspects],
             )

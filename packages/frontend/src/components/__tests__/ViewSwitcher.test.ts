@@ -2,11 +2,11 @@
 // (only the "last-used view per section" describe below needs `window`/
 // `localStorage` — see `Tooltip.test.tsx` for the same per-file opt-in.)
 //
-// Phase 11.3a (modular shell + Pro UI package): sections/views are no
+// Phase 11.3a (modular shell + plugin UI package): sections/views are no
 // longer a hardcoded `VIEW_SECTIONS` array — they're whatever
 // `shell/registry.ts` has registered. This file registers its own
 // throwaway sections (rather than depending on the shell's real Spec
-// section or a Pro bundle's Agents/Ops) so it keeps testing the GENERIC
+// section or a plugin bundle's Agents/Ops) so it keeps testing the GENERIC
 // registry-driven mechanism in isolation, robust to future changes in
 // what the real Spec section contains.
 import { beforeEach, describe, expect, it } from "vitest";
@@ -30,36 +30,32 @@ registerSection({
   label: "Alpha",
   order: 1,
   views: [
-    { id: "a1", label: "A1", tip: "", component: Noop },
-    { id: "a2", label: "A2", tip: "", component: Noop },
+    { id: "a1", label: "A1", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop },
+    { id: "a2", label: "A2", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop },
   ],
 });
 registerSection({
   id: "beta",
   label: "Beta",
   order: 2,
-  views: [{ id: "b1", label: "B1", tip: "", component: Noop }],
+  views: [{ id: "b1", label: "B1", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop }],
 });
 
 describe("resolveStoredViewMode", () => {
-  it("migrates the old 'graph' value to 'trace'", () => {
-    expect(resolveStoredViewMode("graph")).toBe("trace");
-  });
-
   it("passes through registered view ids unchanged", () => {
     expect(resolveStoredViewMode("a1")).toBe("a1");
     expect(resolveStoredViewMode("a2")).toBe("a2");
     expect(resolveStoredViewMode("b1")).toBe("b1");
   });
 
-  it("passes through a NOT-(yet)-registered id unchanged too — fix, 2026-09-20 acceptance: a Pro view id persisted from a session where that plugin loaded must not be reset to 'diagram' just because the plugin hasn't loaded back in YET on this call (`pages/index.tsx` resolves that reactively against the live registry once loading settles, not here)", () => {
+  it("passes through a NOT-(yet)-registered id unchanged too — fix, 2026-09-20 acceptance: a plugin view id persisted from a session where that plugin loaded must not be reset to 'diagram' just because the plugin hasn't loaded back in YET on this call (`pages/index.tsx` resolves that reactively against the live registry once loading settles, not here)", () => {
     expect(resolveStoredViewMode("bogus")).toBe("bogus");
     expect(resolveStoredViewMode("pipeline")).toBe("pipeline");
   });
 
-  it("falls back to 'diagram' only for null or empty storage", () => {
-    expect(resolveStoredViewMode(null)).toBe("diagram");
-    expect(resolveStoredViewMode("")).toBe("diagram");
+  it("falls back to 'inbox' (SCR-019: Owner Inbox is the default route) only for null or empty storage", () => {
+    expect(resolveStoredViewMode(null)).toBe("inbox");
+    expect(resolveStoredViewMode("")).toBe("inbox");
   });
 });
 
@@ -74,7 +70,6 @@ describe("isValidViewMode", () => {
     expect(isValidViewMode(null)).toBe(false);
     expect(isValidViewMode(undefined)).toBe(false);
     expect(isValidViewMode("")).toBe(false);
-    expect(isValidViewMode("graph")).toBe(false); // old pre-migration value — not valid raw input
     expect(isValidViewMode("bogus")).toBe(false);
   });
 });

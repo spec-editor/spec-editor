@@ -1,6 +1,6 @@
 """Channel Plugin — wires external channels into the spec-editor plugin system.
 
-This plugin is Pro-gated: it only loads when a valid Pro license is present.
+This plugin is License-gated: it only loads when a valid paid license is present.
 When loaded, it discovers channel configurations from local.yaml and registers
 all channel backends as MCP tools and event subscribers.
 
@@ -18,7 +18,7 @@ from src.hooks import SpecEditorPlugin
 
 
 class ChannelPlugin(SpecEditorPlugin):
-    """Pro-gated plugin that manages external channel integrations.
+    """License-gated plugin that manages external channel integrations.
 
     Channels include:
     - Chat: Telegram, Slack, Discord, VSCode chat
@@ -30,9 +30,7 @@ class ChannelPlugin(SpecEditorPlugin):
 
     # ── Plugin hooks ────────────────────────────────────────────────
 
-    def register_mcp_tools(
-        self, storage, project_path: str
-    ) -> dict[str, Any]:
+    def register_mcp_tools(self, storage, project_path: str) -> dict[str, Any]:
         """Register channel management MCP tools.
 
         Tools exposed:
@@ -42,8 +40,8 @@ class ChannelPlugin(SpecEditorPlugin):
         """
         return {
             "list_channels": lambda: self._list_channels_tool(project_path),
-            "sync_channel": lambda channel_type="": self._sync_channel_tool(
-                storage, project_path, channel_type
+            "sync_channel": lambda channel_type="", direction="both": (
+                self._sync_channel_tool(storage, project_path, channel_type, direction)
             ),
             "validate_channel": lambda channel_type="": self._validate_channel_tool(
                 project_path, channel_type
@@ -63,14 +61,28 @@ class ChannelPlugin(SpecEditorPlugin):
             },
             {
                 "name": "sync_channel",
-                "description": "Trigger a manual sync (pull + push) for a specific channel.",
+                "description": (
+                    "Trigger a manual sync (pull + push) for a specific channel, "
+                    "or for every enabled channel when channel_type is empty."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "channel_type": {
                             "type": "string",
-                            "description": "Channel identifier — e.g. 'telegram', 'jira'",
-                        }
+                            "description": (
+                                "Channel identifier — e.g. 'telegram', 'jira'; "
+                                "empty syncs every enabled channel"
+                            ),
+                        },
+                        "direction": {
+                            "type": "string",
+                            "enum": ["both", "in", "out"],
+                            "description": (
+                                "Only for every-channel sync: 'both' (default), "
+                                "'in' pulls only, 'out' pushes buffered events only"
+                            ),
+                        },
                     },
                 },
             },
@@ -90,7 +102,7 @@ class ChannelPlugin(SpecEditorPlugin):
             {
                 "name": "pull_log_items",
                 "description": (
-                    "Pull stamped LogItem events (environment + dedup signature) "
+                    "Pull stamped LogItem events (host + dedup signature) "
                     "from one or all configured log channels. Read-only — capped "
                     "at 500 items."
                 ),
@@ -115,7 +127,6 @@ class ChannelPlugin(SpecEditorPlugin):
     @staticmethod
     def _load_channel_configs(project_path: str) -> list[dict[str, Any]]:
         """Load channel configurations from local.yaml → channels: section."""
-        import yaml
 
         pp = Path(project_path)
         local_yaml = pp / "local.yaml"
@@ -123,8 +134,9 @@ class ChannelPlugin(SpecEditorPlugin):
             return []
 
         try:
-            config = yaml.safe_load(local_yaml.read_text())
-            return config.get("channels", [])
+            from src.config.layered_settings import read_project_settings
+
+            return read_project_settings(pp).get("channels", [])
         except Exception:
             return []
 
@@ -137,10 +149,9 @@ class ChannelPlugin(SpecEditorPlugin):
         - error: last error message if disconnected
         """
         import asyncio
-        import time
 
         from src.channels import create_channel
-        from src.channels.models import ChannelConfig, ChannelKind
+        from src.channels.models import ChannelConfig
 
         configs = self._load_channel_configs(project_path)
         channels = []
@@ -148,7 +159,9 @@ class ChannelPlugin(SpecEditorPlugin):
         for raw in configs:
             channel_type = raw.get("type", "unknown")
             channel_name = raw.get("name", "")
-            channel_id = f"{channel_type}:{channel_name}" if channel_name else channel_type
+            channel_id = (
+                f"{channel_type}:{channel_name}" if channel_name else channel_type
+            )
             enabled = raw.get("enabled", True)
 
             entry: dict[str, Any] = {
@@ -194,10 +207,28 @@ class ChannelPlugin(SpecEditorPlugin):
         }
 
     def _sync_channel_tool(
-        self, storage, project_path: str, channel_type: str
+        self,
+        storage,
+        project_path: str,
+        channel_type: str,
+        direction: str = "both",
     ) -> dict[str, Any]:
-        """Sync a specific channel: pull new items, push pending events."""
+        """Sync a specific channel: pull new items, push pending events.
+
+        Without ``channel_type`` every enabled channel is synced by the first
+        plugin that implements ``sync_all_channels``.
+        """
         if not channel_type:
+            import asyncio
+
+            from src.hooks import get_plugins
+
+            for plugin in get_plugins():
+                synced = asyncio.run(
+                    plugin.sync_all_channels(storage, project_path, direction)
+                )
+                if synced is not None:
+                    return synced
             return {"error": "channel_type is required"}
 
         from src.channels import create_channel
@@ -216,6 +247,7 @@ class ChannelPlugin(SpecEditorPlugin):
             # Pull
             try:
                 import asyncio
+
                 items = asyncio.run(channel.pull())
             except Exception as exc:
                 return {"error": f"Pull failed: {exc}", "channel": channel_type}
@@ -229,10 +261,11 @@ class ChannelPlugin(SpecEditorPlugin):
 
             if cfg.kind == ChannelKind.LOG:
                 signatures = {
-                    getattr(item, "signature", "") for item in items
+                    getattr(item, "signature", "")
+                    for item in items
                     if getattr(item, "signature", "")
                 }
-                result["environment"] = getattr(channel, "environment", None)
+                result["host"] = getattr(channel, "host", None)
                 result["signatures"] = len(signatures)
 
             return result
@@ -312,6 +345,7 @@ class ChannelPlugin(SpecEditorPlugin):
 
             try:
                 import asyncio
+
                 result = asyncio.run(channel.validate_connection())
                 result["channel"] = channel_type
                 return result

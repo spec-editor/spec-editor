@@ -24,7 +24,34 @@ export interface LayoutOptions {
   ranksep?: number;
   /** Spacing between nodes within the same rank. */
   nodesep?: number;
+  /** Per-node size; overrides `nodeWidth`/`nodeHeight` (e.g. entity cards sized by row count). */
+  nodeSize?: (node: GraphNodeData) => { width: number; height: number };
+  /** Swim-lane layout: lane per node, rank (x) follows edge flow. */
+  laneLayout?: LaneLayoutOptions;
 }
+
+export interface LaneLayoutOptions {
+  /** Lane key of a node; nodes without one go to the last lane. */
+  laneOf: (node: GraphNodeData) => string | undefined;
+  /** Gap between lanes (default 40). */
+  laneGap?: number;
+  /** Gap between ranks (default 90). */
+  rankGap?: number;
+  /** Lanes collapse (header row only) when there are more than this many (default 8). */
+  maxLanes?: number;
+}
+
+/** Header of one lane band: `key` is "" for the unassigned band. */
+export interface LaneHeader {
+  key: string;
+  y: number;
+  height: number;
+  collapsed: boolean;
+  unassigned: boolean;
+}
+
+export const DEFAULT_MAX_LANES = 8;
+export const LANE_HEADER_HEIGHT = 28;
 
 export interface LayoutEngine {
   layout(model: GraphModel, opts?: LayoutOptions): Promise<Map<string, Point>>;
@@ -33,7 +60,7 @@ export interface LayoutEngine {
 export const DEFAULT_NODE_WIDTH = 220;
 export const DEFAULT_NODE_HEIGHT = 56;
 
-const DEFAULT_OPTIONS: Required<Omit<LayoutOptions, "direction">> & {
+const DEFAULT_OPTIONS: Required<Omit<LayoutOptions, "direction" | "nodeSize" | "laneLayout">> & {
   direction: NonNullable<LayoutOptions["direction"]>;
 } = {
   direction: "LR",
@@ -84,6 +111,107 @@ export function gridFallbackLayout(
   return positions;
 }
 
+/**
+ * Swim-lane layout: one horizontal lane per lane key (first-seen order),
+ * x by longest-path rank along edges (cycles are cut by a bounded relaxation),
+ * y by lane. Lane height fits its tallest node. Node centres, like dagre.
+ */
+export function computeLaneLayout(
+  model: GraphModel,
+  lanes: LaneLayoutOptions,
+  sizeOf: (node: GraphNodeData) => { width: number; height: number },
+): Map<string, Point> {
+  return computeLaneBands(model, lanes, sizeOf).positions;
+}
+
+/** @implements COM-1107 — lane bands with headers, unassigned band, collapse above `maxLanes`. */
+export function computeLaneBands(
+  model: GraphModel,
+  lanes: LaneLayoutOptions,
+  sizeOf: (node: GraphNodeData) => { width: number; height: number },
+): { positions: Map<string, Point>; headers: LaneHeader[] } {
+  const laneGap = lanes.laneGap ?? 40;
+  const rankGap = lanes.rankGap ?? 90;
+  const NONE = "\u0000none";
+  const laneKeys: string[] = [];
+  const laneOfNode = new Map<string, string>();
+  for (const n of model.nodes) {
+    const key = lanes.laneOf(n) ?? NONE;
+    laneOfNode.set(n.id, key);
+    if (!laneKeys.includes(key)) laneKeys.push(key);
+  }
+  if (laneKeys.includes(NONE)) laneKeys.push(laneKeys.splice(laneKeys.indexOf(NONE), 1)[0]);
+
+  const rank = new Map<string, number>(model.nodes.map((n) => [n.id, 0]));
+  for (let pass = 0; pass < model.nodes.length; pass++) {
+    let changed = false;
+    for (const e of model.edges) {
+      if (e.source === e.target || !rank.has(e.source) || !rank.has(e.target)) continue;
+      const want = rank.get(e.source)! + 1;
+      if (want > rank.get(e.target)! && want < model.nodes.length) {
+        rank.set(e.target, want);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const sizes = new Map(model.nodes.map((n) => [n.id, sizeOf(n)]));
+  const maxRank = Math.max(0, ...rank.values());
+  const rankWidth: number[] = Array(maxRank + 1).fill(0);
+  const laneHeight = new Map<string, number>();
+  // Nodes that share a lane and a rank stack in one cell, so none hides another.
+  const cells = new Map<string, GraphNodeData[]>();
+  const cellHeight = (cell: GraphNodeData[]) =>
+    cell.reduce((sum, n) => sum + sizes.get(n.id)!.height, 0) + (cell.length - 1) * laneGap;
+  for (const n of model.nodes) {
+    const r = rank.get(n.id)!;
+    rankWidth[r] = Math.max(rankWidth[r], sizes.get(n.id)!.width);
+    const k = laneOfNode.get(n.id)!;
+    const cellKey = `${k}\u0000${r}`;
+    const cell = [...(cells.get(cellKey) ?? []), n];
+    cells.set(cellKey, cell);
+    laneHeight.set(k, Math.max(laneHeight.get(k) ?? 0, cellHeight(cell)));
+  }
+  const rankX: number[] = [];
+  let x = 0;
+  rankWidth.forEach((w, r) => {
+    rankX[r] = x + w / 2;
+    x += w + rankGap;
+  });
+  const laneY = new Map<string, number>();
+  const headers: LaneHeader[] = [];
+  // The unassigned band is not a participant.
+  const collapsed = laneKeys.filter((k) => k !== NONE).length > (lanes.maxLanes ?? DEFAULT_MAX_LANES);
+  let y = 0;
+  for (const k of laneKeys) {
+    const h = collapsed ? 0 : laneHeight.get(k)!;
+    const top = y;
+    y += LANE_HEADER_HEIGHT;
+    laneY.set(k, y + h / 2);
+    headers.push({
+      key: k === NONE ? "" : k,
+      y: top + LANE_HEADER_HEIGHT / 2,
+      height: LANE_HEADER_HEIGHT,
+      collapsed,
+      unassigned: k === NONE,
+    });
+    y += h + laneGap;
+  }
+
+  const positions = new Map<string, Point>();
+  for (const cell of cells.values()) {
+    const k = laneOfNode.get(cell[0].id)!;
+    let top = laneY.get(k)! - (collapsed ? 0 : cellHeight(cell) / 2);
+    for (const n of cell) {
+      const height = collapsed ? 0 : sizes.get(n.id)!.height;
+      positions.set(n.id, { x: rankX[rank.get(n.id)!], y: top + height / 2 });
+      if (!collapsed) top += height + laneGap;
+    }
+  }
+  return { positions, headers };
+}
+
 /** dagre-based layout engine. Runs synchronously on the main thread. */
 export class DagreLayout implements LayoutEngine {
   async layout(
@@ -91,6 +219,12 @@ export class DagreLayout implements LayoutEngine {
     opts: LayoutOptions = {},
   ): Promise<Map<string, Point>> {
     const merged = { ...DEFAULT_OPTIONS, ...opts };
+    const sizeOf =
+      opts.nodeSize ?? (() => ({ width: merged.nodeWidth, height: merged.nodeHeight }));
+
+    if (opts.laneLayout) {
+      return computeLaneLayout(model, opts.laneLayout, sizeOf);
+    }
 
     if (model.edges.length === 0) {
       return gridFallbackLayout(model.nodes, {
@@ -110,10 +244,7 @@ export class DagreLayout implements LayoutEngine {
     g.setDefaultEdgeLabel(() => ({}));
 
     for (const node of model.nodes) {
-      g.setNode(node.id, {
-        width: merged.nodeWidth,
-        height: merged.nodeHeight,
-      });
+      g.setNode(node.id, sizeOf(node));
     }
     for (const edge of model.edges) {
       // Self-loops and (already deduped) parallel edges are harmless to

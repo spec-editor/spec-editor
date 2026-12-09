@@ -14,12 +14,20 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
-import sys
 import time
 from http.client import HTTPConnection
 from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("loopback_listener")
+
+from tests.installation_isolation import (
+    package_workspace,
+    start_mcp_http,
+    stop_process,
+)
 
 # =============================================================================
 # Helpers
@@ -34,6 +42,7 @@ def _make_project(tmp_path: Path) -> Path:
         "name: e2e-frontend\nversion: '1.0'\naspects:\n  - name: modules\n    title: Modules\n    element_types:\n      - name: module\n        title: Module\n",
         encoding="utf-8",
     )
+    (project / "project.yaml").write_text("key: t\n", encoding="utf-8")
     (project / "source").mkdir(exist_ok=True)
     (project / "aspects").mkdir(exist_ok=True)
     (project / "aspects" / "modules").mkdir(exist_ok=True)
@@ -64,35 +73,30 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 15.0) -> bool:
 class TestFrontendE2E:
     """E2E: Frontend loads, connects to MCP, renders data."""
 
-    MCP_PORT = 18123  # test port — avoids conflict with dev server (8088)
-    FRONTEND_PORT = 14124
+    @pytest.fixture(autouse=True)
+    def _ports(self, worker_port):
+        self.MCP_PORT = worker_port()
+        self.FRONTEND_PORT = worker_port()
 
     def _start_mcp(self, project_path: str) -> subprocess.Popen:
-        """Start MCP server as subprocess."""
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                f"from src.mcp.server import mcp_server; mcp_server(path='{project_path}', transport='http', port={self.MCP_PORT}, host='127.0.0.1')",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=str(Path(__file__).parent.parent),
-        )
-        return proc
+        """Start MCP server as subprocess, serving the project by its key (COM-1361)."""
+        return start_mcp_http(project_path, self.MCP_PORT)
 
     def _start_frontend(self, mcp_port: int, frontend_port: int) -> subprocess.Popen:
         """Start Next.js dev server."""
-        frontend_dir = Path(__file__).parent.parent / "packages" / "frontend"
+        frontend_dir = package_workspace("frontend")
         env = os.environ.copy()
-        env["SPEC_MCP_PORT"] = str(mcp_port)
+        # The /api/mcp proxy takes the stand's full MCP address (REQ-112).
+        env["SPEC_MCP_URL"] = f"http://127.0.0.1:{mcp_port}/mcp"
+        env["SPEC_NEXT_DIST_DIR"] = ".next"
 
         proc = subprocess.Popen(
             ["npm", "run", "dev", "--", "-p", str(frontend_port)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             cwd=str(frontend_dir),
             env=env,
+            start_new_session=True,
         )
         return proc
 
@@ -122,12 +126,8 @@ class TestFrontendE2E:
             assert "Spec Editor" in html, "Page should contain 'Spec Editor'"
             assert 'id="__next"' in html, "Page should be Next.js rendered"
         finally:
-            if frontend_proc:
-                frontend_proc.terminate()
-                frontend_proc.wait(timeout=5)
-            if mcp_proc:
-                mcp_proc.terminate()
-                mcp_proc.wait(timeout=5)
+            stop_process(frontend_proc, timeout=5.0, process_group=True)
+            stop_process(mcp_proc, timeout=5.0)
 
     def test_frontend_proxy_mcp(self, tmp_path: Path):
         """Frontend proxy /api/mcp forwards to MCP server."""
@@ -163,12 +163,8 @@ class TestFrontendE2E:
             assert "result" in data, "Should have MCP result"
             assert data["result"]["serverInfo"]["name"] == "spec-editor-mcp"
         finally:
-            if frontend_proc:
-                frontend_proc.terminate()
-                frontend_proc.wait(timeout=5)
-            if mcp_proc:
-                mcp_proc.terminate()
-                mcp_proc.wait(timeout=5)
+            stop_process(frontend_proc, timeout=5.0, process_group=True)
+            stop_process(mcp_proc, timeout=5.0)
 
     def test_mcp_write_read_via_frontend_proxy(self, tmp_path: Path):
         """Write and read elements through the frontend proxy."""
@@ -210,20 +206,18 @@ class TestFrontendE2E:
                     "id": "PROXY-E2E-001",
                     "title": "Proxy E2E Element",
                     "content": "Created via frontend proxy",
+                    "intent": "create",
                 },
             )
             assert "result" in result, "Write should succeed"
+            write_result = result["result"]["content"][0]["text"]
 
             # Read back
             result = proxy_call("read_element", {"element_id": "PROXY-E2E-001"})
             text = result["result"]["content"][0]["text"]
             element = json.loads(text)
-            assert element["id"] == "PROXY-E2E-001"
+            assert element.get("id") == "PROXY-E2E-001", (write_result, element)
             assert element["title"] == "Proxy E2E Element"
         finally:
-            if frontend_proc:
-                frontend_proc.terminate()
-                frontend_proc.wait(timeout=5)
-            if mcp_proc:
-                mcp_proc.terminate()
-                mcp_proc.wait(timeout=5)
+            stop_process(frontend_proc, timeout=5.0, process_group=True)
+            stop_process(mcp_proc, timeout=5.0)

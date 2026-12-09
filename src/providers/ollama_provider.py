@@ -7,7 +7,6 @@ LLM tasks where latency is acceptable.
 Requires: ollama pull qwen2.5-coder:7b
 """
 
-import json
 from typing import Any
 
 import aiohttp
@@ -53,6 +52,8 @@ class OllamaProvider(LLMProvider):
         self,
         messages: list[Message],
         tools: list[ToolDef] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
     ) -> LLMResponse:
         """Send chat completion request to Ollama.
 
@@ -96,18 +97,20 @@ class OllamaProvider(LLMProvider):
         start_time = __import__("time").monotonic()
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
+            async with (
+                aiohttp.ClientSession() as session,
+                session.post(
                     self._url,
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self._request_timeout),
-                ) as resp:
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        raise RuntimeError(
-                            f"Ollama error {resp.status}: {error_text[:500]}"
-                        )
-                    data = await resp.json()
+                ) as resp,
+            ):
+                if resp.status != 200:
+                    error_text = await resp.text()
+                    raise RuntimeError(
+                        f"Ollama error {resp.status}: {error_text[:500]}"
+                    )
+                data = await resp.json()
         except aiohttp.ClientError as exc:
             raise RuntimeError(f"Ollama connection failed: {exc}") from exc
 
@@ -191,18 +194,20 @@ class OllamaProvider(LLMProvider):
         start_time = __import__("time").monotonic()
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
+            async with (
+                aiohttp.ClientSession() as session,
+                session.post(
                     self._url,
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self._request_timeout),
-                ) as resp:
-                    if resp.status != 200:
-                        error_text = await resp.text()
-                        raise RuntimeError(
-                            f"Ollama error {resp.status}: {error_text[:500]}"
-                        )
-                    data = await resp.json()
+                ) as resp,
+            ):
+                if resp.status != 200:
+                    error_text = await resp.text()
+                    raise RuntimeError(
+                        f"Ollama error {resp.status}: {error_text[:500]}"
+                    )
+                data = await resp.json()
         except aiohttp.ClientError as exc:
             raise RuntimeError(f"Ollama connection failed: {exc}") from exc
 

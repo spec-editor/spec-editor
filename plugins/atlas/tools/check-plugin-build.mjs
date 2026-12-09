@@ -1,0 +1,10 @@
+import {readFileSync,readdirSync,statSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import postcss from 'postcss';
+const entry=readFileSync('dist-plugin/atlas.js','utf8'),css=readFileSync('dist-plugin/atlas.css','utf8');
+assert(!entry.includes('data:application/wasm;base64'),'WASM must be a separate asset');
+assert(!entry.includes('react.production'),'Plugin must use host React');
+assert(!/from\s*["'](?:react|react-dom|@xyflow)/.test(entry),'Bare host-runtime imports cannot load in the shell');
+postcss.parse(css).walkRules(rule=>{if(rule.parent?.type==='atrule'&&/keyframes/.test(rule.parent.name))return;for(const selector of rule.selectors)assert(selector.trim().startsWith('.se-atlas'),'Unscoped selector: '+selector);});
+const assets=Object.fromEntries(readdirSync('dist-plugin').filter(f=>statSync('dist-plugin/'+f).isFile()).map(f=>[f,statSync('dist-plugin/'+f).size]));
+console.log({pluginBuild:'passed',assets});

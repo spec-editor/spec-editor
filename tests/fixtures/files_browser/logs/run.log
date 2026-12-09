@@ -1,0 +1,4 @@
+2026-09-25T10:00:00Z INFO  coder started task WID-066
+2026-09-25T10:00:02Z INFO  running pytest tests/test_mcp_server.py
+2026-09-25T10:00:05Z WARN  1 test skipped: no display available
+2026-09-25T10:00:06Z INFO  run finished: 12 passed, 0 failed

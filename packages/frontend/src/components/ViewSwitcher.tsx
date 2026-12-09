@@ -4,31 +4,31 @@
  * ViewSwitcher — the app's two-row navigation model (UX audit fix,
  * 2026-09-20: "the same buttons move to different places while you
  * navigate to different modes — this is an antipattern", Nielsen H4).
- * Split into two fixed-position components, never both variable-content
- * chip rows:
+ * Axis navigation lives in one fixed-position component:
  *
- *   - `SectionTabs` — the PRIMARY navigation (`.appbar`, row 1).
- *   - `SubViewTabs` — the LOCAL navigation (`.viewbar`, row 2): the active
- *     section's own sub-views, also always in the same place (row 2,
- *     left) — only the *set* of tabs changes with the section, never
- *     their row/slot.
+ *   - `AxisMatrix` (WID-012, `AxisMatrix.tsx`) — the PRIMARY navigation (`.appbar`,
+ *     row 1): the two axes ("time", "media") of the selected element's
+ *     view, replacing the old per-section `SectionTabs` row entirely —
+ *     there is no top menu of sections (Spec/Board/Timeline/Agents/Ops/
+ *     Runs/Incident) left in the app bar or in the code (REQ-010).
  *
- * Phase 11.3a (modular shell + Pro UI package): sections/views used to be
+ * Phase 11.3a (modular shell + plugin UI package): sections/views used to be
  * a hardcoded `VIEW_SECTIONS` array (Spec/Agents/Ops, each with a fixed
  * view list). They're now whatever `shell/registry.ts` has registered —
  * the shell's own Spec section (order 10, `shell/specSection.ts`) plus
- * whatever a loaded Pro bundle added (Agents/Ops, order 20/30). `ViewMode`
+ * whatever a loaded plugin bundle added (Agents/Ops, order 20/30). `ViewMode`
  * and `ViewSection` are therefore plain `string` now rather than closed
- * unions — a Pro view id (e.g. `"pipeline"`) is exactly as valid as the
+ * unions — a plugin view id (e.g. `"pipeline"`) is exactly as valid as the
  * shell's own `"diagram"`/`"trace"`, and neither is known at OSS compile
  * time. Every function below reads the CURRENT registry snapshot
  * (`getRegisteredSections()`), so a value that isn't registered THIS
- * session (most commonly: a Pro view id persisted from a session where
- * the Pro bundle was loaded, revisited without it) falls back the same
+ * session (most commonly: a plugin view id persisted from a session where
+ * the plugin bundle was loaded, revisited without it) falls back the same
  * way an unrecognized value always did — to the first section/its default
  * view — rather than crashing.
  */
-import { getRegisteredSections, useRegisteredSections as useRegisteredSectionsLive } from "@/shell/registry";
+import { getRegisteredSections } from "@/shell/registry";
+import type { SectionView } from "@/shell/types";
 
 export type ViewMode = string;
 export type ViewSection = string;
@@ -56,16 +56,18 @@ export function getRegisteredSectionIds(): string[] {
 }
 
 /**
- * Resolve a raw `localStorage` value into a `ViewMode`, migrating the old
- * pre-ViewSwitcher value `"graph"` to `"trace"`, and falling back to
- * `"diagram"` only for `null`/empty storage.
+ * Resolve a raw `localStorage` value into a `ViewMode`, falling back to
+ * `"inbox"` only for `null`/empty storage — SCR-019: Owner Inbox is the
+ * default route for a session with nothing persisted yet (the closest
+ * this SPA has to a "post-login redirect", since the OSS shell itself has
+ * no auth of its own).
  *
  * Fix (view-registration race, 2026-09-20 acceptance): this used to also
  * fall back to `"diagram"` for any id not YET in `allViewIds()` — which is
- * exactly what a persisted Pro view id (`"pipeline"`, `"agents"`, ...)
+ * exactly what a persisted plugin view id (`"pipeline"`, `"agents"`, ...)
  * looks like on every reload, since this runs synchronously on mount,
  * long before the async `shell/pluginLoader.ts` load has resolved and the
- * Pro bundle has had a chance to register its sections. That silently
+ * plugin bundle has had a chance to register its sections. That silently
  * reset every such reload to Diagram. A raw id is now trusted and passed
  * through unchanged instead — `pages/index.tsx` shows a neutral
  * "view-pending" placeholder while `findView` doesn't have it yet, and
@@ -76,9 +78,8 @@ export function getRegisteredSectionIds(): string[] {
  * back for real — see that file's own doc comment.
  */
 export function resolveStoredViewMode(raw: string | null): ViewMode {
-  if (raw === "graph") return "trace";
   if (raw) return raw;
-  return "diagram";
+  return "inbox";
 }
 
 /** Type guard for a raw string (e.g. a `?view=` deep-link query param) —
@@ -89,11 +90,11 @@ export function isValidViewMode(raw: string | null | undefined): raw is ViewMode
 
 /** SSR-safe read of the persisted view mode; never throws. */
 export function loadViewMode(): ViewMode {
-  if (typeof window === "undefined") return "diagram";
+  if (typeof window === "undefined") return "inbox";
   try {
     return resolveStoredViewMode(window.localStorage.getItem(VIEW_MODE_STORAGE_KEY));
   } catch {
-    return "diagram";
+    return "inbox";
   }
 }
 
@@ -173,85 +174,91 @@ export function lastOrDefaultViewForSection(section: ViewSection): ViewMode {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// SectionTabs — row 1 (`.appbar`) primary navigation.
+// Axis helpers (COM-510) — used by `AxisMatrix`, one component covering both axes of the
+// selected element's view: "time" (design-time description vs. run-time
+// history) and "media" (text / image / dynamic-over-time), replacing the
+// old per-section `SectionTabs` row (COM-509). Works for an element of
+// any type: it reads whatever views are currently registered (across
+// every section, core or plugin) and groups them by each view's own
+// `timeAxis`/`mediaAxis` tag rather than by which section registered it,
+// so it never needs to know about element types or section identities.
 // ──────────────────────────────────────────────────────────────────────
 
-export interface SectionTabsProps {
-  value: ViewSection;
-  onChange: (section: ViewSection) => void;
-  className?: string;
+export const TIME_AXIS_VALUES = ["design", "run"] as const;
+export const MEDIA_AXIS_VALUES = ["text", "image", "dynamic"] as const;
+export type TimeAxis = (typeof TIME_AXIS_VALUES)[number];
+export type MediaAxis = (typeof MEDIA_AXIS_VALUES)[number];
+
+export const TIME_AXIS_LABEL_KEYS: Record<TimeAxis, string> = {
+  design: "axisTimeDesign",
+  run: "axisTimeRun",
+};
+
+export const MEDIA_AXIS_LABEL_KEYS: Record<MediaAxis, string> = {
+  text: "axisMediaText",
+  image: "axisMediaImage",
+  dynamic: "axisMediaDynamic",
+};
+
+/** @implements CON-076 — label and tooltip of media value `image` come from catalog entries, not literals. */
+export const MEDIA_AXIS_TIP_KEYS: Record<MediaAxis, string> = {
+  text: "axisMediaTextTip",
+  image: "axisMediaImageTip",
+  dynamic: "axisMediaDynamicTip",
+};
+
+export interface AxisView {
+  id: string;
+  timeAxis: TimeAxis;
+  mediaAxis: MediaAxis;
 }
 
-/** The registered-sections tab strip in the app bar's left slot. Stays in
- * the exact same place across every view (UX audit fix). Reads the live
- * registry via `useRegisteredSections()` (not the plain getter) so a Pro
- * bundle's sections appear the moment it finishes loading, with no reload. */
-export function SectionTabs({ value, onChange, className }: SectionTabsProps) {
-  const sections = useRegisteredSectionsLive();
-  return (
-    <div
-      className={`section-tabs ${className || ""}`}
-      role="tablist"
-      data-testid="section-tabs"
-      data-spec-id="WID-013"
-    >
-      {sections.map((section) => (
-        <button
-          key={section.id}
-          type="button"
-          role="tab"
-          aria-selected={value === section.id}
-          className={`section-tab ${value === section.id ? "active" : ""}`}
-          onClick={() => onChange(section.id)}
-          data-testid={`section-tab-${section.id}`}
-          data-tip={section.caption}
-        >
-          {section.label}
-        </button>
-      ))}
-    </div>
+function hasAxes(view: SectionView): view is SectionView & AxisView {
+  return !!view.timeAxis && !!view.mediaAxis;
+}
+
+/** @implements COM-2226 — only explicit axis positions enter the catalog. */
+export function allAxisViews(): AxisView[] {
+  return getRegisteredSections().flatMap((s) =>
+    s.views.filter(hasAxes).map((v) => ({
+      id: v.id,
+      timeAxis: v.timeAxis,
+      mediaAxis: v.mediaAxis,
+    })),
   );
 }
 
-// ──────────────────────────────────────────────────────────────────────
-// SubViewTabs — row 2 (`.viewbar`) local navigation: the active
-// section's own sub-views only.
-// ──────────────────────────────────────────────────────────────────────
-
-export interface SubViewTabsProps {
-  section: ViewSection;
-  value: ViewMode;
-  onChange: (mode: ViewMode) => void;
-  className?: string;
+/** @implements COM-2226 — views without both axes appear in no matrix cell. */
+export function axisEligibleViews(): Array<AxisView & SectionView> {
+  return getRegisteredSections()
+    .filter((section) => section.id !== "inbox")
+    .flatMap((section) => section.views.filter(hasAxes));
 }
 
-/** The active section's sub-view tabs, always rendered row 2/left. Keeps
- * `data-spec-id="WID-012"` (S18/tests target the breakpoint SDK's capture
- * target here). */
-export function SubViewTabs({ section, value, onChange, className }: SubViewTabsProps) {
-  const sections = useRegisteredSectionsLive();
-  const views = sections.find((s) => s.id === section)?.views ?? [];
-  return (
-    <div
-      className={`subview-tabs ${className || ""}`}
-      role="tablist"
-      data-testid="subview-tabs"
-      data-spec-id="WID-012"
-    >
-      {views.map((v) => (
-        <button
-          key={v.id}
-          type="button"
-          role="tab"
-          aria-selected={value === v.id}
-          className={`chip chip-type ${value === v.id ? "active" : ""}`}
-          onClick={() => onChange(v.id)}
-          data-testid={`subview-tab-${v.id}`}
-          data-tip={v.tip}
-        >
-          {v.label}
-        </button>
-      ))}
-    </div>
-  );
+/** The (defaulted) axis position of a view id — used to reflect the
+ * current view onto the `?time=&media=` URL params (`views/element/
+ * elementViewUrl.ts`) without that module duplicating this lookup. */
+export function axisOfView(views: AxisView[], viewId: ViewMode): { timeAxis: TimeAxis; mediaAxis: MediaAxis } {
+  const found = views.find((v) => v.id === viewId);
+  return found ? { timeAxis: found.timeAxis, mediaAxis: found.mediaAxis } : { timeAxis: "design", mediaAxis: "text" };
+}
+
+/** The view id to switch to for a given axis combination. `pinned` is
+ * whichever axis the user just clicked — it always wins over the other
+ * axis when no view matches both exactly, so clicking "Run" while on a
+ * media axis nothing "Run" has ends up on SOME run-time view (not stuck
+ * back on the current one) instead of silently ignoring the click. */
+export function viewForAxes(
+  views: AxisView[],
+  timeAxis: TimeAxis,
+  mediaAxis: MediaAxis,
+  pinned: "time" | "media",
+): string | null {
+  const exact = views.find((v) => v.timeAxis === timeAxis && v.mediaAxis === mediaAxis);
+  if (exact) return exact.id;
+  const byPinned = views.find((v) => (pinned === "time" ? v.timeAxis === timeAxis : v.mediaAxis === mediaAxis));
+  if (byPinned) return byPinned.id;
+  const byOther = views.find((v) => (pinned === "time" ? v.mediaAxis === mediaAxis : v.timeAxis === timeAxis));
+  if (byOther) return byOther.id;
+  return views[0]?.id ?? null;
 }

@@ -9,6 +9,8 @@ import com.google.gson.JsonParser
 
 /**
  * Generates and displays a Mermaid diagram for the current spec project.
+ *
+ * @implements COM-620
  */
 class ViewDiagramAction : AnAction() {
 
@@ -24,6 +26,8 @@ class ViewDiagramAction : AnAction() {
             )
             return
         }
+
+        if (!ServerGuard.require(project, service.mcpPort)) return
 
         try {
             val client = McpClient("http://127.0.0.1:${service.mcpPort}/mcp")

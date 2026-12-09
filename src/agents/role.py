@@ -1,11 +1,12 @@
 """Agent role — prompt, tools, write permissions."""
 
+from typing import Any
+
 from src.agents.prompts import (
     get_cross_aspect_prompt,
     get_orchestrator_prompt,
     get_spec_agent_prompt,
 )
-from src.config.skills import Skill
 from src.tracing import implements
 
 
@@ -31,7 +32,7 @@ class AgentRole:
     @classmethod
     def from_skill(
         cls,
-        skill: Skill,
+        skill: Any,  # a skills-memory ``Skill`` (name, prompt, tools)
         writable: bool = True,
         default_prompt: str = "",
     ) -> "AgentRole":
@@ -57,7 +58,7 @@ class AgentRole:
         return cls(name=name, writable=True, prompt=get_cross_aspect_prompt())
 
     @classmethod
-    @implements("MOD-001-C3")
+    @implements("MOD-001")
     def orchestrator(cls) -> "AgentRole":
         """Orchestrator role — read-only."""
         return cls(

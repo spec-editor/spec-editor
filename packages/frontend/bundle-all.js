@@ -2,6 +2,7 @@
  * Bundle ALL frontend code into a single JS file — no dynamic imports.
  * This is needed for VSCode WebView which blocks all external resources.
  * Usage: node bundle-all.js
+ * @implements CA-011
  */
 const esbuild = require("esbuild");
 const fs = require("fs");

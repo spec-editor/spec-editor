@@ -1,0 +1,531 @@
+"use client";
+
+/**
+ * @implements WID-037
+ * @implements WID-038
+ * @implements WID-041
+ * @implements WID-138
+ * @implements WID-140
+ *
+ * Data of the core Agents timeline (design × dynamic, tab «Agents»): turns
+ * the journal into agent-run capsules and the detail fields of every placed
+ * item, with core tools only (`journal_query` and the shell's element tree).
+ * Only agent runs are items: `run/start`…`run/end` → a capsule coloured by
+ * outcome. A run without `run/start` has no start time and is not an item;
+ * deployments and incidents are not resolved here. A run with a
+ * `parent_run_id` is drawn as a subagent branch on its parent's capsule.
+ * The session is `payload.session_id` when the run names one, else the
+ * agent that ran it.
+ *
+ * Run details (log, changes, cost, model) are not part of the bulk query:
+ * `useRunDetails` reads one run's events when its capsule is clicked, then
+ * appends the run's new events as the journal reports them.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMcp } from "@/mcp/McpContext";
+import { useSseEvents } from "@/mcp/useSseEvents";
+import { fetchElementTree } from "@/mcp/elementList";
+import { windowSince } from "@/views/runFacts";
+import type { TimelineAgentRunCapsule, TimelineAgentSubagentCall } from "./TimelineCapsules";
+import type { TimelineElementDetails } from "./timelineDetails";
+import { formatClock } from "./timeZone";
+import type { TranscriptRecord } from "./transcriptParser";
+import { createModelFormatter, type ModelFormatter } from "./modelFormatter";
+
+/** One journal event as `journal_query` returns it (`src/journal/models.py`). */
+export interface AgentsJournalEvent {
+  seq?: number;
+  ts: string;
+  kind: string;
+  agent?: string | null;
+  run_id?: string | null;
+  parent_run_id?: string | null;
+  env?: string | null;
+  elements?: string[];
+  payload?: Record<string, unknown>;
+}
+
+/** One row of the shell's element tree — what the «No time» bucket names. */
+export interface AgentsTimelineElement {
+  id: string;
+  title?: string;
+  aspect?: string;
+  element_type?: string;
+  parent?: string | null;
+}
+
+/** Detail fields of one placed item plus the element ids it touched — the
+ * view turns those into links to the Deliver inspector. */
+export interface AgentsItemDetails extends Omit<TimelineElementDetails, "links"> {
+  relatedIds: string[];
+  /** Set for a run capsule: its details (log, changes, cost, model) open on
+   * click. */
+  runId?: string;
+  /** The subagents' share of a run capsule's cost, in USD. */
+  subagentCost?: number;
+}
+
+export interface AgentsTimelineData {
+  agentRuns: TimelineAgentRunCapsule[];
+  details: Map<string, AgentsItemDetails>;
+}
+
+export const RUN_KINDS = ["run/start", "run/end", "llm/call-finished"] as const;
+/** Everything the lanes are built from, in one window query (COM-464). */
+export const WINDOW_KINDS = [...RUN_KINDS];
+const WINDOW_PAGE_LIMIT = 200;
+const RUN_DETAILS_LIMIT = 500;
+
+const SUCCESS = new Set(["ok", "success", "done", "completed", "passed"]);
+const FAILED = new Set(["failed", "error", "fail"]);
+
+function parseTs(value: unknown): number | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** `run/end`'s `outcome`/`status` → the three outcome families the capsule
+ * colours know (success / stopped_* / failed). */
+export function runOutcome(payload: Record<string, unknown> | undefined): string {
+  const raw = text(payload?.outcome) ?? text(payload?.status);
+  if (!raw) return "success";
+  const value = raw.toLowerCase();
+  if (SUCCESS.has(value)) return "success";
+  if (FAILED.has(value)) return "failed";
+  return value;
+}
+
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function formatCost(usd: number): string {
+  return `$${usd.toFixed(usd > 0 && usd < 0.01 ? 4 : 2)}`;
+}
+
+interface RunAcc {
+  id: string;
+  agent?: string;
+  parent?: string;
+  session?: string;
+  label?: string;
+  start?: number;
+  end?: number;
+  outcome?: string;
+  cost: number;
+  model?: string;
+  elements: Set<string>;
+}
+
+export interface BuildAgentsTimelineInput {
+  events: readonly AgentsJournalEvent[];
+  elements?: readonly AgentsTimelineElement[];
+  /** Left edge of the window: a run that started before it is clipped here. */
+  windowStart: number;
+  now: number;
+}
+
+/** The selected element plus all its descendants, by the tree's `parent` links. */
+export function scopeOfElement(selectedId: string, elements: readonly AgentsTimelineElement[]): Set<string> {
+  const scope = new Set<string>([selectedId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const e of elements) {
+      if (e.parent && scope.has(e.parent) && !scope.has(e.id)) {
+        scope.add(e.id);
+        grew = true;
+      }
+    }
+  }
+  return scope;
+}
+
+export function buildAgentsTimeline({
+  events,
+  elements = [],
+  windowStart,
+  now,
+}: BuildAgentsTimelineInput): AgentsTimelineData {
+  const sorted = [...events].sort((a, b) => (parseTs(a.ts) ?? 0) - (parseTs(b.ts) ?? 0));
+  const details = new Map<string, AgentsItemDetails>();
+
+  // ── Agent sessions: runs and their subagents ──
+  const runs = new Map<string, RunAcc>();
+  const runOf = (id: string): RunAcc => {
+    let acc = runs.get(id);
+    if (!acc) {
+      acc = { id, cost: 0, elements: new Set() };
+      runs.set(id, acc);
+    }
+    return acc;
+  };
+
+  sorted.forEach((ev, index) => {
+    const payload = ev.payload ?? {};
+    if (!ev.run_id) return;
+    const run = runOf(ev.run_id);
+    run.agent ??= ev.agent ?? undefined;
+    if (ev.parent_run_id) run.parent ??= ev.parent_run_id;
+    for (const id of ev.elements ?? []) run.elements.add(id);
+    if (ev.kind === "run/start") {
+      run.start = parseTs(ev.ts);
+      run.label = text(payload.label) ?? text(payload.task_id) ?? run.label;
+      run.session = text(payload.session_id) ?? run.session;
+      run.model ??= text(payload.model);
+    } else if (ev.kind === "run/end") {
+      run.end = parseTs(ev.ts);
+      run.outcome = runOutcome(payload);
+    } else if (ev.kind === "llm/call-finished") {
+      const cost = Number(payload.cost_usd);
+      if (Number.isFinite(cost)) run.cost += cost;
+      run.model = text(payload.model) ?? run.model;
+    }
+  });
+
+  const placedRun = (run: RunAcc) => {
+    const start = run.start!;
+    const end = run.end ?? Math.max(now, start);
+    return { start, end: Math.max(end, start), outcome: run.end === undefined ? "running" : (run.outcome ?? "success") };
+  };
+  /** The capsule a subagent hangs from: its nearest ancestor present in the window. */
+  const capsuleOf = (run: RunAcc): RunAcc => {
+    let current = run;
+    const seen = new Set<string>([run.id]);
+    while (current.parent && runs.has(current.parent) && !seen.has(current.parent)) {
+      seen.add(current.parent);
+      current = runs.get(current.parent)!;
+    }
+    return current;
+  };
+
+  const calls = new Map<string, TimelineAgentSubagentCall[]>();
+  const agentRuns: TimelineAgentRunCapsule[] = [];
+  for (const run of runs.values()) {
+    if (run.start === undefined) continue;
+    const span = placedRun(run);
+    const parent = capsuleOf(run);
+    if (parent !== run) {
+      calls.set(parent.id, [
+        ...(calls.get(parent.id) ?? []),
+        { id: run.id, start: span.start, end: span.end, outcome: span.outcome, label: run.label ?? run.agent ?? run.id, model: run.model },
+      ]);
+      continue;
+    }
+    agentRuns.push({
+      id: run.id,
+      role: run.agent ?? "agent",
+      session: run.session ?? run.agent ?? run.id,
+      start: span.start,
+      end: span.end,
+      outcome: span.outcome,
+      label: run.label ?? run.id,
+      model: run.model,
+    });
+  }
+  for (const capsule of agentRuns) {
+    const run = runs.get(capsule.id)!;
+    const subagents = calls.get(capsule.id);
+    if (subagents) capsule.subagentCalls = subagents;
+    const subagentCost = (subagents ?? []).reduce((sum, c) => sum + (runs.get(c.id)?.cost ?? 0), 0);
+    const cost = run.cost + subagentCost;
+    details.set(capsule.id, {
+      id: capsule.id,
+      what: capsule.label,
+      kind: "run",
+      elementId: [...run.elements][0],
+      who: run.agent,
+      duration: formatDuration(capsule.end - capsule.start),
+      outcome: capsule.outcome,
+      cost: cost > 0 ? formatCost(cost) : undefined,
+      model: run.model,
+      relatedIds: [...run.elements],
+      runId: capsule.id,
+      subagentCost,
+    });
+  }
+
+  return { agentRuns, details };
+}
+
+export interface AgentsTimelineState {
+  data: AgentsTimelineData | null;
+  error: string | null;
+  windowStart: number;
+  /** "Now" of the load — the right edge of the window. */
+  windowEnd: number;
+  /** The element tree rows, to scope runs to a selected element's subtree. */
+  elements: readonly AgentsTimelineElement[];
+  /** Set only when the window could not be read in full: the time (ms) the
+   * shown data starts from. */
+  truncatedFrom: number | null;
+}
+
+/** Reads the compact pages of the window's run events by `min_seq`, up to the last page.
+ * @implements WID-138
+ * @implements REQ-392 — stop at the last page, at the page that reaches the window end
+ * (later pages lie outside the window), or when a cut page gives no seq to resume from.
+ * @implements REQ-435 */
+async function readWindowEvents(
+  mcp: ReturnType<typeof useMcp>,
+  since: string | undefined,
+  windowEnd: number,
+): Promise<{ events: AgentsJournalEvent[]; complete: boolean }> {
+  const events: AgentsJournalEvent[] = [];
+  let minSeq = 0;
+  for (;;) {
+    const page = await mcp.callToolJson<{ events?: AgentsJournalEvent[]; error?: string; truncated?: boolean }>("journal_query", {
+      kinds: WINDOW_KINDS,
+      ...(since ? { since_ts: since } : {}),
+      ...(minSeq ? { min_seq: minSeq } : {}),
+      order: "asc",
+      limit: WINDOW_PAGE_LIMIT,
+      fields: "summary",
+    });
+    if (page.error) throw new Error(page.error);
+    const batch = page.events ?? [];
+    events.push(...batch);
+    if (!page.truncated) return { events, complete: true };
+    // Pages are ascending: once one reaches the window end, the window is read in full.
+    const lastTs = batch.length ? parseTs(batch[batch.length - 1].ts) : undefined;
+    if (lastTs !== undefined && lastTs >= windowEnd) return { events, complete: true };
+    const last = batch.length ? batch[batch.length - 1].seq : undefined;
+    // A cut page that gives no seq to resume from cannot be read further.
+    if (typeof last !== "number" || last < minSeq) return { events, complete: false };
+    minSeq = last + 1;
+  }
+}
+
+/** Loads the window's compact journal slice independently of the element tree.
+ * @implements WID-040 — the feed is queried since the selected window's start.
+ * @implements REQ-214 — bounded summaries; tree loading never blocks the diagram. */
+export function useAgentsTimelineData(window: string): AgentsTimelineState {
+  const mcp = useMcp();
+  const [state, setState] = useState<AgentsTimelineState & { window?: string }>({ data: null, error: null, windowStart: 0, windowEnd: 0, elements: [], truncatedFrom: null });
+  useEffect(() => {
+    let live = true;
+    const now = Date.now();
+    // "all" has no lower bound: the axis then starts at the first run in the store.
+    const isAll = window === "all";
+    const since = isAll ? undefined : windowSince(window, now);
+    let windowStart = since ? Date.parse(since) : now;
+    setState({ data: null, error: null, windowStart, windowEnd: now, elements: [], truncatedFrom: null });
+    (async () => {
+      const tree = fetchElementTree<{ elements?: AgentsTimelineElement[] }>(mcp).catch(() => ({ elements: [] }));
+      const journal = await readWindowEvents(mcp, since, now);
+      const elements: AgentsTimelineElement[] = [];
+      if (!live) return;
+      if (isAll) {
+        const times = journal.events.map((ev) => parseTs(ev.ts)).filter((t): t is number => t !== undefined);
+        if (times.length) windowStart = Math.min(...times);
+      }
+      const data = buildAgentsTimeline({
+        events: journal.events,
+        elements,
+        windowStart,
+        now,
+      });
+      const firstTs = journal.events.map((ev) => parseTs(ev.ts)).filter((t): t is number => t !== undefined);
+      const truncatedFrom = journal.complete ? null : firstTs.length ? Math.min(...firstTs) : windowStart;
+      setState({ data, error: null, windowStart, windowEnd: now, elements, truncatedFrom, window });
+      // The shell shares this read with its sidebar. Only subtree filtering
+      // needs it; links are already identified by the events themselves.
+      void tree.then((result) => {
+        if (live) setState((current) => ({ ...current, elements: result.elements ?? [] }));
+      }).catch(() => undefined);
+    })().catch((e: unknown) => {
+      if (live) setState({ data: null, error: e instanceof Error ? e.message : String(e), windowStart, windowEnd: now, elements: [], truncatedFrom: null, window });
+    });
+    return () => {
+      live = false;
+    };
+  }, [mcp, window]);
+  // A just-changed window must not render the previous window's axis.
+  if (state.window !== window) return { data: null, error: null, windowStart: 0, windowEnd: 0, elements: [], truncatedFrom: null };
+  return state;
+}
+
+// ── Run details: log, changes, cost, model ──
+
+export interface RunDetails {
+  log: string[];
+  changes: string[];
+  cost: number;
+  models: string[];
+  /** The model of the last finished call, else of the run's start. */
+  latestModel?: string;
+}
+
+const rawModelFormatter = createModelFormatter([]);
+
+function logLine(ev: AgentsJournalEvent, formatModel: ModelFormatter, utc = false): string {
+  const p = ev.payload ?? {};
+  const time = parseTs(ev.ts);
+  const at = time === undefined ? ev.ts : formatClock(time, utc);
+  const summary =
+    text(p.label) ??
+    text(p.message) ??
+    text(p.text) ??
+    text(p.tool) ??
+    (ev.kind === "llm/call-finished" ? [formatModel(text(p.model)), p.cost_usd !== undefined ? formatCost(Number(p.cost_usd)) : undefined].filter(Boolean).join(" ") : undefined) ??
+    text(p.status) ??
+    text(p.outcome) ??
+    (ev.elements ?? []).join(", ");
+  return `${at} ${ev.kind}${summary ? ` — ${summary}` : ""}`;
+}
+
+/**
+ * @implements WID-140 — format structured model fields before composing log lines.
+ * @implements WID-117 — the models of the run's start event and its finished model calls.
+ */
+export function buildRunDetails(events: readonly AgentsJournalEvent[], formatModel = rawModelFormatter): RunDetails {
+  const changes = new Set<string>();
+  const models = new Set<string>();
+  let cost = 0;
+  let latestModel: string | undefined;
+  for (const ev of events) {
+    const p = ev.payload ?? {};
+    if (ev.kind === "element/changed") for (const id of ev.elements ?? []) changes.add(id);
+    if (ev.kind === "llm/call-finished") {
+      const c = Number(p.cost_usd);
+      if (Number.isFinite(c)) cost += c;
+    }
+    const model = text(p.model);
+    if (model && (ev.kind === "llm/call-finished" || ev.kind === "run/start")) {
+      models.add(model);
+      latestModel = ev.kind === "llm/call-finished" ? model : (latestModel ?? model);
+    }
+  }
+  return { log: events.map((ev) => logLine(ev, formatModel)), changes: [...changes], cost, models: [...models], latestModel };
+}
+
+/** The open run's events: read once, then only those after the last shown
+ * `seq` whenever the journal reports an event of this run. Shown events are
+ * never cleared for the same run; a new formatter only re-labels them.
+ * @implements CON-212 */
+export function useRunDetails(runId: string, formatModel = rawModelFormatter): { details: RunDetails | null; error: string | null } {
+  const mcp = useMcp();
+  const [state, setState] = useState<{ runId: string; events: AgentsJournalEvent[] | null; error: string | null }>({ runId, events: null, error: null });
+  const pullRef = useRef<(() => void) | null>(null);
+  useSseEvents({
+    onJournalEvent: (event) => {
+      if (event.run_id === runId) pullRef.current?.();
+    },
+    // Events sent while the stream was down are read on reconnect.
+    onConnected: () => pullRef.current?.(),
+  });
+  useEffect(() => {
+    let live = true;
+    let reading = false;
+    let again = false;
+    let nextSeq = 0;
+    let shown: AgentsJournalEvent[] | null = null;
+    const read = async () => {
+      for (;;) {
+        const page = await mcp.callToolJson<{ events?: AgentsJournalEvent[]; error?: string; truncated?: boolean }>("journal_query", {
+          run_id: runId,
+          ...(nextSeq ? { min_seq: nextSeq } : {}),
+          order: "asc",
+          limit: RUN_DETAILS_LIMIT,
+          fields: "summary",
+        });
+        if (!live) return;
+        if (page.error) throw new Error(page.error);
+        const batch = page.events ?? [];
+        if (!shown || batch.length) {
+          shown = [...(shown ?? []), ...batch];
+          setState({ runId, events: shown, error: null });
+        }
+        const last = batch.length ? batch[batch.length - 1].seq : undefined;
+        if (typeof last !== "number" || last < nextSeq) return;
+        nextSeq = last + 1;
+        if (!page.truncated) return;
+      }
+    };
+    const pull = () => {
+      if (reading) {
+        again = true;
+        return;
+      }
+      reading = true;
+      read()
+        .catch((e: unknown) => {
+          // A failed follow-up read keeps what is shown; the next event retries.
+          if (live && !shown) setState({ runId, events: null, error: e instanceof Error ? e.message : String(e) });
+        })
+        .finally(() => {
+          reading = false;
+          if (again && live) {
+            again = false;
+            pull();
+          }
+        });
+    };
+    pullRef.current = pull;
+    pull();
+    return () => {
+      live = false;
+      pullRef.current = null;
+    };
+  }, [mcp, runId]);
+  // A just-changed run must not render the previous run's details.
+  const current = state.runId === runId ? state : null;
+  const events = current?.events;
+  const details = useMemo(() => (events ? buildRunDetails(events, formatModel) : null), [events, formatModel]);
+  return { details, error: current?.error ?? null };
+}
+
+/** The run's transcript, read on demand with `run_transcript_get {run_id}`
+ * (CON-113): `load` is called by the Full log / Prompt tab, not on click. */
+export function useRunTranscript(runId: string, enabled: boolean): {
+  records: TranscriptRecord[] | null;
+  error: string | null;
+} {
+  const mcp = useMcp();
+  const [state, setState] = useState<{ records: TranscriptRecord[] | null; error: string | null }>({
+    records: null,
+    error: null,
+  });
+  useEffect(() => {
+    setState({ records: null, error: null });
+  }, [runId]);
+  useEffect(() => {
+    if (!enabled || state.records || state.error) return;
+    let live = true;
+    // @implements REQ-214 — large prompts/logs travel in lossless bounded chunks.
+    const load = async () => {
+      let offset: number | null = 0;
+      let encoded = "";
+      while (offset !== null) {
+        const page: { chunk: string; next_offset: number | null; error?: string } = await mcp.callToolJson("run_transcript_get", { run_id: runId, chunk_offset: offset });
+        if (!live) return { records: [] };
+        if (page.error) throw new Error(page.error);
+        if (typeof page.chunk !== "string" || (page.next_offset !== null && !(page.next_offset > offset))) {
+          throw new Error("Invalid transcript chunk");
+        }
+        encoded += page.chunk;
+        offset = page.next_offset;
+      }
+      return JSON.parse(encoded) as { records?: TranscriptRecord[]; error?: string };
+    };
+    load()
+      .then((r) =>
+        live &&
+        setState(r.error ? { records: null, error: r.error } : { records: r.records ?? [], error: null }),
+      )
+      .catch((e: unknown) => live && setState({ records: null, error: e instanceof Error ? e.message : String(e) }));
+    return () => {
+      live = false;
+    };
+  }, [mcp, runId, enabled, state.records, state.error]);
+  return state;
+}

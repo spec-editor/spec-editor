@@ -6,16 +6,26 @@ import pytest
 
 from src.context.builder import ContextBuilder
 from src.storage.filesystem import FilesystemStorage
+from src.tracing import verifies
+
+
+@pytest.fixture
+@verifies("REQ-420")
+def bookstore(tmp_path: Path) -> Path:
+    """Use this checkout's example in a private tree on every runner."""
+    import shutil
+
+    source = Path(__file__).resolve().parents[1] / "data" / "examples" / "bookstore"
+    if not any((source / "aspects").glob("*/*.md")):
+        pytest.skip(
+            "resource condition: this checkout carries no data/examples/bookstore/aspects "
+            "(the runner snapshot omits aspects/ trees)"
+        )
+    return Path(shutil.copytree(source, tmp_path / "bookstore"))
 
 
 class TestContextBuilder:
     """ContextBuilder: building context for AI coding agents."""
-
-    @pytest.fixture
-    def bookstore(self) -> Path:
-        from importlib import resources
-
-        return resources.files("data") / "examples" / "bookstore"
 
     @pytest.fixture
     def storage(self, bookstore: Path) -> FilesystemStorage:
@@ -28,23 +38,19 @@ class TestContextBuilder:
     # --- File context ---
 
     def test_parses_implements_annotations(self, tmp_path: Path) -> None:
-        """Extracts requirement IDs from @implements annotations."""
+        """Extracts requirement IDs from @implements decorators."""
         f = tmp_path / "test.py"
-        f.write_text('''"""
-@implements("MOD-001")
-@implements("SCN-003")
-"""
-class AuthService:
-    pass
-''')
+        f.write_text(
+            '@implements("MOD-001", "SCN-003")\nclass AuthService:\n    pass\n'
+        )
         builder = ContextBuilder(FilesystemStorage(tmp_path))
         ids = builder._parse_implements(f)
         assert set(ids) == {"MOD-001", "SCN-003"}
 
     def test_parses_comment_style(self, tmp_path: Path) -> None:
-        """Parses // @implements("ID") style."""
-        f = tmp_path / "test.go"
-        f.write_text('// @implements("MOD-001")\nfunc Login() {}')
+        """Parses JSX data-spec-id bindings in non-Python files (COM-546)."""
+        f = tmp_path / "test.tsx"
+        f.write_text('export const Login = () => <div data-spec-id="MOD-001" />;')
         builder = ContextBuilder(FilesystemStorage(tmp_path))
         ids = builder._parse_implements(f)
         assert ids == ["MOD-001"]
@@ -121,13 +127,7 @@ class TestContextBuilderEmpty:
 
 
 class TestSmartContext:
-    """Pro features: hierarchical sub-graph + token budget."""
-
-    @pytest.fixture
-    def bookstore(self) -> Path:
-        from importlib import resources
-
-        return resources.files("data") / "examples" / "bookstore"
+    """Plugin features: hierarchical sub-graph + token budget."""
 
     @pytest.fixture
     def builder(self, bookstore: Path) -> ContextBuilder:

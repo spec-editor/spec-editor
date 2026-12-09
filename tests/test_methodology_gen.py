@@ -120,8 +120,14 @@ class TestGenerateHappyPath:
 
         methodology = result.methodology
         aspect_names = [a.name for a in methodology.aspects]
-        # sources first, generated aspects in the middle, implementation last
-        assert aspect_names == ["sources", "compliance_rules", "accounts", "implementation"]
+        # The first kernel aspect precedes generated aspects; the rest follow.
+        assert aspect_names == [
+            "sources",
+            "compliance_rules",
+            "accounts",
+            "implementation",
+            "metrics",
+        ]
         assert methodology.version == "1.2"
 
         # Kernel fully present after merge.
@@ -131,21 +137,30 @@ class TestGenerateHappyPath:
         # to the GENERATED aspects, not left pointing at waterfall-specific
         # names like "modules".
         sources_aspect = next(a for a in methodology.aspects if a.name == "sources")
-        violates = next(rt for rt in sources_aspect.relationship_types if rt.name == "violates")
+        violates = next(
+            rt for rt in sources_aspect.relationship_types if rt.name == "violates"
+        )
         assert set(violates.target_aspects) == {"compliance_rules", "accounts"}
         assert "modules" not in violates.target_aspects
 
         impl_aspect = next(a for a in methodology.aspects if a.name == "implementation")
-        implements = next(rt for rt in impl_aspect.relationship_types if rt.name == "implements")
+        implements = next(
+            rt for rt in impl_aspect.relationship_types if rt.name == "implements"
+        )
         assert set(implements.target_aspects) == {"compliance_rules", "accounts"}
-        tested_by = next(rt for rt in impl_aspect.relationship_types if rt.name == "tested_by")
+        tested_by = next(
+            rt for rt in impl_aspect.relationship_types if rt.name == "tested_by"
+        )
         assert set(tested_by.source_aspects) == {"compliance_rules", "accounts"}
         # Relationships entirely within the kernel are untouched.
-        deployed_to = next(rt for rt in impl_aspect.relationship_types if rt.name == "deployed_to")
+        deployed_to = next(
+            rt for rt in impl_aspect.relationship_types if rt.name == "deployed_to"
+        )
         assert deployed_to.source_aspects == ["implementation"]
         assert deployed_to.target_aspects == ["implementation"]
 
-        # Roles' skills are restricted to the offered list (data/skills.yaml) —
+        # Roles' skills are restricted to the offered list (the data/skills/
+        # SKILL.md catalog) —
         # the invented "made_up_skill_not_offered" is dropped.
         officer = next(r for r in methodology.roles if r.name == "compliance_officer")
         assert officer.skills == ["system_analyst"]

@@ -15,8 +15,8 @@
  *
  * Phase 11.3a: this used to be a hardcoded `Set<ViewMode>`; a view now
  * declares this itself via its `SectionView.ownInspector` flag
- * (`shell/types.ts`) at registration time, so a Pro view can opt in
- * without the shell maintaining a list of Pro view ids.
+ * (`shell/types.ts`) at registration time, so a plugin view can opt in
+ * without the shell maintaining a list of plugin view ids.
  */
 import { findView } from "@/shell/registry";
 import type { ViewMode } from "@/components/ViewSwitcher";

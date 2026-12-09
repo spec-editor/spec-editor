@@ -161,7 +161,11 @@ class TestChannelConfig:
             analysis={"dedup_window": 300},
             response={"comment_on": ["code_generated", "test_failed"]},
             mapping={
-                "status": {"To Do": "draft", "In Progress": "dispatched", "Done": "confirmed"}
+                "status": {
+                    "To Do": "draft",
+                    "In Progress": "dispatched",
+                    "Done": "confirmed",
+                }
             },
         )
         assert cfg.config["url"] == "https://jira.example.com"
@@ -334,6 +338,7 @@ class TestChannelFactory:
 
         assert channel is not None
         from src.channels.chat_channel import ChatChannel
+
         assert isinstance(channel, ChatChannel)
 
     def test_unknown_type_uses_fallback(self):
@@ -346,6 +351,7 @@ class TestChannelFactory:
 
         assert channel is not None
         from src.channels.chat_channel import LogChatChannel
+
         assert isinstance(channel, LogChatChannel)
 
     def test_disabled_channel_returns_none(self):
@@ -358,12 +364,12 @@ class TestChannelFactory:
 
 
 # =========================================================================
-# Pro gating tests
+# plugin gating tests
 # =========================================================================
 
 
 class TestProGating:
-    """Channels are Pro-only features — gated at plugin discovery."""
+    """Channels are plugin-only features — gated at plugin discovery."""
 
     def test_sync_plugin_requires_pro(self):
         """Sync adapter plugins set pro_required = True."""
@@ -386,13 +392,13 @@ class TestProGating:
         assert should_load is False
 
     def test_pro_tier_loads_pro_plugin(self):
-        """On PRO tier, pro_required plugins are loaded."""
+        """On plugin tier, pro_required plugins are loaded."""
         from src.hooks import SpecEditorPlugin
         from src.licensing.models import ProductTier
 
         plugin = SpecEditorPlugin()
         plugin.pro_required = True
-        tier = ProductTier.PRO
+        tier = ProductTier.PAID
 
         should_load = not plugin.pro_required or tier != ProductTier.FREE
         assert should_load is True

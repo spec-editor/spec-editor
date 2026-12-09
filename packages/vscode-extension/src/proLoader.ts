@@ -1,5 +1,5 @@
 /**
- * proLoader.ts — `require()`s a Pro plugin's VS Code contribution bundle
+ * proLoader.ts — `require()`s a delivery plugin's VS Code contribution bundle
  * from disk and calls its `activate(api)`, never throwing: every failure
  * mode (missing file, bad export, `requiresCore` unmet, `activate()`
  * throwing) becomes a `{ok: false, reason}` for the caller to log/warn
@@ -52,7 +52,7 @@ function looksLikeProModule(value: unknown): value is ProModule {
 }
 
 /**
- * Load a Pro contribution from `entryPath` and activate it against `api`.
+ * Load a plugin contribution from `entryPath` and activate it against `api`.
  * `coreVersion` is this extension's own MCP-reported core version
  * (`GET /capabilities`'s `core.version`), checked against the module's
  * own `requiresCore` (if it declares one) before `activate()` is called.
@@ -64,7 +64,7 @@ export function loadProModule(
   deps: ProLoaderDeps = { existsSync: (p) => require("fs").existsSync(p), requireFn: (p) => require(p) },
 ): ProLoadResult {
   if (!deps.existsSync(entryPath)) {
-    return { ok: false, reason: `Pro module not found on disk: ${entryPath}` };
+    return { ok: false, reason: `plugin module not found on disk: ${entryPath}` };
   }
 
   let mod: unknown;
@@ -72,17 +72,17 @@ export function loadProModule(
     mod = deps.requireFn(entryPath);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    return { ok: false, reason: `Pro module failed to load: ${message}` };
+    return { ok: false, reason: `plugin module failed to load: ${message}` };
   }
 
   if (!looksLikeProModule(mod)) {
-    return { ok: false, reason: `Pro module at ${entryPath} has no activate(api) export` };
+    return { ok: false, reason: `plugin module at ${entryPath} has no activate(api) export` };
   }
 
   if (mod.requiresCore && !satisfiesMinVersion(coreVersion, mod.requiresCore)) {
     return {
       ok: false,
-      reason: `Pro module requires core ${mod.requiresCore}, current core is ${coreVersion}`,
+      reason: `plugin module requires core ${mod.requiresCore}, current core is ${coreVersion}`,
     };
   }
 
@@ -91,6 +91,6 @@ export function loadProModule(
     return { ok: true, module: mod, contribution };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    return { ok: false, reason: `Pro module activate() threw: ${message}` };
+    return { ok: false, reason: `plugin module activate() threw: ${message}` };
   }
 }

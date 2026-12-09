@@ -132,7 +132,9 @@ class VaultSecretProvider(SecretProvider):
     ) -> None:
         import os
 
-        self._vault_addr = vault_addr or os.environ.get("VAULT_ADDR", "http://127.0.0.1:8200")
+        self._vault_addr = vault_addr or os.environ.get(
+            "VAULT_ADDR", "http://127.0.0.1:8200"
+        )
         self._vault_token = vault_token or os.environ.get("VAULT_TOKEN", "")
         self._mount_point = mount_point
         self._client: Any = None
@@ -202,7 +204,9 @@ def create_secret_provider(project_path: str | Path) -> SecretProvider:
         try:
             import yaml
 
-            data = yaml.safe_load(local_yaml.read_text()) or {}
+            from src.config.layered_settings import read_project_settings
+
+            data = read_project_settings(local_yaml.parent)
             secrets_cfg = data.get("secrets", {})
             backend_name = secrets_cfg.get("backend", "env")
             backend_config = secrets_cfg.get(backend_name, {})

@@ -6,6 +6,7 @@ import {
   flattenVisible,
   nodesById,
   pruneForestToMatches,
+  withDeprecatedParentPlaceholders,
   type ElementLike,
   type TreeNode,
 } from "../treeModel";
@@ -237,5 +238,27 @@ describe("nodesById", () => {
     // but the *full* forest's map still reports the true count of 2.
     expect(prunedById.get("MOD-003")!.children).toHaveLength(1);
     expect(byId.get("MOD-003")!.children).toHaveLength(2);
+  });
+});
+
+describe("deprecated parent placeholder", () => {
+  it("shows a live child of a hidden deprecated parent under a placeholder, not at the root", () => {
+    const parent = { ...el("MOD-001", "modules", null), status: "deprecated" };
+    const child = el("COM-001", "modules", "MOD-001");
+    const forest = buildAspectForest(
+      withDeprecatedParentPlaceholders([child], [parent, child]),
+      "modules",
+    );
+    expect(ids(forest)).toEqual(["MOD-001"]);
+    expect(forest[0].el.placeholder).toBe(true);
+    expect(forest[0].el.title).toBe("MOD-001");
+    expect(ids(forest[0].children)).toEqual(["COM-001"]);
+    expect(forest[0].children[0].el.placeholder).toBeUndefined();
+  });
+
+  it("adds nothing when the parent is already shown", () => {
+    const parent = el("MOD-001", "modules", null);
+    const child = el("COM-001", "modules", "MOD-001");
+    expect(withDeprecatedParentPlaceholders([parent, child], [parent, child])).toHaveLength(2);
   });
 });

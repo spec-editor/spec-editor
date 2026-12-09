@@ -1,63 +1,38 @@
-"""EpisodicProvider — searchable recall over the project's journal.
-
-Indexes journal events incrementally (by ``seq``) into a SQLite FTS5
-table at ``<project>/journal/fts.sqlite``. If this Python's ``sqlite3``
-build lacks FTS5, falls back to a plain-table LIKE scan and logs a
-warning once — search still works, just without ranking.
-"""
+"""Episodic recall facade, project-wide off switch and explicit rebuild."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from src.config import get_logger
-from src.journal.reader import JournalReader
 from src.memory.base import MemoryProvider
+from src.memory.episodic_index import project_indexer
+from src.memory.episodic_policy import EpisodicPolicy
+from src.tracing import implements, implements_module
+
+implements_module("COM-1853")
+
 
 logger = get_logger(__name__)
-
 _COLUMNS = "seq, ts, kind, agent, elements, payload_text"
 
 
-def _fts5_available() -> bool:
-    """Whether this Python's sqlite3 build was compiled with FTS5."""
-    try:
-        conn = sqlite3.connect(":memory:")
-        try:
-            options = [row[0] for row in conn.execute("pragma compile_options")]
-        finally:
-            conn.close()
-        return any("FTS5" in opt for opt in options)
-    except Exception:
-        return False
-
-
 def _fts5_query(query: str) -> str:
-    """Turn free text into a safe FTS5 MATCH expression.
-
-    Quoting each token as a phrase means punctuation in journal text
-    (element ids like ``IMP-207``, etc.) can never be parsed as FTS5
-    query-syntax operators (e.g. a leading ``-`` meaning NOT).
-    """
-    tokens = [t for t in query.replace('"', " ").split() if t]
-    if not tokens:
-        return '""'
-    return " ".join(f'"{t}"' for t in tokens)
+    return " ".join(f'"{token}"' for token in query.replace('"', " ").split()) or '""'
 
 
 def _format_line(row: dict) -> str:
-    """Compact one-line rendering, e.g. '2026-09-18 delegation/end coder-1 ok
-    cost=0.42 elements=IMP-207'."""
     parts = [row["ts"][:10], row["kind"], row.get("agent") or "-"]
     payload = row.get("payload") or {}
-    status = payload.get("status")
-    if status:
-        parts.append(str(status))
-    for cost_key in ("cost_usd", "cost"):
-        if cost_key in payload:
-            parts.append(f"cost={payload[cost_key]}")
+    if payload.get("status"):
+        parts.append(str(payload["status"]))
+    for key in ("cost_usd", "cost"):
+        if key in payload:
+            parts.append(f"cost={payload[key]}")
             break
     if row.get("elements"):
         parts.append("elements=" + ",".join(row["elements"]))
@@ -65,131 +40,78 @@ def _format_line(row: dict) -> str:
 
 
 class EpisodicProvider(MemoryProvider):
-    """Episodic memory: FTS (or LIKE-scan) search over the journal."""
+    """Agent-facing handle to the project's single indexer.
+
+    Initialization is inherited as a no-op: agent starts neither connect nor
+    index. Explicit recall refreshes the shared index incrementally.
+    """
 
     def __init__(self, project_path: str | Path) -> None:
-        self._project_path = Path(project_path)
-        self._db_path = self._project_path / "journal" / "fts.sqlite"
-        self._conn: sqlite3.Connection | None = None
-        self._fts5 = _fts5_available()
-        self._warned_fallback = False
-        self._last_indexed_seq: int | None = None  # lazily seeded
+        self._project_path = Path(project_path).resolve()
+        self._indexer = project_indexer(self._project_path)
 
     @property
     def name(self) -> str:
         return "episodic"
 
-    def initialize(self, agent_key: str) -> None:
-        self.index_new()
-
-    # ── Storage ──────────────────────────────────────────────────────
-
-    def _get_conn(self) -> sqlite3.Connection:
-        if self._conn is not None:
-            return self._conn
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self._db_path))
-        if self._fts5:
-            conn.execute(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS events USING fts5("
-                "seq UNINDEXED, ts UNINDEXED, kind, agent, elements, payload_text)"
-            )
-        else:
-            if not self._warned_fallback:
-                logger.warning(
-                    "episodic_fts5_unavailable",
-                    detail="sqlite3 build lacks FTS5 — falling back to a LIKE scan",
-                )
-                self._warned_fallback = True
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS events ("
-                "seq INTEGER PRIMARY KEY, ts TEXT, kind TEXT, agent TEXT, "
-                "elements TEXT, payload_text TEXT)"
-            )
-        self._conn = conn
-        return conn
-
-    def _seed_last_seq(self, conn: sqlite3.Connection) -> int:
-        try:
-            row = conn.execute("SELECT MAX(seq) FROM events").fetchone()
-        except sqlite3.OperationalError:
-            return 0
-        if not row or row[0] is None:
-            return 0
-        try:
-            return int(row[0])
-        except (TypeError, ValueError):
-            return 0
-
+    @implements("COM-1851")
     def index_new(self) -> int:
-        """Index journal events since the last indexed ``seq``. Returns count."""
-        conn = self._get_conn()
-        if self._last_indexed_seq is None:
-            self._last_indexed_seq = self._seed_last_seq(conn)
+        """"""
+        policy = EpisodicPolicy.load(self._project_path)
+        return self._indexer.index_new(policy) if policy.enabled else 0
 
-        reader = JournalReader(self._project_path)
-        count = 0
-        for event in reader.iter_events(min_seq=self._last_indexed_seq + 1):
-            payload_text = json.dumps(
-                event.payload, ensure_ascii=False, sort_keys=True, default=str
-            )
-            conn.execute(
-                f"INSERT INTO events ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    event.seq,
-                    event.ts,
-                    event.kind,
-                    event.agent or "",
-                    ",".join(event.elements),
-                    payload_text,
-                ),
-            )
-            self._last_indexed_seq = event.seq
-            count += 1
-        if count:
-            conn.commit()
-        return count
-
-    # ── Search ───────────────────────────────────────────────────────
+    def seqs_for_elements(self, elements: Iterable[str]) -> set[int]:
+        """Retained memory events touching these elements."""
+        policy = EpisodicPolicy.load(self._project_path)
+        elements = sorted({element for element in elements if element})
+        if not policy.enabled or not elements:
+            return set()
+        with self._indexer.exclusive():
+            if not EpisodicPolicy.load(self._project_path).enabled:
+                return set()
+            with self._indexer.connection(policy) as conn:
+                rows = conn.execute(
+                    f"SELECT DISTINCT seq FROM element_seq WHERE element IN ({','.join('?' for _ in elements)})",
+                    elements,
+                )
+                return {row[0] for row in rows}
 
     def search(self, query: str, k: int = 5) -> list[dict]:
-        conn = self._get_conn()
-        query = (query or "").strip()
-        if not query:
-            rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM events ORDER BY seq DESC LIMIT ?", (k,)
-            ).fetchall()
-        elif self._fts5:
-            try:
-                rows = conn.execute(
-                    f"SELECT {_COLUMNS} FROM events WHERE events MATCH ? "
-                    "ORDER BY bm25(events) ASC, seq DESC LIMIT ?",
-                    (_fts5_query(query), k),
-                ).fetchall()
-            except sqlite3.OperationalError:
-                rows = []
-        else:
-            like = f"%{query}%"
-            rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM events WHERE kind LIKE ? OR agent LIKE ? "
-                "OR elements LIKE ? OR payload_text LIKE ? ORDER BY seq DESC LIMIT ?",
-                (like, like, like, like, k),
-            ).fetchall()
-
+        policy = EpisodicPolicy.load(self._project_path)
+        if not policy.enabled or k <= 0:
+            return []
+        with self._indexer.exclusive():
+            if not EpisodicPolicy.load(self._project_path).enabled:
+                return []
+            with self._indexer.connection(policy) as conn:
+                cutoff = policy.cutoff(datetime.now(UTC))
+                query = (query or "").strip()
+                if query:
+                    rows = conn.execute(
+                        "SELECT e.seq, e.ts, e.kind, e.agent, e.elements, e.payload_text "
+                        "FROM events_fts JOIN events e ON e.seq=events_fts.rowid "
+                        "WHERE events_fts MATCH ? AND e.ts >= ? "
+                        "ORDER BY rank, e.seq DESC LIMIT ?",
+                        (_fts5_query(query), cutoff, k),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT {_COLUMNS} FROM events WHERE ts >= ? ORDER BY seq DESC LIMIT ?",
+                        (cutoff, k),
+                    ).fetchall()
         results = []
-        for seq, ts, kind, agent, elements, payload_text in rows:
+        for seq, ts, kind, agent, elements, text in rows:
             try:
-                payload = json.loads(payload_text) if payload_text else {}
+                payload = json.loads(text)
             except json.JSONDecodeError:
-                payload = {}
-            elements_list = [e for e in elements.split(",") if e] if elements else []
+                payload = {"excerpt": text}
             results.append(
                 {
                     "seq": seq,
                     "ts": ts,
                     "kind": kind,
                     "agent": agent or None,
-                    "elements": elements_list,
+                    "elements": elements.split(",") if elements else [],
                     "payload": payload,
                 }
             )
@@ -198,11 +120,19 @@ class EpisodicProvider(MemoryProvider):
     def prefetch(self, query: str, agent_key: str) -> str:
         try:
             self.index_new()
-        except Exception:
-            logger.warning("episodic_index_failed", exc_info=True)
-        try:
-            results = self.search(query, k=5)
-        except Exception:
-            logger.warning("episodic_search_failed", exc_info=True)
+            return "\n".join(_format_line(row) for row in self.search(query))
+        except (sqlite3.Error, ValueError):
+            logger.warning("episodic_recall_failed", exc_info=True)
             return ""
-        return "\n".join(_format_line(r) for r in results)
+
+
+@implements("COM-1853", "COM-2136", "COM-2176")
+def rebuild_episodic_index(project_path: str | Path) -> int:
+    """Rebuild the search tables over the retained window in bounded batches."""
+    project = Path(project_path).resolve()
+    policy = EpisodicPolicy.load(project)
+    if policy.enabled:
+        raise ValueError("Set memory.episodic: false before rebuilding")
+    indexer = project_indexer(project)
+    with indexer.exclusive(), indexer.connection(policy) as conn:
+        return indexer.rebuild_retained(policy, conn)

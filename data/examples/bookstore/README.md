@@ -5,7 +5,7 @@ This example shows the full Spec Editor pipeline on a realistic project.
 ## What You'll See
 
 ```
-input.md              →  [spec-editor run]  →  Structured Spec
+input.md              →  [spec-editor agents start]  →  Structured Spec
 (requirements doc)         (agents debate)       (modules, scenarios,
                                                    data models, NFRs)
                                                         ↓
@@ -26,7 +26,7 @@ drops in Slack on Friday afternoon.
 
 ## Expected Output
 
-After `spec-editor run`, the agents produce:
+After `spec-editor agents start`, the agents produce:
 
 → [Expected spec summary](expected/spec-summary.md)
 
@@ -55,14 +55,14 @@ cp examples/bookstore/input.md bookstore-demo/source/
 
 # 4. Run the agents
 cd bookstore-demo
-spec-editor run
+spec-editor agents start
 
 # 5. See what they built
 spec-editor status
 spec-editor validate
 
 # 6. After writing code with @implements annotations:
-spec-editor verify-traceability -p . -c ../src -l python
+spec-editor validate -p . --scope links
 ```
 
 ## What Makes This Cool

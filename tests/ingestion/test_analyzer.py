@@ -1,10 +1,7 @@
 """Analyzer tests — comparing new requirements against the specification."""
 
-from unittest.mock import MagicMock
-
-import pytest
-
 from src.storage.models import Element, ElementStatus, ElementSummary
+from src.tracing import verifies
 
 
 class FakeStorage:
@@ -134,3 +131,75 @@ class TestConflictDetector:
         )
         # Key words contradict: telegram vs email-only
         assert len(conflicts) > 0
+
+
+@verifies("COM-447")
+class TestAnalyzerConcurrentApply:
+    """Two parallel Analyzer.analyze() runs against the same storage never
+    collide on the ids they create.
+
+
+    """
+
+    def test_parallel_analyze_runs_create_disjoint_ids_no_overwrite(
+        self, tmp_path
+    ) -> None:
+        import threading
+
+        from src.ingestion.analyzer import Analyzer
+        from src.ingestion.preprocessor import ExtractedFact, ProcessedFile
+        from src.storage.filesystem import FilesystemStorage
+
+        storage = FilesystemStorage(tmp_path)
+        out_dir = tmp_path / "out"
+        n_per_run = 5
+
+        topics = {
+            "run-a": ["photon", "quasar", "nebula", "gizmo", "widget"],
+            "run-b": ["turbine", "cascade", "matrix", "vortex", "prism"],
+        }
+
+        def make_processed(run_label: str) -> list[ProcessedFile]:
+            return [
+                ProcessedFile(
+                    source_file=f"src{i}.txt",
+                    fact=ExtractedFact(
+                        title=topics[run_label][i],
+                        description=topics[run_label][i],
+                        aspect="modules",
+                        priority="medium",
+                    ),
+                )
+                for i in range(n_per_run)
+            ]
+
+        results: dict[str, list[str]] = {}
+
+        def run_analysis(run_label: str) -> None:
+            analyzer = Analyzer(storage, out_dir)
+            report = analyzer.analyze(make_processed(run_label))
+            results[run_label] = [req["id"] for req in report.new_requirements]
+
+        t1 = threading.Thread(target=run_analysis, args=("run-a",))
+        t2 = threading.Thread(target=run_analysis, args=("run-b",))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        ids_a = results["run-a"]
+        ids_b = results["run-b"]
+        assert len(ids_a) == n_per_run
+        assert len(ids_b) == n_per_run
+
+        all_ids = ids_a + ids_b
+        assert len(set(all_ids)) == len(all_ids), (
+            f"concurrent analysis runs assigned overlapping ids: {all_ids}"
+        )
+        assert storage.count_all() == len(all_ids)
+
+        # No element's content was silently overwritten by the other run.
+        for run_label, ids in (("run-a", ids_a), ("run-b", ids_b)):
+            for i, eid in zip(range(n_per_run), ids):
+                element = storage.read_element(eid)
+                assert element.title == topics[run_label][i]

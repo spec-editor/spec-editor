@@ -1,0 +1,129 @@
+{
+  "id": "spec-editor-software-uml-v1",
+  "standard": "UML 2.5.1",
+  "namespace": "spec",
+  "description": "Visualization profile for Spec Editor's software methodology. Custom stereotypes extend the listed UML metaclasses; they do not imply SysML or runtime instance multiplicities.",
+  "nodeKinds": {
+    "sources.source": {
+      "kind": "artifact",
+      "stereotype": "requirement"
+    },
+    "modules.module": {
+      "kind": "component",
+      "stereotype": "subsystem"
+    },
+    "modules.component": {
+      "kind": "component",
+      "stereotype": "component"
+    },
+    "user_scenarios.high_level_scenario": {
+      "kind": "useCase",
+      "stereotype": null
+    },
+    "user_scenarios.detailed_scenario": {
+      "kind": "activity",
+      "stereotype": null
+    },
+    "user_scenarios.step": {
+      "kind": "action",
+      "stereotype": null
+    },
+    "user_interface.section": {
+      "kind": "component",
+      "stereotype": "section"
+    },
+    "user_interface.screen": {
+      "kind": "component",
+      "stereotype": "screen"
+    },
+    "user_interface.widget": {
+      "kind": "component",
+      "stereotype": "widget"
+    },
+    "user_interface.control": {
+      "kind": "component",
+      "stereotype": "control"
+    },
+    "data_entities.entity": {
+      "kind": "class",
+      "stereotype": null
+    },
+    "data_entities.field": {
+      "kind": "property",
+      "stereotype": null
+    },
+    "non_functional.requirement": {
+      "kind": "artifact",
+      "stereotype": "nonFunctionalRequirement"
+    },
+    "implementation.code_artifact": {
+      "kind": "artifact",
+      "stereotype": null
+    },
+    "implementation.api_endpoint": {
+      "kind": "interface",
+      "stereotype": null
+    },
+    "implementation.test_case": {
+      "kind": "artifact",
+      "stereotype": "testCase"
+    },
+    "implementation.build_artifact": {
+      "kind": "artifact",
+      "stereotype": null
+    },
+    "implementation.host": {
+      "kind": "node",
+      "stereotype": "host"
+    },
+    "implementation.deployment": {
+      "kind": "artifact",
+      "stereotype": "deploymentRecord"
+    },
+    "metrics.gauge": {
+      "kind": "class",
+      "stereotype": "gauge"
+    },
+    "metrics.event": {
+      "kind": "class",
+      "stereotype": "event"
+    },
+    "metrics.dashboard": {
+      "kind": "component",
+      "stereotype": "dashboard"
+    },
+    "metrics.alert": {
+      "kind": "class",
+      "stereotype": "alert"
+    },
+    "metrics.kpi": {
+      "kind": "class",
+      "stereotype": "kpi"
+    },
+    "decisions.decision": {
+      "kind": "artifact",
+      "stereotype": "decision"
+    }
+  },
+  "relationshipRules": {
+    "references": "Association only between data classifiers; no inferred endpoint multiplicities.",
+    "next_step": "ControlFlow only between actions.",
+    "parent/child/consists_of": "Declared containment becomes nesting or class properties; it does not imply UML composition lifetime semantics.",
+    "other": "Named UML dependencies preserve the original type, direction, role, and record identity. implements is not automatically an interface realization."
+  },
+  "propertyTags": {
+    "spec::required": "The source methodology's required-field flag; no implicit UML instance multiplicity.",
+    "spec::uniqueValue": "The source methodology's value uniqueness across records; not UML Property::isUnique collection semantics."
+  },
+  "conditionalStereotypes": {
+    "implementation.code_artifact.change_request": "A declared change_request object extends the artifact as spec::changeRequest."
+  },
+  "presentationGroups": "Packages marked spec::view or spec::directory, and file artifacts in the code map, contain references for navigation, not asserted domain ownership. Counts are annotations, not UML multiplicities.",
+  "methodologyNames": [
+    "waterfall"
+  ],
+  "features": {
+    "bpmn": true,
+    "er": true
+  }
+}

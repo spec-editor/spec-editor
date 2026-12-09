@@ -66,10 +66,10 @@ class SRSGatherer(Gatherer):
         back_refs, ui_to_steps = _build_refs(list_elems, id_to_title)
 
         for aspect, elems in list_elems.items():
-            for el in elems:
-                el.back_refs = back_refs.get(el.id, {})
-                if el.element_type in ("screen", "widget", "control", "section"):
-                    el.inline_steps = ui_to_steps.get(el.id, [])
+            for exp_el in elems:
+                exp_el.back_refs = back_refs.get(exp_el.id, {})
+                if exp_el.element_type in ("screen", "widget", "control", "section"):
+                    exp_el.inline_steps = ui_to_steps.get(exp_el.id, [])
         _propagate_inline_steps(list_elems, ui_to_steps)
 
         # Sections

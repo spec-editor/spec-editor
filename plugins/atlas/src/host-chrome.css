@@ -1,0 +1,111 @@
+/* This mode inherits exclusively from the host, including portal children. */
+.se-atlas[data-chrome=host]{
+  --atlas-host-background:var(--bg);--atlas-host-surface:var(--bg-panel);--atlas-host-input:var(--bg-input);
+  --atlas-host-text:var(--text);--atlas-host-secondary:var(--text-secondary);--atlas-host-muted:var(--text-muted);--atlas-host-dim:var(--text-dim);
+  --atlas-host-border:var(--border);--atlas-host-border-subtle:var(--border-subtle);
+  --atlas-host-accent:var(--accent);--atlas-host-on-accent:var(--on-accent);
+  --atlas-host-ok:var(--status-ok);--atlas-host-warn:var(--status-warn);--atlas-host-fail:var(--status-fail);
+  --atlas-host-card:color-mix(in srgb,var(--accent) 16%,var(--bg));
+  --atlas-host-shadow:color-mix(in srgb,var(--text-dim) 18%,transparent);
+  --atlas-background:var(--bg);--atlas-surface:var(--bg-panel);--atlas-text:var(--text);--atlas-border:var(--border);
+  --se-atlas-background:var(--bg);--se-atlas-surface:var(--bg-panel);--se-atlas-text:var(--text);--se-atlas-border:var(--border);--se-atlas-font:var(--font);
+  --xy-background-color:var(--bg);--xy-edge-stroke:var(--text-muted);--xy-node-background-color:var(--bg-panel);--xy-node-color:var(--text);
+  --xy-controls-button-background-color:var(--bg-panel);--xy-controls-button-background-color-hover:var(--header-btn-hover);--xy-controls-button-color:var(--text);--xy-controls-button-border-color:var(--border);
+  --xy-minimap-background-color:var(--bg-panel);--xy-minimap-mask-background-color:color-mix(in srgb,var(--bg) 70%,transparent);
+  font-family:var(--font);color:var(--text);background:var(--bg);color-scheme:inherit;
+}
+/* REQ-241: the header row spans the full shell width (workspace is transparent to the grid) so Scope, Lifecycle and More stay at the right edge, and the Inspector starts below the row instead of beside it. */
+.se-atlas[data-chrome=host] .host-chrome{position:relative;padding:0;grid-template-columns:minmax(0,1fr) 310px;grid-template-rows:auto minmax(0,1fr)}
+.se-atlas[data-chrome=host] .host-chrome>.workspace{display:contents}
+.se-atlas[data-chrome=host] .host-chrome .atlas-host-row{grid-column:1/-1;grid-row:1}
+.se-atlas[data-chrome=host] .host-chrome .canvas-surface{grid-column:1;grid-row:2;min-height:0;min-width:0}
+.se-atlas[data-chrome=host] .host-chrome>.inspector{grid-column:2;grid-row:2}
+.se-atlas[data-chrome=host] .host-chrome.inspector-hidden{grid-template-columns:minmax(0,1fr)}
+.se-atlas[data-chrome=host] .canvas-surface,.se-atlas[data-chrome=host] .workspace{background:var(--bg);color:var(--text)}
+.se-atlas[data-chrome=host] code,.se-atlas[data-chrome=host] pre{font-family:var(--font-mono)}
+.se-atlas[data-chrome=host] button,.se-atlas[data-chrome=host] select,.se-atlas[data-chrome=host] input{font-family:var(--font);border-radius:var(--radius-sm)}
+.se-atlas[data-chrome=host] button:hover{background:var(--header-btn-hover)}
+.se-atlas[data-chrome=host] :focus-visible{outline-color:var(--accent)}
+.se-atlas[data-chrome=host] .voice-controls button{background:var(--bg-panel);color:var(--text);border-color:var(--border)}
+.se-atlas[data-chrome=host] .voice-controls .voice-mic{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.se-atlas[data-chrome=host] .voice-controls .voice-mic.listening{background:var(--status-fail);border-color:var(--status-fail)}
+.se-atlas[data-chrome=host] .voice-controls form.search,.se-atlas[data-chrome=host] .voice-controls form input{background:var(--bg-input);color:var(--text)}
+.se-atlas[data-chrome=host] .voice-controls form.search{border-color:var(--border)}
+.se-atlas[data-chrome=host] .voice-controls input::placeholder{color:var(--text-tertiary)}
+.se-atlas[data-chrome=host] .uml-shell,.se-atlas[data-chrome=host] .generic-shell{--aspect-color:var(--accent)}
+.se-atlas[data-chrome=host] .uml-glyph,.se-atlas[data-chrome=host] .er-glyph,.se-atlas[data-chrome=host] .generic-glyph{--aspect-color:var(--accent)!important}
+.se-atlas[data-chrome=host] .react-flow__minimap-node{fill:var(--accent)}
+.se-atlas[data-chrome=host] .inspector-toggle{background:var(--bg-panel);color:var(--text);border-color:var(--border)}
+.se-atlas[data-chrome=host] .atlas-update-error,.se-atlas[data-chrome=host] .atlas-validation-errors{border-color:var(--error)}
+.se-atlas.se-atlas-toolbar{width:100%;height:auto;overflow:visible;isolation:auto;container-type:normal;min-width:0;background:transparent}
+.se-atlas.se-atlas-toolbar .topbar{padding:0;gap:8px;border:0;background:transparent;color:var(--text)}
+.se-atlas.se-atlas-toolbar .voice-panel{min-width:0}
+.se-atlas.se-atlas-toolbar .inspector-toggle{flex-shrink:0}
+.se-atlas.se-atlas-toolbar .topbar .voice-controls button,.se-atlas.se-atlas-toolbar .topbar .voice-controls form input{min-height:30px}
+.se-atlas.se-atlas-toolbar .topbar .voice-controls form.search{padding:2px 0}
+.se-atlas.se-atlas-toolbar .topbar .voice-controls form.search>span[aria-hidden=true]{display:none}
+.se-atlas.se-atlas-toolbar .inspector-toggle{width:34px;height:34px}
+.se-atlas.se-atlas-toolbar .atlas-back{flex-shrink:0;width:34px;height:34px;border:1px solid var(--border);border-radius:7px;background:var(--bg-panel);color:var(--text);font-size:16px}
+.se-atlas.se-atlas-toolbar .atlas-back:disabled{opacity:.45}
+/* REQ-175/REQ-176: one compact control row above the canvas — breadcrumb rooted at Project overview, scope, icon tools, tools menu. */
+.se-atlas[data-chrome=host] .atlas-host-row{position:relative;z-index:5;min-height:0;padding:3px 12px;gap:8px;flex-wrap:nowrap;justify-content:flex-start;background:var(--bg-panel);border-color:var(--border)}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs{flex:1 1 0;min-width:0;gap:6px}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs .crumb-root{flex-shrink:0;width:auto;height:auto;padding:4px 6px;border:0;background:none;color:var(--accent);font-size:12px;cursor:pointer}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs .crumb-root[aria-current=page]{color:var(--text);cursor:default}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs .crumb,.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs strong{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs .muted{flex-shrink:0}
+.se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs .atlas-view-question{flex:1 1 0;min-width:0;margin-left:-6px;color:var(--text-muted);font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.se-atlas[data-chrome=host] .atlas-host-row .scope-label{flex:0 0 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-muted);border-color:var(--border)}
+.se-atlas[data-chrome=host] .atlas-host-tools{flex:0 0 auto;gap:6px;padding:0;border:0;background:transparent;flex-wrap:nowrap}
+.se-atlas[data-chrome=host] .atlas-host-tools .atlas-edit-tools{padding:0;gap:6px;background:transparent;flex-wrap:nowrap}
+.se-atlas[data-chrome=host] .atlas-host-row .atlas-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-height:30px;padding:0;font-size:14px;line-height:1;background:var(--bg-input);color:var(--text-muted);border:1px solid var(--border)}
+.se-atlas[data-chrome=host] .atlas-tools-menu{position:relative}
+.se-atlas[data-chrome=host] .atlas-tools-popover{position:absolute;top:calc(100% + 4px);right:0;display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:220px;padding:8px;background:var(--bg-panel);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:0 6px 18px var(--atlas-host-shadow)}
+.se-atlas[data-chrome=host] .atlas-tools-popover[hidden]{display:none}
+.se-atlas[data-chrome=host] .atlas-tools-popover .atlas-overlay-toolbar{flex-direction:column;align-items:stretch;gap:6px}
+.se-atlas[data-chrome=host] .atlas-tools-popover label{display:flex;align-items:center;gap:6px}
+.se-atlas[data-chrome=host] .atlas-tools-popover{max-width:min(480px,calc(100vw - 24px));max-height:70vh;overflow:auto}
+.se-atlas[data-chrome=host] .atlas-tools-popover .investigation-bar{margin:0;padding:0;border:0;background:transparent}
+.se-atlas[data-chrome=host] .atlas-tools-popover .representation-switch{flex-wrap:wrap}
+.se-atlas[data-chrome=host] .atlas-status-legend-row{position:absolute;top:8px;left:8px;right:8px;z-index:5;width:fit-content;max-width:calc(100% - 16px);padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-panel);box-shadow:0 6px 18px var(--atlas-host-shadow)}
+.se-atlas .canvas-surface>.atlas-view-report{position:absolute;top:8px;left:0;right:0;z-index:7}
+/* @implements REQ-176 @implements REQ-182 */
+/* REQ-176: shrink the omnibox and collapse secondary labels before the shell
+   needs another row. Accessible names and hover titles stay available. */
+@media(max-width:1199px){
+  .se-atlas.se-atlas-toolbar .topbar{gap:5px}
+  .se-atlas.se-atlas-toolbar .voice-controls form{min-width:0}
+  .se-atlas.se-atlas-toolbar .voice-controls>button,.se-atlas.se-atlas-toolbar .voice-controls form>button{padding-left:6px;padding-right:6px;min-width:30px}
+  .se-atlas.se-atlas-toolbar .voice-controls{gap:4px;max-width:100%}
+  .se-atlas.se-atlas-toolbar .voice-button-label{display:none}
+  .se-atlas.se-atlas-toolbar .voice-compact-icon{display:inline;font-size:16px}
+  .se-atlas.se-atlas-toolbar .voice-controls form>button{flex:none;padding-left:6px;padding-right:6px}
+}
+/* @implements REQ-176 @implements REQ-181: the no-wrap host row leaves the toolbar less width at every viewport width (1100 and 1440 px); the search shrinks, the buttons keep their size, so nothing wraps, overlaps the hint or is clipped under the shell controls. */
+.se-atlas.se-atlas-toolbar,.se-atlas.se-atlas-toolbar .topbar{min-width:0;max-width:100%;flex-wrap:nowrap}
+.se-atlas.se-atlas-toolbar .voice-panel,.se-atlas.se-atlas-toolbar .voice-controls form{flex:1 1 0;min-width:0}
+.se-atlas.se-atlas-toolbar .voice-controls form input{min-width:0;width:100%}
+#atlas-toolbar-host .se-atlas-toolbar .voice-controls form input[data-atlas-omnibox]{min-width:0}
+/* @implements REQ-181: keep the inspector in its docked column at every narrow width. */
+@container(max-width:950px){.se-atlas[data-chrome=host] .host-chrome{grid-template-columns:minmax(0,1fr) 280px}.se-atlas[data-chrome=host] .host-chrome.inspector-hidden{grid-template-columns:minmax(0,1fr)}.se-atlas[data-chrome=host] .inspector{position:relative;top:auto;bottom:auto;right:auto;width:auto;box-shadow:none}}
+
+/* Element cards: light tint of the host accent blue (theme-aware via --accent); the floating panel keeps neutral --bg-panel. */
+.se-atlas[data-chrome=host] .uml-glyph,.se-atlas[data-chrome=host] .er-glyph,.se-atlas[data-chrome=host] .generic-glyph{background:var(--atlas-host-card)}
+/* @implements REQ-209 */
+.se-atlas[data-chrome=host] .inspector .panel-heading{border-bottom:0;background:var(--bg-panel)}
+.se-atlas[data-chrome=host] .inspector .atlas-overlay-inspector{border-bottom:0}
+
+.se-atlas[data-chrome=host] .inspector-history{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:8px 0;font-size:12px;color:var(--text-muted)}
+
+/* @implements COM-1532: spoken text wraps and follows the host's light and dark themes. */
+.se-atlas[data-chrome=host] .voice-message,.se-atlas[data-chrome=host] .voice-provider,.se-atlas[data-chrome=host] .voice-help{color:var(--text-secondary)}
+.se-atlas[data-chrome=host] .voice-settings select,.se-atlas[data-chrome=host] .voice-followups button{color:var(--text);background:var(--bg-input);border-color:var(--border)}
+.se-atlas-toolbar .voice-message{max-height:6em;overflow:auto;overflow-wrap:anywhere}
+.se-atlas .voice-transcript{display:block;color:var(--atlas-text);overflow-wrap:anywhere}
+@container(max-width:650px){
+  .se-atlas[data-chrome=host] .atlas-host-row{flex-wrap:wrap}
+  .se-atlas[data-chrome=host] .atlas-host-row .breadcrumbs{flex-basis:100%}
+}
+/* @implements REQ-181 @implements REQ-176: below 1200 px the docked inspector leaves a narrow canvas; the minimap would cover its nodes and their controls, so it collapses. */
+@media(max-width:1199px){.se-atlas[data-chrome=host] .react-flow__minimap{display:none}}
+

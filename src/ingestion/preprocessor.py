@@ -5,9 +5,11 @@ Pipeline: raw text → RequirementClassifier → FactExtractor → filtered_*.tx
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
 
+from src.llm.gateway import gateway_complete
 from src.providers.base import LLMProvider, Message, MessageRole
 from src.tracing import implements
 
@@ -115,7 +117,9 @@ Messages:
         import asyncio
 
         async def _run():
-            return await self._provider.complete(messages=messages)
+            return await gateway_complete(
+                "ingestion", messages, provider=self._provider
+            )
 
         response = asyncio.run(_run())
         return self._parse_response(response.content or "")
@@ -140,7 +144,9 @@ Messages:
         import asyncio
 
         async def _run():
-            return await self._provider.complete(messages=messages)
+            return await gateway_complete(
+                "ingestion", messages, provider=self._provider
+            )
 
         response = asyncio.run(_run())
         return self._parse_batch(response.content or "", items)
@@ -157,10 +163,10 @@ Messages:
             try:
                 data = json.loads(text[start : end + 1])
                 for fid, _ in items:
-                    answer = str(data.get(fid, "НЕТ")).upper()
+                    answer = str(data.get(fid, "\u041d\u0415\u0422")).upper()
                     results[fid] = ClassificationResult(
-                        is_requirement=answer.startswith("ДА"),
-                        confidence=0.8 if answer.startswith("ДА") else 0.1,
+                        is_requirement=answer.startswith("\u0414\u0410"),
+                        confidence=0.8 if answer.startswith("\u0414\u0410") else 0.1,
                     )
                 return results
             except json.JSONDecodeError:
@@ -173,8 +179,8 @@ Messages:
     @staticmethod
     def _parse_response(text: str) -> ClassificationResult:
         text_upper = text.strip().upper()
-        # Handle both Russian (ДА/НЕТ) and English (YES/NO) responses
-        is_req = text_upper.startswith("ДА") or text_upper.startswith("YES")
+        # Handle both Russian (YES/NO) and English (YES/NO) responses
+        is_req = text_upper.startswith("\u0414\u0410") or text_upper.startswith("YES")
 
         # Extract confidence
         confidence = 1.0 if is_req else 0.0
@@ -212,7 +218,9 @@ class FactExtractor:
         import asyncio
 
         async def _run():
-            return await self._provider.complete(messages=messages)
+            return await gateway_complete(
+                "ingestion", messages, provider=self._provider
+            )
 
         response = asyncio.run(_run())
         return self._parse_response(response.content or "", source_text=text)
@@ -243,11 +251,13 @@ class FactExtractor:
 # ======================================================================
 
 
-@implements("MOD-007-C2")
+@implements("MOD-007", "DSC-009")
 class SourcePreprocessor:
     """Scans the sources_raw/ folder, filters spam, extracts requirements.
 
     Results are saved to source/ (clean .txt files).
+
+
     """
 
     def __init__(
@@ -307,7 +317,7 @@ class SourcePreprocessor:
                 lines.append("")
             return "\n".join(lines) if lines else ""
         except ImportError:
-            return f"[PDF: pip install PyPDF2]"
+            return "[PDF: pip install PyPDF2]"
         except Exception as e:
             return f"[PDF: error — {e}]"
 
@@ -407,7 +417,6 @@ class SourcePreprocessor:
         except UnicodeDecodeError:
             return False
 
-    @implements("SRC-011")
     def process(self) -> list[ProcessedFile]:
         """Process all unread files in sources_raw/.
 
@@ -457,10 +466,10 @@ class SourcePreprocessor:
         for fp in text_files:
             ts_match = re.search(r"_(\d{10})_", fp.name)
             if ts_match:
-                from datetime import datetime, timezone
+                from datetime import datetime
 
                 ts = int(ts_match.group(1))
-                day = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                day = datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d")
             else:
                 day = "unknown"
             days[day].append(fp)

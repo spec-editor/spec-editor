@@ -48,7 +48,9 @@ def _extension_installed() -> bool:
     try:
         result = subprocess.run(
             ["code", "--list-extensions", "--show-versions"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         return "spec-editor.spec-editor-vscode" in result.stdout
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -71,7 +73,9 @@ def install_vscode_extension() -> bool:
     try:
         result = subprocess.run(
             ["code", "--install-extension", str(vsix), "--force"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         return result.returncode == 0
     except (FileNotFoundError, subprocess.TimeoutExpired):

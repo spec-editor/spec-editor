@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
+
+from src.tracing import verifies
+from tests.installation_isolation import built_vscode_extension, require_node_package
 
 # =============================================================================
 # Helpers
@@ -60,11 +62,13 @@ class TestVscodeExtensionE2E:
         )
         assert total_props >= 3, f"Expected >=3 config properties, got {total_props}"
 
+    @verifies("REQ-500", note="npx must use the installed compiler.")
     def test_typescript_compiles(self):
         """TypeScript compiles to JavaScript without errors."""
         ext_dir = _extension_dir()
+        require_node_package(ext_dir, "typescript", command="npx")
         result = subprocess.run(
-            ["npx", "tsc", "--noEmit"],
+            ["npx", "--no-install", "tsc", "--noEmit"],
             capture_output=True,
             text=True,
             cwd=str(ext_dir),
@@ -75,9 +79,8 @@ class TestVscodeExtensionE2E:
         )
 
     def test_dist_output_exists(self):
-        """Compiled JS files exist in dist/."""
-        ext_dir = _extension_dir()
-        dist = ext_dir / "dist"
+        """The esbuild bundle writes the compiled JS into dist/."""
+        dist = built_vscode_extension() / "dist"
         assert dist.is_dir(), "dist/ directory missing"
 
         js_file = dist / "extension.js"
@@ -85,13 +88,25 @@ class TestVscodeExtensionE2E:
         assert js_file.stat().st_size > 100, "dist/extension.js is empty"
 
     def test_vsce_can_validate(self):
-        """vsce can read and validate the extension manifest."""
-        ext_dir = _extension_dir()
+        """vsce can read and validate the extension manifest.
+
+        The extension is a single esbuild bundle and is packaged with
+        ``--no-dependencies`` (package.json ``package`` script).
+        """
+        require_node_package(_extension_dir(), "@vscode/vsce", command="npx")
         result = subprocess.run(
-            ["npx", "vsce", "ls", "--ignoreFile", "/dev/null"],
+            [
+                "npx",
+                "--no-install",
+                "vsce",
+                "ls",
+                "--no-dependencies",
+                "--ignoreFile",
+                "/dev/null",
+            ],
             capture_output=True,
             text=True,
-            cwd=str(ext_dir),
+            cwd=str(built_vscode_extension()),
             timeout=30,
         )
         # vsce ls lists packaged files — return code 0 means valid manifest

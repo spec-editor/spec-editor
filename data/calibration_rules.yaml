@@ -1,0 +1,5 @@
+# Versioned estimate-calibration hint rules for the analyst prompt (COM-298, COM-299).
+# Edit through src.roles.calibration_rules, which also appends to `log`.
+current: 0
+versions: []
+log: []

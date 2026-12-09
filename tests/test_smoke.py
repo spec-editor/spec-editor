@@ -4,10 +4,15 @@ import pytest
 from click.testing import CliRunner
 
 from src.main import cli
+from src.tracing import verifies
 
 
 @pytest.fixture
-def runner():
+def runner(monkeypatch):
+    """CLI smoke checks do not depend on host port occupancy."""
+    # These commands record ports but never start a listener. Port probing is
+    # covered by the project registry tests.
+    monkeypatch.setattr("src.config.project_registry._port_free", lambda port: True)
     return CliRunner()
 
 
@@ -23,7 +28,8 @@ class TestCLICommandsExist:
         assert result.exit_code == 0
 
     def test_run_help(self, runner):
-        result = runner.invoke(cli, ["run", "--help"])
+        # The DialogueManager ``run`` command is gone; agents start the loop.
+        result = runner.invoke(cli, ["agents", "--help"])
         assert result.exit_code == 0
 
     def test_validate_help(self, runner):
@@ -42,7 +48,7 @@ class TestCLICommandsExist:
         assert result.exit_code == 0
 
     def test_analyze_help(self, runner):
-        result = runner.invoke(cli, ["analyze", "--help"])
+        result = runner.invoke(cli, ["source", "add", "--help"])
         assert result.exit_code == 0
 
     def test_view_help(self, runner):
@@ -54,7 +60,7 @@ class TestCLICommandsExist:
         assert result.exit_code == 0
 
     def test_decisions_help(self, runner):
-        result = runner.invoke(cli, ["decisions", "--help"])
+        result = runner.invoke(cli, ["adaptation", "--help"])
         assert result.exit_code == 0
 
     def test_context_help(self, runner):
@@ -66,15 +72,15 @@ class TestCLICommandsExist:
         assert result.exit_code == 0
 
     def test_deprecate_help(self, runner):
-        result = runner.invoke(cli, ["deprecate", "--help"])
+        result = runner.invoke(cli, ["element", "deprecate", "--help"])
         assert result.exit_code == 0
 
     def test_restore_help(self, runner):
-        result = runner.invoke(cli, ["restore", "--help"])
+        result = runner.invoke(cli, ["element", "restore", "--help"])
         assert result.exit_code == 0
 
     def test_hooks_help(self, runner):
-        result = runner.invoke(cli, ["hooks", "--help"])
+        result = runner.invoke(cli, ["source", "listen", "--help"])
         assert result.exit_code == 0
 
     def test_mcp_help(self, runner):
@@ -86,12 +92,13 @@ class TestSmokeCommands:
     """Basic commands with default args should not crash."""
 
     def test_demo_runs(self, runner, tmp_path):
-        result = runner.invoke(cli, ["demo", "-o", str(tmp_path / "demo-out")])
+        # ``demo`` is a group now; its one command records a scenario on a stand.
+        result = runner.invoke(cli, ["demo", "record", "--help"])
         assert result.exit_code == 0
 
     def test_init_creates_project(self, runner, tmp_path):
         proj = tmp_path / "test-proj"
-        result = runner.invoke(cli, ["init", str(proj), "--non-interactive"])
+        result = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         assert result.exit_code == 0
         assert (proj / "methodology.yaml").exists()
         assert (proj / "agents.yaml").exists()
@@ -100,12 +107,167 @@ class TestSmokeCommands:
 
     def test_status_on_empty_project(self, runner, tmp_path):
         proj = tmp_path / "test-proj"
-        runner.invoke(cli, ["init", str(proj), "--non-interactive"])
+        runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         result = runner.invoke(cli, ["status", "-p", str(proj)])
         assert result.exit_code == 0
 
     def test_validate_on_empty_project(self, runner, tmp_path):
         proj = tmp_path / "test-proj"
-        runner.invoke(cli, ["init", str(proj), "--non-interactive"])
+        runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         result = runner.invoke(cli, ["validate", "-p", str(proj)])
         assert result.exit_code == 0
+
+
+@verifies("COM-2315", note="validate on a fresh init warns about no field init wrote.")
+def test_init_written_fields_known(runner, tmp_path):
+    """"""
+    import yaml
+    from structlog.testing import capture_logs
+
+    from src.config import layered_settings, unknown_fields
+    from src.config.layered_settings import PROJECT_KEYS
+
+    proj = tmp_path / "test-proj"
+    assert (
+        runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"]).exit_code
+        == 0
+    )
+    written = yaml.safe_load((proj / "local.yaml").read_text(encoding="utf-8"))
+    assert "methodology_file" in written
+    assert set(written) <= PROJECT_KEYS, set(written) - PROJECT_KEYS
+
+    layered_settings._WARNED.clear()
+    unknown_fields.reset_unknown_field_reports()
+    with capture_logs() as logs:
+        result = runner.invoke(cli, ["validate", "-p", str(proj)])
+    assert result.exit_code == 0, result.output
+    skipped = [e for e in logs if e.get("event") == unknown_fields.UNKNOWN_FIELD_EVENT]
+    assert not skipped, skipped
+    assert "config_unknown_field_skipped" not in result.output
+
+
+_STATUS_FIELDS = {"id", "title", "aspect", "type", "status", "parent"}
+
+
+@pytest.fixture
+def status_project(runner, tmp_path, monkeypatch):
+    """A fresh project holding 50 elements, HOST-local made by init included."""
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element
+
+    # A wide console keeps ids in table cells from being truncated.
+    monkeypatch.setattr("src.cli.commands_core.console.width", 200)
+    proj = tmp_path / "test-proj"
+    init = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
+    assert init.exit_code == 0, init.output
+    storage = shared_storage(proj)
+    # Keyed in listing order (aspect, id).
+    ids = {"implementation": ["HOST-local"], "modules": [], "user_scenarios": []}
+    for aspect, prefix, kind, count in (
+        ("modules", "MOD", "module", 25),
+        ("user_scenarios", "SCN", "scenario", 24),
+    ):
+        for n in range(1, count + 1):
+            element_id = f"{prefix}-{n:03d}"
+            storage.write_element(
+                Element(
+                    id=element_id,
+                    title=f"Item {n}",
+                    aspect=aspect,
+                    element_type=kind,
+                    content="Body",
+                )
+            )
+            ids[aspect].append(element_id)
+    return proj, ids
+
+
+def _status_output(runner, proj, *args):
+    # The group reads --json from sys.argv, which CliRunner does not set.
+    env = {"SPEC_EDITOR_QUIET": "1"} if "--json" in args else {}
+    result = runner.invoke(cli, ["status", "-p", str(proj), *args], env=env)
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def _all_ids(ids):
+    return [i for group in ids.values() for i in group]
+
+
+@verifies("COM-2804")
+def test_status_summary_no_element_ids(runner, status_project):
+    proj, ids = status_project
+    out = _status_output(runner, proj)
+    for expected in (
+        "Pipeline: stopped",
+        "Project:",
+        "By status",
+        "draft",
+        "confirmed",
+        "By aspect",
+        "implementation",
+        "modules",
+        "user_scenarios",
+        "Connectivity metrics",
+        "Total elements",
+    ):
+        assert expected in out
+    assert not [i for i in _all_ids(ids) if i in out]
+    assert "Specification elements" not in out
+
+
+@verifies("COM-2804")
+def test_status_summary_json(runner, status_project):
+    import json
+
+    proj, ids = status_project
+    for extra in ((), ("--metrics",)):
+        out = _status_output(runner, proj, "--json", *extra)
+        data = json.loads(out)
+        assert data["project"] == str(proj.resolve())
+        assert data["pipeline"]["state"] == "stopped"
+        assert data["elements_by_status"] == {"confirmed": 1, "draft": 49}
+        assert data["elements_by_aspect"] == {
+            "implementation": 1,
+            "modules": 25,
+            "user_scenarios": 24,
+        }
+        assert data["metrics"]["total_elements"] == 50
+        assert "elements" not in data
+        assert not [i for i in _all_ids(ids) if i in out]
+
+
+@verifies("COM-2805")
+def test_status_list_all_elements(runner, status_project):
+    import json
+
+    proj, ids = status_project
+    out = _status_output(runner, proj, "--list")
+    assert "Specification elements (50)" in out, out
+    assert not [i for i in _all_ids(ids) if i not in out]
+
+    rows = json.loads(_status_output(runner, proj, "--list", "--json"))["elements"]
+    assert [r["id"] for r in rows] == _all_ids(ids)
+    assert all(set(r) == _STATUS_FIELDS for r in rows)
+
+
+@verifies("COM-2805")
+def test_status_list_aspect_filter(runner, status_project):
+    import json
+
+    proj, ids = status_project
+    out = _status_output(runner, proj, "--list", "--aspect", "modules")
+    assert "Specification elements (25)" in out
+    assert not [i for i in ids["modules"] if i not in out]
+    others = ids["implementation"] + ids["user_scenarios"]
+    assert not [i for i in others if i in out]
+
+    data = json.loads(
+        _status_output(runner, proj, "--list", "--aspect", "modules", "--json")
+    )
+    assert [r["id"] for r in data["elements"]] == ids["modules"]
+    assert all(set(r) == _STATUS_FIELDS for r in data["elements"])
+
+    for extra in ((), ("--json",)):
+        unlisted = _status_output(runner, proj, "--aspect", "modules", *extra)
+        assert not [i for i in _all_ids(ids) if i in unlisted]

@@ -11,6 +11,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
@@ -21,15 +22,22 @@ import {
   getSmoothStepPath,
   Handle,
   MiniMap,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useStore,
   useNodesState,
+  useReactFlow,
+  type Connection,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
+  type NodeTypes,
+  type OnConnectEnd,
+  type OnNodeDrag,
   type ReactFlowInstance,
 } from "@xyflow/react";
 // NOTE: React Flow's stylesheet is imported once in `src/pages/_app.tsx` —
@@ -38,13 +46,23 @@ import {
 
 import type { GraphEdgeData, GraphModel, GraphNodeData, HealthStatus } from "@/graph/types";
 import type { OverlayVisual } from "@/shell/types";
+import { EntityNodeCard } from "./nodeCards/EntityNodeCard";
+import { UmlNodeCard } from "./nodeCards/UmlNodeCard";
+import { UmlEdge } from "./edges/UmlEdge";
+import { LaneNodeCard } from "./nodeCards/LaneNodeCard";
+import { getNodeRenderer } from "./nodeCards/registry";
 import { colors, font } from "@/styles/theme";
 import { STATUS_COLORS } from "@/styles/theme";
+import { uiText } from "@/config/uiPresentation";
+import { useThemeVersion } from "@/styles/themeChoice";
 
 export type FlowNodeData = GraphNodeData & Record<string, unknown>;
 export type FlowEdgeData = GraphEdgeData & Record<string, unknown>;
-export type FlowNode = Node<FlowNodeData, "specNode">;
-export type FlowEdge = Edge<FlowEdgeData, "specEdge">;
+export type FlowNode = Node<FlowNodeData, "specNode" | "laneNode" | "entityNode">;
+
+/** Edge labels are hidden below this zoom (COM-1108). */
+export const EDGE_LABEL_MIN_ZOOM = 0.4;
+export type FlowEdge = Edge<FlowEdgeData, "specEdge" | "umlEdge">;
 
 function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max - 1) + "…";
@@ -62,12 +80,40 @@ const HEALTH_BORDER: Record<HealthStatus, string> = {
 
 // ── Custom node ───────────────────────────────────────────────────────────
 
-function GraphNodeCard({ data, selected }: NodeProps<FlowNode>) {
+/** @implements COM-1106 — the badge of a step with more than one outgoing flow edge. */
+function GatewayBadge() {
+  return (
+    <span
+      data-spec-id="CON-181"
+      data-testid="graph-gateway-badge"
+      className="graph-node-card__gateway"
+      title={uiText("graphGatewayTip")}
+    >
+      ◇
+    </span>
+  );
+}
+
+/** @implements COM-1106 — the badge of a step with more than one incoming flow edge. */
+function MergeBadge() {
+  return (
+    <span
+      data-spec-id="CON-181"
+      data-testid="graph-merge-badge"
+      className="graph-node-card__merge"
+      title={uiText("graphMergeTip")}
+    >
+      ◆
+    </span>
+  );
+}
+
+function GraphNodeCard({ data, selected, isConnectable }: NodeProps<FlowNode>) {
   const borderColor = HEALTH_BORDER[data.health] ?? colors.border.default;
   const isHole = data.health === "hole";
   const isBug = data.health === "bug";
   const isDeprecated = data.health === "deprecated";
-  // Diagram overlay (Trace map's Swarm/Changes/Breakpoints, all Pro —
+  // Diagram overlay (Trace map's Swarm/Changes/Breakpoints, all the plugin —
   // `shell/diagramOverlays.tsx`) — a single merged `OverlayVisual` per
   // node, injected into `data` by `GraphCanvas`'s `overlays` prop. This
   // component has no notion of what a "swarm" or "change" is; it only
@@ -102,7 +148,7 @@ function GraphNodeCard({ data, selected }: NodeProps<FlowNode>) {
         overlay?.label ? `\n${overlay.label}` : ""
       }${overlay?.badgeTip ? `\n${overlay.badgeTip}` : ""}`}
     >
-      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <Handle type="target" position={Position.Left} isConnectable={isConnectable} style={{ opacity: isConnectable ? 1 : 0 }} />
       {overlay?.badge ? (
         <span className="graph-node-card__bp-badge" title={overlay.badgeTip}>
           {overlay.badge}
@@ -114,6 +160,8 @@ function GraphNodeCard({ data, selected }: NodeProps<FlowNode>) {
           style={{ background: STATUS_COLORS[data.status] || STATUS_COLORS.draft }}
         />
         <span className="graph-node-card__id">{data.id}</span>
+        {data.gateway ? <GatewayBadge /> : null}
+        {data.merge ? <MergeBadge /> : null}
       </div>
       <div className="graph-node-card__title">{truncate(data.title, 40)}</div>
       <div className="graph-node-card__aspect">{data.aspect.replace(/_/g, " ")}</div>
@@ -122,7 +170,7 @@ function GraphNodeCard({ data, selected }: NodeProps<FlowNode>) {
           {overlay.label}
         </div>
       )}
-      <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
+      <Handle type="source" position={Position.Right} isConnectable={isConnectable} style={{ opacity: isConnectable ? 1 : 0 }} />
     </div>
   );
 }
@@ -140,12 +188,17 @@ interface EdgeVisual {
  * suspected edge reads as tentative rather than as an active alert. */
 const SUSPECTED_STROKE = "rgba(255, 167, 38, 0.65)";
 
-function edgeVisualFor(relType: string, suspected?: boolean): EdgeVisual {
+/** @implements REQ-217 -- a violates link is red while its defect is open, amber once fix_verified. */
+export function edgeVisualFor(relType: string, suspected?: boolean, state?: string): EdgeVisual {
   if (suspected) {
     return { stroke: SUSPECTED_STROKE, dashed: true, width: 1.5 };
   }
   if (relType === "violates") {
-    return { stroke: colors.accent.error, dashed: false, width: 2 };
+    return {
+      stroke: state === "fix_verified" ? colors.accent.warning : colors.accent.error,
+      dashed: false,
+      width: 2,
+    };
   }
   if (relType === "implements" || relType === "tested_by") {
     return { stroke: colors.accent.primary, dashed: false, width: 1.5 };
@@ -177,9 +230,15 @@ function GraphEdgeLine({
     borderRadius: 8,
   });
   const relType = data?.relType ?? "";
-  const { stroke, dashed, width } = edgeVisualFor(relType, data?.suspected);
+  const { stroke, dashed, width } = edgeVisualFor(relType, data?.suspected, data?.state);
   const tooltipBase = data?.role ? `${relType} (${data.role})` : relType;
-  const tooltip = data?.suspected ? `${tooltipBase} — suspected` : tooltipBase;
+  const zoom = useStore((st) => st.transform[2]);
+  const label = data?.role;
+  const tooltip = data?.suspected
+    ? `${tooltipBase} — suspected`
+    : data?.state === "fix_verified"
+      ? `${tooltipBase} — fix verified`
+      : tooltipBase;
 
   return (
     <>
@@ -193,6 +252,18 @@ function GraphEdgeLine({
           strokeDasharray: dashed ? "4 3" : undefined,
         }}
       />
+      {label && zoom >= EDGE_LABEL_MIN_ZOOM ? (
+        <text
+          data-testid="graph-edge-label"
+          x={(sourceX + targetX) / 2}
+          y={(sourceY + targetY) / 2 - 4}
+          textAnchor="middle"
+          fontSize={10}
+          fill={colors.text.muted}
+        >
+          {label}
+        </text>
+      ) : null}
       {/* Wider, invisible hit-path so hovering anywhere near the line shows
           a native tooltip with the relationship type — the CSP here forbids
           any JS tooltip library, so we lean on the browser's own <title>. */}
@@ -209,11 +280,26 @@ function GraphEdgeLine({
   );
 }
 
-const edgeTypes = { specEdge: GraphEdgeLine };
+const edgeTypes = { specEdge: GraphEdgeLine, umlEdge: UmlEdge };
 
 /** A custom node-card component, used in place of the default trace-map
  * `GraphNodeCard` — see `GraphCanvasProps.nodeRenderer`. */
 export type NodeRenderer = (props: NodeProps<FlowNode>) => ReturnType<typeof GraphNodeCard>;
+
+/**
+ * Opt-in editing handlers for `GraphCanvas`.
+ *
+ * @implements COM-1099 — enable_canvas_editing(edit)
+ */
+export interface GraphEditHandlers {
+  onConnect: (connection: Connection) => void;
+  isValidConnection: (connection: Connection | Edge) => boolean;
+  onNodeDragStop: OnNodeDrag<FlowNode>;
+  onNodesDelete: (nodes: FlowNode[]) => void;
+  onRename: (id: string, title: string) => void;
+  /** Deleting selected edges disconnects them. */
+  onEdgesDelete?: (edges: FlowEdge[]) => void;
+}
 
 // ── Canvas ────────────────────────────────────────────────────────────────
 
@@ -235,13 +321,21 @@ export interface GraphCanvasProps {
   nodeRenderer?: NodeRenderer;
   /**
    * Diagram overlay markers (Trace map's Swarm/Changes/Breakpoints, all
-   * Pro — computed and merged by `shell/diagramOverlays.tsx`'s
+   * plugin-provided — computed and merged by `shell/diagramOverlays.tsx`'s
    * `useDiagramOverlays`), one generic `OverlayVisual` per element,
    * merged into each matching node's `data.overlay` so `GraphNodeCard`
    * can render a ring/badge/label. Optional — omitted, this renders
    * exactly as a plain trace map with no overlay.
    */
   overlays?: Map<string, OverlayVisual>;
+  /**
+   * Key of a node renderer in the renderer registry (`nodeCards/registry`),
+   * normally a profile's `nodeRenderer`; used for default nodes when no
+   * explicit `nodeRenderer` is given.
+   */
+  rendererKey?: string;
+  /** class/er profile notation: nodes are drawn by `UmlNodeCard` (COM-1223). */
+  notation?: "uml-class" | "er-crowsfoot";
   /**
    * Hide the minimap — useful for a small graph embedded in a narrow
    * panel (e.g. the Pipeline plan graph), where the minimap has little
@@ -262,6 +356,22 @@ export interface GraphCanvasProps {
    * enough there).
    */
   fitKey?: string | number;
+  /**
+   * Lower bound for the zoom the mount-time (and `fitKey`) fit may settle on.
+   *
+   * @implements WID-077 — the start budget is only readable if the default
+   * zoom keeps node labels from overlapping, and labels start colliding once
+   * a fit zooms far enough out. With this set, the fit stops at that zoom and
+   * the view pans instead of shrinking the cards further. Omitted, fitting is
+   * unbounded (existing behavior for graphs that are small by construction).
+   */
+  fitMinZoom?: number;
+  /**
+   * @implements COM-1099 — editing is opt-in: nodes are draggable and
+   * connectable only when set. Omitted, the canvas is the same read-only
+   * canvas as before (Trace Map and plugin views are unchanged).
+   */
+  edit?: GraphEditHandlers;
 }
 
 function GraphCanvasInner({
@@ -274,12 +384,20 @@ function GraphCanvasInner({
   hideMinimap,
   className,
   nodeRenderer,
+  rendererKey,
+  notation,
   overlays,
   fitKey,
+  fitMinZoom,
+  edit,
 }: GraphCanvasProps) {
-  const nodeTypes = useMemo(
-    () => ({ specNode: nodeRenderer ?? GraphNodeCard }),
-    [nodeRenderer],
+  const nodeTypes = useMemo<NodeTypes>(
+    () => ({
+      specNode: (nodeRenderer ?? getNodeRenderer(rendererKey) ?? GraphNodeCard) as NodeTypes[string],
+      laneNode: LaneNodeCard,
+      entityNode: notation ? UmlNodeCard : EntityNodeCard,
+    }),
+    [nodeRenderer, rendererKey, notation],
   );
 
   // Track the live instance (via `onInit`, which React Flow calls once it's
@@ -302,15 +420,18 @@ function GraphCanvasInner({
         const overlayVisual = overlays?.get(n.id);
         return {
           id: n.id,
-          type: "specNode",
+          type: n.element_type === "lane" ? "laneNode" : n.rows || notation ? "entityNode" : "specNode",
           position: pos,
+          // A lane header stands for the lane, not for an editable element.
+          ...(n.element_type === "lane" ? { deletable: false, connectable: false } : {}),
           data: {
             ...n,
+            ...(notation ? { notation } : {}),
             ...(overlayVisual ? { overlay: overlayVisual } : {}),
           },
         };
       }),
-    [model, positions, overlays],
+    [model, positions, overlays, notation],
   );
 
   const computedEdges = useMemo<FlowEdge[]>(
@@ -319,13 +440,14 @@ function GraphCanvasInner({
         id: e.id,
         source: e.source,
         target: e.target,
-        type: "specEdge",
-        data: { relType: e.relType, role: e.role, suspected: e.suspected },
+        type: notation ? "umlEdge" : "specEdge",
+        data: { relType: e.relType, role: e.role, suspected: e.suspected, state: e.state, ...(notation ? { notation } : {}) },
       })),
-    [model],
+    [model, notation],
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(computedNodes);
+  const flow = useReactFlow();
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>(computedEdges);
 
   // Re-sync whenever the upstream model/layout changes (new filters, new
@@ -338,6 +460,19 @@ function GraphCanvasInner({
     setEdges(computedEdges);
   }, [computedEdges, setEdges]);
 
+  // @implements REQ-129 -- a colour theme switch re-renders every node card
+  // from the new CSS variable values, in place: positions and viewport stay.
+  const themeVersion = useThemeVersion();
+  useEffect(() => {
+    if (themeVersion === 0) return;
+    setNodes((current) => current.map((n) => ({ ...n, data: { ...n.data, themeVersion } })));
+  }, [themeVersion, setNodes]);
+  const colorMode = useMemo<"light" | "dark" | "system">(() => {
+    const t = typeof document === "undefined" ? null : document.documentElement.getAttribute("data-theme");
+    return t === "light" || t === "dark" ? t : "system";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [themeVersion]);
+
   // Reflect selection onto the existing node array without recomputing layout.
   useEffect(() => {
     setNodes((current) =>
@@ -349,17 +484,67 @@ function GraphCanvasInner({
     );
   }, [selectedId, setNodes]);
 
+  // Centre the canvas on the selected node (tree click or node click).
+  // @implements COM-1302 — centre at the current zoom (setCenter); a node outside
+  // the visible area is fitted by id, never zooming in beyond the current zoom.
+  useEffect(() => {
+    if (!selectedId) return;
+    const node = flow.getNode(selectedId);
+    if (!node) return;
+    const { x, y, zoom } = flow.getViewport();
+    const w = node.measured?.width ?? node.width ?? 0;
+    const h = node.measured?.height ?? node.height ?? 0;
+    const pane = document.querySelector(".graph-canvas")?.getBoundingClientRect();
+    const left = node.position.x * zoom + x;
+    const top = node.position.y * zoom + y;
+    const visible =
+      !pane ||
+      (left >= 0 && top >= 0 && left + w * zoom <= pane.width && top + h * zoom <= pane.height);
+    if (visible) {
+      void flow.setCenter(node.position.x + w / 2, node.position.y + h / 2, { zoom, duration: 200 });
+    } else {
+      void flow.fitView({ nodes: [{ id: selectedId }], duration: 200, maxZoom: zoom });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, flow, nodes.length]);
+
   const handleNodeClick = useCallback(
     (_event: ReactMouseEvent, node: FlowNode) => {
       onSelect?.(node.id);
     },
     [onSelect],
   );
+  // @implements COM-1099 -- with `edit`, a double click renames the node inline.
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const handleNodeDoubleClick = useCallback(
     (_event: ReactMouseEvent, node: FlowNode) => {
-      onOpen?.(node.id);
+      if (edit) setRenaming({ id: node.id, title: node.data.title });
+      else onOpen?.(node.id);
     },
-    [onOpen],
+    [onOpen, edit],
+  );
+  // Nothing is removed locally: the handlers decide (confirmation, write) and
+  // the node or edge disappears with the model.
+  const handleBeforeDelete = useCallback(
+    async ({ nodes: doomedNodes, edges: doomedEdges }: { nodes: FlowNode[]; edges: FlowEdge[] }) => {
+      if (doomedNodes.length > 0) edit?.onNodesDelete(doomedNodes);
+      else if (doomedEdges.length > 0) edit?.onEdgesDelete?.(doomedEdges);
+      return false;
+    },
+    [edit],
+  );
+  // @implements COM-1100 -- React Flow skips onConnect for a drop that
+  // isValidConnection refused; hand it to onConnect so the Editor names the rule.
+  const handleConnectEnd = useCallback<OnConnectEnd>(
+    (_event, state) => {
+      if (!edit || state.isValid !== false || !state.fromNode || !state.toNode) return;
+      const fromTarget = state.fromHandle?.type === "target";
+      const source = fromTarget ? state.toNode.id : state.fromNode.id;
+      const target = fromTarget ? state.fromNode.id : state.toNode.id;
+      if (source === target) return;
+      edit.onConnect({ source, target, sourceHandle: null, targetHandle: null });
+    },
+    [edit],
   );
   const minimapNodeColor = useCallback(
     (n: FlowNode) => HEALTH_BORDER[n.data.health] ?? colors.border.default,
@@ -376,14 +561,14 @@ function GraphCanvasInner({
     const instance = rfInstanceRef.current;
     if (!instance) return;
     const raf = requestAnimationFrame(() => {
-      instance.fitView({ padding: 0.15 });
+      instance.fitView({ padding: 0.15, minZoom: fitMinZoom });
     });
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitKey]);
+  }, [fitKey, fitMinZoom]);
 
   return (
-    <div className={`graph-canvas ${className || ""}`}>
+    <div className={`graph-canvas ${className || ""}`} data-theme-version={themeVersion} data-spec-id="WID-145">
       <ReactFlow<FlowNode, FlowEdge>
         nodes={nodes}
         edges={edges}
@@ -394,8 +579,17 @@ function GraphCanvasInner({
         onNodeClick={handleNodeClick}
         onNodeDoubleClick={handleNodeDoubleClick}
         onInit={handleInit}
-        colorMode="dark"
+        nodesDraggable={!!edit}
+        nodesConnectable={!!edit}
+        onConnect={edit?.onConnect}
+        isValidConnection={edit?.isValidConnection}
+        onConnectEnd={edit ? handleConnectEnd : undefined}
+        onNodeDragStop={edit?.onNodeDragStop}
+        onBeforeDelete={edit ? handleBeforeDelete : undefined}
+        deleteKeyCode={edit ? ["Backspace", "Delete"] : undefined}
+        colorMode={colorMode}
         fitView
+        fitViewOptions={fitMinZoom !== undefined ? { minZoom: fitMinZoom } : undefined}
         minZoom={0.05}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
@@ -417,6 +611,27 @@ function GraphCanvasInner({
           />
         )}
         <Controls showInteractive={false} />
+        {edit && renaming ? (
+          <Panel position="top-center">
+            <input
+              autoFocus
+              className="graph-toolbar-search"
+              data-testid="graph-rename-input"
+              aria-label={`Rename ${renaming.id}`}
+              value={renaming.title}
+              onChange={(e) => setRenaming({ id: renaming.id, title: e.target.value })}
+              onBlur={() => setRenaming(null)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") setRenaming(null);
+                if (e.key !== "Enter") return;
+                const title = renaming.title.trim();
+                if (title) edit.onRename(renaming.id, title);
+                setRenaming(null);
+              }}
+            />
+          </Panel>
+        ) : null}
       </ReactFlow>
     </div>
   );

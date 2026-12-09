@@ -5,7 +5,7 @@ improve its layout, grouping, and readability. The LLM preserves all
 element IDs and relationships exactly as provided.
 
 Usage:
-    provider = OllamaProvider(model="qwen2.5-coder:7b")
+    provider = build_ollama_provider("qwen2.5-coder:7b")
     generator = LocalDiagramGenerator(storage, provider)
     result = await generator.generate(project_path, aspect="modules")
     # result = {"mermaid": "graph TD\\n  MOD-001[...]", "error": None}
@@ -14,8 +14,9 @@ Usage:
 from pathlib import Path
 
 from src.config import get_logger
+from src.llm.gateway import gateway_complete
 from src.providers.base import LLMProvider, Message, MessageRole
-from src.providers.ollama_provider import OllamaProvider
+from src.providers.clients import build_ollama_provider
 from src.storage.adapter import StorageAdapter
 
 logger = get_logger(__name__)
@@ -72,7 +73,7 @@ class LocalDiagramGenerator:
         """
         if self._provider is None:
             try:
-                self._provider = OllamaProvider()
+                self._provider = build_ollama_provider()
             except Exception as exc:
                 return {
                     "mermaid": "",
@@ -117,7 +118,9 @@ class LocalDiagramGenerator:
         ]
 
         try:
-            response = await self._provider.complete(messages=messages)
+            response = await gateway_complete(
+                "local-diagram", messages, provider=self._provider
+            )
         except Exception as exc:
             logger.error("local_diagram_error", error=str(exc))
             # Fall back to template diagram on LLM error

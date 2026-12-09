@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 1,
+  "narration": {
+    "summary": "These paired trees and the matrix share one selection. Coverage assessments are supplied illustrative conclusions; mappings alone do not establish coverage, and freshness is a separate dimension.",
+    "followUps": [{"id":"map","question":"Explore these elements in the map?","utterance":"show map"},{"id":"coverage","question":"Return to paired coverage?","utterance":"show coverage"}]
+  },
+  "id": "coverage-sample",
+  "title": "Requirements to code \u00b7 coverage demo",
+  "summary": "Explore synchronized requirement and code hierarchies, a coverage matrix, and supplied evidence states.",
+  "projectId": "$CAPTURE_PROJECT",
+  "sourceRevision": "$CAPTURE_REVISION",
+  "requestId": null,
+  "producer": {
+    "name": "Local coverage demonstration",
+    "kind": "fixture",
+    "description": "Real canonical element identities and declared file paths; all coverage assessments and mappings are illustrative, not an audit of this project."
+  },
+  "scope": {
+    "label": "Coverage demonstration",
+    "description": "Six requirements and four code elements. Context ancestors and code file groupings are presentation only.",
+    "completeness": "complete",
+    "elementIds": [
+      "REQ-001",
+      "REQ-002",
+      "REQ-003",
+      "REQ-004",
+      "REQ-011",
+      "REQ-012",
+      "CA-001",
+      "CA-002",
+      "CA-030",
+      "CA-038"
+    ],
+    "relationshipIds": []
+  },
+  "lenses": [],
+  "findings": [],
+  "initialFocus": "REQ-001",
+  "coverage": {
+    "title": "Requirements \u2192 Code",
+    "definition": "Supplied requirement-to-code coverage. Empty matrix cells mean no supplied mapping. Mappings alone never establish complete coverage.",
+    "source": {
+      "title": "Requirements",
+      "elementIds": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004",
+        "REQ-011",
+        "REQ-012"
+      ]
+    },
+    "target": {
+      "title": "Code",
+      "elementIds": [
+        "CA-001",
+        "CA-002",
+        "CA-030",
+        "CA-038"
+      ]
+    },
+    "assessments": [
+      {
+        "elementId": "REQ-001",
+        "status": "covered",
+        "evidenceState": "current",
+        "explanation": "Illustrative fully covered result. Two parallel mappings to one code element count as one covered requirement.",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-001"
+          }
+        ]
+      },
+      {
+        "elementId": "REQ-002",
+        "status": "gap",
+        "evidenceState": "current",
+        "explanation": "Illustrative explicit gap supplied by the demo producer. This is not a finding about the real project.",
+        "evidence": []
+      },
+      {
+        "elementId": "REQ-003",
+        "status": "partial",
+        "evidenceState": "current",
+        "explanation": "Illustrative partial coverage: a mapping does not assert that every obligation is implemented.",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-002"
+          }
+        ]
+      },
+      {
+        "elementId": "REQ-004",
+        "status": "unknown",
+        "evidenceState": "current",
+        "explanation": "No assessment evidence was supplied; the absence of a mapping does not prove a gap.",
+        "evidence": []
+      },
+      {
+        "elementId": "REQ-011",
+        "status": "covered",
+        "evidenceState": "stale",
+        "explanation": "Illustrative earlier covered result whose code evidence is stale. Excluded from the current covered numerator.",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-038"
+          }
+        ]
+      },
+      {
+        "elementId": "REQ-012",
+        "status": "unknown",
+        "evidenceState": "unloaded",
+        "explanation": "Illustrative assessment waiting for evidence to load. No conclusion about coverage is available.",
+        "evidence": []
+      }
+    ],
+    "mappings": [
+      {
+        "id": "demo-m1",
+        "sourceId": "REQ-001",
+        "targetId": "CA-001",
+        "label": "implements",
+        "explanation": "Illustrative mapping supplied by the demo producer, not an inferred canonical relationship.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-001"
+          }
+        ]
+      },
+      {
+        "id": "demo-m2",
+        "sourceId": "REQ-001",
+        "targetId": "CA-001",
+        "label": "supports performance",
+        "explanation": "Illustrative mapping supplied by the demo producer, not an inferred canonical relationship.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-001"
+          }
+        ]
+      },
+      {
+        "id": "demo-m3",
+        "sourceId": "REQ-003",
+        "targetId": "CA-002",
+        "label": "partially implements",
+        "explanation": "Illustrative mapping supplied by the demo producer, not an inferred canonical relationship.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-002"
+          }
+        ]
+      },
+      {
+        "id": "demo-m4",
+        "sourceId": "REQ-011",
+        "targetId": "CA-038",
+        "label": "earlier implementation",
+        "explanation": "Illustrative mapping supplied by the demo producer, not an inferred canonical relationship.",
+        "evidenceState": "stale",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-038"
+          }
+        ]
+      },
+      {
+        "id": "demo-m5",
+        "sourceId": "REQ-012",
+        "targetId": "CA-030",
+        "label": "pending evidence",
+        "explanation": "Illustrative mapping supplied by the demo producer, not an inferred canonical relationship.",
+        "evidenceState": "unloaded",
+        "evidence": []
+      }
+    ],
+    "metric": {
+      "covered": 1,
+      "eligible": 6,
+      "definition": "Current, fully covered eligible source elements / all eligible source elements. Each source counts once; partial, gap, unknown, stale, and unloaded results stay in the denominator."
+    }
+  }
+}

@@ -247,9 +247,9 @@ async function run() {
       );
     }),
 
-    check("MCP: list_aspects", async function () {
-      var r = await mcpRequest(mcpPort, "list_aspects", {});
-      assert.ok(r && r.result, "list_aspects result");
+    check("MCP: list_aspect", async function () {
+      var r = await mcpRequest(mcpPort, "list_aspect", {});
+      assert.ok(r && r.result, "list_aspect result");
     }),
 
     check("MCP: list_all_elements", async function () {
@@ -384,6 +384,57 @@ async function run() {
     }),
 
     // ── Element deletion ─────────────────────────────────────────────
+    // @implements COM-1849
+    check("Source delete command requires confirmation and archives the source", async function () {
+      const fs = require("fs");
+      const path = require("path");
+      const projectPath = vscode.workspace.workspaceFolders[0].uri.fsPath;
+      const manifest = require("js-yaml").load(fs.readFileSync(path.join(projectPath, "project.yaml"), "utf8"));
+      const identity = { project_key: manifest.key, project_path: projectPath };
+      const id = "SRC-9849";
+      const parse = (response) => {
+        assert.ok(!response.result.isError, JSON.stringify(response));
+        return JSON.parse(response.result.content[0].text);
+      };
+      const call = async (tool, args) => parse(await mcpRequest(mcpPort, tool, { ...identity, ...args }));
+      assert.strictEqual((await call("write_element", {
+        intent: "create", aspect: "sources", element_type: "source", id,
+        title: "UI source deletion", content: "Audit this source", derived_from: [],
+      })).status, "ok");
+      const refusal = await call("delete_element", { element_id: id });
+      assert.strictEqual(refusal.status, "error");
+      assert.match(refusal.message, /protected/);
+      const warning = vscode.window.showWarningMessage;
+      const info = vscode.window.showInformationMessage;
+      let confirmations = 0;
+      let confirmed = false;
+      // Replace only the dialog response; execute the real registered command
+      // against the running MCP server, including its guard and audit storage.
+      vscode.window.showWarningMessage = async (message, options, action) => {
+        assert.ok(message.includes(id));
+        assert.strictEqual(options.modal, true);
+        assert.strictEqual(action, "Delete");
+        confirmations++;
+        return confirmed ? "Delete" : undefined;
+      };
+      vscode.window.showInformationMessage = async () => undefined;
+      try {
+        await vscode.commands.executeCommand("specEditor.deleteElement", id);
+        assert.strictEqual((await call("read_element", { element_id: id })).id, id);
+        confirmed = true;
+        await vscode.commands.executeCommand("specEditor.deleteElement", id);
+        assert.strictEqual(confirmations, 2);
+        const list = await call("list_all_elements", { fields: "tree" });
+        assert.ok(!list.elements.some((element) => element.id === id));
+        const dir = path.join(projectPath, "aspects", "_deleted");
+        const archives = fs.readdirSync(dir).filter((file) => file.startsWith(id + "_"));
+        assert.strictEqual(archives.length, 1);
+        assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, archives[0]), "utf8")).content, "Audit this source");
+      } finally {
+        vscode.window.showWarningMessage = warning;
+        vscode.window.showInformationMessage = info;
+      }
+    }),
     check(
       "Scenario: deleteElement removes element from list (with tree trace)",
       async function () {

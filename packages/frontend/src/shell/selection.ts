@@ -3,7 +3,7 @@
 /**
  * shell/selection.ts — the app's "currently selected element" + "current
  * view" as shared, module-level state (rather than `pages/index.tsx`
- * `useState`), so a component registered generically by a Pro bundle —
+ * `useState`), so a component registered generically by a plugin bundle —
  * a header action (`registerHeaderAction`), a view's own `tools`/
  * `sidebar`, a diagram overlay's `inspector` — can read/change it without
  * `pages/index.tsx` having to thread a bespoke callback prop through the
@@ -26,8 +26,15 @@ export interface SelectionState {
   viewMode: string;
 }
 
-let state: SelectionState = { selectedId: null, viewMode: "diagram" };
+// SCR-019: Owner Inbox is the default route — same fallback value as
+// `components/ViewSwitcher.tsx`'s `resolveStoredViewMode`/`loadViewMode`,
+// which overwrite this on mount (`pages/index.tsx`'s first effect) once
+// they've resolved whatever's actually persisted.
+let state: SelectionState = { selectedId: null, viewMode: "inbox" };
 const listeners = new Set<() => void>();
+
+/** @implements STE-060 — question ids belong to Inbox selection, including nonnumeric ids. */
+const isElementId = (id: string | null): boolean => id === null || !id.startsWith("Q-");
 
 function setState(next: Partial<SelectionState>): void {
   state = { ...state, ...next };
@@ -43,9 +50,15 @@ function getSnapshot(): SelectionState {
   return state;
 }
 
+/** The selected element outside React (host bridges such as `atlasHost`). */
+export function getSelectedId(): string | null {
+  return state.selectedId;
+}
+
 export interface UseSelectionResult extends SelectionState {
-  /** Select an element without changing the current view. */
-  selectElement: (id: string) => void;
+  /** Select an element (or clear the selection with `null`) without
+   * changing the current view. */
+  selectElement: (id: string | null) => void;
   /** Select an element AND switch to the given view id in one step — the
    * cross-view "jump" pattern (a sidebar tree entry, a header action's
    * "captured — jump to Pipeline", "⟲ Reengineer… — jump to Agents"). */
@@ -57,8 +70,8 @@ export interface UseSelectionResult extends SelectionState {
 export function useSelection(): UseSelectionResult {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  const selectElement = useCallback((id: string) => setState({ selectedId: id }), []);
-  const navigateTo = useCallback((id: string, viewId: string) => setState({ selectedId: id, viewMode: viewId }), []);
+  const selectElement = useCallback((id: string | null) => { if (isElementId(id)) setState({ selectedId: id }); }, []);
+  const navigateTo = useCallback((id: string, viewId: string) => setState(isElementId(id) ? { selectedId: id, viewMode: viewId } : { viewMode: viewId }), []);
   const setViewMode = useCallback((viewId: string) => setState({ viewMode: viewId }), []);
 
   return { ...snapshot, selectElement, navigateTo, setViewMode };

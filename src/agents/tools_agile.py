@@ -42,12 +42,12 @@ class INVESTReport:
     def format_markdown(self) -> str:
         """Format report as Markdown for the orchestrator."""
         lines = [
-            f"# INVEST Validation Report",
-            f"",
+            "# INVEST Validation Report",
+            "",
             f"**Stories checked:** {self.total_stories}",
             f"**Passed:** {self.passed}",
             f"**Violations:** {len(self.violations)}",
-            f"",
+            "",
         ]
         if not self.violations:
             lines.append("✅ All stories pass INVEST criteria.")

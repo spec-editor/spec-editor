@@ -5,6 +5,7 @@ into a valid OpenAPI 3.0 specification document.
 """
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -48,7 +49,7 @@ def build_openapi_spec(
     api_title = _get_attr(service, "title", service.title)
     api_description = _get_attr(service, "description", service.content)
 
-    spec = {
+    spec: dict[str, Any] = {
         "openapi": "3.0.3",
         "info": {
             "title": api_title,
@@ -74,7 +75,7 @@ def build_openapi_spec(
         properties_str = _get_attr(schema, "properties", "")
         required_str = _get_attr(schema, "required_fields", "")
 
-        schema_def = {"type": schema_type}
+        schema_def: dict[str, Any] = {"type": schema_type}
         if properties_str:
             schema_def["properties"] = {}
             for prop in properties_str.split(","):

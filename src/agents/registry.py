@@ -1,17 +1,12 @@
 """Data-driven agent/team registry.
 
 Reads a v2 ``agents.yaml`` (teams, agents, LLM profiles, budgets, memory and
-delegation policy, gates) when the project provides one in that shape, and
-falls back to today's hardcoded defaults (previously hardcoded directly in
-``src/agents/teams.py``) when the file is absent or uses the legacy (v1)
-schema — ``agents.agent_1/agent_2/orchestrator`` with provider/model/
-temperature/max_tokens.
+delegation policy, gates). An absent configuration uses built-in defaults;
+an unsupported configuration shape raises a validation error.
 
 See ``data/agents.example.yaml`` for a fully documented v2 example.
 
-``src/agents/teams.py`` is a thin facade over this module kept for backward
-compatibility (identical function signatures / dict shapes for existing
-callers such as ``src/mcp/system_tools.py``).
+``src/agents/teams.py`` exposes the registry to the Agents tree.
 """
 
 from __future__ import annotations
@@ -25,7 +20,33 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from src.delegation import skill_md
+from src.delegation.manager_skill import (
+    DELEGATE_SKILL,
+    is_manager_role,
+    with_delegate_skill,
+)
+from src.delegation.role_spec import RoleSpec as ComposedRoleSpec
+from src.delegation.role_store import (
+    load_composed_roles,
+    write_composed_file,
+)
 from src.hooks import get_plugins
+from src.providers.coder_tool_policy import (
+    assert_coder_toolset_safe,
+    require_approved_coder_toolset,
+)
+from src.providers.mcp_access import is_coder_role
+from src.providers.role_llm import (
+    ResolvedRoleLLM,
+    RoleLLMConfig,
+    check_no_role_universally_falls_back,
+    load_role_llm_config,
+)
+from src.tracing import implements, implements_module
+
+implements_module("COM-237")
+
 
 logger = logging.getLogger(__name__)
 
@@ -45,28 +66,6 @@ ALL_ASPECTS: list[str] = [
 ]
 
 # ──────────────────────────────────────────────────────────────────
-# Legacy (v1) agents.yaml key -> default agent key mapping
-#
-# Legacy schema (see ``agents.yaml`` at repo root and
-# ``src/config/settings.py::AgentsConfig``) only knows three agent slots:
-# ``agent_1``, ``agent_2`` and ``orchestrator``, each with
-# provider/model/temperature/max_tokens. We map those onto the hardcoded
-# default agents whose ``role`` matches the same slot:
-#   agent_1      -> analytic-1   (role "agent-1",  primary analyst)
-#   agent_2      -> analytic-2   (role "agent-2",  cross-aspect linker)
-#   orchestrator -> product-mgr  (role "analyst-manager", coordinates
-#                                 analysts — the closest default equivalent
-#                                 of the legacy "orchestrator" slot)
-# ──────────────────────────────────────────────────────────────────
-
-LEGACY_KEY_MAP: dict[str, str] = {
-    "agent_1": "analytic-1",
-    "agent_2": "analytic-2",
-    "orchestrator": "product-mgr",
-}
-
-
-# ──────────────────────────────────────────────────────────────────
 # Hardcoded defaults (copied verbatim from the former teams.py TEAMS/AGENTS)
 # ──────────────────────────────────────────────────────────────────
 
@@ -81,7 +80,7 @@ DEFAULT_TEAMS: list[dict[str, Any]] = [
         "key": "project",
         "name": "Project Team",
         "description": "Implementation, testing, and delivery.",
-        "agents": ["project-mgr", "coder", "qa", "devops"],
+        "agents": ["project-mgr", "coder", "qa", "devops", "reengineer"],
     },
     {
         "key": "vscode",
@@ -96,8 +95,10 @@ DEFAULT_AGENTS: dict[str, dict[str, Any]] = {
     "product-mgr": {
         "name": "Product Mgr",
         "team": "product",
-        "role": "analyst-manager",
-        "skills": [],
+        "role": "analysis-coordinator",
+        # The Product Manager delegates by default: at `init` it initiates the
+        # team of roles for the project's domain (MOD-015 / COM-080).
+        "skills": [DELEGATE_SKILL],
         "aspects": ALL_ASPECTS,
         "description": "Coordinates analysts and reviews confirmed bugs against the spec.",
         "system_prompt_source": "",
@@ -107,8 +108,14 @@ DEFAULT_AGENTS: dict[str, dict[str, Any]] = {
         "team": "product",
         "role": "agent-1",
         "skills": ["system_analyst"],
-        "aspects": ["sources", "modules", "user_scenarios", "user_interface",
-                    "data_entities", "non_functional"],
+        "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+        ],
         "description": "Primary analyst — creates specification elements from sources.",
         "system_prompt_source": "prompts:spec_agent",
     },
@@ -125,8 +132,12 @@ DEFAULT_AGENTS: dict[str, dict[str, Any]] = {
     "project-mgr": {
         "name": "Project Mgr",
         "team": "project",
-        "role": "project-manager",
-        "skills": ["project_manager"],
+        "role": "delivery-coordinator",
+        # The Project Manager delegates by default too — its half of MOD-015
+        # composes a specialised role for the task at hand (COM-081).
+        # `software_architect` is its automation-carrier skill, attached
+        # directly rather than through the role composer.
+        "skills": ["project_manager", DELEGATE_SKILL, "software_architect"],
         "aspects": ALL_ASPECTS,
         "description": "Coordinates the feedback loop: collect → analyse → ingest → update → code.",
         "system_prompt_source": "skill:project_manager",
@@ -158,6 +169,15 @@ DEFAULT_AGENTS: dict[str, dict[str, Any]] = {
         "description": "Builds and deploys artifacts; diagnoses build errors.",
         "system_prompt_source": "skill:devops",
     },
+    "reengineer": {
+        "name": "Reengineer",
+        "team": "project",
+        "role": "reengineer",
+        "skills": ["reengineer"],
+        "aspects": ["modules", "implementation"],
+        "description": "Rebuilds the spec from an existing code directory.",
+        "system_prompt_source": "skill:reengineer",
+    },
     # ── VSCode Team ──
     "vscode-copilot": {
         "name": "VSCode",
@@ -177,23 +197,18 @@ DEFAULT_AGENTS: dict[str, dict[str, Any]] = {
 
 
 class LLMRoute(BaseModel):
-    """A single provider/model route in an LLM profile's fallback chain."""
+    """A single provider/model route in an LLM profile's fallback chain.
+
+    A route says *where* a call goes, never what it costs: prices belong to
+    the ``llm.models`` registry (ENT-008) and are read from it by
+    :class:`~src.providers.pricing.PriceTable`, so a route that carried its
+    own ``price:`` would be a second place to state one.
+    """
 
     provider: str
     model: str
     temperature: float | None = None
     max_tokens: int | None = None
-    price: dict[str, float | None] | None = Field(
-        default=None,
-        description=(
-            "Optional per-route cost-estimation override: "
-            "{input_per_m, output_per_m, cache_read_per_m?}. Takes "
-            "precedence over data/llm_prices.yaml and local.yaml's "
-            "llm_prices: — see src.providers.pricing.PriceTable.load. Kept "
-            "as a plain dict (not ModelPrice) to avoid a registry -> "
-            "providers.pricing import for what is otherwise just schema."
-        ),
-    )
 
 
 class SuspensionPolicy(BaseModel):
@@ -307,28 +322,53 @@ class RegistryConfig(BaseModel):
     agents: dict[str, AgentSpec] = Field(default_factory=dict)
     llm_profiles: dict[str, LLMProfile] = Field(default_factory=dict)
     roles: dict[str, RoleSpec] = Field(default_factory=dict)
+    role_llm: RoleLLMConfig = Field(
+        default_factory=load_role_llm_config,
+        description=(
+            "Per-role model/effort routing table (COM-059): the shipped "
+            "defaults merged with `roles.<role>.llm` from agents.yaml and "
+            "then from local.yaml. Read through "
+            "`AgentRegistry.resolve_role_llm`."
+        ),
+    )
     max_rounds: int = 20
     max_time_minutes: int = 30
-    source: Literal["v2", "legacy", "default"] = "default"
+    source: Literal["v2", "default"] = "default"
 
 
 # Fields of AgentSpec that are recognized per-agent keys; anything else in a
 # raw agent dict (hardcoded default metadata or a v2 YAML mapping) is kept
 # verbatim in ``AgentSpec.extra`` so nothing is lost.
 _KNOWN_AGENT_FIELDS = {
-    "name", "role", "role_ref", "team", "skills", "aspects", "llm_profile", "llm",
-    "budget", "memory", "delegation", "gates", "paused",
+    "name",
+    "role",
+    "role_ref",
+    "team",
+    "skills",
+    "aspects",
+    "llm_profile",
+    "llm",
+    "budget",
+    "memory",
+    "delegation",
+    "gates",
+    "paused",
 }
 
 
 def _build_agent_spec(
-    key: str, raw: dict[str, Any], *, source: Literal["yaml", "default", "composed"] = "yaml"
+    key: str,
+    raw: dict[str, Any],
+    *,
+    source: Literal["yaml", "default", "composed"] = "yaml",
 ) -> AgentSpec:
     """Build an :class:`AgentSpec` from a raw dict, preserving unknown keys."""
     if not isinstance(raw, dict):
         raw = {}
     known: dict[str, Any] = {k: v for k, v in raw.items() if k in _KNOWN_AGENT_FIELDS}
-    extra: dict[str, Any] = {k: v for k, v in raw.items() if k not in _KNOWN_AGENT_FIELDS}
+    extra: dict[str, Any] = {
+        k: v for k, v in raw.items() if k not in _KNOWN_AGENT_FIELDS
+    }
     known.setdefault("name", key)
     if isinstance(known.get("llm"), dict):
         known["llm"] = LLMRoute(**known["llm"])
@@ -364,24 +404,12 @@ def _is_v2(data: dict[str, Any]) -> bool:
 
     A file is v2 if ``version == 2`` OR it has a top-level ``teams:`` list OR
     ``agents:`` is a mapping whose values contain a non-empty ``role``
-    value. Otherwise it is treated as legacy.
-
-    The ``role`` check deliberately requires a *truthy* value, not merely
-    the key's presence: ``spec-editor init``'s legacy path (no
-    methodology ``roles:`` — see ``src/cli/commands_init.py``) writes each
-    agent slot via ``AgentConfig.model_dump()``, and ``AgentConfig`` always
-    has a ``role: str = ""`` field, so every real legacy-shaped
-    ``agents.yaml`` this codebase itself produces already carries a
-    (empty) ``"role"`` key. Treating mere key-presence as "v2" would
-    misdetect that real output as v2 and silently drop the user's chosen
-    provider/model (``_parse_v2`` has no ``LEGACY_KEY_MAP`` remapping) —
-    this is not a hypothetical: it is exactly what a fresh ``init`` on any
-    methodology without ``roles:`` produces.
+    value. An explicit version must be 2.
     """
     if not isinstance(data, dict):
         return False
-    if data.get("version") == 2:
-        return True
+    if "version" in data:
+        return data["version"] == 2
     if isinstance(data.get("teams"), list):
         return True
     agents = data.get("agents")
@@ -392,8 +420,11 @@ def _is_v2(data: dict[str, Any]) -> bool:
     return False
 
 
+@implements("COM-2195")
 def _parse_v2(data: dict[str, Any]) -> RegistryConfig:
     """Parse a v2 agents.yaml dict into a validated RegistryConfig.
+
+
 
     Raises:
         ValueError: unknown llm_profile reference, team referencing an
@@ -406,7 +437,11 @@ def _parse_v2(data: dict[str, Any]) -> RegistryConfig:
             prof = {}
         chain = [LLMRoute(**r) for r in (prof.get("chain") or [])]
         suspension_raw = prof.get("suspension") or {}
-        suspension = SuspensionPolicy(**suspension_raw) if isinstance(suspension_raw, dict) else SuspensionPolicy()
+        suspension = (
+            SuspensionPolicy(**suspension_raw)
+            if isinstance(suspension_raw, dict)
+            else SuspensionPolicy()
+        )
         llm_profiles[name] = LLMProfile(name=name, chain=chain, suspension=suspension)
 
     # Agents
@@ -425,12 +460,14 @@ def _parse_v2(data: dict[str, Any]) -> RegistryConfig:
         for t in teams_raw:
             if not isinstance(t, dict) or "key" not in t:
                 continue
-            teams.append(TeamSpec(
-                key=t["key"],
-                name=t.get("name", t["key"]),
-                description=t.get("description", ""),
-                agents=list(t.get("agents", [])),
-            ))
+            teams.append(
+                TeamSpec(
+                    key=t["key"],
+                    name=t["name"] if "name" in t else t["key"],
+                    description=t.get("description", ""),
+                    agents=list(t.get("agents", [])),
+                )
+            )
 
     # Validation
     for agent_key, agent in agents.items():
@@ -456,72 +493,6 @@ def _parse_v2(data: dict[str, Any]) -> RegistryConfig:
     )
 
 
-def _build_legacy_config(data: dict[str, Any]) -> RegistryConfig:
-    """Build a RegistryConfig from a legacy (v1) agents.yaml dict.
-
-    Starts from the hardcoded defaults and overlays legacy per-agent LLM
-    settings (provider/model/temperature/max_tokens) onto the mapped
-    default agents (see ``LEGACY_KEY_MAP``). Default agents *not* covered
-    by ``LEGACY_KEY_MAP`` (e.g. ``project-mgr``, ``coder``, ``qa``,
-    ``devops``, ``vscode-copilot``) have no legacy slot of their own, so —
-    when the legacy file configures ``agent_1`` — they inherit *that*
-    route rather than being left with ``llm=None`` (which would otherwise
-    make ``create_provider_for_role``/``create_provider_for_agent`` fall
-    all the way back to a hardcoded default provider/model instead of the
-    project's actual configured model). Never raises — falls back to
-    plain defaults (still tagged 'legacy') on any parsing problem.
-    """
-    config = _build_default_config()
-    try:
-        agents_data = data.get("agents", {})
-        if not isinstance(agents_data, dict):
-            agents_data = {}
-
-        new_agents = dict(config.agents)
-        for legacy_key, default_key in LEGACY_KEY_MAP.items():
-            raw = agents_data.get(legacy_key)
-            if not isinstance(raw, dict):
-                continue
-            spec = new_agents.get(default_key)
-            if spec is None:
-                continue
-            route = LLMRoute(
-                provider=str(raw.get("provider", "openai")),
-                model=str(raw.get("model", "gpt-4o")),
-                temperature=raw.get("temperature"),
-                max_tokens=raw.get("max_tokens"),
-            )
-            new_agents[default_key] = spec.model_copy(update={"llm": route})
-
-        agent_1_raw = agents_data.get("agent_1")
-        if isinstance(agent_1_raw, dict):
-            agent_1_route = LLMRoute(
-                provider=str(agent_1_raw.get("provider", "openai")),
-                model=str(agent_1_raw.get("model", "gpt-4o")),
-                temperature=agent_1_raw.get("temperature"),
-                max_tokens=agent_1_raw.get("max_tokens"),
-            )
-            covered_keys = set(LEGACY_KEY_MAP.values())
-            for key, spec in new_agents.items():
-                if key in covered_keys or spec.llm is not None:
-                    continue
-                new_agents[key] = spec.model_copy(update={"llm": agent_1_route})
-
-        max_rounds = int(data.get("max_rounds", config.max_rounds))
-        max_time_minutes = int(data.get("max_time_minutes", config.max_time_minutes))
-
-        return config.model_copy(update={
-            "agents": new_agents,
-            "source": "legacy",
-            "max_rounds": max_rounds,
-            "max_time_minutes": max_time_minutes,
-        })
-    except Exception:
-        # Legacy parsing must never raise — fall back to plain defaults,
-        # still tagged as 'legacy' since a legacy-shaped file was found.
-        return config.model_copy(update={"source": "legacy"})
-
-
 def _load_yaml_dict(path: Path) -> dict[str, Any] | None:
     """Load and parse a YAML file into a dict; returns None on any failure."""
     try:
@@ -538,9 +509,8 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
     mapping key, so a duplicate agent key (e.g. two ``coder-1:`` entries
     under ``agents:``) would otherwise disappear before Python even sees a
     dict. This loader is used only for files already detected as v2 (see
-    :func:`_is_v2`), so that "duplicate agent keys -> error" can actually
-    be enforced; the legacy/default path never needs it and must never
-    raise regardless of what a legacy file contains.
+    :func:`_is_v2`), so that duplicate agent keys raise an error before
+    schema validation.
     """
 
 
@@ -572,19 +542,16 @@ def _load_yaml_dict_strict(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+@implements("REQ-010")
 def _config_from_data(data: dict[str, Any] | None) -> RegistryConfig:
-    """Detect schema version and build the corresponding RegistryConfig."""
+    """Parse the current schema, using defaults only without configuration."""
     if not data:
         return _build_default_config()
-    try:
-        if _is_v2(data):
-            return _parse_v2(data)
-        return _build_legacy_config(data)
-    except ValueError:
-        # v2 validation errors are real errors — propagate them.
-        raise
-    except Exception:
-        return _build_default_config()
+    if not _is_v2(data):
+        raise ValueError(
+            "Unsupported agents.yaml schema; use the v2 agent/team configuration."
+        )
+    return _parse_v2(data)
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -593,7 +560,7 @@ def _config_from_data(data: dict[str, Any] | None) -> RegistryConfig:
 #   plugins (SpecEditorPlugin.register_agent_roles(), finally consumed) <
 #   agents.yaml: roles: (explicit overrides)
 # Each later source wins on a role-name collision. Kept entirely separate
-# from _config_from_data/_parse_v2/_build_legacy_config (which have no
+# from _config_from_data/_parse_v2 (which have no
 # project_path to consult a project's methodology.yaml with) — roles are
 # resolved by AgentRegistry.load()/from_dict() and attached afterward.
 # ──────────────────────────────────────────────────────────────────
@@ -684,7 +651,9 @@ def _roles_from_plugins() -> dict[str, RoleSpec]:
     try:
         plugins = get_plugins()
     except Exception:
-        logger.warning("Failed to discover plugins for role registration", exc_info=True)
+        logger.warning(
+            "Failed to discover plugins for role registration", exc_info=True
+        )
         return result
 
     for plugin in plugins:
@@ -704,6 +673,7 @@ def _roles_from_plugins() -> dict[str, RoleSpec]:
     return result
 
 
+@implements("REQ-167")
 def _roles_from_yaml(data: dict[str, Any] | None) -> dict[str, RoleSpec]:
     """Roles from ``agents.yaml``'s top-level ``roles:`` mapping
     (``{role_name: {title?, description?, skills?, aspects?,
@@ -720,8 +690,17 @@ def _roles_from_yaml(data: dict[str, Any] | None) -> dict[str, RoleSpec]:
     if not isinstance(raw_roles, dict):
         return result
     for name, raw in raw_roles.items():
+        from src.agents.role_alias import canonical_role
+
+        name = canonical_role(name, source="agents.yaml")
         if not isinstance(raw, dict):
             raw = {}
+        if set(raw) <= {"llm"}:
+            # Routing-only entry (`roles: <role>: llm: {model, effort}` —
+            # COM-059, read by src.providers.role_llm). It says nothing
+            # about what the role *is*, so it must not replace a role the
+            # methodology or a plugin defined under the same name.
+            continue
         try:
             result[name] = RoleSpec(
                 name=name,
@@ -735,21 +714,59 @@ def _roles_from_yaml(data: dict[str, Any] | None) -> dict[str, RoleSpec]:
                 source="yaml",
             )
         except Exception:
-            logger.warning("Ignoring malformed agents.yaml role '%s'", name, exc_info=True)
+            logger.warning(
+                "Ignoring malformed agents.yaml role '%s'", name, exc_info=True
+            )
     return result
 
 
+@implements("MOD-015", "COM-258", "COM-262")
 def _build_roles(
     data: dict[str, Any] | None, project_path: str | Path | None
 ) -> dict[str, RoleSpec]:
     """Union of role sources, in increasing precedence: methodology ->
     plugins -> ``agents.yaml: roles:``. Later sources overwrite earlier
     ones on a role-name collision.
+
+    Whichever source a manager's role came from, it leaves here carrying
+    ``delegate``: MOD-015 attaches the skill to both managers by default, and
+    doing it on the union rather than in each source is what makes "by
+    default" true of a methodology's ``project_manager`` and of a role a
+    project redeclared in ``agents.yaml`` alike. The skill is added, never
+    substituted — a role keeps the skills its source gave it.
+
+    Whichever source declared the coder's ``tools:``, it is checked here
+    against COM-258's catalog before the role ever reaches a launch: a
+    coder role naming
+    :data:`~src.providers.coder_tool_policy.NON_INTERACTIVE_UNSAFE_TOOLS`
+    fails registry loading with :class:`~src.providers.coder_tool_policy.UnsafeCoderToolError`,
+    naming the tool, rather than being silently logged and skipped the way
+    an otherwise-malformed role entry is.
+
+
+    A coder ``tools:`` differing from the approved set with no owner gate
+    decision is refused too, naming the difference (COM-262).
+
+
+
     """
     roles: dict[str, RoleSpec] = {}
     roles.update(_roles_from_methodology(project_path))
     roles.update(_roles_from_plugins())
     roles.update(_roles_from_yaml(data))
+    for name, role in roles.items():
+        if is_manager_role(name) and DELEGATE_SKILL not in role.skills:
+            roles[name] = role.model_copy(
+                update={"skills": with_delegate_skill(role.skills)}
+            )
+        if is_coder_role(name):
+            assert_coder_toolset_safe(role.tools, context=f"role {name!r}")
+            if role.tools:
+                require_approved_coder_toolset(
+                    role.tools,
+                    context=f"role {name!r}",
+                    project_path=project_path,
+                )
     return roles
 
 
@@ -771,6 +788,7 @@ def _infer_role_refs(
     return result
 
 
+@implements("COM-2195")
 def _load_composed_config(
     project_path: str | Path,
 ) -> tuple[dict[str, AgentSpec], list[TeamSpec]]:
@@ -782,6 +800,8 @@ def _load_composed_config(
     content, since this file only ever holds agents the registry itself
     composed via :meth:`AgentRegistry.instantiate_role`. Never raises —
     an absent or unreadable file simply contributes nothing.
+
+
     """
     path = Path(project_path) / "agents.composed.yaml"
     if not path.exists():
@@ -807,7 +827,7 @@ def _load_composed_config(
             teams.append(
                 TeamSpec(
                     key=t["key"],
-                    name=t.get("name", t["key"]),
+                    name=t["name"] if "name" in t else t["key"],
                     description=t.get("description", ""),
                     agents=list(t.get("agents", [])),
                 )
@@ -820,37 +840,123 @@ def _load_composed_config(
 # ──────────────────────────────────────────────────────────────────
 
 
-def load_skill_prompts(project_path: str | Path) -> dict[str, str]:
-    """Load skill prompts from all known skill sources.
+@implements("COM-051")
+def load_skill_prompts(
+    project_path: str | Path, names: list[str] | None = None
+) -> dict[str, str]:
+    """Prompts of the explicitly requested skills (COM-051).
 
-    Uses SkillsRegistry to match the agent's own loading logic:
-      - data/skills/ (individual skill files, e.g. coding.yaml, reengineer.yaml)
-      - data/skills.yaml (flat list, shipped with the package)
-      - <project>/skills.yaml + <project>/skills/ (project overrides)
+    Goes through the one catalog loader
+    (``src.delegation.skill_md.load_skill_catalog`` of the core) via
+    :func:`src.delegation.skill_catalog_service.load_skill_prompts`; no
+    names loads nothing.
+
+
     """
-    from src.config.skills import SkillsRegistry
+    from src.delegation.skill_catalog_service import (
+        load_skill_prompts as _load_catalog_prompts,
+    )
 
-    root = Path(__file__).resolve().parent.parent.parent  # src/agents → src → root
-    sources: list[Path] = []
-    pkg_skills_dir = root / "data" / "skills"
-    pkg_skills_file = root / "data" / "skills.yaml"
-    proj_skills_dir = Path(project_path) / "skills"
-    proj_skills_file = Path(project_path) / "skills.yaml"
+    return _load_catalog_prompts(project_path, names=names or [])
 
-    if pkg_skills_dir.is_dir():
-        sources.append(pkg_skills_dir)
-    if pkg_skills_file.exists():
-        sources.append(pkg_skills_file)
-    if proj_skills_dir.is_dir():
-        sources.append(proj_skills_dir)
-    if proj_skills_file.exists():
-        sources.append(proj_skills_file)
 
-    registry = SkillsRegistry(sources if sources else None)
-    return {
-        skill.name: skill.prompt
-        for skill in registry.list()
+@implements("COM-661")
+def resolve_role_skills(project_path: str | Path, role: str) -> list[str]:
+    """Skills a role's worker requests from the catalog: the union, in first-seen
+    order, of the role record's ``skills`` and the ``skills`` of every agent
+    entry whose ``role`` or ``role_ref`` is this role, from ``agents.yaml`` /
+    ``agents.composed.yaml`` (with project overrides). The role name is never a skill; a role with no configured
+    skills gets ``[]`` and starts without loading skills.
+
+
+    """
+    registry = AgentRegistry.load(project_path)
+    return _role_skills(registry.get_role(role), registry.config.agents, role)
+
+
+def _role_skills(
+    spec: RoleSpec | None, agents: dict[str, AgentSpec], role: str
+) -> list[str]:
+    """The one skill-union rule behind :func:`resolve_role_skills`; also used by
+    :func:`validate_role_skills`, which runs while the registry is still loading."""
+    skills: list[str] = list(spec.skills) if spec is not None else []
+    for agent in agents.values():
+        if role in (agent.role, agent.role_ref):
+            skills.extend(agent.skills)
+    return list(dict.fromkeys(skills))
+
+
+class RoleSkillsConfigError(ValueError):
+    """Start-up refused: roles name skills missing from the catalog or with an empty prompt."""
+
+
+@implements("COM-662")
+def validate_role_skills(
+    project_path: str | Path,
+    roles: dict[str, RoleSpec],
+    agents: dict[str, AgentSpec] | None = None,
+) -> None:
+    """Check every skill configured for every role is in the catalog with a
+    non-empty prompt. Runs in config validation at start, before any worker.
+
+    Raises :class:`RoleSkillsConfigError` listing the role–skill pairs and
+    journals the refusal so the owner sees it beyond a worker log.
+
+
+    """
+    from src.config._data_path import data_path
+
+    agent_map = agents or {}
+    role_names = set(roles) | {
+        r for a in agent_map.values() for r in (a.role, a.role_ref) if r
     }
+    wanted = {
+        name: _role_skills(roles.get(name), agent_map, name)
+        for name in sorted(role_names)
+    }
+    names = sorted({s for skills in wanted.values() for s in skills})
+    if not names:
+        return
+    load_skill_catalog = skill_md.load_skill_catalog
+    catalog = load_skill_catalog(
+        [data_path("skills"), Path(project_path) / "skills"], names
+    )
+    loaded = {name: skill.prompt for name, skill in catalog.items()}
+    bad = [
+        (role, skill)
+        for role, skills in wanted.items()
+        for skill in skills
+        if not (loaded.get(skill) or "").strip()
+    ]
+    if not bad:
+        return
+    pairs = ", ".join(f"{role}:{skill}" for role, skill in bad)
+    for role in dict.fromkeys(r for r, _ in bad):
+        logger.error(
+            "RoleSkillsConfigError: role %s skills missing or empty: %s",
+            role,
+            ", ".join(sk for r, sk in bad if r == role),
+        )
+    try:
+        from src.tracing import emit_op_event
+
+        emit_op_event(
+            "agents/role-skills-invalid",
+            "error",
+            "agents/role-skills-invalid",
+            {"error": "role_skills_invalid", "pairs": [list(p) for p in bad]},
+            project_path=Path(project_path),
+            elements=["COM-662"],
+            element_id="COM-662",
+            delivery=True,
+            operation="agents/role-skills-invalid",
+            outcome="error",
+        )
+    except Exception:
+        pass
+    raise RoleSkillsConfigError(
+        f"roles reference skills missing from the catalog or with an empty prompt: {pairs}"
+    )
 
 
 def load_prompt_templates(project_path: str | Path) -> dict[str, str]:
@@ -892,20 +998,30 @@ def read_usage(project_path: str | Path, role: str) -> dict[str, Any]:
 class AgentRegistry:
     """Data-driven registry of teams, agents, LLM profiles and policies."""
 
-    def __init__(self, config: RegistryConfig, project_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        config: RegistryConfig,
+        project_path: str | Path | None = None,
+        composed_roles: dict[str, ComposedRoleSpec] | None = None,
+    ) -> None:
         self.config = config
         self.project_path = Path(project_path) if project_path else None
+        #: ENT-007's composed roles, read from ``agents.composed.yaml``'s
+        #: ``roles:`` section at load time (COM-081). Keyed by role name;
+        #: empty when there is no project path or no such section.
+        #: Not to be confused with ``config.roles`` — the *declared* roles.
+        self.composed_roles: dict[str, ComposedRoleSpec] = composed_roles or {}
 
     # -- construction --------------------------------------------------
 
     @classmethod
-    def load(cls, project_path: str | Path) -> "AgentRegistry":
+    @implements("COM-081", "WID-140")
+    def load(cls, project_path: str | Path, *, routing: bool = True) -> AgentRegistry:
         """Load the registry from ``<project_path>/agents.yaml``.
 
-        Missing file → defaults with ``source="default"``. Legacy-schema
-        file → defaults overlaid with legacy per-agent model settings,
-        ``source="legacy"``. v2 file → fully parsed config, ``source="v2"``
-        (raises ``ValueError`` on validation errors).
+        Missing or empty configuration uses defaults with ``source="default"``.
+        A v2 file produces a parsed config with ``source="v2"``; unsupported
+        schemas and validation errors raise ``ValueError``.
 
         Also resolves ``roles`` (union of methodology/plugins/agents.yaml
         overrides — see :func:`_build_roles`), auto-infers
@@ -914,8 +1030,40 @@ class AgentRegistry:
         this registry itself composed via :meth:`instantiate_role` and
         persisted via :meth:`save_composed` — never the hand-edited
         ``agents.yaml``).
+
+        The per-role model/effort table (``roles.<role>.llm``, COM-059) is
+        loaded here too, so a project whose validator analyst carries the
+        author's profile — or whose ``llm:`` entry is malformed — fails at
+        startup with a ``RoleLLMConfigError`` (a ``ValueError``) instead of
+        at its first call.
+
+        The same file's ``roles:`` section — the composed ``RoleSpec``
+        records of ENT-007 — is read into :attr:`composed_roles` here, so a
+        manager asking whether a role for its task already exists reads
+        memory rather than the disk, and a record that does not match the
+        schema (or that widened its own rights) fails at startup too.
+
+        ``routing=False`` is for a reader that only displays the registry
+        and never routes a call through it (the Agents timeline): the
+        default-provider and universal-fallback routing checks are skipped,
+        so a routing misconfiguration does not hide agents or model names.
+
+
+
         """
         path = Path(project_path) / "agents.yaml"
+        try:
+            return cls._load(project_path, path, routing=routing)
+        except ValueError as exc:
+            from src.agents.invalid_config import report_invalid_config
+
+            report_invalid_config(project_path, path, exc)
+            raise
+
+    @classmethod
+    def _load(
+        cls, project_path: str | Path, path: Path, *, routing: bool
+    ) -> AgentRegistry:
         data: dict[str, Any] | None = None
         if path.exists():
             data = _load_yaml_dict(path)
@@ -923,8 +1071,6 @@ class AgentRegistry:
                 # Re-parse strictly so a literal duplicate key in the YAML
                 # text (which plain yaml.safe_load silently collapses) is
                 # caught and raised, rather than silently disappearing.
-                # Only done for v2-shaped files — the legacy/default path
-                # must never raise.
                 strict_data = _load_yaml_dict_strict(path)
                 if strict_data is not None:
                     data = strict_data
@@ -932,7 +1078,16 @@ class AgentRegistry:
         config = _config_from_data(data)
         roles = _build_roles(data, project_path)
         agents = _infer_role_refs(config.agents, roles)
-        config = config.model_copy(update={"agents": agents, "roles": roles})
+        role_llm = load_role_llm_config(
+            project_path, agents_data=data or {}, require_default_provider=routing
+        )
+        if routing:
+            check_no_role_universally_falls_back(
+                role_llm, (a.role for a in agents.values())
+            )
+        config = config.model_copy(
+            update={"agents": agents, "roles": roles, "role_llm": role_llm}
+        )
 
         composed_agents, composed_teams = _load_composed_config(project_path)
         if composed_agents:
@@ -945,10 +1100,15 @@ class AgentRegistry:
                 team_map[t.key] = t
             config = config.model_copy(update={"teams": list(team_map.values())})
 
-        return cls(config, project_path=project_path)
+        validate_role_skills(project_path, roles, config.agents)
+        return cls(
+            config,
+            project_path=project_path,
+            composed_roles=load_composed_roles(project_path),
+        )
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "AgentRegistry":
+    def from_dict(cls, data: dict[str, Any]) -> AgentRegistry:
         """Build a registry directly from a parsed agents.yaml-shaped dict.
 
         Intended for tests. Same detection/validation rules as :meth:`load`.
@@ -959,7 +1119,10 @@ class AgentRegistry:
         config = _config_from_data(data)
         roles = _build_roles(data, None)
         agents = _infer_role_refs(config.agents, roles)
-        config = config.model_copy(update={"agents": agents, "roles": roles})
+        role_llm = load_role_llm_config(agents_data=data or {}, local_data={})
+        config = config.model_copy(
+            update={"agents": agents, "roles": roles, "role_llm": role_llm}
+        )
         return cls(config)
 
     # -- queries ----------------------------------------------------------
@@ -999,6 +1162,34 @@ class AgentRegistry:
         if agent.llm is not None:
             return agent.llm
         return None
+
+    @implements("COM-059", "COM-195")
+    def resolve_role_llm(self, role: str) -> ResolvedRoleLLM:
+        """The model/effort a call of ``role`` runs on (COM-059, COM-195).
+
+        Every LLM call takes its model and effort from here — never from a
+        global ``llm.model`` or a per-backend ``coding.model``. Resolution
+        order is ``roles.<role>.llm`` in ``local.yaml`` (highest), then in
+        ``agents.yaml``, then the registry's own default; ``load`` rejects a
+        role set in more than one place, and rejects a project where every
+        role falls back while ``config/llm.models.yaml`` is configured. A
+        role with no entry in any configuration layer resolves to the
+        system default and says so (``fallback``), in the returned value
+        and in the log.
+
+
+
+        """
+        return self.config.role_llm.resolve(role)
+
+    def resolve_agent_llm(self, agent_key: str) -> ResolvedRoleLLM:
+        """The model/effort of an agent's calls — its role's profile.
+
+        An unknown agent key routes through the empty role, i.e. the system
+        default, marked as a fallback like any other unrouted role.
+        """
+        agent = self.get_agent(agent_key)
+        return self.resolve_role_llm(agent.role if agent is not None else "")
 
     def can_delegate(self, from_key: str, to_key: str) -> bool:
         """Whether ``from_key`` may delegate to ``to_key``.
@@ -1043,12 +1234,17 @@ class AgentRegistry:
         )
 
     def available_skills(self, project_path: str | Path) -> dict[str, str]:
-        """Union of skill prompts from skills.yaml/data/skills/*.yaml, the
+        """Union of skill prompts from the ``SKILL.md`` catalogs, the
         methodology's ``skills:`` list, and skills referenced by any known
         role (prompt "" for anything only declared in one of the latter
-        two — actual prompts only ever come from skills.yaml/data/skills/).
+        two — actual prompts only ever come from a ``SKILL.md``).
         """
-        result = dict(load_skill_prompts(project_path))
+        from src.extensions.symbols import plugin_symbol
+
+        SkillsMemoryService = plugin_symbol("skills_memory", "SkillsMemoryService")
+
+        catalog_names = [s.name for s in SkillsMemoryService(project_path).all_skills()]
+        result = dict(load_skill_prompts(project_path, catalog_names))
         method_path = Path(project_path) / "methodology.yaml"
         if method_path.exists():
             try:
@@ -1078,6 +1274,7 @@ class AgentRegistry:
     def get_role(self, name: str) -> RoleSpec | None:
         return self.config.roles.get(name)
 
+    @implements("COM-221", note="the LLM profile is resolved (own profile,")
     def instantiate_role(
         self, role_name: str, key: str | None = None, **overrides: Any
     ) -> AgentSpec:
@@ -1117,8 +1314,12 @@ class AgentRegistry:
             "source": "composed",
         }
         fields.update(overrides)
+
+        # then per-role routing, then the fallback) and its absence blocks
+        # activation in `apply_team`, not here.
         return AgentSpec(**fields)
 
+    @implements("COM-080", "COM-482")
     def save_composed(self, specs: list[AgentSpec], origin: str) -> None:
         """Append/update `specs` in ``<project_path>/agents.composed.yaml``
         (keyed by ``spec.key``) and refresh this registry's in-memory
@@ -1130,56 +1331,62 @@ class AgentRegistry:
         composed — so loading, updating, and ``yaml.safe_dump``-ing it
         back whole is safe. `origin` (e.g. an IMP id or "init") is
         recorded on each entry for traceability.
+
+        The load-merge-write runs under
+        :func:`~src.delegation.role_store.composed_file_lock` and the write
+        itself goes through :func:`~src.delegation.role_store.write_composed_file`
+        — the one atomic writer this file shares with
+        :func:`~src.delegation.role_store.save_composed_roles`, so a role
+        composed by a manager and an agent composed by this registry at the
+        same time never overwrite each other's section.
+
+
+
+
         """
         if self.project_path is None:
             raise ValueError("save_composed requires a project_path")
-        path = self.project_path / "agents.composed.yaml"
-        data = _load_yaml_dict(path) or {}
-        agents_raw = data.get("agents")
-        if not isinstance(agents_raw, dict):
-            agents_raw = {}
-
+        entries: dict[str, Any] = {}
         for spec in specs:
             # "source" is force-set on load (the `source="composed"` arg to
             # _build_agent_spec below), and "extra" is unwrapped back to
             # top-level keys — both excluded here so the round trip through
-            # _build_agent_spec (which buckets any top-level key it doesn't
-            # recognize into .extra) doesn't double-nest an "extra" key
-            # inside .extra, or leave a stray "source" key inside it.
+            # _build_agent_spec doesn't double-nest an "extra" key inside
+            # .extra, or leave a stray "source" key inside it.
             entry = spec.model_dump(
                 mode="json", exclude={"key", "source", "extra"}, exclude_none=True
             )
             entry.update(spec.extra)
             entry["origin"] = origin
-            agents_raw[spec.key] = entry
-        data["agents"] = agents_raw
-        path.write_text(
-            yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
-        )
+            entries[spec.key] = entry
+        write_composed_file(self.project_path / "agents.composed.yaml", agents=entries)
 
         merged = dict(self.config.agents)
         for spec in specs:
             merged[spec.key] = spec
         self.config = self.config.model_copy(update={"agents": merged})
 
+    @implements("COM-080", "COM-482")
     def remove_composed(self, key: str) -> bool:
         """Remove `key` from ``agents.composed.yaml`` and from this
         registry's in-memory ``config.agents``. Returns True if anything
         was actually removed.
+
+        Goes through the same lock and writer as :meth:`save_composed`
+        (:func:`~src.delegation.role_store.composed_file_lock`,
+        :func:`~src.delegation.role_store.write_composed_file`).
+
+
+
+
         """
         if self.project_path is None:
             raise ValueError("remove_composed requires a project_path")
         path = self.project_path / "agents.composed.yaml"
-        data = _load_yaml_dict(path) or {}
-        agents_raw = data.get("agents")
         removed = False
 
-        if isinstance(agents_raw, dict) and key in agents_raw:
-            del agents_raw[key]
-            data["agents"] = agents_raw
-            path.write_text(
-                yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8"
-            )
+        if key in (_load_yaml_dict(path) or {}).get("agents", {}):
+            write_composed_file(path, remove_agents=[key])
             removed = True
 
         existing = self.config.agents.get(key)

@@ -1,175 +1,178 @@
-"""Model price table for LLM cost estimation (``agent_stats.cost_usd``).
+"""What a call cost, priced from the one file that states a price.
 
-TUNABLE, LIST PRICES, NOT BILLING TRUTH — see ``data/llm_prices.yaml``'s own
-header comment. This module only turns (model id, :class:`LLMUsage`) into a
-best-effort USD estimate for trace/dashboard purposes; it is never a source
-of truth for actual billing.
+Estimating ``agent_stats.cost_usd`` for traces and dashboards needs a rate
+per token; the cost policy of the ``cycle`` plugin (COM-123) reads the same
+rates to compare accounts with. Both used to read a price table of their own
+(``data/llm_prices.yaml``, ``local.yaml: llm_prices:``, a per-agent
+``llm.price:``), which made four places where a rate could be written and
+three where it could go stale.
 
-Precedence (lowest to highest):
-  1. bundled ``data/llm_prices.yaml`` defaults
-  2. project ``local.yaml: llm_prices: {...}`` override
-  3. the calling agent's own resolved ``LLMRoute.price`` (passed to
-     :meth:`PriceTable.load` as ``route=``)
+There is now one: the ``llm.models`` registry (ENT-008,
+``config/llm.models.yaml``), read through
+:class:`~model_router.ModelRegistryService`. This module only *looks a
+model up in it*: it states no rate, carries no default and keeps no bundled
+table, so a model the registry does not declare has no price here either —
+:meth:`PriceTable.estimate_cost` answers ``None`` rather than inventing a
+number, exactly as the registry's absence rule says it should.
+
+The rates are the record's own, i.e. the model at multiplier 1. An effort
+level scales them, and the scaling is applied where the effort is actually
+known — :func:`model_router.cost.attempt_cost`, which prices one attempt
+at the rung it ran on.
+
+
 """
 
 from __future__ import annotations
 
-import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
-from src.config._data_path import data_path
+from src.providers import model_registry, model_registry_service
 from src.providers.base import LLMUsage
+from src.tracing import implements, implements_module
 
-if TYPE_CHECKING:
-    from src.agents.registry import LLMRoute
+implements_module("ENT-008")
 
 
+@implements("ENT-008")
 class ModelPrice(BaseModel):
-    """USD price per 1,000,000 tokens for one model (or glob pattern)."""
+    """USD price per 1,000,000 tokens for one model, as the registry states it.
+
+    The four rates ``llm.models`` declares: input and output (required),
+    cache read and cache write (optional; a missing one is derived by the
+    registry's own rule, FIE-036). Cache tokens are billed only at these
+    cache rates, stated or derived, never at the input rate.
+
+
+    """
 
     input_per_m: float
     output_per_m: float
     cache_read_per_m: float | None = None
+    cache_write_per_m: float | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    @implements("FIE-036")
+    def _derive_cache_rates(cls, data: Any) -> Any:
+        """Fill a missing cache rate the way the registry record does.
+
+        The rule lives in the core registry's
+        ``PricePerMillion._derive_cache_rates``.
 
 
-def _load_yaml_dict(path: Path) -> dict[str, Any]:
-    """Best-effort YAML->dict load; never raises, "" on any problem."""
-    if not path.exists():
-        return {}
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+        """
+        return model_registry.PricePerMillion._derive_cache_rates(data)  # type: ignore[operator]
+
+    @implements("ENT-008")
+    def cost_of(self, usage: LLMUsage) -> float:
+        """USD cost of one call's ``usage`` at this price.
+
+        ``usage.prompt_tokens`` is assumed to already include the cache read
+        and cache write tokens (true for every provider shape
+        ``src.providers.litellm_provider.extract_usage`` supports), so those
+        are taken out of it and billed at their own rates; the rest is input.
+        Cache tokens with no cache rate (none stated, no registry rule to
+        derive one) are unpriceable: :class:`ValueError`, never the input rate.
+
+
+        """
+        cache_read = max(usage.cache_read_tokens, 0)
+        cache_write = max(usage.cache_write_tokens, 0)
+        plain = max(usage.prompt_tokens - cache_read - cache_write, 0)
+        for tokens, rate, name in (
+            (cache_read, self.cache_read_per_m, "cache_read_per_m"),
+            (cache_write, self.cache_write_per_m, "cache_write_per_m"),
+        ):
+            if tokens and rate is None:
+                raise ValueError(f"{name} is unset: cache tokens cannot be priced")
+        cost = (
+            plain * self.input_per_m
+            + cache_read * (self.cache_read_per_m or 0.0)
+            + cache_write * (self.cache_write_per_m or 0.0)
+            + max(usage.completion_tokens, 0) * self.output_per_m
+        )
+        return cost / 1_000_000
 
 
 class PriceTable:
-    """Model-id/glob -> :class:`ModelPrice`, with fnmatch lookup and a
-    ``"default"`` fallback entry.
+    """The registry's prices, keyed the several ways callers spell a model.
 
-    See the module docstring for the merge precedence :meth:`load` applies.
+    Built by :meth:`load` from ``config/llm.models.yaml``: one entry per
+    record under its registry id, under the provider's own model id and
+    under its declared tier aliases and provider-qualified names, because a
+    caller may hold any of them. There is no ``"default"`` — an
+    unknown model is unpriced, not cheap.
     """
 
-    def __init__(
-        self,
-        entries: dict[str, ModelPrice],
-        route_price: tuple[str, ModelPrice] | None = None,
-    ) -> None:
+    def __init__(self, entries: dict[str, ModelPrice]) -> None:
         self._entries = dict(entries)
-        # A specific (model_id, price) pair from the calling agent's own
-        # LLMRoute.price — checked before any glob in `_entries` (see
-        # entry_for). Exact-match only: it overrides pricing for exactly
-        # the route's own model, not a family of models.
-        self._route_price = route_price
 
     # -- construction -----------------------------------------------------
 
     @classmethod
-    def load(
-        cls,
-        project_path: str | Path | None = None,
-        *,
-        route: LLMRoute | None = None,
-    ) -> PriceTable:
-        """Build the merged table for one project (and, optionally, one
-        resolved agent ``route``).
+    @implements("ENT-008", note="use the registry's name precedence for prices too.")
+    def load(cls, project_path: str | Path | None = None) -> PriceTable:
+        """The prices ``project_path``'s registry declares right now.
 
-        Never raises — any malformed source (bundled file, project
-        override, or route price) is skipped rather than propagated, so a
-        broken price table can never break cost estimation callers; it
-        just falls back to fewer/no entries (see :meth:`estimate_cost`'s
-        own ``None``-on-no-entry contract).
+        Never raises: a project with no registry (or one that does not
+        parse) has no prices here, and every lookup answers ``None`` — cost
+        estimation is a reader of the configuration, so it must not be the
+        thing that fails on a broken one. The router itself does fail on it,
+        loudly, before any money is spent.
         """
-        merged: dict[str, dict[str, Any]] = dict(
-            _load_yaml_dict(data_path("llm_prices.yaml"))
-        )
-
-        if project_path is not None:
-            local_yaml = Path(project_path) / "local.yaml"
-            overrides = _load_yaml_dict(local_yaml).get("llm_prices")
-            if isinstance(overrides, dict):
-                for key, price_raw in overrides.items():
-                    if isinstance(price_raw, dict):
-                        merged[key] = {**merged.get(key, {}), **price_raw}
-
         entries: dict[str, ModelPrice] = {}
-        for key, raw in merged.items():
-            if not isinstance(raw, dict):
-                continue
-            try:
-                entries[str(key)] = ModelPrice(**raw)
-            except Exception:
-                continue
+        try:
+            registry = model_registry_service.registry_service(project_path).snapshot()
+        except (
+            model_registry.ModelRegistryError,
+            OSError,
+        ):
+            return cls(entries)
+        prices = {}
+        for record in registry.models:
+            price = ModelPrice(
+                input_per_m=record.price.input_per_m,
+                output_per_m=record.price.output_per_m,
+                cache_read_per_m=record.price.cache_read_per_m,
+                cache_write_per_m=record.price.cache_write_per_m,
+            )
+            prices[record.id] = price
 
-        route_price: tuple[str, ModelPrice] | None = None
-        route_price_raw = getattr(route, "price", None) if route is not None else None
-        if isinstance(route_price_raw, dict):
-            try:
-                route_price = (route.model, ModelPrice(**route_price_raw))
-            except Exception:
-                route_price = None
-
-        return cls(entries, route_price)
+        for record in registry.models:
+            for name in record.names:
+                for key in (name, *(f"{name}/{effort}" for effort in record.efforts)):
+                    resolved = registry.canonical(key)
+                    if resolved is not None:
+                        entries[key] = prices[resolved.id]
+        return cls(entries)
 
     # -- lookup -------------------------------------------------------------
 
+    @implements("ENT-008", "REQ-010")
     def entry_for(self, model: str | None) -> ModelPrice | None:
-        """Resolve the price entry for ``model``.
+        """The registry's price for ``model``, or ``None`` if it declares none.
 
-        Order: the route's own price override (exact match only) -> the
-        first glob in the merged table that matches ``model`` (tried both
-        as given and, if it contains a ``"<provider>/"`` prefix, with that
-        prefix stripped) -> the table's ``"default"`` entry -> ``None``.
+        Provider-qualified names and effort suffixes must be declared by
+        the registry. Stripping arbitrary prefixes or suffixes could price
+        a model the registry rejects, including one under another provider.
+
+
+
         """
-        if model:
-            if self._route_price is not None and self._route_price[0] == model:
-                return self._route_price[1]
-
-            candidates = [model]
-            if "/" in model:
-                candidates.append(model.split("/", 1)[1])
-
-            for key, price in self._entries.items():
-                if key == "default":
-                    continue
-                if any(fnmatch.fnmatch(candidate, key) for candidate in candidates):
-                    return price
-
-        return self._entries.get("default")
+        if not model:
+            return None
+        return self._entries.get(model.strip())
 
     def estimate_cost(self, model: str | None, usage: LLMUsage) -> float | None:
         """USD cost estimate for one LLM call's ``usage``.
 
-        ``None`` only when no entry — model-specific or ``"default"`` —
-        could be resolved (i.e. the table has no ``"default"`` and
-        ``model`` matched nothing).
-
-        Cache-read tokens are priced at ``cache_read_per_m`` when the
-        matched entry defines one, else at the plain ``input_per_m`` rate.
-        ``usage.prompt_tokens`` is assumed to already include
-        ``cache_read_tokens`` (true for every provider shape
-        ``src.providers.litellm_provider.extract_usage`` supports), so the
-        non-cached portion billed at ``input_per_m`` is
-        ``prompt_tokens - cache_read_tokens``.
+        ``None`` when the registry declares no such model — the absence of a
+        record is an answer ("not available for routing"), so it is reported
+        as no estimate rather than as a zero bill.
         """
         entry = self.entry_for(model)
-        if entry is None:
-            return None
-
-        cache_read = max(usage.cache_read_tokens, 0)
-        prompt_billable = max(usage.prompt_tokens - cache_read, 0)
-        cache_rate = (
-            entry.cache_read_per_m
-            if entry.cache_read_per_m is not None
-            else entry.input_per_m
-        )
-        cost = (
-            prompt_billable * entry.input_per_m
-            + cache_read * cache_rate
-            + max(usage.completion_tokens, 0) * entry.output_per_m
-        )
-        return cost / 1_000_000
+        return None if entry is None else entry.cost_of(usage)

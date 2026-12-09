@@ -1,0 +1,415 @@
+{
+  "run": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK",
+  "tested_build": {
+    "mode": "production",
+    "frontend_hash": "89bfaaca28f9d6133e1600525daa67fac760c139bbad0d1030d62ce196b0d829",
+    "build_dir": ".next"
+  },
+  "review": "Compared expected and actual images visually before copying. No pixels edited; existing masks and structural assertions retained. A browser comparison after these changes is still required.",
+  "snapshots": [
+    {
+      "file": "packages/e2e/tests/element-discuss-chat.spec.ts-snapshots/element-discuss-context-e2e-darwin.png",
+      "elements": [
+        "CON-043",
+        "CON-044"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/element-discuss-chat-discu-bdd52-ontext-element-discuss-chat-e2e/element-discuss-context-actual.png",
+      "before_sha256": "9693fd97094fb8fb9a4715e6a9bb47f65348ecba7deade1acf2a05f551e49e01",
+      "after_sha256": "30fff76daa4001c1b03cf213e574e23952cc10985434aec537086e1d6aa5d0a4",
+      "before_size": [
+        263,
+        798
+      ],
+      "after_size": [
+        263,
+        824
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/element-discuss-chat.spec.ts-snapshots/element-discuss-chat-e2e-darwin.png",
+      "elements": [
+        "CON-043",
+        "CON-044"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/element-discuss-chat-discu-c6442-erence-element-discuss-chat-e2e/element-discuss-chat-actual.png",
+      "before_sha256": "5f8d72431bf8a920a9c07558832a70a2dea078e06c49aab5998d166778be9cf5",
+      "after_sha256": "bc2ba4874eee28f405522f44daea39328723e6e80b6bf63f1127c98d7a3a67ff",
+      "before_size": [
+        760,
+        1128
+      ],
+      "after_size": [
+        763,
+        1128
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/run-text-log.spec.ts-snapshots/run-text-log-e2e-darwin.png",
+      "elements": [
+        "WID-101"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/run-text-log-log-view-pill-be990--SS-cells-run-text-log-pill-e2e/run-text-log-actual.png",
+      "before_sha256": "962b02a295391cbfd24ead2ed2fdb27ae47cd497fa633575504a623a53df3b66",
+      "after_sha256": "4ecbff9d770cad27167b89af6b379eb957cadedb789e16e9e337aa14372c7479",
+      "before_size": [
+        1080,
+        546
+      ],
+      "after_size": [
+        1083,
+        546
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s32-axes-switcher.spec.ts-snapshots/axes-switcher-design-dynamic-e2e-darwin.png",
+      "elements": [
+        "WID-012"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s32-axes-switcher-S32-desi-e6161-witcher-design-dynamic-axis-e2e/axes-switcher-design-dynamic-actual.png",
+      "before_sha256": "dc60c3a5a7484cc1820a1f6fc64582dcc155ec252a24e3e5854f28cf15247b36",
+      "after_sha256": "123821b38795bbe82cfdddc1ab8ec9269e7d640afc461f38d0069660827d5143",
+      "before_size": [
+        763,
+        863
+      ],
+      "after_size": [
+        763,
+        863
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s41-axis-matrix.spec.ts-snapshots/axis-matrix-run-graph-e2e-darwin.png",
+      "elements": [
+        "WID-012"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s41-axis-matrix-axis-matrix-run-graph-screenshot-axis-matrix-e2e/axis-matrix-run-graph-actual.png",
+      "before_sha256": "2d21680bf5c3ba90b6f6f2f643ac43a5a671843a6335433006efa97bd1d08dbf",
+      "after_sha256": "e42786400b5cf831d25ecd779f5404ad765a84a7e15649b34867826cced13c02",
+      "before_size": [
+        333,
+        112
+      ],
+      "after_size": [
+        333,
+        112
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s41-delivery-lanes.spec.ts-snapshots/delivery-tab-e2e-darwin.png",
+      "elements": [
+        "WID-084"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s41-delivery-lanes-design--3a7d3-ows-to-subtree-delivery-tab-e2e/delivery-tab-actual.png",
+      "before_sha256": "53d566f5a1fb483d5e8a4db0a6d4b940220782740965a4d5862ff5cff8a13e02",
+      "after_sha256": "54468f28eb82495e932d2f88798b04b6e74b8af361d2f67e9d2e37051039502c",
+      "before_size": [
+        1120,
+        303
+      ],
+      "after_size": [
+        1083,
+        303
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s41-delivery-lanes.spec.ts-snapshots/delivery-manual-actions-e2e-darwin.png",
+      "elements": [
+        "WID-084"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s41-delivery-lanes-re-plan-1ff1f-ent-delivery-manual-actions-e2e/delivery-manual-actions-actual.png",
+      "before_sha256": "31f888fafab2fda1abd92960e4915bc8bf77bf65ab4442a8d316d5f78b7efc47",
+      "after_sha256": "6162b9f423fc3b4a4a4c8c0190d8ad9d6763428dd0893795e2ce3ab746ff718a",
+      "before_size": [
+        1120,
+        172
+      ],
+      "after_size": [
+        1083,
+        172
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s41-delivery-lanes.spec.ts-snapshots/delivery-row-actions-e2e-darwin.png",
+      "elements": [
+        "WID-084"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s41-delivery-lanes-row-act-143b4-lement-delivery-row-actions-e2e/delivery-row-actions-actual.png",
+      "before_sha256": "80d6a7b5fcf28974f2612dea33b609c8c43c3a5345f51a47103bd5d35cdbd721",
+      "after_sha256": "0ad52b339bc5ca5b3dc491e45d95a8d667f0440e2c894edede7c98f502b7236b",
+      "before_size": [
+        1120,
+        172
+      ],
+      "after_size": [
+        1083,
+        172
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s43-header-actions.spec.ts-snapshots/header-actions-design-text-e2e-darwin.png",
+      "elements": [
+        "WID-056"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s43-header-actions-S43-hea-617d3-esign-\u00d7-text-header-actions-e2e/header-actions-design-text-actual.png",
+      "before_sha256": "dd985af7c4dbfaceeb0c833560610a95f16b2aaa3cee6cb56eac86f999e52343",
+      "after_sha256": "32a8b2d2673a17bf345821b85aaa426a8f55cb358ce9b33ed804bed7b41eaa83",
+      "before_size": [
+        1120,
+        37
+      ],
+      "after_size": [
+        1083,
+        37
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s43-header-actions.spec.ts-snapshots/header-actions-run-text-e2e-darwin.png",
+      "elements": [
+        "WID-056"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s43-header-actions-S43-hea-838a7-t-run-\u00d7-text-header-actions-e2e/header-actions-run-text-actual.png",
+      "before_sha256": "c3c1e92667f8eb83ba0221ba5026cdb106f54e78ce08ea4e71a79ce46f1d60fc",
+      "after_sha256": "8f4e885c7edab87af628f5da84ce47301cdfd4c783f1cb08ad9818a01116c28f",
+      "before_size": [
+        1120,
+        37
+      ],
+      "after_size": [
+        1083,
+        37
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s43-header-actions.spec.ts-snapshots/header-actions-design-image-e2e-darwin.png",
+      "elements": [
+        "WID-056"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s43-header-actions-S43-hea-f3a99-sign-\u00d7-image-header-actions-e2e/header-actions-design-image-actual.png",
+      "before_sha256": "fb34427323a8a5fa858d307a95e7780a3cc8a4ecdebfda12b42b44b671cdf178",
+      "after_sha256": "7e2f726949d7b6306ebb8f7f47b0a189ef89fb2a784d84839522a768f5bd0c4c",
+      "before_size": [
+        1120,
+        57
+      ],
+      "after_size": [
+        1083,
+        57
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s70-inbox-row-anatomy.spec.ts-snapshots/inbox-row-anatomy-e2e-darwin.png",
+      "elements": [
+        "CON-083"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s70-inbox-row-anatomy-S70--34fe7-ox-row-chip-inbox-row-clean-e2e/inbox-row-anatomy-actual.png",
+      "before_sha256": "2334ab3cc0e969befffa8dc2f51e285edc2473aa163f99f3459a59c6d2e9cbb5",
+      "after_sha256": "fe815b67bb7d24c40539fdb041d17bbd187d2fb77bd50f5fc8cb2004881bf2ec",
+      "before_size": [
+        1083,
+        128
+      ],
+      "after_size": [
+        1083,
+        128
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-HOST-900-dark-1280-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-25e86-ark-1280-element-card-scale-e2e/element-card-HOST-900-dark-1280-actual.png",
+      "before_sha256": "6d4d1f72f6bddc32ca1654f02f8adf2dd9dd10976c7a0105f07c29dae5321f69",
+      "after_sha256": "c68b3f8ab62e318ba4a25507101c8b345a46a680e9da62eaa94950ff80de4d33",
+      "before_size": [
+        640,
+        1060
+      ],
+      "after_size": [
+        640,
+        1051
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-SRC-900-light-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-29321-ight-960-element-card-scale-e2e/element-card-SRC-900-light-960-actual.png",
+      "before_sha256": "0f4f0cc5ee7dac2ce2803b1b02ec5a99362b59dc7028dbe30931916ea3cede6d",
+      "after_sha256": "181e047dacc45d5512d29505fdc17dc12c48cbd73719ab3b5b68ab504744c199",
+      "before_size": [
+        320,
+        1019
+      ],
+      "after_size": [
+        320,
+        1045
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-HOST-900-dark-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-3f65d-dark-960-element-card-scale-e2e/element-card-HOST-900-dark-960-actual.png",
+      "before_sha256": "d9d458d13eab908ae5a8db6582107664389b98e732ee00d72d80fa6356a9ad29",
+      "after_sha256": "f4fc846e307056023f02c494823edde7b0ad17b6d5aadcfda90383b7b0893a03",
+      "before_size": [
+        320,
+        1190
+      ],
+      "after_size": [
+        320,
+        1162
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-HOST-900-light-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-59a69-ight-960-element-card-scale-e2e/element-card-HOST-900-light-960-actual.png",
+      "before_sha256": "fce1b717c044471f696258117ce1ec3299561499a167775e4c75a6ed82bc34cc",
+      "after_sha256": "11b19974b6dd1f23817db30c43ff00fb5328738aaa271e5012dedbb23b0a0681",
+      "before_size": [
+        320,
+        1190
+      ],
+      "after_size": [
+        320,
+        1162
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-HOST-900-light-1280-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-867be-ght-1280-element-card-scale-e2e/element-card-HOST-900-light-1280-actual.png",
+      "before_sha256": "17524dd3335f3d194c0e5233fe233071949f02e6e1703a8eaebe5405d4439859",
+      "after_sha256": "32052fd15ebf973241e45bb8d32184b153273934e19a113f407f86bf6d0f5352",
+      "before_size": [
+        640,
+        1060
+      ],
+      "after_size": [
+        640,
+        1051
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-SRC-900-dark-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-b287e-dark-960-element-card-scale-e2e/element-card-SRC-900-dark-960-actual.png",
+      "before_sha256": "f479af3c8457a8d1ee8bbc8294827746b3c47320525520cd586e675bb62c39c3",
+      "after_sha256": "49c7595c843e6c2b424aba3b907325dd3f808fd23a7a13edd89d4e4699419a03",
+      "before_size": [
+        320,
+        1019
+      ],
+      "after_size": [
+        320,
+        1045
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-REQ-900-light-1280-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-c0ebb-ght-1280-element-card-scale-e2e/element-card-REQ-900-light-1280-actual.png",
+      "before_sha256": "efcc0a8863198b9fe38585ff686f643691d18e4f7223ea445058fd092ab5d19d",
+      "after_sha256": "a6760f3722b0e529a2c2b78e7c05705e55b4a8ad258fbd50561643cf663fd590",
+      "before_size": [
+        640,
+        1410
+      ],
+      "after_size": [
+        640,
+        1425
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-REQ-900-dark-1280-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-ddbf1-ark-1280-element-card-scale-e2e/element-card-REQ-900-dark-1280-actual.png",
+      "before_sha256": "cfdb03e46d13681c4c58e8e701aaf3c35761ed6a3e33d0573a135648a62b2429",
+      "after_sha256": "81e8698d0208aa61b7e7172dc4550052b2432cdf8c8bddfe6af9ad69bacdb5dc",
+      "before_size": [
+        640,
+        1410
+      ],
+      "after_size": [
+        640,
+        1425
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-SRC-900-dark-1280-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-e1604-ark-1280-element-card-scale-e2e/element-card-SRC-900-dark-1280-actual.png",
+      "before_sha256": "0df5791c4225dcfd9490376e2657eb63c2f647a483375bc0bd861202ade6d6c6",
+      "after_sha256": "ef764238b594462c8ffaf91714838c8cb25250a5d061b876d689b08b75f47201",
+      "before_size": [
+        640,
+        974
+      ],
+      "after_size": [
+        640,
+        1000
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-REQ-900-light-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-ed059-ight-960-element-card-scale-e2e/element-card-REQ-900-light-960-actual.png",
+      "before_sha256": "a2e22ead51ea11f61d0c46582191f89e4c965f5eebdd27b25a1eb53588745682",
+      "after_sha256": "12be091e343b27b8713f8f3efbd986427352deedef45f9b77f6147468749dd72",
+      "before_size": [
+        320,
+        1734
+      ],
+      "after_size": [
+        320,
+        1749
+      ]
+    },
+    {
+      "file": "packages/e2e/tests/s76-element-card-scale.spec.ts-snapshots/element-card-REQ-900-dark-960-e2e-darwin.png",
+      "elements": [
+        "WID-115",
+        "CON-095"
+      ],
+      "source": "packages/e2e/runs/2026-11-01_13-07-11-vwmvjK/test-results/s76-element-card-scale-S76-f362f-dark-960-element-card-scale-e2e/element-card-REQ-900-dark-960-actual.png",
+      "before_sha256": "a64705ef30b4dd5b4853aa547fda02d00c8b0016d532ebcb42ccfb9ff72af809",
+      "after_sha256": "5d9fcb8a5303d597ad0302f5aee25b6ea771b82e56b84644ef830a4cb2afde29",
+      "before_size": [
+        320,
+        1734
+      ],
+      "after_size": [
+        320,
+        1749
+      ]
+    }
+  ]
+}

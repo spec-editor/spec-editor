@@ -8,7 +8,7 @@
  * showing the `view-pending` placeholder and, if a requested view is STILL
  * nowhere in the registry by then, fall back for real instead of guessing a
  * fixed delay (the pre-fix bug: resetting an unregistered view to "diagram"
- * before a Pro bundle had any chance to register it).
+ * before a plugin bundle had any chance to register it).
  *
  * Kept in its own file (rather than folded into `pluginLoader.test.ts`) since
  * `pluginsState`/`startPluginLoad`'s "start exactly once" guard is module-level

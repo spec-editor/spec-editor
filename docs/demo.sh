@@ -17,6 +17,18 @@ echo "  Spec Editor — Quick Demo"
 echo "═══════════════════════════════════════════"
 echo ""
 
+# ── 0. Menu (@implements REQ-157) ──
+echo "==> 0. Menu"
+echo "$ spec-editor"
+echo "  [1] Open the web UI        spec-editor ui"
+echo "  [2] Project status         spec-editor status"
+echo "  [3] Start the agents       spec-editor agents start"
+echo "  [4] Validate the model     spec-editor validate"
+echo "  [5] Help / all commands    spec-editor --help"
+echo "  Arrows + Enter, 1-9 shortcut, Esc/q to leave"
+sleep 2
+echo ""
+
 # ── 1. Aha-moment: see a pre-built spec without API key ──
 echo "==> 1. Demo (no API key)"
 echo "$ spec-editor demo"
@@ -40,7 +52,7 @@ echo ""
 
 # ── 3. Run agents (needs API key) ──
 echo "==> 3. Run agents"
-echo "$ spec-editor run"
+echo "$ spec-editor agents start"
 echo ""
 echo "  Agent 1 (reasoner) ← creates modules, entities, scenarios"
 echo "  Agent 2 (reasoner) ← adds NFRs, UI, metrics, links"

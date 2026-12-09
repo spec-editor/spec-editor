@@ -29,7 +29,7 @@ complement each other.
 
 ### Do I need an API key?
 
-Yes, for `spec-editor run`. Set `DEEPSEEK_API_KEY` in your `.env` file.
+Yes, for `spec-editor agents start`. Set `DEEPSEEK_API_KEY` in your `.env` file.
 Get one at [platform.deepseek.com](https://platform.deepseek.com).
 
 You can try `spec-editor demo` without an API key — it opens a
@@ -37,7 +37,7 @@ pre-generated example specification in your browser.
 
 ### What does it cost to run?
 
-A typical `spec-editor run` costs $0.05–0.30 with DeepSeek Reasoner.
+A typical `spec-editor agents start` costs $0.05–0.30 with DeepSeek Reasoner.
 With GPT-4 it would be 3–5× more. Exact cost depends on the size of
 your source documents and the number of dialogue rounds.
 
@@ -93,6 +93,24 @@ Limits to know about:
 - **Your subscription's own rate limits apply** — spec-editor doesn't add
   or lift any.
 
+### Can I use my Google Gemini subscription instead of API keys?
+
+Yes. Set `provider: gemini-subscription` — Spec Editor launches the unmodified local
+Antigravity CLI (`agy`) under your own Google login, so no API key is needed and
+Spec Editor never reads or stores Google tokens:
+
+1. Install the Antigravity CLI and sign in once by running `agy`.
+2. Register the account and probe your project's MCP server:
+   `spec-editor account setup gemini-main --provider gemini-subscription -p .`
+3. Check status, quota windows, and available model slugs with:
+   `spec-editor account status --provider gemini-subscription` and
+   `spec-editor account models --provider gemini-subscription`.
+
+Each role keeps the same MCP tool allowlist as on `claude-code` (the acceptance
+judge remains single-turn without tools). By default one Gemini account is enabled
+and any additional record is written parked (`disabled_until`); billing and plan
+quotas remain directly between you and Google.
+
 ### Does it work offline?
 
 Not yet for AI generation. The offline `.license` file validation
@@ -144,7 +162,7 @@ The API request took too long. Try:
 ### "No module named 'src.licensing.gumroad'"
 
 This is expected in the OSS version. GumRoad license validation requires
-the Pro plugin. The Free tier uses offline or noop validation by default.
+the plugin. The Free tier uses offline or noop validation by default.
 
 ---
 
@@ -190,9 +208,9 @@ landing mp4 + vertical mp4 + poster + `summary.md` under
 newest). `./run.sh --demo --grep S1` films just one scenario; `./run.sh`
 without `--demo` runs the same checks without recording.
 
-## Pro plugin
+## plugin
 
-### What does the Pro plugin add?
+### What does the plugin add?
 
 A commercial plugin that extends the core beyond the requirements model.
 The extension points it uses are documented in [PLUGINS.md](PLUGINS.md);

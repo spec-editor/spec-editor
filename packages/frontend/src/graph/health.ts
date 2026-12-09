@@ -5,7 +5,8 @@
  */
 import type { GraphEdge, GraphModel, HealthStatus } from "./types";
 
-const BUG_ID_PREFIX = "SRC-BUG-";
+import { selectOpenDefects } from "./openDefects";
+
 const DEPRECATED_STATUS = "deprecated";
 
 /** Aspects whose leaf elements are "requirements" for the purposes of holes. */
@@ -36,11 +37,16 @@ function groupByRelType(edges: GraphEdge[]): Map<string, GraphEdge[]> {
  *   no `violates` edge of its own.
  * - `affected`: implementation-aspect nodes that `implements` a violated node.
  * - `hole`: requirement-leaf nodes (aspects in `REQUIREMENT_ASPECTS`, no
- *   children) with no incoming `implements` edge and no `tested_by` edge.
+ *   children) with no code and no test. Code is an incoming `implements`
+ *   edge or an `@implements` binding of the code index (`bound`, the ids the
+ *   `code_bindings` tool returns bindings for); a test is a `tested_by` edge.
  * - `deprecated`: status === "deprecated".
  * - else `ok`.
  */
-export function computeHealth(model: GraphModel): Map<string, HealthStatus> {
+export function computeHealth(
+  model: GraphModel,
+  bound: ReadonlySet<string> = new Set(),
+): Map<string, HealthStatus> {
   const byRelType = groupByRelType(model.edges);
   const violatesEdges = byRelType.get("violates") ?? [];
   const derivedFromEdges = byRelType.get("derived_from") ?? [];
@@ -48,13 +54,13 @@ export function computeHealth(model: GraphModel): Map<string, HealthStatus> {
   const testedByEdges = byRelType.get("tested_by") ?? [];
   const parentEdges = byRelType.get("parent") ?? [];
 
-  const statusById = new Map(model.nodes.map((n) => [n.id, n.status]));
-  const isOpenBug = (id: string): boolean =>
-    id.startsWith(BUG_ID_PREFIX) && statusById.get(id) !== DEPRECATED_STATUS;
-
-  const bugIds = new Set(
-    model.nodes.filter((n) => isOpenBug(n.id)).map((n) => n.id),
+  const openDefects = selectOpenDefects(
+    model.nodes,
+    derivedFromEdges.map((e) => [e.source, e.target] as [string, string]),
   );
+  const isOpenBug = (id: string): boolean => openDefects.has(id);
+
+  const bugIds = new Set(openDefects.keys());
 
   // violated: targets of `violates` edges from open bugs.
   const violatedIds = new Set<string>();
@@ -92,7 +98,7 @@ export function computeHealth(model: GraphModel): Map<string, HealthStatus> {
   for (const node of model.nodes) {
     if (!REQUIREMENT_ASPECTS.has(node.aspect)) continue;
     if (hasChildren.has(node.id)) continue; // not a leaf
-    if (hasIncomingImplements.has(node.id)) continue;
+    if (hasIncomingImplements.has(node.id) || bound.has(node.id)) continue;
     if (hasTestedBy.has(node.id)) continue;
     holeIds.add(node.id);
   }

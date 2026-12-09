@@ -2,9 +2,8 @@
 
 /**
  * ConfirmDialog — a small reusable overlay confirmation, used by
- * `ElementDetail`'s Delete flow (task 9.6) — a plain confirm, or (for
- * SRC-* protected elements) a first "this is protected, continue?" step
- * followed by a second, `danger`-styled "force delete?" step. Styled after
+ * `ElementDetail`'s Delete flow — the human confirms before the UI sends
+ * the deletion request. Styled after
  * `components/diff/VersionModal.tsx`'s overlay (ESC-to-cancel, click
  * outside to cancel) but under its own `.edit-confirm-*` classes (see
  * `styles/globals.css`) rather than reusing `.diff-modal-*` — this feature

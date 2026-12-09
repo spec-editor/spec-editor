@@ -91,13 +91,13 @@ def create_channel(
 
     ``project_path``, when known, is forwarded to backend classes whose
     constructor accepts it (log-channel backends such as Grafana Loki or
-    file_log — both Pro-plugin-provided — resolve default state-file
+    file_log — both plugin-provided — resolve default state-file
     paths and stamp journal events against the right project from it).
     This is duck-typed (``TypeError`` on the extra kwarg falls back to
     the no-``project_path`` constructor call) rather than an
     ``isinstance``/``issubclass`` check against a specific base class,
     so core never needs to import a log-channel base class that only
-    Pro-plugin backends subclass.
+    plugin backends subclass.
 
     Returns None if the channel is disabled.
     """
@@ -113,7 +113,7 @@ def create_channel(
 
     if project_path is not None:
         try:
-            return backend_class(config, project_path=project_path)
+            return backend_class(config, project_path=project_path)  # type: ignore[call-arg]  # only some backends accept project_path; TypeError handled below
         except TypeError:
             pass  # backend's constructor doesn't accept project_path
 
@@ -148,12 +148,14 @@ def _ensure_backends() -> None:
 
     try:
         from src.channels.backends.telegram_chat import TelegramChatChannel
+
         register_backend("telegram", TelegramChatChannel)
     except ImportError:
         pass
 
     try:
         from src.channels.backends.jira_tracker import JiraTrackerChannel
+
         register_backend("jira", JiraTrackerChannel)
     except ImportError:
         pass
@@ -169,6 +171,7 @@ def _ensure_backends() -> None:
             DiscordChatChannel,
             SlackChatChannel,
         )
+
         register_backend("slack", SlackChatChannel)
         register_backend("discord", DiscordChatChannel)
     except ImportError:
@@ -178,9 +181,11 @@ def _ensure_backends() -> None:
         from src.channels.backends.github_issues_tracker import (
             GitHubIssuesTrackerChannel,
         )
+
         register_backend("github_issues", GitHubIssuesTrackerChannel)
     except ImportError:
         pass
+
 
 _FALLBACKS: dict[ChannelKind, type[ExternalChannel]] = {}
 """Fallback backends per kind — used when no real backend is registered."""
@@ -216,12 +221,17 @@ class _LogFallbackChannel(ExternalChannel):
 
     async def pull(self) -> list[Any]:
         import sys
+
         print(f"[channel:{self._type}] pull() — no backend registered", file=sys.stderr)
         return []
 
     async def push(self, event: LifecycleEvent) -> bool:
         import sys
-        print(f"[channel:{self._type}] push({event.event_type}) — no backend registered", file=sys.stderr)
+
+        print(
+            f"[channel:{self._type}] push({event.event_type}) — no backend registered",
+            file=sys.stderr,
+        )
         return True
 
     async def validate_connection(self) -> dict[str, Any]:

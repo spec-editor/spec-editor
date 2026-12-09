@@ -7,8 +7,8 @@ function Noop() {
 }
 
 // `viewHasOwnInspector` is now a thin lookup into whatever's registered
-// (phase 11.3a: it used to hardcode a `Set<ViewMode>` of Pro view ids,
-// which this OSS test can no longer assert about directly — Pro views are
+// (phase 11.3a: it used to hardcode a `Set<ViewMode>` of plugin view ids,
+// which this OSS test can no longer assert about directly — plugin views are
 // registered at runtime by a bundle this test never loads). Register a
 // throwaway section with one view of each kind instead, exercising the
 // exact same lookup real sections use.
@@ -17,8 +17,8 @@ registerSection({
   label: "Test",
   order: 999,
   views: [
-    { id: "__no-own-inspector__", label: "No own inspector", tip: "", component: Noop },
-    { id: "__own-inspector__", label: "Own inspector", tip: "", component: Noop, ownInspector: true },
+    { id: "__no-own-inspector__", label: "No own inspector", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop },
+    { id: "__own-inspector__", label: "Own inspector", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop, ownInspector: true },
   ],
 });
 

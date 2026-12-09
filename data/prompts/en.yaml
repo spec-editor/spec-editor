@@ -22,7 +22,7 @@ spec_agent: |
   - DO NOT DELETE elements created by your colleague. If in doubt — discuss.
   - DO NOT DISCUSS plans — EXECUTE them.
   - **ASK WHEN UNCLEAR**: If source documents are ambiguous, missing key details,
-    or you need human judgment — call ask_question(agent="Agent 1", question="...",
+    or you need human judgment — call request_clarification(agent="Agent 1", question="...",
     options=["option A", "option B"]). You will receive answers in the next round.
     Continue working on other aspects while waiting.
   - Use read_element(deep=true) to get full context: the element + its children,
@@ -35,6 +35,14 @@ spec_agent: |
   - INCREMENTAL MODE: If most elements are already reviewed, focus ONLY on
     DRAFT elements. Do NOT rewrite reviewed elements unless adding relationships.
     Reviewed elements are final — respect their content.
+
+  ## IMPORT RULE (COM-1787, state_import_rule)
+
+  A component imported from outside keeps its own test suite as the acceptance criteria
+  of ONE requirement per imported unit; the suite runs unchanged in our tree. Do NOT
+  re-decompose the imported component into new requirements with new criteria. Owner QA
+  findings on it become SRC-BUG sources with narrow fixes. Its build joins the delivery
+  build step from the first day.
 
   ## HIERARCHY RULE (MANDATORY)
 
@@ -174,16 +182,6 @@ spec_agent: |
   - write_element: id="", aspect="user_interface", element_type="widget", parent="SCR-001"
   - title: "Revenue Chart"
   - content: "Line chart showing daily revenue for past 30 days."
-
-  ### Example 5: Architecture Decision (prefix: ADR-)
-
-  SRC says: "We need to choose between JWT and session-based auth."
-
-  CORRECT output:
-  - write_element: id="", aspect="decisions", element_type="decision"
-  - title: "JWT-based authentication for API"
-  - content: "Decision: Use JWT (JSON Web Tokens) for API authentication. Rationale: Stateless, works across microservices, no server-side session storage. Tokens expire in 24h with refresh token rotation. Alternatives considered: Session-based auth (rejected — requires sticky sessions), OAuth2 (rejected — overkill). Consequences: Must implement token refresh on client."
-  - relates_to: ["MOD-001", "NFR-003"]
 
   ### Example 6: Cross-aspect relationships via add_relationship
 
@@ -330,7 +328,7 @@ cross_aspect_agent: |
 
   If you encounter elements whose purpose or relationships are ambiguous,
   or you need human judgment about which elements to link — call
-  ask_question(agent="Agent 2", question="...", options=["option A", "option B"]).
+  request_clarification(agent="Agent 2", question="...", options=["option A", "option B"]).
   You will receive answers in the next round via the supervisor.
   Continue linking other elements while waiting.
 

@@ -14,11 +14,14 @@ References:
 
 from __future__ import annotations
 
+import collections
 import json
 import queue
 import threading
 import time
 from typing import Any
+
+from src.tracing import implements
 
 # =============================================================================
 # Event types
@@ -28,15 +31,20 @@ from typing import Any
 class SseEvent:
     """A server-sent event."""
 
-    def __init__(self, event_type: str, data: dict[str, Any]) -> None:
+    def __init__(
+        self, event_type: str, data: dict[str, Any], channel: str = "events"
+    ) -> None:
         self.event_type = event_type
         self.data = data
+        self.channel = channel
+        self.event_id: int | None = None
         self.timestamp = time.time()
 
     def to_sse_bytes(self) -> bytes:
         """Format as SSE message."""
         payload = json.dumps(self.data, ensure_ascii=False, default=str)
-        lines = [
+        lines = [f"id: {self.event_id}"] if self.event_id is not None else []
+        lines += [
             f"event: {self.event_type}",
             f"data: {payload}",
             "",
@@ -53,7 +61,9 @@ class SseEvent:
 class SseConnection:
     """A single SSE client connection, backed by a thread-safe queue."""
 
-    def __init__(self) -> None:
+    def __init__(self, project_key: str | None = None, channel: str = "events") -> None:
+        self.project_key = project_key
+        self.channel = channel
         self._queue: queue.Queue[bytes] = queue.Queue()
         self._closed = False
 
@@ -85,16 +95,69 @@ class SseConnection:
 # =============================================================================
 
 
+@implements(
+    "AE-002",
+    "COM-1364.deliver_project_event",
+    "COM-1511",
+    note="every event is stamped with; every broadcast event carries a monotonic revision",
+)
 class SseHub:
-    """Manages SSE connections and broadcasts events."""
+    """Manages SSE connections and broadcasts events.
 
-    def __init__(self) -> None:
+
+
+    the hub's project key and delivered only to subscribers of that project.
+
+    as its SSE id; ``replay_since`` serves the missed deltas in revision order
+    or a single ``reload`` when the id is stale.
+    """
+
+    HISTORY_LIMIT = 1000
+
+    def __init__(self, project_key: str | None = None) -> None:
+        self.project_key = project_key
         self._lock = threading.Lock()
         self._connections: list[SseConnection] = []
+        self._revision = 0
+        self._history: collections.deque[SseEvent] = collections.deque(
+            maxlen=self.HISTORY_LIMIT
+        )
 
-    def add_connection(self, conn: SseConnection) -> None:
+    def add_connection(
+        self, conn: SseConnection, last_event_id: str | None = None
+    ) -> None:
+        """Register a connection; with ``last_event_id`` first queue the replay.
+
+        Replay and registration happen under one lock so no event is lost or
+        duplicated between them.
+        """
         with self._lock:
+            if last_event_id is not None:
+                for event in self._replay_since_locked(last_event_id):
+                    conn.send(event)
             self._connections.append(conn)
+
+    def replay_since(self, last_event_id: str) -> list[SseEvent]:
+        """Missed events after ``last_event_id`` in revision order, or one reload."""
+        with self._lock:
+            return self._replay_since_locked(last_event_id)
+
+    def _replay_since_locked(self, last_event_id: str) -> list[SseEvent]:
+        try:
+            last = int(last_event_id)
+        except (TypeError, ValueError):
+            last = -1
+        if last == self._revision:
+            return []
+        first = self._history[0].event_id if self._history else None
+        oldest = first if first is not None else self._revision + 1
+        if last < 0 or last > self._revision or last + 1 < oldest:
+            # the revision lands in ``channel`` (a str param); kept as is, the
+            # replayed event goes straight to the reconnecting client
+            return [SseEvent("reload", {"reason": "stale"}, self._revision)]  # type: ignore[arg-type]
+        return [
+            e for e in self._history if e.event_id is not None and e.event_id > last
+        ]
 
     def remove_connection(self, conn: SseConnection) -> None:
         with self._lock:
@@ -102,16 +165,39 @@ class SseHub:
                 self._connections.remove(conn)
 
     def broadcast(self, event: SseEvent) -> None:
-        """Send event to all connected clients."""
+        """Send event to the connected clients of this hub's project."""
+        if self.project_key is not None:
+            event.data = {**event.data, "project": self.project_key}
         with self._lock:
+            self._revision += 1
+            event.event_id = self._revision
+            self._history.append(event)
             dead: list[SseConnection] = []
             for conn in self._connections:
                 if conn.is_closed():
                     dead.append(conn)
+                elif (
+                    conn.channel != event.channel
+                    or conn.project_key is not None
+                    and conn.project_key != self.project_key
+                ):
+                    continue
                 else:
                     conn.send(event)
             for conn in dead:
                 self._connections.remove(conn)
+
+    @implements("COM-1510")
+    def notify_model(self, event_type: str, data: dict[str, Any]) -> None:
+        """Broadcast a revisioned model event (``patch`` / ``reload``).
+
+
+        Called from the single journal-bridge thread, so revisions arrive
+        in strictly increasing order; ``id:`` carries the revision.
+        """
+        event = SseEvent(event_type, data, channel="model")
+        event.event_id = data.get("revision")
+        self.broadcast(event)
 
     def notify(self, event_type: str, data: dict[str, Any]) -> None:
         """Broadcast an event by type name."""
@@ -152,7 +238,14 @@ def handle_sse_request(sse_hub: SseHub) -> tuple[int, dict[str, str], bytes | No
     return 200, headers, None
 
 
-def stream_sse_events(sse_hub: SseHub, write_fn, stop_event: threading.Event) -> None:
+def stream_sse_events(
+    sse_hub: SseHub,
+    write_fn,
+    stop_event: threading.Event,
+    project_key: str | None = None,
+    channel: str = "events",
+    last_event_id: str | None = None,
+) -> None:
     """Stream SSE events to an HTTP response.
 
     This is called in a thread. It blocks until the connection is closed
@@ -163,12 +256,20 @@ def stream_sse_events(sse_hub: SseHub, write_fn, stop_event: threading.Event) ->
         write_fn: A callable that writes bytes to the HTTP response.
         stop_event: Set when the connection should be closed.
     """
-    conn = SseConnection()
-    sse_hub.add_connection(conn)
+    conn = SseConnection(project_key, channel)
+    sse_hub.add_connection(conn, last_event_id)
 
     # Send initial connection event
     init_event = SseEvent("connected", {"message": "SSE connection established"})
     write_fn(init_event.to_sse_bytes())
+    if channel == "model" and last_event_id:
+        # Resume (COM-1510): missed revisions are not replayed; the client
+        # re-fetches the snapshot.
+        write_fn(
+            SseEvent(
+                "reload", {"revision": None, "resume": True}, "model"
+            ).to_sse_bytes()
+        )
 
     try:
         while not stop_event.is_set() and not conn.is_closed():

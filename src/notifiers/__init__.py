@@ -19,6 +19,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from src.tracing import implements
+
 
 class Notifier(ABC):
     """Abstract notification delivery backend.
@@ -150,16 +152,20 @@ class SlackNotifier(Notifier):
             return False
 
 
+@implements("COM-2438.audit_single_telegram_integration")
 class TelegramNotifier(Notifier):
-    """Telegram bot notification backend.
+    """Telegram notifications, reduced to the chat channel.
 
-    Requires ``telegram-bot-token`` and ``telegram-chat-id`` in config
-    or ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_CHAT_ID`` env vars.
+    Sends nothing itself: each notification becomes one LifecycleEvent pushed
+    through the ``channels:`` section of local.yaml (the Telegram channel
+    backend among them), so only ``src/channels/backends/telegram_chat.py``
+    talks to the Telegram API and holds its credential.
+
+
     """
 
-    def __init__(self, bot_token: str, chat_id: str) -> None:
-        self._token = bot_token
-        self._chat_id = chat_id
+    def __init__(self, project_path: str | Path) -> None:
+        self._project_path = Path(project_path)
 
     def send(
         self,
@@ -170,33 +176,17 @@ class TelegramNotifier(Notifier):
         severity: str = "info",
         metadata: dict[str, Any] | None = None,
     ) -> bool:
-        try:
-            import json as _json
-            import urllib.parse
-            import urllib.request
+        from src.channels.owner_push import push_lifecycle_event
 
-            prefix = {"info": "ℹ️", "warning": "⚠️", "error": "🚨"}.get(severity, "ℹ️")
-            text = f"{prefix} *{title}*\n{message}" if title else f"{prefix} {message}"
-            if metadata:
-                meta_str = "\n".join(f"• {k}: {v}" for k, v in metadata.items())
-                text += f"\n\n{meta_str}"
-
-            url = f"https://api.telegram.org/bot{self._token}/sendMessage"
-            payload = _json.dumps(
-                {
-                    "chat_id": self._chat_id,
-                    "text": text,
-                    "parse_mode": "Markdown",
-                }
-            ).encode("utf-8")
-
-            req = urllib.request.Request(
-                url, data=payload, headers={"Content-Type": "application/json"}
-            )
-            urllib.request.urlopen(req, timeout=10)
-            return True
-        except Exception:
-            return False
+        meta = dict(metadata or {})
+        return push_lifecycle_event(
+            self._project_path,
+            "notification",
+            str(meta.get("element_id", "")),
+            f"{title}: {message}" if title else message,
+            severity=severity,
+            metadata={**meta, "channel": channel},
+        )
 
 
 class EmailNotifier(Notifier):
@@ -238,7 +228,9 @@ class EmailNotifier(Notifier):
             msg = MIMEMultipart()
             msg["From"] = self._from
             msg["To"] = ", ".join(self._to)
-            msg["Subject"] = f"[{severity.upper()}] {title or 'Spec Editor Notification'}"
+            msg["Subject"] = (
+                f"[{severity.upper()}] {title or 'Spec Editor Notification'}"
+            )
             body = message
             if metadata:
                 body += "\n\n---\n"
@@ -269,9 +261,7 @@ def create_notifier(project_path: str | Path) -> Notifier:
           backend: slack            # log | slack | telegram | email
           slack:
             webhook_url: ${SLACK_WEBHOOK_URL}
-          telegram:
-            bot_token: ${TELEGRAM_BOT_TOKEN}
-            chat_id: ${TELEGRAM_CHAT_ID}
+          # telegram: no settings here -- pushes through the channels: section
           email:
             smtp_host: smtp.example.com
             smtp_port: 587
@@ -294,7 +284,9 @@ def create_notifier(project_path: str | Path) -> Notifier:
         try:
             import yaml
 
-            data = yaml.safe_load(local_yaml.read_text()) or {}
+            from src.config.layered_settings import read_project_settings
+
+            data = read_project_settings(local_yaml.parent)
             notif_cfg = data.get("notifications", {})
             backend_name = notif_cfg.get("backend", "log")
             backend_config = notif_cfg.get(backend_name, {})
@@ -312,18 +304,7 @@ def create_notifier(project_path: str | Path) -> Notifier:
         return SlackNotifier(webhook_url=os.path.expandvars(webhook))
 
     elif backend_name == "telegram":
-        token = backend_config.get("bot_token", "")
-        if not token:
-            token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-        chat = backend_config.get("chat_id", "")
-        if not chat:
-            chat = os.environ.get("TELEGRAM_CHAT_ID", "")
-        if not token or not chat:
-            return LogNotifier()
-        return TelegramNotifier(
-            bot_token=os.path.expandvars(token),
-            chat_id=os.path.expandvars(chat),
-        )
+        return TelegramNotifier(proj)
 
     elif backend_name == "email":
         from_addr = backend_config.get("from", "spec-editor@localhost")
@@ -334,9 +315,7 @@ def create_notifier(project_path: str | Path) -> Notifier:
             smtp_user=os.path.expandvars(backend_config.get("smtp_user", "")),
             smtp_password=os.path.expandvars(backend_config.get("smtp_password", "")),
             from_addr=os.path.expandvars(from_addr),
-            to_addrs=[
-                os.path.expandvars(a) for a in to_addrs
-            ],
+            to_addrs=[os.path.expandvars(a) for a in to_addrs],
         )
 
     else:

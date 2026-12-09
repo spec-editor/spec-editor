@@ -1,0 +1,10 @@
+{
+  "crossOriginIsolated": false,
+  "initializationMs": 780.7000000476837,
+  "transcript": {
+    "transcript": "Open Data entities.",
+    "language": "en",
+    "engine": "browser-whisper-wasm",
+    "processingMs": 28873.799999952316
+  }
+}

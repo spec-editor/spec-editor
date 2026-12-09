@@ -4,12 +4,11 @@ Mirrors ``src/cli/commands_deploy.py``'s flat ``@cli.command()`` pattern
 (``--path``/``-p`` option, ``--json``, ``resolve_project_path`` +
 ``FilesystemStorage``). See ``src/diff/changeset.py`` for the underlying
 spec-only (element/run/window) :func:`build_changeset` and the scope
-semantics; :func:`_resolve_changeset` below prefers a Pro plugin's fuller,
+semantics; :func:`_resolve_changeset` below prefers a plugin's fuller,
 7-scope, code-delta-unioning ``build_changeset`` when one is installed
-(same ``changeset_get`` MCP tool override the server applies — see
-``docs/PLUGINS.md``), reconstructing a :class:`ChangeSet` from its
-``changeset_get`` server-only tool handler (``register_mcp_server_tools``)
-so this CLI command behaves identically to the MCP tool for every scope,
+(the plugin's ``changeset_builder`` behind core's ``changeset_get``, as on
+the MCP server — see ``docs/PLUGINS.md``), reconstructing a
+:class:`ChangeSet` from that tool's result so this CLI command behaves identically to the MCP tool for every scope,
 not just the three core supports.
 
     spec-editor diff -p <path> (--run ID | --change IMP | --element ID |
@@ -37,9 +36,8 @@ import click
 
 from src.cli.commands import cli, console
 from src.config.engine import resolve_project_path
-from src.diff.changeset import build_changeset
 from src.diff.models import ChangeSet, ElementDelta
-from src.storage.filesystem import FilesystemStorage
+from src.storage.filesystem import FilesystemStorage, shared_storage
 
 
 def _resolve_changeset(
@@ -54,47 +52,29 @@ def _resolve_changeset(
     include_content: bool,
     include_code: bool,
 ) -> ChangeSet:
-    """Build a :class:`ChangeSet`, preferring an installed plugin's fuller
-    ``changeset_get`` (see this module's own docstring) over core's
-    spec-only :func:`build_changeset`.
+    """Build a :class:`ChangeSet` through core's ``changeset_get``, which
+    hands the scopes and code deltas to an installed plugin's
+    ``changeset_builder`` (COM-2028 extension point).
 
-    Raises ``ValueError`` (like :func:`build_changeset` itself) on an
-    invalid scope — the caller already catches that.
+    Raises ``ValueError`` on an invalid scope — the caller already catches
+    that.
     """
-    from src.hooks import get_plugins
+    from src.mcp.diff_tools import changeset_get
 
-    for plugin in get_plugins():
-        try:
-            tools = plugin.register_mcp_server_tools(storage, str(project_path))
-        except Exception:
-            continue
-        handler = (tools or {}).get("changeset_get")
-        if handler is None:
-            continue
-        result = handler(
-            scope_kind=scope_kind,
-            scope_id=scope_id,
-            since_ts=since_ts,
-            until_ts=until_ts,
-            agent=agent,
-            include_content=include_content,
-            include_code=include_code,
-        )
-        if "error" in result:
-            raise ValueError(result["error"])
-        return ChangeSet.model_validate(result)
-
-    return build_changeset(
+    result = changeset_get(
         project_path,
-        scope_kind,
-        scope_id,
+        storage,
+        scope_kind=scope_kind,
+        scope_id=scope_id,
         since_ts=since_ts,
         until_ts=until_ts,
         agent=agent,
         include_content=include_content,
         include_code=include_code,
-        storage=storage,
     )
+    if "error" in result:
+        raise ValueError(result["error"])
+    return ChangeSet.model_validate(result)
 
 
 def _resolve(path: str) -> Path:
@@ -145,9 +125,7 @@ def _resolve(path: str) -> Path:
     is_flag=True,
     help="Human view: show only element deltas (shortcut for --no-code)",
 )
-@click.option(
-    "--code-only", is_flag=True, help="Human view: show only code deltas"
-)
+@click.option("--code-only", is_flag=True, help="Human view: show only code deltas")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def diff_cmd(
     path: str,
@@ -204,7 +182,7 @@ def diff_cmd(
         include_code = True  # --code-only always needs code deltas computed
 
     project_path = _resolve(path)
-    storage = FilesystemStorage(project_path)
+    storage = shared_storage(project_path)
     try:
         changeset = _resolve_changeset(
             project_path,

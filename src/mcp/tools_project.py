@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from src.tracing import implements
 from src.ui.adapters.base import IEditorAdapter
 
 # =============================================================================
@@ -146,12 +147,14 @@ async def get_file_tree_tool(
 # =============================================================================
 
 
+@implements("COM-2141")
 async def generate_diagram_tool(
     project_path: str = "",
     aspect_name: str = "",
     diagram_type: str = "graph",
     node_path: str = "",
     relation_scope: str = "",
+    output_format: str = "mermaid",
 ) -> dict[str, Any]:
     """Generate a Mermaid diagram for a specification aspect.
 
@@ -163,6 +166,10 @@ async def generate_diagram_tool(
         relation_scope: "internal" (same-aspect edges only),
                        "external" (cross-aspect edges only),
                        "" (all edges, default).
+        output_format: "mermaid" (default) or "plantuml" — the .puml text of
+            the same selection plus the shared _theme.iuml text.
+
+
     """
     from src.view.renderer import MermaidRenderer
 
@@ -175,6 +182,20 @@ async def generate_diagram_tool(
 
     try:
         renderer = MermaidRenderer()
+        if output_format == "plantuml":
+            return {
+                "diagram": renderer.build_plantuml(
+                    pp,
+                    element_id=node_path or None,
+                    aspect_name=aspect_name or None,
+                    diagram_type=diagram_type,
+                    relation_scope=relation_scope or None,
+                ),
+                "theme": renderer.plantuml_theme(pp),
+                "theme_file": renderer.PLANTUML_THEME_FILE,
+                "diagram_type": diagram_type,
+                "aspect": aspect_name or "all",
+            }
         mermaid_code = renderer.build_mermaid(
             pp,
             element_id=node_path or None,
@@ -297,7 +318,7 @@ def _build_tree(
 ) -> list[str]:
     """Build a text tree from a list of file paths."""
     lines: list[str] = []
-    tree: dict[str, list[str]] = {}
+    tree: dict[str, Any] = {}
     for f in files:
         parts = str(f).replace("\\", "/").split("/")
         current = tree
@@ -354,15 +375,29 @@ def _render_tree(
 # =============================================================================
 
 
-async def is_run_active_tool(project_path: str = "") -> dict[str, Any]:
+@implements("REQ-037")
+async def is_run_active_tool(
+    project_path: str = "", storage: Any | None = None
+) -> dict[str, Any]:
     """Check if spec-editor run is currently executing in the project.
 
     Looks for .spec-editor-running lock file in the project root.
     The lock file contains the PID of the running process and is
     created by spec-editor run, deleted on completion.
 
+    This is the delivery-status path REQ-037 budgets: called by the web
+    UI's polling, so it must stay warm-cache cheap. ``storage`` is the
+    server's per-project :class:`~src.storage.filesystem.FilesystemStorage`
+    instance (reused across calls, refreshed with ``refresh_if_changed()``
+    below) rather than a fresh one rebuilt from scratch on every poll.
+
     Args:
         project_path: Path to spec-editor project directory.
+        storage: Reusable storage instance for the project, if the caller
+            has one already loaded. When omitted (e.g. in tests), a
+            one-off :class:`FilesystemStorage` is built instead.
+
+
     """
     if not project_path:
         return {"active": False, "reason": "No project path provided"}
@@ -390,9 +425,13 @@ async def is_run_active_tool(project_path: str = "") -> dict[str, Any]:
     # Read progress metrics for status bar display
     try:
         from src.mcp.metrics import compute_metrics
-        from src.storage.filesystem import FilesystemStorage
 
-        storage = FilesystemStorage(Path(project_path))
+        if storage is not None:
+            storage.refresh_if_changed()
+        else:
+            from src.storage.filesystem import shared_storage
+
+            storage = shared_storage(Path(project_path))
         m = compute_metrics(storage)
         return {
             "active": True,

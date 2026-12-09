@@ -54,13 +54,18 @@ class NoopTrackerChannel(TrackerChannel):
     def __init__(self, config: ChannelConfig) -> None:
         super().__init__(config)
         import sys
-        print(f"[tracker:{config.type}] NoopTrackerChannel active — events logged to stderr", file=sys.stderr)
+
+        print(
+            f"[tracker:{config.type}] NoopTrackerChannel active — events logged to stderr",
+            file=sys.stderr,
+        )
 
     async def pull(self) -> list[TrackerItem]:
         return []
 
     async def push(self, event: LifecycleEvent) -> bool:
         import sys
+
         print(
             f"[tracker:{self._type}] push {event.event_type}: "
             f"{event.element_id} {event.old_status}→{event.new_status}",

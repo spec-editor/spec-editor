@@ -1,5 +1,7 @@
 /**
  * Pure filtering for a `GraphModel`. No React, no DOM.
+ *
+ * @implements CON-125 — `onlyUncovered` keeps the coverage report's uncovered set.
  */
 import type { GraphModel } from "./types";
 
@@ -13,14 +15,15 @@ export interface FilterOptions {
   relTypes?: Set<string>;
   search?: string;
   onlyUnhealthy?: boolean;
-  onlyHoles?: boolean;
+  /** CON-125: ids of the coverage report's uncovered set; keeps only those. */
+  onlyUncovered?: ReadonlySet<string>;
   neighborhoodOf?: NeighborhoodSpec;
 }
 
 /**
  * Filter a graph model down to the nodes/edges matching `opts`.
  *
- * Node-level filters (`aspects`, `search`, `onlyUnhealthy`, `onlyHoles`,
+ * Node-level filters (`aspects`, `search`, `onlyUnhealthy`, `onlyUncovered`,
  * `neighborhoodOf`) are applied progressively (each narrows the previous
  * result — i.e. AND semantics). `neighborhoodOf` expands from the full,
  * unfiltered edge set (so structural distance ignores `relTypes`), then the
@@ -60,10 +63,9 @@ export function applyFilters(
     );
   }
 
-  if (opts.onlyHoles) {
-    keep = new Set(
-      [...keep].filter((id) => nodeById.get(id)!.health === "hole"),
-    );
+  if (opts.onlyUncovered) {
+    const uncovered = opts.onlyUncovered;
+    keep = new Set([...keep].filter((id) => uncovered.has(id)));
   }
 
   if (opts.neighborhoodOf) {

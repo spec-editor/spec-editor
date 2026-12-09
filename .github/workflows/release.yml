@@ -1,6 +1,7 @@
 # Spec Editor — Release workflow
 #
 # Triggered by pushing a version tag (v*).
+# @implements CA-021
 # Builds and publishes to all marketplaces.
 
 name: Release
@@ -35,12 +36,44 @@ jobs:
   ci-gate:
     uses: ./.github/workflows/ci.yml
 
+  # Release check: the slow 856k-event memory-budget tests (REQ-151) are left out of the
+  # default run; a broken budget fails this job and so blocks every publish job.
+  memory-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # @implements COM-2054 -- every publisher depends on this gate.
+      - name: Check release package versions
+        run: python scripts/check_release_versions.py
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pytest -q -p no:xdist -o addopts= -m slow tests/test_journal_incremental_cache.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # @implements COM-609 -- the stand builds the frontend and drives it with
+      # Chromium. Dependency order: e2e links e2e-kit, the frontend links e2e.
+      - name: Install what the end-to-end run needs (COM-609)
+        run: |
+          for package in e2e-kit e2e frontend; do
+            (cd "packages/$package" && npm ci)
+          done
+          (cd packages/e2e && npx playwright install --with-deps chromium)
+      # @implements COM-609 -- the same end-to-end run of the open core as in ci.yml.
+      - name: End-to-end run of the open core
+        run: |
+          cd packages/e2e
+          SPEC_EDITOR_PROFILE=oss ./run.sh --no-report --grep @oss-e2e
+
   # ===========================================================================
   # PyPI
   # ===========================================================================
 
   publish-pypi:
-    needs: ci-gate
+    needs: [ci-gate, memory-budget]
     if: github.event.inputs.publish_pypi != 'false'
     runs-on: ubuntu-latest
     environment: pypi
@@ -51,19 +84,63 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build the frontend shipped in the wheel
+        run: |
+          npm ci --prefix packages/frontend
+          npm run export --prefix packages/frontend
+          mkdir -p src/ui/frontend_dist
+          cp -R packages/frontend/out/. src/ui/frontend_dist/
+      - name: Build the VS Code extension shipped in the wheel (COM-2055)
+        working-directory: packages/vscode-extension
+        run: |
+          npm ci
+          npm run build
+          npx --yes @vscode/vsce package --no-dependencies
       - name: Build
         run: |
           pip install build
           python -m build
+      - name: Check the wheel ships the frontend (COM-1341)
+        run: python scripts/check_wheel_frontend.py dist/*.whl
+      - name: Smoke test built wheel
+        run: |
+          expected_version="${GITHUB_REF_NAME#v}"
+          configured_version="$(tr -d '\n' < VERSION)"
+          test "$configured_version" = "$expected_version"
+          python -m venv /tmp/spec-editor-wheel-smoke
+          /tmp/spec-editor-wheel-smoke/bin/pip install dist/*.whl
+          actual_version="$(/tmp/spec-editor-wheel-smoke/bin/spec-editor --version | grep -oE '[0-9]+(\.[0-9]+)*' | tail -1)"
+          test "$actual_version" = "$expected_version"
+          test -f /tmp/spec-editor-wheel-smoke/share/spec-editor/spec-editor-vscode-*.vsix
+          /tmp/spec-editor-wheel-smoke/bin/spec-editor init --help
+          (cd /tmp && /tmp/spec-editor-wheel-smoke/bin/spec-editor vscode --help)
+          # @implements COM-1321 -- the released build ships `mcp install`.
+          # Run away from the checkout, so the installed wheel answers.
+          (cd /tmp && /tmp/spec-editor-wheel-smoke/bin/spec-editor mcp install --help)
+      - name: New project from zero in the installed wheel (COM-1384)
+        working-directory: /tmp
+        env:
+          PYTHONPATH: ""
+          SPEC_EDITOR_ACCEPTANCE_INSTALLED: "1"
+        run: |
+          /tmp/spec-editor-wheel-smoke/bin/pip install pytest pytest-timeout pytest-asyncio
+          export SPEC_EDITOR_FRONTEND_DIR="$(/tmp/spec-editor-wheel-smoke/bin/python -c 'from src.cli.frontend_bundle import locate_frontend_bundle; print(locate_frontend_bundle())')"
+          test -f "$SPEC_EDITOR_FRONTEND_DIR/index.html"
+          /tmp/spec-editor-wheel-smoke/bin/python -m pytest "$GITHUB_WORKSPACE/tests/test_new_project_from_zero.py" -q -rA
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
 
   # ===========================================================================
   # VSCode Marketplace
   # ===========================================================================
 
   publish-vscode:
-    needs: ci-gate
+    needs: [ci-gate, memory-budget]
     if: github.event.inputs.publish_vscode != 'false'
     runs-on: ubuntu-latest
     environment: vscode-marketplace
@@ -76,8 +153,7 @@ jobs:
         working-directory: packages/frontend
         run: |
           npm ci
-          npm run build
-          npx next export -o out
+          npm run export
       - name: Build extension
         working-directory: packages/vscode-extension
         run: |
@@ -95,7 +171,7 @@ jobs:
   # ===========================================================================
 
   publish-jetbrains:
-    needs: ci-gate
+    needs: [ci-gate, memory-budget]
     if: github.event.inputs.publish_jetbrains == 'true'
     runs-on: ubuntu-latest
     environment: jetbrains-marketplace
@@ -117,7 +193,7 @@ jobs:
   # ===========================================================================
 
   publish-zed:
-    needs: ci-gate
+    needs: [ci-gate, memory-budget]
     if: github.event.inputs.publish_zed == 'true'
     runs-on: ubuntu-latest
     environment: zed-registry
@@ -142,8 +218,8 @@ jobs:
   # ===========================================================================
 
   github-release:
-    needs: [publish-pypi, publish-vscode, publish-jetbrains, publish-zed]
-    if: always() && !cancelled()
+    needs: [ci-gate, memory-budget, publish-pypi, publish-vscode, publish-jetbrains, publish-zed]
+    if: always() && !cancelled() && needs.ci-gate.result == 'success' && needs.memory-budget.result == 'success' && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -168,6 +244,6 @@ jobs:
             - JetBrains: install from [Marketplace](https://plugins.jetbrains.com/plugin/spec-editor)
 
             ### Changes
-            See [CHANGELOG.md](https://github.com/zed-industries/spec-editor/blob/main/CHANGELOG.md)
+            See [CHANGELOG.md](https://github.com/spec-editor/spec-editor/blob/main/CHANGELOG.md)
           draft: true
           generate_release_notes: true

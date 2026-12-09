@@ -1,0 +1,5 @@
+Precise image edit. Preserve the entire attached UML application screenshot pixel-for-pixel except for TWO tiny incorrect arrowheads.
+At the LEFT border of the src/orders.py artifact, the teal dashed connectors have filled right-pointing triangular arrowheads next to the C2 cancel_order() row (approximately x=445, y=527) and the C4 persist_order_state() row (approximately x=445, y=597) in this 1586x992 image.
+Erase those TWO filled teal triangles only. Replace each with the same thin dashed teal line ending flush against its operation row, with NO arrowhead at this end. The C3 row already has no arrowhead at the artifact end; match that.
+Keep all THREE open upward arrowheads at the lower border of the upper-left CancelOrder component. Keep their dashed paths and the implements label unchanged. The dependency arrows must point ONLY toward CancelOrder.
+Do not change any text, position, size, selection, other symbol, line, color, background, UI control, or diagram geometry.

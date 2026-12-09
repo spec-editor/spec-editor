@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import pytest
 
+from src.tracing import verifies
+
 # =========================================================================
 # ChannelEvent model tests
 # =========================================================================
@@ -136,7 +138,10 @@ class TestChannelBridge:
         item = ChatItem(text="Hello", sender="@a", chat_id="c", message_id="1")
         evt = ChannelEvent.from_item("telegram", item)
 
-        with patch("src.channels.event_bridge.ChannelBridge._get_redis", return_value=AsyncMock()):
+        with patch(
+            "src.channels.event_bridge.ChannelBridge._get_redis",
+            return_value=AsyncMock(),
+        ):
             bridge = ChannelBridge(redis_url="redis://localhost:6379")
             result = await bridge.publish(evt)
             assert result is True
@@ -158,7 +163,7 @@ class TestChannelBridge:
     @pytest.mark.asyncio
     async def test_bridge_subscribe_returns_events(self):
         """Subscribing to a stream yields ChannelEvent objects."""
-        from unittest.mock import AsyncMock, MagicMock, patch
+        from unittest.mock import AsyncMock, patch
 
         from src.channels.event_bridge import ChannelBridge, ChannelEvent
         from src.channels.models import ChatItem
@@ -172,7 +177,10 @@ class TestChannelBridge:
             ["channel:telegram:in", [("msg-1", {"data": evt.to_json()})]]
         ]
 
-        with patch("src.channels.event_bridge.ChannelBridge._get_redis", return_value=mock_redis):
+        with patch(
+            "src.channels.event_bridge.ChannelBridge._get_redis",
+            return_value=mock_redis,
+        ):
             bridge = ChannelBridge(redis_url="redis://localhost:6379")
             events = []
             async for received in bridge.subscribe("telegram"):
@@ -192,9 +200,15 @@ class TestChannelBridge:
     def test_parse_channel_id(self):
         from src.channels.event_bridge import ChannelBridge
 
-        assert ChannelBridge.parse_channel_id("telegram:dev-team") == ("telegram", "dev-team")
+        assert ChannelBridge.parse_channel_id("telegram:dev-team") == (
+            "telegram",
+            "dev-team",
+        )
         assert ChannelBridge.parse_channel_id("jira") == ("jira", "")
-        assert ChannelBridge.parse_channel_id("grafana_loki:prod") == ("grafana_loki", "prod")
+        assert ChannelBridge.parse_channel_id("grafana_loki:prod") == (
+            "grafana_loki",
+            "prod",
+        )
 
 
 # =========================================================================
@@ -225,13 +239,13 @@ class TestChannelToEventBridgeFlow:
         ]
 
         # Convert to events
-        events = [
-            ChannelEvent.from_item(cfg.type, item)
-            for item in items
-        ]
+        events = [ChannelEvent.from_item(cfg.type, item) for item in items]
 
         mock_redis = AsyncMock()
-        with patch("src.channels.event_bridge.ChannelBridge._get_redis", return_value=mock_redis):
+        with patch(
+            "src.channels.event_bridge.ChannelBridge._get_redis",
+            return_value=mock_redis,
+        ):
             bridge = ChannelBridge(redis_url="redis://localhost:6379")
             for evt in events:
                 result = await bridge.publish(evt)
@@ -251,7 +265,10 @@ class TestChannelToEventBridgeFlow:
         cfg = ChannelConfig(type="jira", kind=ChannelKind.TRACKER)
         mock_redis = AsyncMock()
 
-        with patch("src.channels.event_bridge.ChannelBridge._get_redis", return_value=mock_redis):
+        with patch(
+            "src.channels.event_bridge.ChannelBridge._get_redis",
+            return_value=mock_redis,
+        ):
             bridge = ChannelBridge(redis_url="redis://localhost:6379")
 
             # Simulate publishing tracker events
@@ -270,7 +287,9 @@ class TestChannelToEventBridgeFlow:
 
             # Verify stream keys
             call_args = [c[0][0] for c in mock_redis.xadd.call_args_list]
-            assert all(str(k) in ("channel:jira:in", "b'channel:jira:in'") for k in call_args)
+            assert all(
+                str(k) in ("channel:jira:in", "b'channel:jira:in'") for k in call_args
+            )
 
 
 # =========================================================================
@@ -302,7 +321,10 @@ class TestFullIntegrationLoop:
 
         # 2. Publish to bridge (mocked)
         mock_redis = AsyncMock()
-        with patch("src.channels.event_bridge.ChannelBridge._get_redis", return_value=mock_redis):
+        with patch(
+            "src.channels.event_bridge.ChannelBridge._get_redis",
+            return_value=mock_redis,
+        ):
             bridge = ChannelBridge()
             assert await bridge.publish(evt) is True
 
@@ -320,10 +342,20 @@ class TestFullIntegrationLoop:
         # 4. Route
         router = ChannelRouter(".")
         channels = [
-            {"type": "telegram", "name": "dev-team", "kind": "chat", "enabled": True,
-             "response": {"mode": "summary", "include_severities": ["info"]}},
-            {"type": "jira", "name": "SPEC", "kind": "tracker", "enabled": True,
-             "response": {"mode": "per_event", "comment_on": ["dispatched"]}},
+            {
+                "type": "telegram",
+                "name": "dev-team",
+                "kind": "chat",
+                "enabled": True,
+                "response": {"mode": "summary", "include_severities": ["info"]},
+            },
+            {
+                "type": "jira",
+                "name": "SPEC",
+                "kind": "tracker",
+                "enabled": True,
+                "response": {"mode": "per_event", "comment_on": ["dispatched"]},
+            },
         ]
         decisions = await router.route([lifecycle], channels)
         pushes = [d for d in decisions if d.action == "push"]
@@ -340,11 +372,25 @@ class TestFullIntegrationLoop:
 
         router = ChannelRouter(".")
         events = [
-            LifecycleEvent(event_type="dispatched", element_id="S-1", message="ok", severity="info"),
-            LifecycleEvent(event_type="test_failed", element_id="S-2", message="fail", severity="error"),
+            LifecycleEvent(
+                event_type="dispatched", element_id="S-1", message="ok", severity="info"
+            ),
+            LifecycleEvent(
+                event_type="test_failed",
+                element_id="S-2",
+                message="fail",
+                severity="error",
+            ),
         ]
-        channels = [{"type": "telegram", "name": "qa", "kind": "chat", "enabled": True,
-                      "response": {"mode": "per_event", "include_severities": ["error"]}}]
+        channels = [
+            {
+                "type": "telegram",
+                "name": "qa",
+                "kind": "chat",
+                "enabled": True,
+                "response": {"mode": "per_event", "include_severities": ["error"]},
+            }
+        ]
         decisions = await router.route(events, channels)
         pushes = [d for d in decisions if d.action == "push"]
         assert len(pushes) == 1
@@ -356,9 +402,19 @@ class TestFullIntegrationLoop:
         from src.channels.router import ChannelRouter
 
         router = ChannelRouter(".")
-        events = [LifecycleEvent(event_type="deployed", element_id="S-1", message="ok", severity="info")]
-        channels = [{"type": "slack", "kind": "chat", "enabled": True,
-                      "response": {"mode": "silent"}}]
+        events = [
+            LifecycleEvent(
+                event_type="deployed", element_id="S-1", message="ok", severity="info"
+            )
+        ]
+        channels = [
+            {
+                "type": "slack",
+                "kind": "chat",
+                "enabled": True,
+                "response": {"mode": "silent"},
+            }
+        ]
         decisions = await router.route(events, channels)
         assert all(d.action == "skip" for d in decisions)
 
@@ -371,41 +427,35 @@ class TestFullIntegrationLoop:
 class TestAnalyzeChannelHelpers:
     def test_parse_plain(self):
         from src.cli.commands_ingest import _parse_channel_id
+
         assert _parse_channel_id("telegram") == ("telegram", "")
 
     def test_parse_with_name(self):
         from src.cli.commands_ingest import _parse_channel_id
+
         assert _parse_channel_id("jira:SPEC") == ("jira", "SPEC")
 
     def test_find_exact(self):
         from src.cli.commands_ingest import _find_channel_config
+
         channels = [{"type": "t", "name": "a"}, {"type": "t", "name": "b"}]
         assert _find_channel_config(channels, "t", "b")["name"] == "b"
 
     def test_find_first_no_name(self):
         from src.cli.commands_ingest import _find_channel_config
+
         channels = [{"type": "t", "name": "first"}, {"type": "t", "name": "second"}]
         assert _find_channel_config(channels, "t", "")["name"] == "first"
 
     def test_find_none(self):
         from src.cli.commands_ingest import _find_channel_config
+
         assert _find_channel_config([], "x", "") is None
 
-    def test_analyze_cmd_has_channel_param(self):
-        from src.cli.commands_ingest import analyze_cmd
-        assert "channel" in [p.name for p in analyze_cmd.params]
+    def test_source_add_has_channel_param(self):
+        from src.cli.commands_ingest import source_add
 
-
-def _try_redis_ping() -> bool:
-    """Check if Redis is available at localhost:6379."""
-    try:
-        import redis
-        r = redis.from_url("redis://localhost:6379", socket_connect_timeout=1)
-        r.ping()
-        r.close()
-        return True
-    except Exception:
-        return False
+        assert "channel" in [p.name for p in source_add.params]
 
 
 # =========================================================================
@@ -433,25 +483,21 @@ class TestChannelConfigValidation:
 
 
 # =========================================================================
-# Real Redis integration — requires redis-server on localhost:6379
+# Real Redis integration — each test starts a private worker-local instance
 # =========================================================================
 
 
-@pytest.mark.skipif(
-    not __import__("os").environ.get("SPEC_EDITOR_TEST_REDIS")
-    and not _try_redis_ping(),
-    reason="Redis not available — start redis-server or set SPEC_EDITOR_TEST_REDIS=1",
-)
+@verifies("REQ-223", note="never publish to the installation's Redis.")
 class TestRedisIntegration:
-    """Tests that require a real Redis instance."""
+    """"""
 
     @pytest.mark.asyncio
-    async def test_publish_subscribe_roundtrip(self):
+    async def test_publish_subscribe_roundtrip(self, isolated_redis_url):
         """Publish an event, subscribe and receive it back — real Redis."""
         from src.channels.event_bridge import ChannelBridge, ChannelEvent
         from src.channels.models import ChatItem
 
-        bridge = ChannelBridge(redis_url="redis://localhost:6379")
+        bridge = ChannelBridge(redis_url=isolated_redis_url)
 
         item = ChatItem(
             text="Real Redis test message",
@@ -468,7 +514,9 @@ class TestRedisIntegration:
 
         # Subscribe — read back our event (non-destructive)
         received = []
-        async for r_evt in bridge.subscribe("telegram:int-test", consumer_id="int-test-consumer", block_ms=2000):
+        async for r_evt in bridge.subscribe(
+            "telegram:int-test", consumer_id="int-test-consumer", block_ms=2000
+        ):
             if r_evt.event_id == evt.event_id:
                 received.append(r_evt)
                 break
@@ -481,12 +529,12 @@ class TestRedisIntegration:
         assert received[0].channel_name == "int-test"
 
     @pytest.mark.asyncio
-    async def test_serialisation_roundtrip_real_redis(self):
+    async def test_serialisation_roundtrip_real_redis(self, isolated_redis_url):
         """Full JSON roundtrip through real Redis — verify no data loss."""
         from src.channels.event_bridge import ChannelBridge, ChannelEvent
         from src.channels.models import TrackerItem
 
-        bridge = ChannelBridge(redis_url="redis://localhost:6379")
+        bridge = ChannelBridge(redis_url=isolated_redis_url)
 
         item = TrackerItem(
             id="INT-1",
@@ -502,7 +550,9 @@ class TestRedisIntegration:
         await bridge.publish(evt)
 
         received = None
-        async for r_evt in bridge.subscribe("jira:INT", consumer_id="int-consumer", block_ms=2000):
+        async for r_evt in bridge.subscribe(
+            "jira:INT", consumer_id="int-consumer", block_ms=2000
+        ):
             if r_evt.event_id == evt.event_id:
                 received = r_evt
                 break

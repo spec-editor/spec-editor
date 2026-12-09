@@ -21,7 +21,7 @@ Strategies:
 import asyncio
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -56,7 +56,7 @@ class BlindRound:
     responses: dict[str, str] = field(default_factory=dict)
     verdict: str = ""
     consensus_score: float = 0.0
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def record_response(self, agent_name: str, response: str) -> None:
         """Record an agent's blind response."""

@@ -1,3 +1,6 @@
+// @implements COM-611
+// @implements COM-612
+// @implements CA-004
 import * as vscode from "vscode";
 import { ChildProcess, spawn } from "child_process";
 import * as path from "path";
@@ -5,15 +8,20 @@ import * as fs_log from "fs";
 import { BlobDocumentProvider, BLOB_SCHEME, buildBlobUriString } from "./blobDocuments";
 import { ProContribution, ProHostApi, ProTreeSection, OpsLikeProvider } from "./proHostApi";
 import { loadProModule } from "./proLoader";
+import { isProjectEvent, ProjectAspectsWatcher, SseConnection, SseTrace, watchAspectsFolder } from "./liveUpdate";
+import { SpecTreeProvider, SpecTreeItem } from "./specTree";
+import { ensureMcpJson } from "./mcpJson";
+import { captureChatPrompt } from "./chatCapture";
+import { webviewRuntime } from "./webviewRuntime";
+import { McpHttpClient } from "./mcpHttp";
 
 const MCP_PORT = 8088;
+const mcpHttpClient = new McpHttpClient();
 
 // ── Tracing & UI delay constants ──────────────────────────────────────────
 // Single source of truth for delays after user actions that trigger
 // asynchronous tree/diagram updates. Use these instead of magic numbers.
 const UI_DELAY = {
-  /** After fire(undefined) — wait for VSCode to re-render the tree. */
-  TREE_REFRESH: 100,
   /** Delay before first reveal() attempt after tree refresh. */
   TREE_RESTORE_FIRST: 100,
   /** Second retry for reveal() */
@@ -157,14 +165,14 @@ function logEvent(level: string, msg: string): void {
   } catch {
     // ignore
   }
-  // Also write to a known trace file for test debugging
-  try {
-    const traceFile = "/tmp/spec-editor-trace.log";
-    fs_log.appendFileSync(traceFile, line);
-  } catch {
-    // ignore
-  }
 }
+
+const SSE_TRACE_MAX_BYTES = 1024 * 1024;
+let sseTrace = new SseTrace(
+  "/tmp/spec-editor-trace.log",
+  false,
+  SSE_TRACE_MAX_BYTES,
+);
 
 let mcpProcess: ChildProcess | undefined;
 let mcpPort: number = MCP_PORT;
@@ -173,6 +181,7 @@ let pythonPath: string = "python3";
 let detectedPythonPath: string = "";
 
 /** Resolve the spec-editor CLI command from the current environment.
+ *  @implements COM-612 (callers use only the "group verb" CLI form)
  *  Priority: pip binary > workspace .venv > extension .venv > PATH > python3 -m
  */
 function resolveSpecEditorCli(): string {
@@ -222,10 +231,11 @@ function resolveSpecEditorCli(): string {
     }
   } catch (_) { /* ignore */ }
 
-  // Fallback: python3 module
-  return `${detectedPythonPath || pythonPath} -m spec_editor`;
+  // Fallback: python3 module (matches pyproject.toml entrypoint src.main:cli)
+  return `${detectedPythonPath || pythonPath} -m src.main`;
 }
 let detectionTrace: string[] = [];
+// @implements SCR-005
 let outputChannel: vscode.LogOutputChannel;
 let mcpReady: Promise<void> = Promise.resolve();
 let extensionContext: vscode.ExtensionContext;
@@ -236,33 +246,34 @@ let agentTreeProvider: AgentTreeProvider;
 let opsTreeProvider: OpsLikeProvider;
 let tabbedProvider: TabbedProvider;
 let activePanel: vscode.WebviewPanel | undefined;
+// @implements SCR-004
 let statusBar: vscode.StatusBarItem;
 let mcpConnected: boolean = false;
 let mcpStatusTooltip: string = "";
 let runTerminal: vscode.Terminal | undefined;
 let runActive: boolean = false;
-let sseReconnectTimer: NodeJS.Timeout | undefined;
-let sseDebounceTimer: NodeJS.Timeout | undefined;
+let sseConnection: SseConnection | undefined;
+let projectAspectsWatcher: ProjectAspectsWatcher | undefined;
 
-// ── Pro plugin loading (phase 11.3b) ──────────────────────────────────
+// ── delivery plugin loading (phase 11.3b) ──────────────────────────────────
 // The OSS extension ships only the Spec functionality; the Ops tab,
 // `reengineer`, implementation-team task pause, and a range of other
-// Pro-only capabilities load at runtime from a plugin's VS Code bundle,
+// plugin-only capabilities load at runtime from a plugin's VS Code bundle,
 // once `GET /capabilities` reports one (see `proHostApi.ts`/`proLoader.ts`).
 let proContribution: ProContribution | undefined;
 let proWarningShown = false;
-/** Handlers a loaded Pro module registered for the command ids OSS
+/** Handlers a loaded plugin module registered for the command ids OSS
  * pre-registers a routed stub for below (see `registerProRoutedCommand`).
- * Empty until Pro loads — every routed command shows "Available with
- * the spec-editor Pro plugin" until then. */
+ * Empty until plugin loads — every routed command shows "Available with
+ * the delivery plugin" until then. */
 const proCommandHandlers = new Map<string, (...args: any[]) => any>();
 /** URI-path prefixes a loaded plugin module handles — see the
  * `vscode.window.registerUriHandler` call below. */
 const proUriRoutes: Array<{ prefix: string; fn: (uri: vscode.Uri) => void }> = [];
 
 /** Register `id` once, at activation, dispatching to whatever handler a
- * loaded Pro module registered for it (via `ProHostApi.registerCommand`)
- * — or a one-line "Available with the spec-editor Pro plugin" message
+ * loaded plugin module registered for it (via `ProHostApi.registerCommand`)
+ * — or a one-line "Available with the delivery plugin" message
  * when none has (module not loaded yet, load failed, or no plugin at
  * all). `package.json` still declares `id` unconditionally — VS Code
  * needs static command contributions regardless of which module ends up
@@ -272,7 +283,7 @@ function registerProRoutedCommand(id: string): vscode.Disposable {
     const handler = proCommandHandlers.get(id);
     if (handler) return handler(...args);
     vscode.window.showInformationMessage(
-      "Available with the spec-editor Pro plugin.",
+      "Available with the delivery plugin.",
     );
   });
 }
@@ -384,6 +395,7 @@ function notifyWebView(event: string): void {
   }
 }
 
+// @implements MOD-003
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   initLogging();
   extensionContext = context;
@@ -402,7 +414,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!wsRoot || runActive) return; // don't poll during active run
     const cli = resolveSpecEditorCli();
     const { exec } = require("child_process");
-    exec(`${cli} sync -p "${wsRoot}"`, { timeout: 30000 }, (err: any, stdout: string) => {
+    exec(`${cli} source sync -p "${wsRoot}"`, { timeout: 30000 }, (err: any, stdout: string) => {
       if (!err && stdout.trim()) {
         outputChannel.info(`[sync] ${stdout.trim()}`);
       }
@@ -448,14 +460,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!result || result === "[]") return;
       const rows: [number, string, string][] = JSON.parse(result);
 
-      let capturedAny = false;
       for (const [turnId, msg, cwd] of rows) {
         lastChatTurnId = Math.max(lastChatTurnId, turnId);
         if (msg.length < 20) continue;
 
         // Check if this session's cwd is a spec-editor project
-        const projPath = cwd ? resolveProjectPath(cwd) : null;
-        if (!projPath) continue; // not a spec-editor project — skip
+        // @implements COM-1626 (a chat of another workspace writes no source here;
+        // an unknown project match asks first)
+        const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+        const ownPath = wsRoot ? resolveProjectPath(wsRoot) : null;
+        if (!ownPath) continue;
+        let projPath: string | null = null;
+        if (cwd) {
+          projPath = resolveProjectPath(cwd);
+          if (!projPath || path.resolve(projPath) !== path.resolve(ownPath)) continue; // foreign chat
+        } else {
+          const pick = await vscode.window.showInformationMessage(
+            "Spec Editor: a chat message has no known workspace. Capture it as a requirement in this project?",
+            "Capture", "Skip",
+          );
+          if (pick !== "Capture") continue;
+          projPath = ownPath;
+        }
 
         try {
           await callMcp("spec_editor_system", {
@@ -465,11 +491,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             project_path: projPath,
           });
           logEvent("INFO", `chatWatcher: captured SRC from turn ${turnId} → ${projPath}`);
-          capturedAny = true;
         } catch { /* dup or error */ }
-      }
-      if (capturedAny) {
-        treeProvider.loadElements();
       }
     } catch { /* DB locked, Python missing, etc. */ }
   }, 30_000);
@@ -500,9 +522,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           // Show update indicator + pending changes flag
           treeView.message = `$(sync~spin) Updating ${info.id}...`;
           _setPendingChanges();
-          setTimeout(() => {
-            treeProvider.loadElements();
-          }, UI_DELAY.TREE_REFRESH);
+          void treeProvider.applyUpdate({ elementId: info.id });
         } catch (e: any) {
           outputChannel.warn(`Failed to sync ${info.id}: ${e.message}`);
         }
@@ -535,9 +555,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               logEvent("INFO", `tempSave: synced ${elementId}`);
               treeView.message = `$(sync~spin) Syncing ${elementId}...`;
               _setPendingChanges();
-              setTimeout(() => {
-                treeProvider.loadElements();
-              }, UI_DELAY.TREE_REFRESH);
+              void treeProvider.applyUpdate({ elementId });
             } catch (e: any) {
               outputChannel.warn(
                 `Failed to sync temp file ${elementId}: ${e.message}`,
@@ -577,9 +595,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               );
               treeView.message = `$(sync~spin) Syncing ${elementId}...`;
               _setPendingChanges();
-              setTimeout(() => {
-                treeProvider.loadElements();
-              }, UI_DELAY.TREE_REFRESH);
+              void treeProvider.applyUpdate({ elementId });
             } catch (e: any) {
               outputChannel.warn(
                 `Failed to sync external file ${elementId}: ${e.message}`,
@@ -594,7 +610,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(
       async (e: vscode.ConfigurationChangeEvent) => {
-        if (!e.affectsConfiguration("specEditor")) return;
+        if (e.affectsConfiguration("specEditor.traceSse")) {
+          sseTrace.setEnabled(vscode.workspace.getConfiguration("specEditor").get<boolean>("traceSse", false));
+        }
+        if (e.affectsConfiguration("specEditor.treeReloadIntervalMs")) {
+          treeProvider?.reloadGate.setInterval(Math.max(1000,
+            vscode.workspace.getConfiguration("specEditor").get<number>("treeReloadIntervalMs", 30000)));
+        }
+        if (!["reasoningModel", "chatModel", "orchestrator"].some((key) => e.affectsConfiguration(`specEditor.${key}`))) return;
         logEvent("INFO", "Config changed: syncing to agents.yaml");
         await syncAgentConfig();
       },
@@ -669,10 +692,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         typeof arg === "string" ? arg : arg?.agentKey || "";
       if (agentKey) await toggleAgentPaused(agentKey);
     }),
-    // ── Pro-routed commands (Ops tab, implementation-team task pause,
-    // and a range of other Pro-only capabilities) — package.json
+    // ── plugin-routed commands (Ops tab, implementation-team task pause,
+    // and a range of other plugin-only capabilities) — package.json
     // declares all of these ids since VS Code needs static
-    // contributions; each shows "Available with the spec-editor Pro
+    // contributions; each shows "Available with the delivery
     // plugin" until the plugin's VS Code bundle registers its real
     // handler (see
     // `registerProRoutedCommand`/`proCommandHandlers` and `proHostApi.ts`).
@@ -722,21 +745,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  // File watcher: auto-refresh tree when aspects/ files change on disk
-  const aspectsWatcher: vscode.FileSystemWatcher =
-    vscode.workspace.createFileSystemWatcher("**/aspects/**/*.md");
-  let _refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  const debouncedRefresh = (): void => {
-    if (_refreshTimer) clearTimeout(_refreshTimer);
-    _refreshTimer = setTimeout(() => {
-      logEvent("INFO", "refreshTree: aspects file changed on disk");
-      treeProvider.loadElements();
-    }, 1000); // debounce 1s
-  };
-  aspectsWatcher.onDidCreate(debouncedRefresh);
-  aspectsWatcher.onDidChange(debouncedRefresh);
-  aspectsWatcher.onDidDelete(debouncedRefresh);
-  context.subscriptions.push(aspectsWatcher);
+  // @implements COM-2078 — bind to the resolved project, and dispose on rebind.
+  projectAspectsWatcher = new ProjectAspectsWatcher(
+    (aspectsDir) => watchAspectsFolder(aspectsDir),
+    // @implements COM-2077 — a changed model file reads only the element it holds.
+    (files) => {
+      for (const file of files) {
+        void treeProvider.applyFileChange(file);
+      }
+    },
+  );
+  const bindProjectWatcher = () => projectAspectsWatcher?.setProject(
+    vscode.workspace.workspaceFolders?.map((folder) => resolveProjectPath(folder.uri.fsPath)).find((project) => !!project) ?? undefined,
+  );
+  bindProjectWatcher();
+  context.subscriptions.push(projectAspectsWatcher,
+    vscode.workspace.onDidChangeWorkspaceFolders(bindProjectWatcher));
 
   context.subscriptions.push(
     vscode.commands.registerCommand("specEditor.open", handleOpenProject),
@@ -754,12 +778,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (confirm !== "Reset") return;
 
       try {
-        const elementsStr: any = await callMcp("list_all_elements", {});
-        const data =
-          typeof elementsStr === "string"
-            ? JSON.parse(elementsStr)
-            : elementsStr;
-        const elements = data.elements || data;
+        const elements = treeProvider.elements;
         let deleted = 0;
         for (const el of elements) {
           if (!el.id.startsWith("SRC-")) {
@@ -768,11 +787,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 element_id: el.id,
                 force: true,
               });
+              treeProvider.removeElement(el.id);
               deleted++;
             } catch {}
           }
         }
-        treeProvider.loadElements();
         // Clean up run artifacts (checkpoint + log)
         const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         if (wsRoot) {
@@ -797,7 +816,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         vscode.window.showErrorMessage(`Reset failed: ${e.message}`);
       }
     }),
+    // @implements DSC-026
     vscode.commands.registerCommand("specEditor.createElement", async () => {
+      if (!(await requireServer())) return;
       let aspects: string[] = [];
       try {
         const methodData: string = await callMcp("get_methodology", {});
@@ -887,7 +908,7 @@ status: draft
       );
       vscode.window.showTextDocument(doc);
 
-      treeProvider.loadElements();
+      void treeProvider.applyUpdate({ elementId: generatedId });
       outputChannel.info(`Created element ${generatedId} in ${aspect}`);
       logEvent("INFO", `createElement: ${generatedId} / ${aspect}`);
     }),
@@ -936,9 +957,8 @@ status: draft
         });
 
         vscode.window.showInformationMessage(
-          `Methodology set to ${method}. Tree will reload.`,
+          `Methodology set to ${method}.`,
         );
-        treeProvider.loadElements();
         logEvent("INFO", `selectMethodology: ${method}`);
       },
     ),
@@ -1101,6 +1121,8 @@ status: ${el.status || "draft"}
     ),
     vscode.commands.registerCommand(
       "specEditor.deleteElement",
+      // @implements COM-1849 -- confirm dialog, then delete_element with force.
+      // @implements MOD-003.ui_delete_source
       async (...args: any[]) => {
         outputChannel.info(
           "deleteElement: CALLED args=" +
@@ -1165,19 +1187,33 @@ status: ${el.status || "draft"}
               "spec-editor-temp",
               `${elementId}.md`,
             );
-            if (require("fs").existsSync(tmpFile)) {
-              require("fs").unlinkSync(tmpFile);
-              tempElementFiles.delete(tmpFile);
-            }
             logEvent("INFO", `deleteElement: confirming ${elementId}`);
+            const projectPath = await findProject();
+            if (!projectPath) throw new Error("Open a project before deleting an element");
+            const manifest = require("js-yaml").load(
+              fs_log.readFileSync(path.join(projectPath, "project.yaml"), "utf8"),
+            );
+            if (typeof manifest?.key !== "string" || !manifest.key) {
+              throw new Error("project.yaml must name the project key");
+            }
             const mcpResponse: string = await callMcp("delete_element", {
               element_id: elementId,
               force: true,
+              project_key: manifest.key,
+              project_path: projectPath,
             });
             logEvent(
               "TRACE",
               `deleteElement: MCP response for ${elementId}: ${mcpResponse.slice(0, 200)}`,
             );
+            const result = JSON.parse(mcpResponse);
+            if (result.status !== "ok") {
+              throw new Error(result.message || "delete_element failed");
+            }
+            if (require("fs").existsSync(tmpFile)) {
+              require("fs").unlinkSync(tmpFile);
+              tempElementFiles.delete(tmpFile);
+            }
             treeProvider.removeElement(elementId);
             deleted++;
             logEvent("OK", `deleteElement: removed ${elementId}`);
@@ -1282,13 +1318,42 @@ status: ${el.status || "draft"}
         }
       }
     }),
-    // `reengineer` drives the implementation team (reads existing code,
-    // drafts/updates elements from it) — Pro-routed, same as the other
-    // Pro-routed commands above. `run`/`runPending`/`stopRun`
-    // below stay OSS: they drive the analysis-team dialogue, and
-    // `stopRun` is generic over whichever command started the shared
-    // run state (see `runControl` in `buildProHostApi`).
-    registerProRoutedCommand("specEditor.reengineer"),
+    // `spec-editor reengineer` is part of the free OSS CLI in 2.0: delegate to a
+    // loaded plugin handler when present, otherwise launch the OSS CLI directly
+    // through the shared run-control state so `specEditor.stopRun` stops it.
+    vscode.commands.registerCommand("specEditor.reengineer", async (...args: any[]) => {
+      const handler = proCommandHandlers.get("specEditor.reengineer");
+      if (handler) return handler(...args);
+      if (runActive) {
+        vscode.window.showInformationMessage(
+          "Spec Editor is already running. Use Stop button or status bar to cancel.",
+        );
+        return;
+      }
+      const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (!wsRoot) {
+        vscode.window.showErrorMessage("No workspace folder open");
+        return;
+      }
+      const cli = resolveSpecEditorCli();
+      const cmd = `${cli} reengineer "${wsRoot}"`;
+      runTerminal = vscode.window.createTerminal({
+        name: "Spec Editor Reengineer",
+        cwd: wsRoot,
+        hideFromUser: false,
+        env: buildRunEnv(),
+      });
+      runActive = true;
+      vscode.commands.executeCommand("setContext", "specEditor.runActive", true);
+      statusBar.text = "$(sync~spin) Spec Editor — Reengineer";
+      statusBar.command = "specEditor.stopRun";
+      statusBar.tooltip = "Reengineer is running — click to stop";
+      statusBar.color = new vscode.ThemeColor("statusBarItem.warningForeground");
+      runTerminal.sendText(cmd);
+      runTerminal.show();
+      outputChannel.info(`[Reengineer] CMD: ${cmd}`);
+      logEvent("INFO", `specEditor.reengineer: CMD: ${cmd}`);
+    }),
     vscode.commands.registerCommand("specEditor.exportSpec", async () => {
       const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (!wsRoot) {
@@ -1386,15 +1451,15 @@ status: ${el.status || "draft"}
         "statusBarItem.warningForeground",
       );
       runTerminal.sendText(
-        `${cli} run -p "${wsRoot}"`,
+        `${cli} agents start -p "${wsRoot}"`,
       );
       runTerminal.show();
       outputChannel.info(
-        `[Run] CMD: ${cli} run -p "${wsRoot}"`,
+        `[Run] CMD: ${cli} agents start -p "${wsRoot}"`,
       );
       logEvent(
         "INFO",
-        `specEditor.run: CMD: ${cli} run -p "${wsRoot}"`,
+        `specEditor.run: CMD: ${cli} agents start -p "${wsRoot}"`,
       );
       vscode.window.withProgress(
         {
@@ -1415,10 +1480,6 @@ status: ${el.status || "draft"}
           // Terminal stays open after completion (hideFromUser: false),
           // so use is_run_active (lock-file based) as the signal.
           // No skip logic — just poll until lock file is gone.
-
-          let lastElementCount = treeProvider.elements.length;
-          let lastTreeRefresh = 0;
-          const TREE_REFRESH_INTERVAL = 5000; // refresh tree every 5s during run
 
           await new Promise<void>((resolve) => {
             const pollLock: NodeJS.Timeout = setInterval(async () => {
@@ -1458,39 +1519,8 @@ status: ${el.status || "draft"}
                 const orph = runMetrics.orphans || 0;
                 statusBar.text = `$(sync~spin) Spec Editor — ${el} el, ${rel} rel | CI ${ci}`;
                 statusBar.tooltip = `Running… ${el} elements, ${rel} relationships, CI=${ci}, ${orph} orphans`;
-
-                // Incremental tree refresh: load new elements during run
-                const now = Date.now();
-                if (
-                  el !== lastElementCount &&
-                  now - lastTreeRefresh > TREE_REFRESH_INTERVAL
-                ) {
-                  lastElementCount = el;
-                  lastTreeRefresh = now;
-                  try {
-                    const raw = await callMcp("list_all_elements", {});
-                    const data = JSON.parse(raw);
-                    const newElements = data.elements || [];
-                    const oldIds = new Set(
-                      treeProvider.elements.map((e: any) => e.id),
-                    );
-                    const added = newElements.filter(
-                      (e: any) => !oldIds.has(e.id),
-                    );
-                    if (added.length > 0) {
-                      treeProvider.elements = newElements;
-                      treeProvider.refresh();
-                      logEvent(
-                        "TRACE",
-                        `specEditor.run: tree updated +${added.length} elements (total ${newElements.length})`,
-                      );
-                      // Notify diagram viewer so it can auto-refresh
-                      notifyWebView("elementsChanged");
-                    }
-                  } catch {
-                    // MCP call failed — will retry next cycle
-                  }
-                }
+                // @implements COM-2077 — a changed element count never starts a
+                // full load; SSE element_updated events update the tree incrementally.
               }
 
               if (terminalDone || mcpDone) {
@@ -1506,12 +1536,11 @@ status: ${el.status || "draft"}
                 statusBar.command = "specEditor._quickOpen";
                 statusBar.tooltip = "Spec Editor ready";
                 statusBar.color = undefined;
-                outputChannel.info("spec-editor run completed.");
+                outputChannel.info("spec-editor agents start completed.");
                 logEvent(
                   "INFO",
                   `specEditor.run: COMPLETED (terminal=${terminalDone} mcp=${mcpDone})`,
                 );
-                treeProvider.loadElements();
                 resolve();
               }
             }, 3000); // Poll every 3s
@@ -1538,7 +1567,7 @@ status: ${el.status || "draft"}
       statusBar.command = "specEditor._quickOpen";
       statusBar.tooltip = "Spec Editor ready";
       statusBar.color = undefined;
-      outputChannel.info("spec-editor run stopped.");
+      outputChannel.info("spec-editor agents start stopped.");
       logEvent("INFO", "specEditor.run: STOPPED by stopRun");
     }),
     vscode.commands.registerCommand("specEditor.restartMcp", async () => {
@@ -1588,9 +1617,6 @@ status: ${el.status || "draft"}
       logEvent("INFO", "_quickOpen: loading elements");
       treeProvider.loadElements();
       notifyWebView("projectLoaded");
-      logEvent("INFO", "_quickOpen: loading elements");
-      treeProvider.loadElements();
-      notifyWebView("projectLoaded");
       vscode.commands.executeCommand(
         "setContext",
         "specEditor.projectLoaded",
@@ -1603,8 +1629,9 @@ status: ${el.status || "draft"}
       statusBar.color = undefined;
       statusBar.command = "specEditor.showLog";
       logEvent("OK", "_quickOpen: status bar $(checklist)");
-      setTimeout(connectSSE, 1000);
+      scheduleSSE(1000);
     }),
+    // @implements SCR-001
     vscode.commands.registerCommand("specEditor.openSettings", () =>
       vscode.commands.executeCommand(
         "workbench.action.openSettings",
@@ -1647,7 +1674,7 @@ status: ${el.status || "draft"}
     })),
   );
 
-  treeProvider = new SpecTreeProvider();
+  treeProvider = new SpecTreeProvider({ callMcp, treeView: () => treeView, workspaceState: context.workspaceState, log: logEvent });
   agentTreeProvider = new AgentTreeProvider();
   opsTreeProvider = new OpsPlaceholderProvider();
   tabbedProvider = new TabbedProvider(treeProvider, agentTreeProvider, opsTreeProvider);
@@ -1664,7 +1691,7 @@ status: ${el.status || "draft"}
   // `specEditor.showChangesForElement` ("Show history") below. Element
   // versions are spec-level (core `element_versions`/`element_at` MCP
   // tools, no plugin dependency), so this stays OSS. The code-aware
-  // counterpart (`spec-editor-git:`, Phase 7.5) is Pro — registered via
+  // counterpart (`spec-editor-git:`, Phase 7.5) is plugin — registered via
   // `registerDocumentProvider` once the plugin's VS Code contribution
   // loads (see `buildProHostApi`/`tryLoadProModule` below).
   context.subscriptions.push(
@@ -1686,16 +1713,10 @@ status: ${el.status || "draft"}
             return {};
           }
           try {
+            // @implements COM-2144.route_chat_capture
             const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-            const projPath = wsRoot ? (resolveProjectPath(wsRoot) || wsRoot) : "";
-            const result = await callMcp("write_element", {
-              aspect: "sources", element_type: "source",
-              title: prompt.substring(0, 80), content: prompt,
-              status: "draft", tags: ["copilot-chat", "auto-captured"],
-              project_path: projPath,
-            }) as any;
-            const elId = result?.element_id || result?.id || "SRC-???";
-            stream.markdown(`✅ Captured as **${elId}**\n\n> ${prompt.substring(0, 300)}`);
+            stream.markdown(await captureChatPrompt(prompt, wsRoot, (port, method, params) =>
+              mcpHttpClient.call(port, method, params)));
           } catch (e: any) {
             stream.markdown(`❌ ${e.message}`);
           }
@@ -1710,26 +1731,15 @@ status: ${el.status || "draft"}
     logEvent("WARN", `Chat participant not available: ${e.message}`);
   }
 
-  treeView.onDidExpandElement(
-    (e: vscode.TreeViewExpansionEvent<SpecTreeItem>) => {
-      const aspect: string | undefined = e.element.context?.aspect;
-      if (aspect) {
-        treeProvider._expandedAspects.add(aspect);
-        treeProvider._saveExpandedState();
-        logEvent("TRACE", `tree expanded: ${aspect}`);
-      }
-    },
-  );
-
-  treeView.onDidCollapseElement(
-    (e: vscode.TreeViewExpansionEvent<SpecTreeItem>) => {
-      const aspect: string | undefined = e.element.context?.aspect;
-      if (aspect) {
-        treeProvider._expandedAspects.delete(aspect);
-        treeProvider._saveExpandedState();
-        logEvent("TRACE", `tree collapsed: ${aspect}`);
-      }
-    },
+  context.subscriptions.push(treeProvider.reloadGate,
+    treeView.onDidExpandElement((e) => {
+      treeProvider.reloadGate.beginExpand();
+      // getChildren uses only the local cache. Finish after VS Code consumes its
+      // result, without imposing an unrelated time window on expansion.
+      setImmediate(() => treeProvider.reloadGate.endExpand());
+      treeProvider.setExpanded(e.element, true);
+    }),
+    treeView.onDidCollapseElement((e) => treeProvider.setExpanded(e.element, false)),
   );
 
   const savedExpanded: string[] | undefined = context.workspaceState.get(
@@ -1739,99 +1749,37 @@ status: ${el.status || "draft"}
     treeProvider._expandedAspects = new Set(savedExpanded);
   }
 
-  // SSE connection for real-time updates
-  function connectSSE(): void {
-    const port = activeMcpPort || mcpPort;
-    const url = `http://127.0.0.1:${port}/events`;
+  sseTrace = new SseTrace(
+    "/tmp/spec-editor-trace.log",
+    vscode.workspace.getConfiguration("specEditor").get<boolean>("traceSse", false),
+    SSE_TRACE_MAX_BYTES,
+  );
 
-    logEvent("INFO", `SSE: connecting to ${url}`);
-
-    // Use Node.js http module to connect to SSE
-    const http = require("http");
-    const req = http.get(url, (res: any) => {
-      logEvent("OK", `SSE: connected (status ${res.statusCode})`);
-      let buffer = "";
-
-      res.on("data", (chunk: Buffer) => {
-        buffer += chunk.toString();
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-
-        let eventType = "";
-        let eventData = "";
-
-        for (const line of lines) {
-          if (line.startsWith("event: ")) {
-            eventType = line.slice(7).trim();
-          } else if (line.startsWith("data: ")) {
-            eventData = line.slice(6).trim();
-          } else if (line === "" && eventType && eventData) {
-            // Complete event received
-            try {
-              const data = JSON.parse(eventData);
-              logEvent("TRACE", `SSE: ${eventType} ${JSON.stringify(data)}`);
-
-              if (
-                eventType === "element_updated" ||
-                eventType === "relationship_updated"
-              ) {
-                // Debounced tree refresh for live spec updates
-                if (sseDebounceTimer) clearTimeout(sseDebounceTimer);
-                sseDebounceTimer = setTimeout(() => {
-                  treeView.message = "Live spec update received…";
-                  treeProvider.loadElements();
-                  setTimeout(() => {
-                    treeView.message = undefined;
-                  }, 1500);
-                }, 1000);
-              } else if (eventType === "question_asked") {
-                // Agent asked a question — notify user
-                const agent = data.agent || "Agent";
-                const question = (data.question || "").substring(0, 80);
-                questionBar.text = `$(comment-discussion) ${agent} asks...`;
-                questionBar.tooltip = `${agent}: ${question}`;
-                questionBar.show();
-                vscode.window.showInformationMessage(
-                  `💬 ${agent}: ${question}...`,
-                  "View Questions",
-                ).then((choice) => {
-                  if (choice === "View Questions") {
-                    vscode.commands.executeCommand("specEditor.viewQuestions");
-                  }
-                });
-              } else if (eventType === "project_switched") {
-                // Immediate full tree reload on project switch
-                logEvent(
-                  "INFO",
-                  `SSE: project switched to ${data.project}, reloading tree`,
-                );
-                treeProvider.loadElements();
-              }
-            } catch (e: any) {
-              logEvent("WARN", `SSE: parse error ${e.message}`);
-            }
-            eventType = "";
-            eventData = "";
-          }
-        }
+  // @implements AE-010, COM-2079 — trace and dispatch each decoded event once.
+  sseConnection = new SseConnection((event) => {
+    const data = JSON.parse(event.data);
+    if (!isProjectEvent(projectAspectsWatcher?.projectPath, data)) return;
+    void sseTrace.write(`[${new Date().toISOString()}] SSE ${event.type} ${event.data}\n`);
+    if (event.type === "element_updated" || event.type === "relationship_updated") {
+      void treeProvider.applyUpdate(data);
+    } else if (event.type === "question_asked") {
+      const agent = data.agent || "Agent";
+      const question = (data.question || "").substring(0, 80);
+      questionBar.text = `$(comment-discussion) ${agent} asks...`;
+      questionBar.tooltip = `${agent}: ${question}`;
+      questionBar.show();
+      vscode.window.showInformationMessage(`💬 ${agent}: ${question}...`, "View Questions").then((choice) => {
+        if (choice === "View Questions") void vscode.commands.executeCommand("specEditor.viewQuestions");
       });
-
-      res.on("error", (err: Error) => {
-        logEvent("WARN", `SSE: stream error ${err.message}`);
-      });
-
-      res.on("end", () => {
-        logEvent("WARN", "SSE: connection closed, reconnecting in 5s...");
-        sseReconnectTimer = setTimeout(connectSSE, 5000);
-      });
-    });
-
-    req.on("error", (err: Error) => {
-      logEvent("WARN", `SSE: connect failed ${err.message}, retrying in 5s...`);
-      sseReconnectTimer = setTimeout(connectSSE, 5000);
-    });
-
-    req.end();
+    } else if (event.type === "project_switched") {
+      void treeProvider.loadElements();
+    }
+  }, logEvent, undefined, undefined,
+  // @implements COM-2077 — events may be lost while disconnected.
+  () => void treeProvider.loadElements());
+  context.subscriptions.push(sseConnection);
+  function scheduleSSE(delay: number): void {
+    sseConnection?.schedule(`http://127.0.0.1:${activeMcpPort || mcpPort}/events`, delay);
   }
 
   const config: vscode.WorkspaceConfiguration =
@@ -1843,10 +1791,10 @@ status: ${el.status || "draft"}
   }
 
   // After MCP server starts, connect SSE for live updates, and try
-  // loading a Pro plugin's VS Code contribution (phase 11.3b).
+  // loading a delivery plugin's VS Code contribution (phase 11.3b).
   mcpReady.then(() => {
     if (mcpConnected) {
-      setTimeout(connectSSE, 2000); // Wait 2s for server to be fully ready
+      scheduleSSE(2000);
       tryLoadProModule().catch((e: any) =>
         logEvent("WARN", `tryLoadProModule: unexpected failure: ${e?.message || e}`),
       );
@@ -1860,7 +1808,7 @@ status: ${el.status || "draft"}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Pro plugin loading (phase 11.3b) — fetch /capabilities, require() the
+// delivery plugin loading (phase 11.3b) — fetch /capabilities, require() the
 // plugin's VS Code bundle if it reports one, and activate it against a
 // ProHostApi built from this module's own state/helpers.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1886,7 +1834,7 @@ function httpGetJson(url: string): Promise<any> {
   });
 }
 
-/** Build the `ProHostApi` passed to a Pro module's `activate()` — every
+/** Build the `ProHostApi` passed to a plugin module's `activate()` — every
  * field is a thin wrapper around state/helpers this file already owns,
  * so OSS behavior is unchanged whether or not a plugin ever loads. */
 function buildProHostApi(): ProHostApi {
@@ -1908,16 +1856,16 @@ function buildProHostApi(): ProHostApi {
     },
     log: {
       info: (m) => {
-        outputChannel.info(`[Pro] ${m}`);
-        logEvent("INFO", `[Pro] ${m}`);
+        outputChannel.info(`[plugin] ${m}`);
+        logEvent("INFO", `[plugin] ${m}`);
       },
       warn: (m) => {
-        outputChannel.warn(`[Pro] ${m}`);
-        logEvent("WARN", `[Pro] ${m}`);
+        outputChannel.warn(`[plugin] ${m}`);
+        logEvent("WARN", `[plugin] ${m}`);
       },
       error: (m) => {
-        outputChannel.error(`[Pro] ${m}`);
-        logEvent("ERROR", `[Pro] ${m}`);
+        outputChannel.error(`[plugin] ${m}`);
+        logEvent("ERROR", `[plugin] ${m}`);
       },
     },
     registerTreeSection: (section: ProTreeSection) => {
@@ -1958,6 +1906,7 @@ function buildProHostApi(): ProHostApi {
       begin: (shellCommand, opts) => {
         runTerminal = vscode.window.createTerminal({
           name: opts.name,
+          cwd: opts.cwd,
           hideFromUser: false,
           env: buildRunEnv(),
         });
@@ -1998,7 +1947,7 @@ function buildProHostApi(): ProHostApi {
 /** Fetch `/capabilities`, and if any plugin reports a `vscode.entry_path`
  * on disk, `require()` it and activate it. Never throws — every failure
  * (no plugin, fetch error, bad module) is logged, and shown to the user
- * at most once per activation (a Pro module failing to load should never
+ * at most once per activation (a plugin module failing to load should never
  * be noisy on every reload/reconnect). */
 async function tryLoadProModule(): Promise<void> {
   if (proContribution) return; // already loaded this activation
@@ -2024,7 +1973,7 @@ async function tryLoadProModule(): Promise<void> {
     if (!proWarningShown) {
       proWarningShown = true;
       vscode.window.showWarningMessage(
-        `Spec Editor: Pro plugin failed to load — ${result.reason}`,
+        `Spec Editor: delivery plugin failed to load — ${result.reason}`,
       );
     }
     return;
@@ -2191,8 +2140,8 @@ export function deactivate(): void {
     "specEditor.projectLoaded",
     false,
   );
-  if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
-  if (sseDebounceTimer) clearTimeout(sseDebounceTimer);
+  sseConnection?.dispose();
+  mcpHttpClient.dispose();
   if (mcpProcess) {
     mcpProcess.kill();
     mcpProcess = undefined;
@@ -2384,6 +2333,7 @@ async function isPortFree(port: number): Promise<boolean> {
   return true;
 }
 
+// @implements CA-028
 async function startMcpServer(
   config: vscode.WorkspaceConfiguration,
 ): Promise<void> {
@@ -2445,7 +2395,7 @@ async function startMcpServer(
         try {
           // Multi-project: project_path is auto-injected by callMcp.
           // Just verify the project is reachable by listing elements.
-          await callMcp("list_all_elements", { project_path: dockerFallback });
+          await callMcp("get_methodology", { project_path: dockerFallback });
           logEvent(
             "OK",
             `Auto-detect: Docker fallback ${dockerFallback} is reachable`,
@@ -2472,7 +2422,7 @@ async function startMcpServer(
           if (!p) continue;
           try {
             // Multi-project: verify project reachable by listing elements
-            await callMcp("list_all_elements", { project_path: p });
+            await callMcp("get_methodology", { project_path: p });
             logEvent("OK", `Auto-detect: project ${p} is reachable`);
             switched = true;
             break;
@@ -2794,7 +2744,7 @@ async function startMcpServer(
     }
   }
 
-  // After project restore, check if spec-editor run is still active
+  // After project restore, check if the agents start run is still active
   // (e.g. after VSCode window reload while run was in progress)
   try {
     const runStatus: any = await callMcp("is_run_active", {});
@@ -2814,7 +2764,7 @@ async function startMcpServer(
       );
       statusBar.text = "$(sync~spin) Spec Editor — Running";
       statusBar.command = "specEditor.stopRun";
-      statusBar.tooltip = `spec-editor run in progress (PID ${runData.pid})`;
+      statusBar.tooltip = `spec-editor agents start in progress (PID ${runData.pid})`;
       statusBar.color = new vscode.ThemeColor(
         "statusBarItem.warningForeground",
       );
@@ -2844,7 +2794,7 @@ async function startMcpServer(
             statusBar.tooltip = "Spec Editor ready";
             statusBar.color = undefined;
             outputChannel.info(
-              "spec-editor run completed (detected via poll).",
+              "spec-editor agents start completed (detected via poll).",
             );
             logEvent("INFO", "specEditor.run: COMPLETED (poll)");
           }
@@ -2904,6 +2854,7 @@ async function handleOpenProject(): Promise<void> {
   }
 
   treeView.message = "Loading…";
+  projectAspectsWatcher?.setProject(resolved);
   treeProvider.loadElements();
   extensionContext.workspaceState.update("lastProject", resolved);
   vscode.window.showInformationMessage(
@@ -3046,6 +2997,7 @@ aspects:
 }
 
 async function handleViewDiagram(elementId?: string): Promise<void> {
+  if (!(await requireServer())) return;
   logEvent("INFO", `viewDiagram: CALLED elementId=${elementId || "none"}`);
   await mcpReady;
 
@@ -3077,6 +3029,7 @@ async function handleViewDiagram(elementId?: string): Promise<void> {
     "workbench.view.extension.spec-editor-sidebar",
   );
 
+  // @implements CA-026
   panel.webview.onDidReceiveMessage(async (message: any) => {
     if (message.type === "log") {
       outputChannel.info(`[WebView] ${message.text}`);
@@ -3127,6 +3080,10 @@ async function handleViewDiagram(elementId?: string): Promise<void> {
         "OK",
         `[WebView] diagramReady: SVG count=${message.svgCount || 0}`,
       );
+      return;
+    }
+    if (message.type === "diagramError") {
+      logEvent("WARN", `[WebView] ${message.message}`);
       return;
     }
     if (message.type === "mcp") {
@@ -3203,39 +3160,55 @@ function buildWebviewHtml(
       srcDir.fsPath, "_next", wpRelPath.split("?")[0],
     );
     if (require("fs").existsSync(wpFsPath)) {
-      let wpJs = require("fs").readFileSync(wpFsPath, "utf-8");
+      const wpJs = require("fs").readFileSync(wpFsPath, "utf-8");
       const baseUrl = webviewBase + "/_next/";
-      wpJs = wpJs.replace(/\.p\s*=\s*"\/_next\/"/g, `.p=${JSON.stringify(baseUrl)}`);
-      wpJs = wpJs.replace(/\.p\s*=\s*""/g, `.p=${JSON.stringify(baseUrl)}`);
-      wpJs = wpJs.replace(
-        /var [a-z]=r\.p\+r\.u\([a-z]\)/,
-        `var o=${JSON.stringify(baseUrl)}+r.u(t)`,
-      );
-      wpJs = wpJs.replace(/<\/script>/gi, "<\\/script>");
-      html = html.replace(wpMatch[0], `<script>${wpJs}</script>`);
+      html = html.replace(wpMatch[0], () => `<script>${webviewRuntime(wpJs, baseUrl)}</script>`);
     }
   }
 
-  // CSP
-  html = html.replace("</head>",
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${panel.webview.cspSource} 'unsafe-inline' https://cdn.jsdelivr.net; style-src ${panel.webview.cspSource} 'unsafe-inline'; img-src ${panel.webview.cspSource} data:; connect-src ${panel.webview.cspSource} http://127.0.0.1:8088 http://localhost:8088; frame-src http://localhost:3001 http://localhost:8088;">\n</head>`);
+  // Plugin discovery, styles, ESM imports and events use the server selected
+  // by the extension, including an isolated test server on a dynamic port.
+  const serverPort = activeMcpPort || mcpPort;
+  const serverOrigin = `http://127.0.0.1:${serverPort}`;
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${panel.webview.cspSource} 'unsafe-inline' 'wasm-unsafe-eval' ${serverOrigin} https://cdn.jsdelivr.net; style-src ${panel.webview.cspSource} 'unsafe-inline' ${serverOrigin}; img-src ${panel.webview.cspSource} data:; font-src ${panel.webview.cspSource} data:; connect-src ${panel.webview.cspSource} ${serverOrigin}; worker-src ${panel.webview.cspSource} blob:; frame-src ${serverOrigin};">`;
 
-  // Load the full-featured bridge.js (zoom, pan, fit-width, download SVG,
-  // node clicks, etc.) as an external script. Also provide __vscode_mcp
-  // fallback for old frontends if the bridge doesn't set it.
+  // Install the bridge before the frontend executes so initial console
+  // errors and exceptions are observable too.
   const bridgeUri = panel.webview.asWebviewUri(
-    vscode.Uri.joinPath(extensionContext.extensionUri, "dist", "bridge.js"),
+    vscode.Uri.joinPath(extensionUri, "dist", "bridge.js"),
   );
+  const diagramViewUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "diagramView.js"));
   const zoomCfg = vscode.workspace.getConfiguration("specEditor");
-  const mcpFallback = `(function(){var v=acquireVsCodeApi();var q={};window.addEventListener("message",function(e){var m=e.data;if(!m||m.id===undefined)return;var r=q[m.id];if(!r)return;delete q[m.id];if(m.result)r.resolve(m.result.result||m.result);else if(m.error)r.reject(new Error(m.error.message));else r.resolve({})});window.__vscode_mcp=function(m,p){return new Promise(function(res,rej){var id="mcp-"+Date.now()+"-"+Math.random().toString(36).slice(2,8);q[id]={resolve:res,reject:rej};v.postMessage({type:"mcp",body:{jsonrpc:"2.0",id:1,method:m,params:p||{}},id:id});setTimeout(function(){if(q[id]){delete q[id];rej(new Error("MCP timeout"))}},30000)})}})();`;
-
-  html = html.replace("</head>",
-    `<script>var WINDOW_ZOOM_SENSITIVITY=${zoomCfg.get("zoomSensitivity",1)};var DIAGRAM_ENGINE=${JSON.stringify(zoomCfg.get("diagramEngine","template"))};var INITIAL_ELEMENT=${JSON.stringify(elementId||null)};var FILTER_ASPECT=null;var FILTER_RELATION=null;var __SPEC_EDITOR_PROJECT_PATH__=${JSON.stringify(projectPath)};var __SPEC_EDITOR_MCP_PORT__=8088;</script><script src="${bridgeUri}"></script><script>if(!window.__vscode_mcp){${mcpFallback}}</script></head>`);
+  html = html.replace("<head>",
+    `<head>${csp}<script>var WINDOW_ZOOM_SENSITIVITY=${zoomCfg.get("zoomSensitivity",1)};var DIAGRAM_ENGINE=${JSON.stringify(zoomCfg.get("diagramEngine","template"))};var INITIAL_ELEMENT=${JSON.stringify(elementId||null)};var FILTER_ASPECT=null;var FILTER_RELATION=null;var __SPEC_EDITOR_PROJECT_PATH__=${JSON.stringify(projectPath)};var __SPEC_EDITOR_MCP_PORT__=${serverPort};</script><script src="${diagramViewUri}"></script><script src="${bridgeUri}"></script>`);
 
   return html;
 }
 
+/**
+ * @implements COM-611
+ * Guard for commands that need the MCP server: when it is not running, say
+ * so and offer to start it instead of failing silently. Returns true when
+ * the command may proceed.
+ */
+async function requireServer(): Promise<boolean> {
+  try {
+    await httpGetJson(`http://127.0.0.1:${activeMcpPort || mcpPort}/capabilities`);
+    return true;
+  } catch {
+    const pick = await vscode.window.showWarningMessage(
+      "Spec Editor server is not running.",
+      "Start server",
+    );
+    if (pick === "Start server") {
+      await vscode.commands.executeCommand("specEditor.startMcp");
+    }
+    return false;
+  }
+}
+
 async function handleValidate(): Promise<void> {
+  if (!(await requireServer())) return;
   await mcpReady;
   try {
     const result: string = await callMcp("run_validate", {});
@@ -3253,8 +3226,10 @@ async function handleValidate(): Promise<void> {
 }
 
 /**
- * Auto-configure the spec-editor MCP server in .vscode/mcp.json
- * so that GitHub Copilot can access specification tools.
+ * @implements COM-1000
+ * @implements COM-1001
+ * Auto-configure the spec-editor MCP server (key specEditor) in the
+ * workspace-root .mcp.json so that GitHub Copilot can access specification tools.
  * Only runs if the workspace is a spec-editor project (has methodology.yaml).
  */
 async function _ensureMcpJson(): Promise<void> {
@@ -3268,43 +3243,21 @@ async function _ensureMcpJson(): Promise<void> {
       return;
     }
 
-    const vscodeDir = path.join(wsRoot, ".vscode");
-    const mcpJsonPath = path.join(vscodeDir, "mcp.json");
-
-    // Don't overwrite if user already configured MCP
-    if (require("fs").existsSync(mcpJsonPath)) {
-      logEvent("INFO", "_ensureMcpJson: .vscode/mcp.json already exists, skipping");
-      return;
-    }
-
     // Find spec-editor binary: prefer workspace .venv, fall back to PATH
     const venvBin = path.join(wsRoot, ".venv", "bin", "spec-editor");
     const command = require("fs").existsSync(venvBin)
       ? "${workspaceFolder}/.venv/bin/spec-editor"
       : "spec-editor";
 
-    const mcpConfig = {
-      servers: {
-        "spec-editor": {
-          type: "stdio",
-          command,
-          args: ["mcp", "-p", "${workspaceFolder}"],
-        },
-      },
-    };
-
-    // Create .vscode directory if needed
-    if (!require("fs").existsSync(vscodeDir)) {
-      require("fs").mkdirSync(vscodeDir, { recursive: true });
+    const written = ensureMcpJson(wsRoot, command.replace("${workspaceFolder}", wsRoot), {
+      run: (cmd, args) =>
+        require("child_process").execFileSync(cmd, args, { encoding: "utf-8" }),
+    });
+    if (!written) {
+      logEvent("INFO", "_ensureMcpJson: specEditor already defined, skipping");
+      return;
     }
-
-    require("fs").writeFileSync(
-      mcpJsonPath,
-      JSON.stringify(mcpConfig, null, 2) + "\n",
-      "utf-8",
-    );
-
-    logEvent("OK", "_ensureMcpJson: created .vscode/mcp.json");
+    logEvent("OK", `_ensureMcpJson: registered specEditor in ${written}`);
     outputChannel.info(
       "MCP server configured for Copilot. Reload window to activate.",
     );
@@ -3355,48 +3308,31 @@ async function findProject(): Promise<string | undefined> {
   return undefined;
 }
 
+// @implements CA-027
 async function callMcpRaw(method: string, params?: any): Promise<any> {
-  const http = require("http");
-  const body: string = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method,
-    params,
-  });
   outputChannel.info(
     `[callMcpRaw] ${method} → port ${activeMcpPort || mcpPort}`,
   );
-  return new Promise<any>((resolve, reject) => {
-    const req = http.request(
-      {
-        hostname: "127.0.0.1",
-        port: activeMcpPort || mcpPort,
-        path: "/mcp",
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": Buffer.byteLength(body),
-        },
-      },
-      (res: any) => {
-        let data: string = "";
-        res.on("data", (chunk: string) => (data += chunk));
-        res.on("end", () => {
-          try {
-            resolve(JSON.parse(data));
-          } catch {
-            reject(new Error(`Invalid JSON: ${data.slice(0, 100)}`));
-          }
-        });
-      },
-    );
-    req.on("error", (err: Error) => {
-      logEvent("WARN", `[callMcpRaw] ${method} FAILED: ${err.message}`);
-      reject(err);
-    });
-    req.write(body);
-    req.end();
+  return mcpHttpClient.call(activeMcpPort || mcpPort, method, params).catch((err: Error) => {
+    logEvent("WARN", `[callMcpRaw] ${method} FAILED: ${err.message}`);
+    throw err;
   });
+}
+
+/**
+ * Commands stay statically registered; one that needs the server reports
+ * it is not running and offers to start it.
+ * @implements COM-608
+ * @implements COM-609
+ */
+async function offerToStartServer(): Promise<void> {
+  const choice = await vscode.window.showWarningMessage(
+    "Spec Editor server is not running.",
+    "Start server",
+  );
+  if (choice === "Start server") {
+    await vscode.commands.executeCommand("specEditor.startMcp");
+  }
 }
 
 async function callMcp(
@@ -3445,6 +3381,10 @@ async function callMcp(
       }
       return data.result?.content[0]?.text || "";
     } catch (err: any) {
+      if (err?.code === "ECONNREFUSED") {
+        await offerToStartServer();
+        throw new Error("Spec Editor server is not running");
+      }
       // Docker fallback for network errors (socket hang up, ECONNREFUSED, etc.)
       // Previously only MCP isError triggered the fallback; now network-level
       // failures also try the /projects/ mapping before giving up.
@@ -3594,440 +3534,11 @@ class SpecDragDropController implements vscode.TreeDragAndDropController<SpecTre
           content,
           provenance_source: fileName,
         });
+        void treeProvider.applyUpdate({ elementId: id });
         outputChannel.info(`Imported source: ${fileName} -> ${id}`);
         logEvent("INFO", `dragDrop: imported ${fileName} as ${id}`);
       } catch (e: any) {
         outputChannel.warn(`Import failed for ${fileName}: ${e.message}`);
-      }
-    }
-    treeProvider.loadElements();
-  }
-}
-
-class SpecTreeProvider implements vscode.TreeDataProvider<SpecTreeItem> {
-  _onDidChangeTreeData: vscode.EventEmitter<SpecTreeItem | undefined | void> =
-    new vscode.EventEmitter<SpecTreeItem | undefined | void>();
-  onDidChangeTreeData: vscode.Event<SpecTreeItem | undefined | void> =
-    this._onDidChangeTreeData.event;
-
-  elements: any[] = [];
-  _expandedAspects: Set<string> = new Set();
-  _aspectItems: Map<string, SpecTreeItem> = new Map();
-  _aspectOrder: string[] = [];
-
-  /**
-   * Build or reuse a SpecTreeItem for an aspect heading.
-   *
-   * ⚠️ CRITICAL: VSCode tracks tree items by object identity.
-   * Creating a new object for the same aspect on every call causes
-   * tree collapse/loss of state after refresh.  Always reuse the
-   * cached item when one exists; only create a new object when the
-   * cache has no entry for this aspect.
-   *
-   * DO NOT replace this with a simple "return new SpecTreeItem(...)"
-   * — that WILL break the left panel tree after any refresh.
-   */
-  _makeAspectItem(
-    aspect: string,
-    collapsible?: vscode.TreeItemCollapsibleState,
-  ): SpecTreeItem {
-    const els: any[] = this.elements.filter((e: any) => e.aspect === aspect);
-    const label = `${this.aspectIcon(aspect)} ${aspect} (${els.length})`;
-    const state =
-      collapsible ??
-      (this._expandedAspects.has(aspect)
-        ? vscode.TreeItemCollapsibleState.Expanded
-        : vscode.TreeItemCollapsibleState.Collapsed);
-
-    // Reuse cached item to preserve VSCode object identity.
-    // Only the label and collapsibleState need updating when elements change.
-    const existing = this._aspectItems.get(aspect);
-    if (existing) {
-      existing.label = label;
-      existing.collapsibleState = state;
-      // Update context.elements so getChildren() for this aspect sees fresh data
-      existing.context = { aspect, elements: els };
-      return existing;
-    }
-
-    const item = new SpecTreeItem(
-      label,
-      "",
-      state,
-      { aspect, elements: els },
-      aspect,
-    );
-    this._aspectItems.set(aspect, item);
-    return item;
-  }
-
-  /** Return the cached aspect item for incremental fire(), or build one. */
-  _getAspectItem(aspect: string): SpecTreeItem {
-    return this._aspectItems.get(aspect) ?? this._makeAspectItem(aspect);
-  }
-
-  /** Programmatically expand an aspect (used by E2E tests). */
-  expandAspect(aspect: string): void {
-    this._expandedAspects.add(aspect);
-    this._saveExpandedState();
-    const els: any[] = this.elements.filter((e: any) => e.aspect === aspect);
-    if (els.length === 0) {
-      return;
-    }
-    treeView.reveal(
-      this._makeAspectItem(aspect, vscode.TreeItemCollapsibleState.Expanded),
-      {
-        expand: true,
-        select: false,
-      },
-    );
-  }
-
-  getElementCount(): number {
-    return this.elements.length;
-  }
-
-  /**
-   * Persist expanded aspects to workspaceState so they survive
-   * full tree refreshes (fire(undefined)). Called before refresh/removeElement.
-   */
-  _saveExpandedState(): void {
-    extensionContext.workspaceState.update("specEditor.expandedAspects", [
-      ...this._expandedAspects,
-    ]);
-  }
-
-  /**
-   * Restore expanded aspects from workspaceState after a full tree refresh.
-   * Expands all previously-open aspects via treeView.reveal().
-   *
-   * ⚠️ CRITICAL: Must use _makeAspectItem (not "new SpecTreeItem") so the
-   * revealed item is the SAME object that getChildren() returns later.
-   * VSCode matches tree items by object identity — if reveal() uses a
-   * different object, the tree will not expand and the panel breaks.
-   */
-  private _restoreExpandedState(): void {
-    const saved: string[] | undefined = extensionContext.workspaceState.get(
-      "specEditor.expandedAspects",
-    );
-    if (!saved || saved.length === 0) return;
-    logEvent(
-      "TRACE",
-      `_restoreExpandedState: restoring ${saved.length} aspects: [${saved.join(", ")}]`,
-    );
-
-    // After fire(undefined), VSCode asynchronously re-renders the tree.
-    // We retry reveal() with increasing delays to ensure the tree is ready.
-    const delays = [
-      UI_DELAY.TREE_RESTORE_FIRST,
-      UI_DELAY.TREE_RESTORE_SECOND,
-      UI_DELAY.TREE_RESTORE_FINAL,
-    ];
-    for (const delayMs of delays) {
-      setTimeout(() => {
-        for (const aspect of saved) {
-          const els: any[] = this.elements.filter(
-            (e: any) => e.aspect === aspect,
-          );
-          if (els.length === 0) continue;
-          // Use _makeAspectItem to get the SAME cached object that
-          // getChildren() returns — VSCode identity match is required.
-          const item = this._makeAspectItem(
-            aspect,
-            vscode.TreeItemCollapsibleState.Expanded,
-          );
-          try {
-            treeView.reveal(item, { expand: true, select: false });
-            logEvent(
-              "TRACE",
-              `_restoreExpandedState: revealed ${aspect} @${delayMs}ms`,
-            );
-          } catch {
-            logEvent(
-              "TRACE",
-              `_restoreExpandedState: reveal failed for ${aspect} @${delayMs}ms`,
-            );
-          }
-        }
-      }, delayMs);
-    }
-  }
-
-  /**
-   * Full tree refresh: save expanded state, fire to VSCode, restore.
-   *
-   * ⚠️ fire(undefined) tells VSCode to re-query getChildren() for the
-   * entire tree.  _restoreExpandedState() re-expands previously-open
-   * aspects.  These MUST use the same cached items (_makeAspectItem)
-   * or VSCode will see different object identities and the left panel
-   * tree will collapse / go blank.
-   */
-  refresh(): void {
-    this._saveExpandedState();
-    this._onDidChangeTreeData.fire(undefined);
-    this._restoreExpandedState();
-  }
-
-  removeElement(id: string): void {
-    // Find the deleted element's aspect before filtering
-    const deleted = this.elements.find((e: any) => e.id === id);
-    const affectedAspect = deleted?.aspect;
-
-    logEvent(
-      "TRACE",
-      `removeElement: START id=${id} aspect=${affectedAspect} expanded=[${[...this._expandedAspects].join(",")}] cacheKeys=[${[...this._aspectItems.keys()].join(",")}]`,
-    );
-
-    this.elements = this.elements.filter((e: any) => e.id !== id);
-
-    try {
-      (globalThis as any).__log?.(
-        "OK",
-        `removeElement: ${id} from ${affectedAspect}`,
-      );
-    } catch {}
-
-    // Fire a full refresh, then restore all expanded aspects.
-    // We use fire(undefined) because fire(singleItem) is unreliable
-    // for incremental updates — VSCode may still re-render the whole tree.
-    // _restoreExpandedState() re-expands every previously-open aspect.
-    this._saveExpandedState();
-    this._onDidChangeTreeData.fire(undefined);
-    this._restoreExpandedState();
-
-    logEvent(
-      "TRACE",
-      `removeElement: DONE expanded=[${[...this._expandedAspects].join(",")}]`,
-    );
-  }
-
-  async loadElements(): Promise<void> {
-    try {
-      // Load aspect order from methodology first
-      try {
-        const methodResult: string = await callMcp("get_methodology", {});
-        const methodData: any = JSON.parse(methodResult);
-        const aspects: any[] = methodData.aspects || [];
-        this._aspectOrder = aspects.map((a: any) => a.name);
-        logEvent(
-          "TRACE",
-          `loadElements: methodology order [${this._aspectOrder.join(", ")}]`,
-        );
-      } catch {
-        // Use default order if methodology unavailable
-      }
-
-      const result: string = await callMcp("list_all_elements", {});
-      const data: any = JSON.parse(result);
-      this.elements = data.elements || [];
-      this.refresh();
-      treeView.message = this.elements.length
-        ? undefined
-        : "No elements yet — select methodology to begin";
-      vscode.commands.executeCommand(
-        "setContext",
-        "specEditor.treeEmpty",
-        this.elements.length === 0,
-      );
-    } catch {
-      this.elements = [];
-      this.refresh();
-      treeView.message = "Failed to load elements";
-      vscode.commands.executeCommand(
-        "setContext",
-        "specEditor.treeEmpty",
-        true,
-      );
-    }
-  }
-
-  getTreeItem(element: SpecTreeItem): vscode.TreeItem {
-    return element;
-  }
-
-  /**
-   * Return the parent aspect item for an element.
-   *
-   * ⚠️ CRITICAL: Use _getAspectItem (not _makeAspectItem) so we don't
-   * overwrite the cached item's collapsibleState.  Forcing Expanded
-   * here would fight the user — if they collapsed the aspect, the
-   * tree would auto-expand it on every keyboard navigation.
-   */
-  getParent(element: SpecTreeItem): vscode.ProviderResult<SpecTreeItem> {
-    if (element.contextValue === "element" && element.label) {
-      const elId: string = (element.label as string).split(":")[0];
-      const el: any = this.elements.find((e: any) => e.id === elId);
-      if (el) {
-        return this._getAspectItem(el.aspect);
-      }
-    }
-    return null;
-  }
-
-  async getChildren(element?: SpecTreeItem): Promise<SpecTreeItem[]> {
-    if (!element) {
-      if (this.elements.length === 0) {
-        if (treeView.message) return [];
-        return [
-          new SpecTreeItem(
-            "No elements loaded — open a project",
-            "specEditor.open",
-            vscode.TreeItemCollapsibleState.None,
-          ),
-        ];
-      }
-      const aspects: Map<string, any[]> = new Map();
-      for (const el of this.elements) {
-        const a: string = el.aspect || "unknown";
-        if (!aspects.has(a)) aspects.set(a, []);
-        aspects.get(a)!.push(el);
-      }
-      const entries = [...aspects.entries()];
-      return entries
-        .sort(([a], [b]) => {
-          const ai = this._aspectOrder.indexOf(a);
-          const bi = this._aspectOrder.indexOf(b);
-          if (ai === -1 && bi === -1) return a.localeCompare(b);
-          if (ai === -1) return 1;
-          if (bi === -1) return -1;
-          return ai - bi;
-        })
-        .map(([aspect]) => this._makeAspectItem(aspect));
-    }
-
-    if (element.context?.elements) {
-      const parentAspect: string = element.context.aspect;
-      // Show only root elements (no parent), sorted alphabetically
-      return element.context.elements
-        .filter((el: any) => !el.parent)
-        .sort((a: any, b: any) => (a.id || "").localeCompare(b.id || ""))
-        .map((el: any) => {
-          const hasChildren =
-            el.children && (el.children as string[]).length > 0;
-          const item = new SpecTreeItem(
-            `${el.id}: ${el.title}`,
-            "",
-            hasChildren
-              ? vscode.TreeItemCollapsibleState.Collapsed
-              : vscode.TreeItemCollapsibleState.None,
-            hasChildren ? { aspect: parentAspect, element: el } : undefined,
-            el.id,
-            el.id,
-            el.status,
-          );
-          item.contextValue = "element";
-          logEvent(
-            "TRACE",
-            `getChildren: ${hasChildren ? "parent" : "leaf"} ${el.id} children=${el.children?.length || 0}`,
-          );
-          return item;
-        });
-    }
-
-    // Children of an element (expand tree): show its child elements
-    if (element.context?.element) {
-      const parentAspect: string = element.context.aspect;
-      const parentEl: any = element.context.element;
-      const childIds: string[] = parentEl.children || [];
-      return childIds
-        .map((cid: string) => {
-          const child = this.elements.find(
-            (e: any) => e.id === cid && e.aspect === parentAspect,
-          );
-          if (!child) return null;
-          const hasChildren =
-            child.children && (child.children as string[]).length > 0;
-          const item = new SpecTreeItem(
-            `${child.id}: ${child.title}`,
-            "",
-            hasChildren
-              ? vscode.TreeItemCollapsibleState.Collapsed
-              : vscode.TreeItemCollapsibleState.None,
-            hasChildren ? { aspect: parentAspect, element: child } : undefined,
-            child.id,
-            child.id,
-            child.status,
-          );
-          item.contextValue = "element";
-          return item;
-        })
-        .filter(Boolean)
-        .sort((a: any, b: any) => (a.id || "").localeCompare(b.id || "")) as SpecTreeItem[];
-    }
-
-    return [];
-  }
-
-  private aspectIcon(aspect: string): string {
-    const icons: Record<string, string> = {
-      modules: "\u{1F9E9}",
-      user_scenarios: "\u{1F464}",
-      user_interface: "\u{1F5A5}\uFE0F",
-      ui_states: "\u{1F5A5}\uFE0F",
-      data_entities: "\u{1F5C4}\uFE0F",
-      nfr: "\u26A1",
-      non_functional: "\u26A1",
-      implementation: "\u{1F527}",
-      metrics: "\u{1F4CA}",
-      sources: "\u{1F4C4}",
-    };
-    return icons[aspect] || "\u{1F4E6}";
-  }
-}
-
-class SpecTreeItem extends vscode.TreeItem {
-  context: any;
-
-  constructor(
-    label: string,
-    commandId: string,
-    collapsibleState: vscode.TreeItemCollapsibleState,
-    context?: any,
-    elementId?: string,
-    clickTarget?: string, // what to pass to viewDiagram on click
-    elementStatus?: string, // draft, reviewed, confirmed — for icon color
-  ) {
-    super(label, collapsibleState);
-    this.context = context;
-    if (commandId) {
-      this.command = { command: commandId, title: label };
-    }
-    if (elementId || clickTarget) {
-      this.id = elementId || clickTarget;
-      this.tooltip = elementId
-        ? `Click to view ${elementId}`
-        : `Click to view ${clickTarget}`;
-      this.command = {
-        command: "specEditor.viewDiagram",
-        title: "View Element",
-        arguments: [clickTarget || elementId],
-      };
-    }
-
-    // Color-coded label by element status
-    if (elementStatus) {
-      this.description = elementStatus;
-
-      // VSCode TreeItem.color is unreliable across versions.
-      // Use colored circle symbol before the label instead.
-      const symbolMap: Record<string, string> = {
-        draft: "🟠 ", // orange circle
-        reviewed: "🟢 ", // green circle
-        confirmed: "🔵 ", // blue circle
-        deprecated: "⚫ ", // gray circle
-      };
-      const symbol = symbolMap[elementStatus] || "";
-      if (typeof this.label === "string" && symbol) {
-        // Only add symbol if not already present
-        const labelStr = this.label as string;
-        if (
-          !labelStr.startsWith("🟠") &&
-          !labelStr.startsWith("🟢") &&
-          !labelStr.startsWith("🔵") &&
-          !labelStr.startsWith("⚫")
-        ) {
-          this.label = symbol + labelStr;
-        }
       }
     }
   }
@@ -4039,6 +3550,40 @@ class SpecTreeItem extends vscode.TreeItem {
 
 type AgentItemKind = "team" | "agent" | "action" | "task";
 
+/** The task a composed agent was assembled for (`spec_editor_system`'s
+ *  `list_teams`/`list_agents`/`get_agent` DTO). */
+interface SpecAgentTask {
+  id: string | null;
+  title: string | null;
+}
+
+/** One agent as the system tool returns it. `composed` marks an agent
+ *  assembled on demand (agents.composed.yaml) rather than a regular agent
+ *  of the methodology; `source_role` and `task` are its provenance and are
+ *  null for a regular agent.
+ *
+ *  @implements WID-035 */
+interface SpecAgent {
+  key: string;
+  name: string;
+  role: string;
+  team?: string | null;
+  team_name?: string | null;
+  skills?: string[];
+  aspects?: string[];
+  composed?: boolean;
+  source_role?: string | null;
+  task?: SpecAgentTask | null;
+}
+
+/** One team of the Agents tree, with its agents already resolved. */
+interface SpecTeam {
+  key: string;
+  name: string;
+  description?: string;
+  agents?: SpecAgent[];
+}
+
 class AgentTreeItem extends vscode.TreeItem {
   kind: AgentItemKind;
   agentKey: string = "";
@@ -4049,7 +3594,15 @@ class AgentTreeItem extends vscode.TreeItem {
     label: string,
     kind: AgentItemKind,
     collapsible: vscode.TreeItemCollapsibleState,
-    extra?: { agentKey?: string; taskId?: string; action?: string; paused?: boolean },
+    extra?: {
+      agentKey?: string;
+      taskId?: string;
+      action?: string;
+      paused?: boolean;
+      composed?: boolean;
+      sourceRole?: string | null;
+      task?: SpecAgentTask | null;
+    },
   ) {
     super(label, collapsible);
     this.kind = kind;
@@ -4064,7 +3617,25 @@ class AgentTreeItem extends vscode.TreeItem {
       // 2-state Play/Pause via contextValue + inline menu
       this.contextValue = extra?.paused ? "agentPaused" : "agentRunning";
       this.iconPath = new vscode.ThemeIcon("person");
-      this.description = extra?.paused ? "paused" : "";
+      // A composed agent sits in the tree next to the regular ones and is
+      // told apart by the "composed" mark; its source role and the task it
+      // was assembled for ride along in the tooltip (and in Settings).
+      // @implements WID-035
+      const marks: string[] = [];
+      if (extra?.composed) marks.push("composed");
+      if (extra?.paused) marks.push("paused");
+      this.description = marks.join(" · ");
+      if (extra?.composed) {
+        const task = extra.task;
+        const taskLabel = task ? [task.id, task.title].filter(Boolean).join(" — ") : "";
+        this.tooltip = [
+          `${label} — composed agent`,
+          extra.sourceRole ? `Source role: ${extra.sourceRole}` : "",
+          taskLabel ? `Composed for task: ${taskLabel}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
     } else if (kind === "action") {
       this.contextValue = "agentAction";
       const icons: Record<string, string> = {
@@ -4098,7 +3669,7 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
   _onDidChangeTreeData = new vscode.EventEmitter<AgentTreeItem | undefined | void>();
   onDidChangeTreeData = this._onDidChangeTreeData.event;
 
-  teams: any[] = [];
+  teams: SpecTeam[] = [];
   tasks: any[] = [];
   outgoing: any[] = [];
   // Local pause state cache (agent key / task id → paused)
@@ -4107,8 +3678,13 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
 
   async load(): Promise<void> {
     try {
+      // project_path is what brings the project's own agents.yaml and its
+      // composed agents (agents.composed.yaml) into the tree — without it
+      // the server answers from the built-in defaults only.
+      // @implements WID-035
       const result: string = await callMcp("spec_editor_system", {
         command: "list_teams",
+        project_path: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
       });
       const data: any = JSON.parse(result);
       this.teams = data.teams || [];
@@ -4161,7 +3737,7 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
         ];
       }
       return this.teams.map(
-        (t: any) =>
+        (t: SpecTeam) =>
           new AgentTreeItem(
             `${t.name} (${(t.agents || []).length})`,
             "team",
@@ -4172,16 +3748,22 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
 
     if (element.kind === "team") {
       const team = this.teams.find(
-        (t: any) => element.label && String(element.label).startsWith(t.name),
+        (t: SpecTeam) => element.label && String(element.label).startsWith(t.name),
       );
       const agents = team?.agents || [];
       return agents.map(
-        (a: any) =>
+        (a: SpecAgent) =>
           new AgentTreeItem(
             `${a.name} (${a.role})`,
             "agent",
             vscode.TreeItemCollapsibleState.Collapsed,
-            { agentKey: a.key, paused: this.pausedAgents.has(a.key) },
+            {
+              agentKey: a.key,
+              paused: this.pausedAgents.has(a.key),
+              composed: a.composed === true,
+              sourceRole: a.source_role ?? null,
+              task: a.task ?? null,
+            },
           ),
       );
     }
@@ -4241,7 +3823,7 @@ class AgentTreeProvider implements vscode.TreeDataProvider<AgentTreeItem> {
 }
 
 // ──────────────────────────────────────────────────────────────────
-// Ops tab (tab 3): a range of Pro-only capabilities (phase 11.3b). OSS
+// Ops tab (tab 3): a range of plugin-only capabilities (phase 11.3b). OSS
 // shows this placeholder until the plugin's VS Code contribution
 // registers the real tree via
 // `ProHostApi.registerTreeSection({tabId: "ops", ...})` (see
@@ -4263,7 +3845,7 @@ class OpsPlaceholderProvider implements OpsLikeProvider {
   getChildren(element?: vscode.TreeItem): vscode.ProviderResult<vscode.TreeItem[]> {
     if (element) return [];
     const item = new vscode.TreeItem(
-      "Ops is available with the spec-editor Pro plugin",
+      "Ops is available with the delivery plugin",
       vscode.TreeItemCollapsibleState.None,
     );
     item.iconPath = new vscode.ThemeIcon("info");
@@ -4280,7 +3862,7 @@ class OpsPlaceholderProvider implements OpsLikeProvider {
 // -> `vscode.diff` over `spec-editor-blob:` URIs (element versions,
 // core `element_versions`/`element_at` MCP tools — no plugin
 // dependency, so this stays OSS). "Show changes" (Ops tree) and
-// code-aware diffing are Pro — see the plugin's VS Code module.
+// code-aware diffing are plugin — see the plugin's VS Code module.
 // ──────────────────────────────────────────────────────────────────
 
 /** Open a native `vscode.diff` between two `spec-editor-blob:` URIs for
@@ -4343,7 +3925,7 @@ async function showHistoryForElement(elementId: string | undefined): Promise<voi
 }
 
 // "Show code" (`specEditor.showCodeForElement`) needs the plugin's own
-// `code_at`-backed `changeset_get(include_code=true)`, so it's Pro-only —
+// `code_at`-backed `changeset_get(include_code=true)`, so it's plugin-only —
 // see the plugin's VS Code module (`parseLinkedFilePath`,
 // `showCodeForElement`, `openLinkedCodeFile`) and the routed stub
 // registered above.
@@ -4364,8 +3946,8 @@ class TabbedProvider implements vscode.TreeDataProvider<SpecTreeItem | AgentTree
     private ops: OpsLikeProvider,
   ) {
     // Re-fire the active sub-provider's events through our own emitter
-    this.spec.onDidChangeTreeData(() => {
-      if (currentTab === "reqs") this._onDidChangeTreeData.fire(undefined);
+    this.spec.onDidChangeTreeData((element) => {
+      if (currentTab === "reqs") this._onDidChangeTreeData.fire(element);
     });
     this.agents.onDidChangeTreeData(() => {
       if (currentTab === "agents") this._onDidChangeTreeData.fire(undefined);
@@ -4450,7 +4032,7 @@ async function toggleAgentPaused(agentKey: string): Promise<void> {
 }
 
 // `toggleTaskPaused` (`specEditor.toggleTaskPaused`) drives the plugin's
-// `set_task_paused` — Pro-only, routed above. It mutates
+// `set_task_paused` — plugin-only, routed above. It mutates
 // `agentTreeProvider.pausedTasks`/calls `.refresh()` through
 // `ProHostApi.agentTasks` (see `buildProHostApi`) rather than through a
 // shared module reference — see the plugin's VS Code module.
@@ -4646,6 +4228,16 @@ function agentSettingsHtml(agentKey: string): string {
       const a = m.agent;
       document.getElementById('title').textContent = a.name + ' (' + a.role + ') — ' + (a.team_name || a.team);
       let html = '';
+      // Composed agents carry their provenance: the role they were
+      // instantiated from and the task they were assembled for (WID-035).
+      if (a.composed) {
+        const t = a.task || {};
+        const task = [t.id, t.title].filter(Boolean).join(' — ');
+        html += '<div class="section"><h3>Composed <span class="chip">composed</span></h3><table>' +
+          '<tr><th>Source role</th><td>' + (a.source_role || '—') + '</td></tr>' +
+          '<tr><th>Composed for task</th><td>' + (task || '—') + '</td></tr>' +
+          '</table></div>';
+      }
       html += '<div class="section"><h3>Skills</h3>' +
         (a.skills && a.skills.length
           ? a.skills.map(s => '<span class="chip">' + s.name + (s.loaded ? '' : ' (not loaded)') + '</span>').join('')

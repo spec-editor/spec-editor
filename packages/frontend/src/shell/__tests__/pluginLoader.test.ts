@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadPlugins } from "../pluginLoader";
+import { loadPlugins, pluginsState, resetLoadedPluginsForTests, retryPluginLoad } from "../pluginLoader";
 import type { ShellGlobal } from "../shellGlobal";
 
 /** A minimal stand-in for `ShellGlobal` — `loadPlugins` only ever passes
@@ -19,6 +19,7 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
 }
 
 beforeEach(() => {
+  resetLoadedPluginsForTests();
   delete (window as { __SPEC_EDITOR_PLUGIN_MANIFESTS__?: string[] }).__SPEC_EDITOR_PLUGIN_MANIFESTS__;
 });
 
@@ -124,6 +125,30 @@ describe("loadPlugins — dev override (window.__SPEC_EDITOR_PLUGIN_MANIFESTS__)
 });
 
 describe("loadPlugins — /capabilities discovery", () => {
+  it("discovers and registers a plugin through an embedded editor's injected HTTP port", async () => {
+    vi.stubGlobal("window", {
+      location: { protocol: "vscode-webview:", href: "vscode-webview://smoke/index.html" },
+      acquireVsCodeApi: () => ({}),
+      __SPEC_EDITOR_MCP_PORT__: 5999,
+    });
+    const entry = "data:text/javascript," + encodeURIComponent("export default function register(shell){ shell.__embedded = true; }");
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "http://127.0.0.1:5999/capabilities") {
+        return jsonResponse({ plugins: [{ ui: { manifest_url: "/plugins/embedded/manifest.json" } }] });
+      }
+      if (url === "http://127.0.0.1:5999/plugins/embedded/manifest.json") {
+        return jsonResponse({ name: "embedded", version: "1", entry });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const shell = fakeShell();
+    const results = await loadPlugins(shell);
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:5999/capabilities");
+    expect(results.map((result) => result.manifest?.name)).toEqual(["embedded"]);
+    expect((shell as unknown as { __embedded: boolean }).__embedded).toBe(true);
+  });
+
   it("resolves each plugin's `ui.manifest_url` against the MCP base and fetches it", async () => {
     // The entry is a `data:` URL (real, importable — see the dev-override
     // group above for why this test suite avoids ever pointing `import()`
@@ -164,5 +189,100 @@ describe("loadPlugins — /capabilities discovery", () => {
 
     const results = await loadPlugins(fakeShell());
     expect(results).toEqual([]);
+  });
+});
+
+describe("loadPlugins — retries (COM-880)", () => {
+  it("retries a failing manifest fetch and keeps a loaded plugin loaded", async () => {
+    const entryUrl = "data:text/javascript," + encodeURIComponent("export default function register(){}");
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      if (++calls < 3) throw new Error("network");
+      return jsonResponse({ name: "p", version: "1", entry: entryUrl });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.__SPEC_EDITOR_PLUGIN_MANIFESTS__ = ["http://127.0.0.1:9999/m.json"];
+
+    const first = await loadPlugins(fakeShell());
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(first[0].error).toBeUndefined();
+
+    fetchMock.mockImplementation(async () => {
+      throw new Error("slow");
+    });
+    const second = await loadPlugins(fakeShell());
+    expect(second[0].error).toBeUndefined();
+  });
+});
+
+describe("plugin load error state (COM-880)", () => {
+  it("reports an error result after the last failed attempt", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network"); }));
+    window.__SPEC_EDITOR_PLUGIN_MANIFESTS__ = ["http://127.0.0.1:9999/bad.json"];
+    const results = await loadPlugins(fakeShell());
+    expect(results[0].error).toContain("network");
+  });
+
+  it("retries /capabilities on transient HTTP errors and loads plugins once healthy", async () => {
+    const entryUrl = "data:text/javascript," + encodeURIComponent("export default function register(shell){ shell.__atlas = true; }");
+    let capCalls = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/capabilities") {
+        capCalls += 1;
+        if (capCalls === 1) return jsonResponse({}, false, 502);
+        if (capCalls === 2) throw new Error("ECONNREFUSED");
+        return jsonResponse({
+          core: { version: "2.0" },
+          plugins: [{ name: "atlas", version: "0.2.0", ui: { manifest_url: "/plugins/atlas/manifest.json" } }],
+        });
+      }
+      if (url === "http://localhost:3000/api/plugins/atlas/manifest.json") {
+        return jsonResponse({ name: "atlas", version: "0.2.0", entry: entryUrl });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const shell = fakeShell();
+    const results = await loadPlugins(shell);
+
+    expect(capCalls).toBe(3);
+    expect(results).toHaveLength(1);
+    expect(results[0].error).toBeUndefined();
+    expect(results[0].manifest?.name).toBe("atlas");
+    expect((shell as unknown as { __atlas?: boolean }).__atlas).toBe(true);
+  });
+
+  it("surfaces /capabilities discovery failure instead of silently returning [] and recovers via retryPluginLoad", async () => {
+    const entryUrl = "data:text/javascript," + encodeURIComponent("export default function register(shell){ shell.__recovered = true; }");
+    let available = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/capabilities") {
+        if (!available) return jsonResponse({}, false, 502);
+        return jsonResponse({
+          core: { version: "2.0" },
+          plugins: [{ name: "atlas", version: "0.2.0", ui: { manifest_url: "/plugins/atlas/manifest.json" } }],
+        });
+      }
+      if (url === "http://localhost:3000/api/plugins/atlas/manifest.json") {
+        return jsonResponse({ name: "atlas", version: "0.2.0", entry: entryUrl });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const shell = fakeShell();
+    const initial = await loadPlugins(shell);
+    expect(initial).toHaveLength(1);
+    expect(initial[0].manifestUrl).toBe("/api/capabilities");
+    expect(initial[0].error).toMatch(/HTTP 502/);
+
+    available = true;
+    const recovered = await retryPluginLoad(shell);
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0].error).toBeUndefined();
+    expect(recovered[0].manifest?.name).toBe("atlas");
+    expect(pluginsState.results).toEqual(recovered);
+    expect((shell as unknown as { __recovered?: boolean }).__recovered).toBe(true);
   });
 });

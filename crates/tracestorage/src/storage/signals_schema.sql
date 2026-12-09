@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS operator_signals(seq INTEGER PRIMARY KEY,kind TEXT NOT NULL,subject TEXT NOT NULL,ts TEXT NOT NULL,payload TEXT NOT NULL,UNIQUE(kind,subject));

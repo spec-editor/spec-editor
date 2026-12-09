@@ -4,7 +4,19 @@
  * GraphToolbar — filter controls for a graph view: aspect/relType toggle
  * chips, search, "only unhealthy" / "only holes", neighborhood depth for the
  * selected node, a "fit" button, and node/edge counts.
+ *
+ * @implements REQ-055 — every caption, tooltip and counter here is read from
+ * `config/ui-presentation.json` through `uiText`, in the one declared
+ * interface language. Hard-coding a caption is what put this toolbar's
+ * English labels next to the Russian legend and start-budget bar of the same
+ * Trace map screen; with the labels living in the presentation config, a
+ * screen cannot end up bilingual one control at a time.
+ * @implements WID-086 — aspect chips use the shared display labels.
+ *
+ * @implements CON-125 — the «Uncovered» toggle shows the count of the coverage
+ * report's uncovered set and narrows the map to those nodes.
  */
+import { uiText } from "@/config/uiPresentation";
 import { ASPECT_LABELS } from "@/styles/theme";
 
 export interface GraphToolbarProps {
@@ -22,8 +34,10 @@ export interface GraphToolbarProps {
   onlyUnhealthy: boolean;
   onToggleOnlyUnhealthy: () => void;
 
-  onlyHoles: boolean;
-  onToggleOnlyHoles: () => void;
+  onlyUncovered: boolean;
+  /** CON-125: size of the coverage report's uncovered set in scope. */
+  uncoveredCount: number;
+  onToggleOnlyUncovered: () => void;
 
   hasSelection: boolean;
   neighborhoodDepth: number | null;
@@ -50,8 +64,9 @@ export function GraphToolbar({
   onSearchChange,
   onlyUnhealthy,
   onToggleOnlyUnhealthy,
-  onlyHoles,
-  onToggleOnlyHoles,
+  onlyUncovered,
+  uncoveredCount,
+  onToggleOnlyUncovered,
   hasSelection,
   neighborhoodDepth,
   onNeighborhoodDepthChange,
@@ -61,32 +76,32 @@ export function GraphToolbar({
   className,
 }: GraphToolbarProps) {
   return (
-    <div className={`graph-toolbar ${className || ""}`}>
+    <div className={`graph-toolbar ${className || ""}`} data-spec-id="WID-086">
       <div className="graph-toolbar-row">
-        <span className="graph-toolbar-label">Aspects</span>
+        <span className="graph-toolbar-label">{uiText("graphAspects")}</span>
         <div className="aspect-chips graph-toolbar-chips">
           {availableAspects.map((a) => (
             <button
               key={a}
               className={`chip chip-type ${selectedAspects.has(a) ? "active" : ""}`}
               onClick={() => onToggleAspect(a)}
-              data-tip="Toggle whether elements of this aspect appear on the graph."
+              data-tip={uiText("graphAspectTip")}
             >
-              {a.replace(/_/g, " ")}
+              {ASPECT_LABELS[a] ?? a.replace(/_/g, " ")}
             </button>
           ))}
         </div>
       </div>
 
       <div className="graph-toolbar-row">
-        <span className="graph-toolbar-label">Relations</span>
+        <span className="graph-toolbar-label">{uiText("graphRelations")}</span>
         <div className="aspect-chips graph-toolbar-chips">
           {availableRelTypes.map((rt) => (
             <button
               key={rt}
               className={`chip chip-type ${selectedRelTypes.has(rt) ? "active" : ""}`}
               onClick={() => onToggleRelType(rt)}
-              data-tip="Toggle whether relationships of this type appear on the graph."
+              data-tip={uiText("graphRelationTip")}
             >
               {rt}
             </button>
@@ -97,30 +112,30 @@ export function GraphToolbar({
       <div className="graph-toolbar-row graph-toolbar-row--controls">
         <input
           className="graph-toolbar-search"
-          placeholder="Search id or title..."
+          placeholder={uiText("graphSearchPlaceholder")}
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
-          data-tip="Filter the graph to nodes whose id or title matches this text."
+          data-tip={uiText("graphSearchTip")}
         />
 
         <button
           className={`toolbar-btn ${onlyUnhealthy ? "active" : ""}`}
           onClick={onToggleOnlyUnhealthy}
-          data-tip="Toggle showing only nodes whose health is not ok."
+          data-tip={uiText("graphOnlyUnhealthyTip")}
         >
-          Only unhealthy
+          {uiText("graphOnlyUnhealthy")}
         </button>
 
         <button
-          className={`toolbar-btn ${onlyHoles ? "active" : ""}`}
-          onClick={onToggleOnlyHoles}
-          data-tip="Toggle showing only coverage holes."
+          className={`toolbar-btn ${onlyUncovered ? "active" : ""}`}
+          onClick={onToggleOnlyUncovered}
+          data-tip={uiText("graphOnlyUncoveredTip")}
         >
-          Only holes
+          {uiText("graphOnlyUncovered")} {uncoveredCount}
         </button>
 
-        <label className="graph-toolbar-neighborhood" data-tip="Limit the graph to nodes within N hops of the selected node.">
-          <span>Neighborhood</span>
+        <label className="graph-toolbar-neighborhood" data-tip={uiText("graphNeighborhoodTip")}>
+          <span>{uiText("graphNeighborhood")}</span>
           <select
             disabled={!hasSelection}
             value={neighborhoodDepth ?? ""}
@@ -129,24 +144,23 @@ export function GraphToolbar({
               onNeighborhoodDepthChange(v === "" ? null : Number(v));
             }}
           >
-            <option value="">Off</option>
+            <option value="">{uiText("graphNeighborhoodOff")}</option>
             {NEIGHBORHOOD_OPTIONS.map((d) => (
               <option key={d} value={d}>
-                {d} hop{d > 1 ? "s" : ""}
+                {uiText("graphNeighborhoodHops", { hops: d })}
               </option>
             ))}
           </select>
         </label>
 
-        <button className="toolbar-btn" onClick={onFit} data-tip="Scale the graph so every node is visible.">
-          ⤢ Fit
+        <button className="toolbar-btn" onClick={onFit} data-tip={uiText("graphFitTip")}>
+          {uiText("graphFit")}
         </button>
 
         <div className="graph-toolbar-spacer" />
 
         <span className="graph-toolbar-counts">
-          {nodeCount} node{nodeCount !== 1 ? "s" : ""} · {edgeCount} edge
-          {edgeCount !== 1 ? "s" : ""}
+          {uiText("graphCounts", { nodes: nodeCount, edges: edgeCount })}
         </span>
       </div>
     </div>

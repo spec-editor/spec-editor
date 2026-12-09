@@ -1,0 +1,22 @@
+# Subscription records installed by spec-editor init. Credentials stay in
+# $SPEC_EDITOR_HOME/accounts.yaml; this file contains no account or token.
+version: 1
+providers:
+  claude-code: {}
+default_provider:
+  provider: claude-code
+models:
+  - id: subscription-fast
+    provider: claude-code
+    model: sonnet
+    price: {input_per_m: 0.30, output_per_m: 1.50}
+    efforts: {low: 1.0, medium: 1.5}
+    vision: true
+    max_cost_usd: 0.50
+  - id: subscription-strong
+    provider: claude-code
+    model: opus
+    price: {input_per_m: 1.50, output_per_m: 7.50}
+    efforts: {medium: 1.0, high: 2.0}
+    vision: true
+    max_cost_usd: 2.00

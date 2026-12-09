@@ -40,6 +40,59 @@ export interface ElementLike {
   aspect: string;
   parent?: string | null;
   children?: string[] | null;
+  element_type?: string;
+  attributes?: { kind?: string; archived?: boolean } | null;
+  /** Set on a greyed stand-in for a hidden deprecated parent. */
+  placeholder?: boolean;
+}
+
+/**
+ * @implements COM-1306.place_under_hidden_parent — a live child of a hidden
+ * deprecated parent is shown under a placeholder carrying the parent's
+ * title instead of at the root. Returns `visible` plus one `placeholder:
+ * true` copy of every hidden same-aspect ancestor of a visible element;
+ * a placeholder is never a live element (the caller renders it greyed and
+ * non-selectable).
+ */
+export function withDeprecatedParentPlaceholders<T extends ElementLike>(
+  visible: T[],
+  all: T[],
+): T[] {
+  const shown = new Set(visible.map((e) => e.id));
+  const byId = new Map(all.map((e) => [e.id, e]));
+  const out = [...visible];
+  for (let i = 0; i < out.length; i++) {
+    const parent = out[i].parent ? byId.get(out[i].parent as string) : undefined;
+    if (!parent || shown.has(parent.id) || parent.aspect !== out[i].aspect) continue;
+    shown.add(parent.id);
+    out.push({ ...parent, placeholder: true });
+  }
+  return out;
+}
+
+const HOST_KINDS = ["dev", "test", "prod"];
+
+/**
+ * @implements REQ-086 — group `host` elements as hosts → dev / test / prod
+ * (by their `kind` attribute) under the implementation aspect. The two
+ * group levels are synthetic nodes (ids `hosts`, `hosts:<kind>`).
+ */
+function groupHosts<T extends ElementLike>(forest: TreeNode<T>[]): TreeNode<T>[] {
+  const isHost = (n: TreeNode<T>) => n.el.element_type === "host";
+  const hosts = forest.filter(isHost);
+  if (hosts.length === 0) return forest;
+  const group = (id: string, title: string, depth: number) =>
+    ({ id, title, aspect: "implementation", status: "draft", element_type: "group" }) as unknown as T & { title: string };
+  const kinds = HOST_KINDS.map((k) => {
+    const members = hosts.filter((h) => h.el.attributes?.kind === k);
+    return {
+      el: group(`hosts:${k}`, k, 1),
+      children: members.map((m) => ({ ...m, depth: 2 })),
+      depth: 1,
+    } as TreeNode<T>;
+  });
+  const root: TreeNode<T> = { el: group("hosts", "hosts", 0), children: kinds, depth: 0 };
+  return [...forest.filter((n) => !isHost(n)), root];
 }
 
 export interface TreeNode<T extends ElementLike = ElementLike> {
@@ -108,7 +161,7 @@ export function buildAspectForest<T extends ElementLike>(
   for (const el of aspectEls.filter((e) => !visited.has(e.id)).sort(byIdAsc)) {
     if (!visited.has(el.id)) forest.push(buildNode(el, 0));
   }
-  return forest;
+  return aspect === "implementation" ? groupHosts(forest) : forest;
 }
 
 /**
@@ -241,6 +294,39 @@ export function saveExpandedNodes(ids: Set<string>): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(TREE_EXPANDED_NODES_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // no-op
+  }
+}
+
+// ── Aspect-group expand-state persistence — the web twin of the VS Code
+// extension's `SpecTreeProvider._saveExpandedState` (`specEditor.
+// expandedAspects` in workspaceState): the set of open aspect groups is
+// written on every expand/collapse and read back on the next load; an
+// empty saved set means "nothing saved", as there. ──
+
+export const TREE_EXPANDED_ASPECTS_STORAGE_KEY = "specEditor.treeExpandedAspects";
+
+/** SSR-safe read of the persisted open aspect groups; never throws. */
+export function loadExpandedAspects(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(TREE_EXPANDED_ASPECTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** SSR-safe persist of the open aspect groups; silently no-ops if storage
+ * is unavailable. */
+export function saveExpandedAspects(aspects: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TREE_EXPANDED_ASPECTS_STORAGE_KEY, JSON.stringify([...aspects]));
   } catch {
     // no-op
   }

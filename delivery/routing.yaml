@@ -1,0 +1,297 @@
+# ============================================================================
+# delivery/routing.yaml — the routing policy (COM-083), read by the Model
+# Router (MOD-016)
+# ============================================================================
+# Maps the context of a task — role, size, novelty, risk, attempt number,
+# domain — to the ladder it may climb (model + effort rungs, in order) and
+# the budget in dollars it may spend. Machine-read and committed, so a
+# decision can be replayed against the exact policy that made it.
+#
+# Loaded and validated by src/model_router/policy.py against
+# config/llm.models.yaml: a rung may only name a model that registry
+# declares, at an effort level that record declares, and only a model the
+# task's role is allowed to use. Nothing half-loads.
+#
+#   version            format of this file
+#   policy_version     revision of the policy itself; logged with every
+#                      decision and bumped whenever the rules below change
+#   default_budget_usd budget of a matched rule that states none; omit it to
+#                      fall back to the per-call ceilings of the ladder's own
+#                      models, as llm.models states them
+#   rules              tried top to bottom, first match wins
+#
+# A rule:
+#   id          unique inside this file; named in the journal
+#   when        facets the context must have (role/size/novelty/risk/domain,
+#               optional provider matching the active provider from settings,
+#               each a value or a list; attempt, a number or {min, max}).
+#               Omitted facets are not asked about; an empty `when` matches
+#               every task, which is how a default rule is written.
+#   ladder      the rungs, in the order they are climbed
+#   budget_usd  budget of a task this rule claims
+#
+# No applicable rule is NOT an error: the starting heuristic takes over —
+# the cheapest allowed model first, or the strongest allowed one at
+# risk = high. Deleting every rule below is therefore a valid policy.
+# ============================================================================
+
+version: 1
+policy_version: 11  # 2026-12-05: added gemini-carbon (Gemini 4 Carbon) as top escalation rung on gemini-subscription coding/tester/duty-high-risk ladders to collect real head-to-head stats against gemini-neon; was 10
+# was 9: operator 15.11 23:56 MSK: Codex window for first coding attempts ended (ran 20:20-23:56; 24 Codex coder runs, 6 ok; failures were the task-done evidence gate no_edits/already_implemented on re-dispatched work, the same for Claude); rule coding-codex-window removed, behaviour as policy 6; was 8
+# was: owner 22.10 08:09 MSK: effort ladder Sonnet medium -> Opus high -> Opus xhigh (Codex xhigh on retry); was 5; rollback backups/routing.yaml.before_effort_1022_0809
+# Operator 2026-10-17: autonomous ladders use Claude Code; the account is
+# selected from local.yaml. Codex models are restricted to the operator role.
+
+# ── size_calibration ────────────────────────────────────────────────────────
+# Comparing the size an analyst estimated with what the task actually cost.
+# The class a task is counted in and the window it is counted inside belong to
+# COM-302; the share at which a discrepancy stops being noise and is called
+# systematic belongs to COM-086. Both are stated HERE and nowhere else: the
+# detector holds no number of its own, so an edit below changes what counts as
+# systematic underestimation without a code change.
+#
+#   min_completed_tasks  completed tasks a class must have inside the window
+#                        before it is looked at at all; under it no rule is
+#                        formed, and that is not an error
+#   window               the observation window — whichever of the two reaches
+#                        further back: `days` calendar days, or `waves` waves
+#   share_threshold      share of the class's tasks in the window that must
+#                        show the discrepancy before it is called systematic
+#   class_fields         the fields of a task attempt record the class feature
+#                        is built from, in the order they are read; `role`
+#                        comes from the record, the rest from its `class` group
+size_calibration:
+  min_completed_tasks: 10
+  window:
+    days: 30
+    waves: 3
+  share_threshold: 0.6
+  class_fields: [role, size, novelty, risk, domain]
+
+# ── difficulty ──────────────────────────────────────────────────────────────
+# The weights and the thresholds of the pre-start difficulty estimate
+# (COM-337). They are stated HERE and nowhere else: data/task_difficulty.py
+# holds no number of its own, so an edit below changes how hard a task looks
+# — and therefore which rung it starts on — without a code change (COM-340).
+#
+#   thresholds_version   revision of THESE numbers, separate from
+#                        `policy_version` above. The calibrator
+#                        (data/routing_calibrator.py) bumps it when it
+#                        recomputes the boundaries from the outcomes of
+#                        completed attempts; every version is journalled with
+#                        the aggregates behind it and can be rolled back in
+#                        one operation. Until a recomputed version passes the
+#                        acceptance rule in force (COM-099, p ≥ 0.9), the
+#                        thresholds below stay in force.
+#   size_weights         what each size facet adds to the score; a size not
+#                        listed is one nobody here has an opinion about and
+#                        adds nothing
+#   module_weights       step function over the number of modules the task
+#                        touches, read in ascending `up_to` order
+#   module_weight_above  what a task above the last step adds
+#   no_path_weight       what a task handed no execution path adds — finding
+#                        one is part of the work
+#   no_tests_weight      what a task whose acceptance names no command adds
+#   past_failure_weight  what a recorded failure class on a neighbouring task
+#                        adds; the strongest single signal available pre-start
+#   min_outcomes         confirmed attempts a score needs before the
+#                        calibrator may move a boundary across it
+#   cheap_outcome_turns_max
+#                        turns at or below which a finished attempt looks like
+#                        one a cheap rung could have run. Read only by the
+#                        accuracy measure (data/difficulty_accuracy.py,
+#                        COM-339): a task confirmed at the first attempt on a
+#                        strong start rung, in no more turns than this and
+#                        with its edits inside one module, is counted as an
+#                        overestimate of the classifier.
+#   bands                the boundaries, ascending: `max_score` is the highest
+#                        score the band holds, `success_floor` the share of
+#                        confirmed attempts at a score that must have
+#                        succeeded for the score to still count as this band.
+#                        `high` is never listed — it is everything above the
+#                        last boundary.
+difficulty:
+  thresholds_version: 1
+  size_weights: {xs: 0, s: 0, m: 1, l: 2, xl: 3}
+  module_weights:
+    - {up_to: 1, weight: 0}
+    - {up_to: 3, weight: 1}
+  module_weight_above: 2
+  no_path_weight: 1
+  no_tests_weight: 1
+  past_failure_weight: 2
+  risk_level_weights: {low: 0, medium: 0, high: 1, critical: 2}
+  verification_method_weights: {analysis: 0, inspection: 0, demonstration: 1, test: 0}
+  min_outcomes: 10
+  cheap_outcome_turns_max: 12
+  bands:
+    - {band: low, max_score: 1, success_floor: 0.9}
+    - {band: medium, max_score: 4, success_floor: 0.6}
+
+# ── exploration ─────────────────────────────────────────────────────────────
+# The few tasks of a wave that are sent to a ladder the calibrator did *not*
+# pick, so the ladders that lost keep being observed (COM-085). The candidates
+# are chosen by a stable hash of the task id and `policy_version` above — never
+# drawn — so a wave replays to the same explorations; the two limits below are
+# what bounds them, and they are stated HERE and nowhere else:
+# src/model_router/exploration.py holds no number of its own.
+#
+#   share             the quota, counted BY TASK and never by dollars: the
+#                     share of the tasks of a wave that may explore. It is
+#                     read against the tasks counted so far, so it holds of
+#                     every prefix of the wave and not only of its end.
+#   wave_ceiling_usd  the dollars one wave may spend exploring — its own
+#                     ceiling, not a slice of the wave budget the guarantees
+#                     section grants. When the next alternative does not fit
+#                     what is left of it, exploration is off for the rest of
+#                     the wave. Zero is legal and means "not this wave".
+#
+# Only a class at risk = low is ever offered exploration, under every share
+# below including 1.0; that rule is not a number and is therefore not here.
+exploration:
+  share: 0.10
+  wave_ceiling_usd: 0.50
+
+rules:
+  # ── gemini-subscription ladders (matched only when active provider is gemini-subscription) ──
+  # Kept additive alongside the Claude/Codex ladders below so switching the active provider
+  # in local.yaml restores the original ladders without editing this file.
+  - id: gemini-coding-high-risk
+    when:
+      provider: gemini-subscription
+      role: coding
+      risk: high
+    ladder:
+      - {model: gemini-neon, effort: high}
+      - {model: gemini-carbon, effort: high}
+    budget_usd: 6.00
+
+  - id: gemini-coding-retry
+    when:
+      provider: gemini-subscription
+      role: coding
+      attempt: {min: 2}
+    ladder:
+      - {model: gemini-neon, effort: medium}
+      - {model: gemini-neon, effort: high}
+      - {model: gemini-carbon, effort: high}
+    budget_usd: 4.50
+
+  - id: gemini-coding-default
+    when:
+      provider: gemini-subscription
+      role: coding
+    ladder:
+      - {model: gemini-neon, effort: medium}
+      - {model: gemini-neon, effort: high}
+      - {model: gemini-carbon, effort: high}
+    budget_usd: 4.50
+
+  - id: gemini-tester-default
+    when:
+      provider: gemini-subscription
+      role: [tester, tester-judge]
+    ladder:
+      - {model: gemini-neon, effort: medium}
+      - {model: gemini-carbon, effort: medium}
+    budget_usd: 0.75
+
+  - id: gemini-duty-high-risk
+    when:
+      provider: gemini-subscription
+      role: sre
+      risk: high
+    ladder:
+      - {model: gemini-neon, effort: high}
+      - {model: gemini-carbon, effort: high}
+    budget_usd: 0.50
+
+  - id: gemini-duty-default
+    when:
+      provider: gemini-subscription
+      role: sre
+    ladder:
+      - {model: gemini-neon, effort: medium}
+      - {model: gemini-neon, effort: high}
+    budget_usd: 0.50
+
+  # ── Claude Code / Codex ladders (default when active provider is not gemini-subscription) ──
+  # A risky change is not the place to save: start strong and stay there.
+  - id: coding-high-risk
+    when:
+      role: coding
+      risk: high
+    ladder:
+      - {model: subscription-strong, effort: high}
+      - {model: subscription-strong, effort: xhigh}
+    budget_usd: 6.00
+
+  # A retry has already shown the cheap rung is not enough.
+  - id: coding-retry
+    when:
+      role: coding
+      attempt: {min: 2}
+    # P3 (operator 18.10 06:50, owner pre-approved the P-experiments with monitoring): the retry
+    # used to jump straight to opus; tonight opus retries were 41 runs / $138, only 14 ok, while
+    # sonnet was 63 runs / $16 with 56 ok. Attempt 2 now stays on sonnet (medium) with the failure
+    # feedback; opus only from attempt 3. Rollback: restore ~/.spec-editor/operator/backups/routing.yaml.bak_1018_p3
+    # Rung arithmetic (attempt_route: rung = ladder[climb - 1], climb = max(attempt, 2) after a
+    # recorded failure): attempt 2 reads ladder[1], so the cheap retry must sit at index 1.
+    # Operator 20.10 16:25 MSK (owner: Codex in parallel, coding High): attempt 2 runs on the Codex
+    # account (GPT-6.1 Sol, high) instead of a second Sonnet rung; attempt 3+ falls back to Opus.
+    # Rollback: backups/routing.yaml.before_codex_1020
+    ladder:
+      - {model: subscription-fast, effort: medium}
+      - {model: chatgpt-sol, effort: xhigh}
+      - {model: subscription-strong, effort: high}
+      - {model: subscription-strong, effort: xhigh}
+    budget_usd: 4.50
+
+  # The ordinary first attempt: cheapest first, escalating.
+  # Operator 2026-10-01 17:40 (SRC-BUG-208): the climb after a failed verify
+  # goes straight to the strong model -- a second Sonnet rung only repeated
+  # the superficial fix (median 48 s) and cost another deploy+verify round.
+  - id: coding-default
+    when:
+      role: coding
+    ladder:
+      - {model: subscription-fast, effort: medium}
+      - {model: subscription-strong, effort: high}
+      - {model: subscription-strong, effort: xhigh}
+    budget_usd: 4.50
+
+  - id: tester-default
+    when:
+      role: tester
+    # Operator 20.10 16:25 MSK (owner: testing on Codex GPT-6.1 Sol, effort High); the retry falls back to Sonnet.
+    ladder:
+      - {model: chatgpt-sol, effort: high}
+      - {model: subscription-fast, effort: medium}
+    budget_usd: 0.75
+
+  # Operator-on-duty (COM-1947): routine classes (retry/accept of a passed round) run on the fast
+  # model; analysis refusals, incidents and other high-risk classes start strong. A failed or
+  # invalid decision is the next attempt of the question: one rung up.
+  - id: duty-high-risk
+    when:
+      role: sre
+      risk: high
+    ladder:
+      - {model: subscription-strong, effort: medium}
+      - {model: subscription-strong, effort: high}
+    budget_usd: 0.50
+
+  - id: duty-default
+    when:
+      role: sre
+    ladder:
+      - {model: subscription-fast, effort: medium}
+      - {model: subscription-strong, effort: medium}
+    budget_usd: 0.50
+
+# Changed-lines budget of a coder task (COM-2604): an upper quantile of the
+# changed lines of the confirmed tasks of its class. `min_confirmed` is how
+# many confirmed tasks the class needs before it gives a budget at all.
+changed_lines_budget:
+  quantile: 0.9
+  min_confirmed: 5

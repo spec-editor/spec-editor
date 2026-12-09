@@ -1,0 +1,17 @@
+# Merge the provider and model into config/llm.models.yaml. Model availability
+# must be checked with `spec-editor chatgpt models --account main`.
+# Prices below are EXAMPLE INTERNAL ACCOUNTING WEIGHTS, not OpenAI prices,
+# subscription allowance estimates, or extra charges. Replace with your policy.
+version: 1
+providers:
+  chatgpt-subscription: {}
+default_provider:
+  provider: chatgpt-subscription
+models:
+  - id: chatgpt-sol
+    provider: chatgpt-subscription
+    model: gpt-6.1-sol
+    price: {input_per_m: 1.0, output_per_m: 1.0}
+    efforts: {medium: 1.0}
+    vision: true
+    max_cost_usd: 1.0

@@ -3,9 +3,11 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 from src.config import get_logger
+from src.extensions.registry import get_extension
 from src.providers.base import (
     LLMProvider,
     LLMResponse,
@@ -14,11 +16,23 @@ from src.providers.base import (
     ToolCall,
     ToolDef,
 )
+from src.providers.errors import (
+    ProviderError,
+    ProviderErrorCode,
+    classify_status,
+    retry_after_seconds,
+    run_with_retry,
+)
+from src.tracing import implements
 
 logger = get_logger(__name__)
 
 # Timeout for a single LLM call (seconds)
 _REQUEST_TIMEOUT = 90
+
+#: The provider key of this provider in ``llm.models`` — what a
+#: ``provider_limited`` result names as the provider that refused.
+PROVIDER_KEY = "litellm"
 
 
 def _get_field(raw: Any, key: str, default: Any = None) -> Any:
@@ -134,29 +148,22 @@ def _safe_json_loads(text: str | None) -> dict[str, Any]:
 
 
 class LiteLLMProvider(LLMProvider):
-    """LLM provider via LiteLLM — unified interface to 100+ models.
-
-    Supports cloud token proxy: if cloud_proxy_url and cloud_token are
-    provided, routes requests through the Spec Editor Cloud Proxy for
-    metered usage instead of calling the LLM provider directly.
-    """
+    """LLM provider via LiteLLM — unified interface to 100+ models."""
 
     def __init__(
         self,
         model: str,
         api_key: str | None = None,
-        max_retries: int = 3,
         request_timeout: int = _REQUEST_TIMEOUT,
-        cloud_proxy_url: str = "",
-        cloud_token: str = "",
+        account_id: str = "",
+        project_path: str | Path | None = None,
         **kwargs: Any,
     ) -> None:
         self._model = model
         self._api_key = api_key
-        self._max_retries = max_retries
         self._request_timeout = request_timeout
-        self._cloud_proxy_url = cloud_proxy_url
-        self._cloud_token = cloud_token
+        self.account_id = account_id
+        self._project_path = project_path
         self._extra_kwargs = kwargs
 
     @property
@@ -165,10 +172,11 @@ class LiteLLMProvider(LLMProvider):
         return self._model
 
     @property
-    def uses_cloud_proxy(self) -> bool:
-        """Whether this provider routes through the cloud token proxy."""
-        return bool(self._cloud_proxy_url and self._cloud_token)
+    def provider_key(self) -> str:
+        """What the run log calls this provider (COM-228)."""
+        return PROVIDER_KEY
 
+    @implements("COM-088")
     async def complete(
         self,
         messages: list[Message],
@@ -178,13 +186,6 @@ class LiteLLMProvider(LLMProvider):
     ) -> LLMResponse:
         litellm_messages = self._convert_messages(messages)
         litellm_tools = self._convert_tools(tools) if tools else None
-
-        # If cloud proxy is configured, route through it instead of
-        # calling the LLM provider directly. The proxy handles metering.
-        if self._cloud_proxy_url and self._cloud_token:
-            return await self._complete_via_cloud_proxy(
-                messages, tools, temperature, max_tokens,
-            )
 
         kwargs: dict[str, Any] = {
             "model": self._model,
@@ -198,151 +199,75 @@ class LiteLLMProvider(LLMProvider):
         if self._api_key:
             kwargs["api_key"] = self._api_key
 
-        last_error: Exception | None = None
-        for attempt in range(self._max_retries):
+        # One owner retries: litellm's own retries are off (num_retries=0).
+        kwargs["num_retries"] = 0
+
+        async def attempt() -> LLMResponse:
             try:
                 return await asyncio.wait_for(
                     self._call_litellm(kwargs),
                     timeout=_REQUEST_TIMEOUT,
                 )
-            except asyncio.TimeoutError:
-                last_error = TimeoutError(
-                    f"LLM request timed out after {_REQUEST_TIMEOUT}s"
-                )
-                logger.warning(
-                    "llm_timeout_retry",
-                    model=self._model,
-                    attempt=attempt + 1,
-                    max_retries=self._max_retries,
-                )
-                wait = min(2**attempt, 30)
+            except ProviderError:
+                raise
             except Exception as exc:
-                last_error = exc
-                wait = min(2**attempt, 30)
-                if "429" in str(exc) or "rate_limit" in str(exc).lower():
-                    wait = max(wait, 15)
-                logger.warning(
-                    "litellm_retry",
-                    model=self._model,
-                    attempt=attempt + 1,
-                    wait=wait,
-                    error=str(exc)[:200],
+                raise self._map_error(exc) from exc
+
+        try:
+            return await run_with_retry(PROVIDER_KEY, attempt, model=self._model)
+        except ProviderError as err:
+            # A limit or a spent quota is a provider limit, not this run's
+            # failure, and it is one for every role that calls a provider
+            # (COM-088): the caller gets the typed ``provider_limited`` result
+            # and the account is parked until its reset (REQ-229).
+
+            if err.code in (ProviderErrorCode.RATE_LIMIT, ProviderErrorCode.QUOTA):
+                get_extension("provider_selection").raise_for_provider_limit(
+                    PROVIDER_KEY,
+                    self._model,
+                    message=str(err),
+                    status_code=err.status_code,
+                    headers=err.headers,
+                    account_id=self.account_id,
+                    project_path=self._project_path,
                 )
+            raise
 
-            if attempt < self._max_retries - 1:
-                await asyncio.sleep(wait)
-
-        raise RuntimeError(
-            f"LiteLLM: all retry attempts exhausted for model {self._model} "
-            f"after {self._max_retries} attempts. "
-            f"Last error: {last_error}"
+    def _map_error(self, exc: Exception) -> ProviderError:
+        """Map a litellm exception to the shared code by status and type."""
+        status = getattr(exc, "status_code", None)
+        headers = getattr(exc, "response_headers", None)
+        name = type(exc).__name__
+        error_type = str(getattr(exc, "code", None) or getattr(exc, "type", "") or "")
+        code = classify_status(status, error_type)
+        if code is None:
+            if isinstance(exc, TimeoutError) or name == "Timeout":
+                code = ProviderErrorCode.TIMEOUT
+            elif name == "RateLimitError":
+                code = ProviderErrorCode.RATE_LIMIT
+            elif name == "AuthenticationError":
+                code = ProviderErrorCode.AUTH
+            elif name in ("BadRequestError", "ContextWindowExceededError"):
+                code = ProviderErrorCode.INVALID_REQUEST
+            elif name in ("InternalServerError", "ServiceUnavailableError"):
+                code = ProviderErrorCode.SERVER
+            else:
+                code = ProviderErrorCode.TRANSPORT
+        if isinstance(exc, TimeoutError):
+            message = f"LLM request timed out after {_REQUEST_TIMEOUT}s"
+        else:
+            message = f"LiteLLM {self._model}: {name}: {str(exc)[:200]}"
+        return ProviderError(
+            code,
+            message,
+            provider=PROVIDER_KEY,
+            status_code=status,
+            retry_after_s=retry_after_seconds(headers),
+            headers=headers,
         )
 
     def supports_tools(self) -> bool:
         return True
-
-    async def _complete_via_cloud_proxy(
-        self,
-        messages: list[Message],
-        tools: list[ToolDef] | None = None,
-        temperature: float = 0.7,
-        max_tokens: int = 4096,
-    ) -> LLMResponse:
-        """Route the LLM request through the cloud token proxy.
-
-        The proxy meters token usage against the user's cloud token
-        balance, forwards to the real LLM provider, and returns the
-        response. Uses httpx for async HTTP with retry support.
-        """
-        import httpx
-
-        litellm_messages = self._convert_messages(messages)
-        litellm_tools = self._convert_tools(tools) if tools else None
-
-        body: dict[str, Any] = {
-            "model": self._model,
-            "messages": litellm_messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if litellm_tools:
-            body["tools"] = litellm_tools
-
-        headers = {
-            "Content-Type": "application/json",
-            "X-Cloud-Token": self._cloud_token,
-        }
-
-        # If user also has a direct API key, pass it through so the
-        # proxy can forward it to the LLM provider (hybrid mode:
-        # proxy for metering, user's own key for LLM access).
-        if self._api_key:
-            headers["X-LLM-API-Key"] = self._api_key
-
-        url = self._cloud_proxy_url.rstrip("/") + "/v1/chat/completions"
-
-        last_error: Exception | None = None
-        for attempt in range(self._max_retries):
-            try:
-                async with httpx.AsyncClient(timeout=self._request_timeout) as client:
-                    response = await client.post(url, json=body, headers=headers)
-
-                if response.status_code == 402:
-                    # Insufficient cloud tokens — don't retry
-                    detail = response.json() if response.text else {}
-                    msg = detail.get("detail", {}).get("error", "Insufficient cloud tokens")
-                    purchase_url = detail.get("detail", {}).get(
-                        "purchase_url",
-                        "https://gumroad.com/l/spec-editor-cloud",
-                    )
-                    raise RuntimeError(
-                        f"Cloud token balance exhausted. {msg} "
-                        f"Top up at: {purchase_url}"
-                    )
-
-                if response.status_code == 401:
-                    raise RuntimeError(
-                        "Invalid cloud token. Check your license key "
-                        "or purchase cloud tokens."
-                    )
-
-                if response.status_code != 200:
-                    error_msg = response.text[:500]
-                    logger.warning(
-                        "cloud_proxy_error",
-                        status=response.status_code,
-                        attempt=attempt + 1,
-                        error=error_msg,
-                    )
-                    last_error = RuntimeError(
-                        f"Cloud proxy returned {response.status_code}: {error_msg}"
-                    )
-                    wait = min(2**attempt, 30)
-                    if attempt < self._max_retries - 1:
-                        await asyncio.sleep(wait)
-                    continue
-
-                # Parse the response — it's the raw LLM provider response
-                # forwarded by the proxy
-                data = response.json()
-                return self._parse_response_data(data)
-
-            except (httpx.HTTPError, OSError) as exc:
-                last_error = exc
-                wait = min(2**attempt, 30)
-                logger.warning(
-                    "cloud_proxy_retry",
-                    attempt=attempt + 1,
-                    wait=wait,
-                    error=str(exc)[:200],
-                )
-                if attempt < self._max_retries - 1:
-                    await asyncio.sleep(wait)
-
-        raise RuntimeError(
-            f"Cloud proxy: all retry attempts exhausted for {url}. "
-            f"Last error: {last_error}"
-        )
 
     def _parse_response_data(self, data: dict[str, Any]) -> LLMResponse:
         """Parse LLM response data (from proxy or direct) into LLMResponse."""
@@ -359,9 +284,7 @@ class LiteLLMProvider(LLMProvider):
                 ToolCall(
                     id=tc.get("id", ""),
                     name=tc.get("function", {}).get("name", ""),
-                    arguments=_safe_json_loads(
-                        tc.get("function", {}).get("arguments")
-                    ),
+                    arguments=_safe_json_loads(tc.get("function", {}).get("arguments")),
                 )
                 for tc in message["tool_calls"]
             ]
@@ -441,9 +364,35 @@ class LiteLLMProvider(LLMProvider):
     async def _call_litellm(self, kwargs: dict[str, Any]) -> LLMResponse:
         import litellm
 
+        from src.providers.text_stream import emit_text, text_observer
+
+        if text_observer.get() is not None and not kwargs.get("tools"):
+            stream = await litellm.acompletion(
+                **{**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+            )
+            text, reasoning, usage = [], [], LLMUsage()
+            async for chunk in stream:
+                if getattr(chunk, "usage", None):
+                    usage = extract_usage(chunk.usage)
+                for choice in getattr(chunk, "choices", []) or []:
+                    delta = choice.delta
+                    content = getattr(delta, "content", None) or ""
+                    text.append(content)
+                    reasoning.append(getattr(delta, "reasoning_content", None) or "")
+                    emit_text(content)
+            return LLMResponse(
+                content="".join(text), reasoning_content="".join(reasoning), usage=usage
+            )
+
         start = time.monotonic()
         response = await litellm.acompletion(**kwargs)
         elapsed = time.monotonic() - start
+        if not getattr(response, "choices", None):
+            raise ProviderError(
+                ProviderErrorCode.EMPTY_RESPONSE,
+                f"LiteLLM {self._model}: response has no choices",
+                provider=PROVIDER_KEY,
+            )
 
         choice = response.choices[0]
         message = choice.message
@@ -473,11 +422,11 @@ class LiteLLMProvider(LLMProvider):
         )
 
         # Extract reasoning_content (DeepSeek V4 Pro thinking mode)
-        reasoning = getattr(message, "reasoning_content", None) or None
+        message_reasoning = getattr(message, "reasoning_content", None) or None
 
         return LLMResponse(
             content=message.content or "",
             tool_calls=tool_calls,
             usage=usage,
-            reasoning_content=reasoning,
+            reasoning_content=message_reasoning,
         )

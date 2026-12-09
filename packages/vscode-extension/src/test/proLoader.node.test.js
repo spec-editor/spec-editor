@@ -1,4 +1,4 @@
-// Unit tests for src/proLoader.ts — the Pro plugin loader, no VS Code.
+// Unit tests for src/proLoader.ts — the delivery plugin loader, no VS Code.
 //
 // proLoader.ts takes its filesystem/require access through injected
 // `deps`, so every case here uses a fake module object instead of a real

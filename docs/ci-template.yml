@@ -48,7 +48,7 @@ jobs:
         run: pip install spec-editor
 
       - name: Verify traceability
-        run: spec-editor verify-traceability -p . -c ./src -l python
+        run: spec-editor validate -p . --scope links
         continue-on-error: true
 
   # deploy:
@@ -73,7 +73,7 @@ jobs:
   #     - name: Record deployment (CLI)
   #       run: |
   #         spec-editor deploy-record -p . \
-  #           --env ENV-prod \
+  #           --host HOST-prod \
   #           --version "${GITHUB_REF_NAME}" \
   #           --commit "$(git rev-parse --short HEAD)" \
   #           --status live \

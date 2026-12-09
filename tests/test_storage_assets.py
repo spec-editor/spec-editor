@@ -1,8 +1,7 @@
-"""Tests for src/storage/assets.py — AssetStore (contract 8.1).
+"""Tests for src/storage/content_store.py — ContentStore bytes mode (contract 8.1).
 
-Sibling of tests/test_blobs.py for BlobStore, adapted to a binary,
-content-addressed, extension-aware store — see the module docstring in
-src/storage/assets.py for why this is a separate store from BlobStore.
+Sibling of tests/test_blobs.py for ContentStore's text mode, adapted to a
+binary, content-addressed, extension-aware store under ``journal/assets``.
 """
 
 from __future__ import annotations
@@ -11,33 +10,35 @@ from pathlib import Path
 
 import pytest
 
-from src.storage.assets import AssetStore, sniff_content_type
+from src.storage.content_store import ContentStore, sniff_content_type
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _JPEG_MAGIC = b"\xff\xd8\xff"
 
 
+def _store(tmp_path: Path) -> ContentStore:
+    return ContentStore(tmp_path, subdir="assets")
+
+
 class TestPutGetExists:
     def test_put_then_get_roundtrips(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         data = _PNG_MAGIC + b"\x00" * 20
         sha = store.put(data, ext="png")
-        assert sha == AssetStore.hash_of(data)
+        assert sha == ContentStore.hash_of(data)
 
-        got = store.get(sha)
-        assert got is not None
-        got_data, got_ext = got
-        assert got_data == data
-        assert got_ext == "png"
-        assert store.exists(sha)
+        got = store.get(sha, mode="bytes")
+        assert got == data
+        assert store.get_ext(sha) == "png"
+        assert store.exists(sha, mode="bytes")
 
     def test_get_missing_hash_returns_none(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
-        assert store.get("0" * 64) is None
-        assert store.exists("0" * 64) is False
+        store = _store(tmp_path)
+        assert store.get("0" * 64, mode="bytes") is None
+        assert store.exists("0" * 64, mode="bytes") is False
 
     def test_path_layout_is_sha_prefix_sharded(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         data = b"some binary content"
         sha = store.put(data, ext="bin")
         expected = tmp_path / "journal" / "assets" / sha[:2] / f"{sha}.bin"
@@ -47,27 +48,24 @@ class TestPutGetExists:
 
 class TestExtensionSanitization:
     def test_unsafe_extension_is_coerced_to_bin(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         sha = store.put(b"x", ext="../../evil")
-        _data, ext = store.get(sha)
-        assert ext == "bin"
+        assert store.get_ext(sha) == "bin"
 
     def test_uppercase_extension_is_lowercased(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         sha = store.put(b"x", ext="PNG")
-        _data, ext = store.get(sha)
-        assert ext == "png"
+        assert store.get_ext(sha) == "png"
 
     def test_missing_extension_defaults_to_bin(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         sha = store.put(b"x", ext="")
-        _data, ext = store.get(sha)
-        assert ext == "bin"
+        assert store.get_ext(sha) == "bin"
 
 
 class TestDedup:
     def test_identical_bytes_produce_one_asset(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         data = b"same bytes"
         sha1 = store.put(data, ext="png")
         sha2 = store.put(data, ext="png")
@@ -78,7 +76,7 @@ class TestDedup:
         assert len(files) == 1
 
     def test_second_put_does_not_rewrite_existing_asset(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         data = b"stable bytes"
         sha = store.put(data, ext="png")
         path = tmp_path / "journal" / "assets" / sha[:2] / f"{sha}.png"
@@ -93,18 +91,17 @@ class TestDedup:
         """First write wins the extension — a second put() of the same
         bytes under a different ext is still a dedup hit (same digest),
         not a second file."""
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         data = b"identical payload"
         sha1 = store.put(data, ext="png")
         sha2 = store.put(data, ext="jpg")
         assert sha1 == sha2
-        _data, ext = store.get(sha1)
-        assert ext == "png"  # first write's extension sticks
+        assert store.get_ext(sha1) == "png"  # first write's extension sticks
 
 
 class TestAtomicity:
     def test_no_leftover_temp_files_after_put(self, tmp_path: Path) -> None:
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         sha = store.put(b"atomic write test", ext="png")
         shard_dir = tmp_path / "journal" / "assets" / sha[:2]
         names = [p.name for p in shard_dir.iterdir()]
@@ -116,7 +113,7 @@ class TestDisabledKillSwitch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("SPEC_EDITOR_JOURNAL", "0")
-        store = AssetStore(tmp_path)
+        store = _store(tmp_path)
         assert store.enabled is False
 
         result = store.put(b"should not be written", ext="png")
@@ -127,9 +124,9 @@ class TestDisabledKillSwitch:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("SPEC_EDITOR_JOURNAL", raising=False)
-        assert AssetStore(tmp_path).enabled is True
+        assert _store(tmp_path).enabled is True
         monkeypatch.setenv("SPEC_EDITOR_JOURNAL", "1")
-        assert AssetStore(tmp_path).enabled is True
+        assert _store(tmp_path).enabled is True
 
 
 class TestSniffContentType:

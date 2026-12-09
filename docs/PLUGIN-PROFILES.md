@@ -18,8 +18,8 @@ invocation are unaffected.
 
 ```sh
 SPEC_EDITOR_PROFILE=oss  pytest tests/          # core alone
-SPEC_EDITOR_PROFILE=pro  pytest tests/          # core + every plugin present
-pytest tests/                                   # same as `pro`, implicitly
+SPEC_EDITOR_PROFILE=full  pytest tests/          # core + every plugin present
+pytest tests/                                   # same as `full`, implicitly
 ```
 
 The value is either a profile name, looked up in the order below, or a path
@@ -45,7 +45,7 @@ until a release shipped.
 | Profile | What it runs |
 |---|---|
 | [`oss`](../data/profiles/oss.yaml) | core's built-in plugins, and nothing installed alongside |
-| [`pro`](../data/profiles/pro.yaml) | the profile that also loads entry-point and directory plugins |
+| [`full`](../data/profiles/full.yaml) | the profile that also loads entry-point and directory plugins |
 
 `oss` draws the line by **where a plugin comes from**, not by its name.
 Anything shipping inside `src/` is core — it is in the OSS package and the
@@ -59,7 +59,7 @@ built-in added to `src/` next month is core and runs under `oss`; a plugin
 dropped into `plugins/` is not and does not. Neither case needs anyone to
 remember to edit a list.
 
-`pro` is identical to selecting no profile. It exists so a CI job, a
+`full` is identical to selecting no profile. It exists so a CI job, a
 benchmark or a bug report can *state* which plugins it loaded rather than
 leaving it implied.
 
@@ -134,7 +134,7 @@ with `python -c "from src.hooks import get_plugins; get_plugins()"`:
 
 | Profile | Discovery |
 |---|---|
-| default / `pro` | ~257 ms |
+| default / `full` | ~257 ms |
 | `oss` | ~119 ms |
 
 The default path is unchanged; the saving is the excluded plugin's import

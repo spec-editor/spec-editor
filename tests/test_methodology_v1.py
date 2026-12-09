@@ -1,7 +1,7 @@
 """Tests for v1.1 methodology changes.
 
 Covers the operations-related element types added to the implementation and
-sources aspects: environment / deployment element types, and the deployed_to,
+sources aspects: the host element type (REQ-086), and the deployed_to,
 resolves, violates relationship types. Verified against all three shipped
 methodology YAML files (English, Russian, and the project's own root copy
 with its extra `channels:` section).
@@ -19,6 +19,7 @@ from src.config.methodology import (
 )
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus, RelationshipEntry
+from src.tracing import verifies
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,30 +37,24 @@ class TestMethodologyV1Definitions:
 
     def test_version_is_1_2(self, path: Path):
         m = load_methodology(path)
-        assert m.version == "1.2"
+        assert m.version == "1.4"
 
-    def test_environment_element_type(self, path: Path):
+    @verifies("REQ-086", note="host (HOST-*) with a required kind limited")
+    def test_host_element_type(self, path: Path):
+        """
+        to dev / test / prod; no type for the retired stand/deploy names."""
         m = load_methodology(path)
-        et = get_element_type(m, "implementation", "environment")
+        et = get_element_type(m, "implementation", "host")
         assert et is not None
-        attr_names = {a.name for a in et.attributes}
-        assert attr_names == {"kind", "log_channel", "base_url"}
-
-    def test_deployment_element_type(self, path: Path):
-        m = load_methodology(path)
-        et = get_element_type(m, "implementation", "deployment")
-        assert et is not None
-        attr_names = {a.name for a in et.attributes}
-        assert attr_names == {
-            "build_artifact",
-            "environment",
-            "version",
-            "commit",
-            "deployed_at",
-            "deploy_status",
-            "change_id",
-            "tree_sha",  # Phase 7.3 — GitPort.rev_parse(f"{commit}^{{tree}}")
+        kind = next(a for a in et.attributes if a.name == "kind")
+        assert kind.required is True
+        assert kind.values == ["dev", "test", "prod"]
+        assert {"commit", "deployed_at", "plan_id", "log_config"} <= {
+            a.name for a in et.attributes
         }
+        implementation = next(a for a in m.aspects if a.name == "implementation")
+        names = {t.name for t in implementation.element_types}
+        assert names.isdisjoint({"environment", "deployment"})
 
     def test_source_incident_attributes(self, path: Path):
         """SRC-BUG-* incident attributes declared on the `source` element type."""
@@ -123,7 +118,7 @@ class TestMethodologyV1OperationsElementsValidation:
     ):
         methodology = load_methodology(path)
         # Copy the methodology under test into the project dir so
-        # FilesystemStorage's parse schema recognizes the `environment` /
+        # FilesystemStorage's parse schema recognizes the `kind` /
         # `change_request` attributes below as attributes rather than
         # misreading them as ad-hoc relationship types (see
         # src/storage/parser.py:ParseSchema).
@@ -134,11 +129,13 @@ class TestMethodologyV1OperationsElementsValidation:
 
         storage.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
-                title="Production environment",
+                element_type="host",
+                title="Production host",
                 status=ElementStatus.CONFIRMED,
+                derived_from=["SRC-BUG-001"],
+                attributes={"kind": "prod"},
             )
         )
         storage.write_element(
@@ -148,18 +145,10 @@ class TestMethodologyV1OperationsElementsValidation:
                 element_type="build_artifact",
                 title="Core service build",
                 status=ElementStatus.CONFIRMED,
-            )
-        )
-        storage.write_element(
-            Element(
-                id="DEP-001",
-                aspect="implementation",
-                element_type="deployment",
-                title="Deploy core service to prod",
-                status=ElementStatus.CONFIRMED,
+                derived_from=["SRC-BUG-001"],
                 relationships={
                     "deployed_to": [
-                        RelationshipEntry(role="deployed_to", target="ENV-001")
+                        RelationshipEntry(role="deployed_to", target="HOST-001")
                     ]
                 },
             )
@@ -171,6 +160,7 @@ class TestMethodologyV1OperationsElementsValidation:
                 element_type="module",
                 title="Core module",
                 status=ElementStatus.CONFIRMED,
+                derived_from=["SRC-BUG-001"],
             )
         )
         storage.write_element(
@@ -180,7 +170,7 @@ class TestMethodologyV1OperationsElementsValidation:
                 element_type="source",
                 title="Prod incident: 500s on checkout",
                 status=ElementStatus.REVIEWED,
-                attributes={"environment": "ENV-001"},
+                attributes={"environment": "HOST-001"},
                 relationships={
                     "violates": [RelationshipEntry(role="violates", target="MOD-001")]
                 },
@@ -193,6 +183,7 @@ class TestMethodologyV1OperationsElementsValidation:
                 element_type="code_artifact",
                 title="Fix null check in checkout handler",
                 status=ElementStatus.REVIEWED,
+                derived_from=["SRC-BUG-001"],
                 relationships={
                     "resolves": [
                         RelationshipEntry(role="resolves", target="SRC-BUG-001")
@@ -216,59 +207,58 @@ class TestMethodologyV1OperationsElementsValidation:
         report = engine.validate(storage, fix=False)
 
         # Inspect the report structure directly: no errors and no warnings
-        # at all should be produced for this fully-connected, well-typed set.
+        # about typing or references should be produced for this
+        # fully-connected, well-typed set (every non-source element derives
+        # from SRC-BUG-001, as COM-2143 traceability requires; REQ-376). Requirement-form defects (COM-287,
+        # here: MOD-001 carries no acceptance criteria) are a separate concern
+        # of this same report and are covered by
+        # tests/test_validator_requirement_form.py.
+        form_defects = report.defects()
         assert report.errors == [], f"Unexpected errors: {report.errors}"
-        assert report.warnings == [], f"Unexpected warnings: {report.warnings}"
+        assert [w for w in report.warnings if w not in form_defects] == [], (
+            f"Unexpected warnings: {report.warnings}"
+        )
         assert report.passed is True
 
 
 class TestCoreFieldCollisionDropped:
-    """A legacy methodology.yaml that still declares an attribute shadowing
-    a core Element field (e.g. `deployment.status`, before it was renamed
-    to `deploy_status`) must not hard-fail `load_methodology` — it warns
-    and drops the colliding attribute instead (see
+    """A methodology.yaml that declares an attribute shadowing a core
+    Element field (e.g. ``status``) must not hard-fail `load_methodology` —
+    it warns and drops the colliding attribute instead (see
     `Methodology._drop_core_field_collisions`)."""
 
-    def test_legacy_status_attribute_is_dropped_with_warning(
+    def test_colliding_status_attribute_is_dropped_with_warning(
         self, tmp_path: Path, caplog
     ):
         template_path = REPO_ROOT / "data" / "methodologies" / "waterfall.yaml"
         text = template_path.read_text(encoding="utf-8")
-        legacy_text = text.replace(
-            '- name: deploy_status\n'
-            '            type: string\n'
-            '            title: "Deploy status: deploying, live, failed, '
-            'rolled_back"',
-            '- name: status\n'
-            '            type: string\n'
-            '            title: "Status: deploying, live, failed, '
-            'rolled_back"',
+        colliding_text = text.replace(
+            "- name: deployed_at\n"
+            "            type: string\n"
+            "            title: ISO timestamp of the last deploy",
+            "- name: status\n"
+            "            type: string\n"
+            "            title: ISO timestamp of the last deploy",
         )
-        assert legacy_text != text, (
-            "fixture replacement did not match — check the attribute block "
-            "in waterfall.yaml"
+        assert colliding_text != text, (
+            "fixture replacement did not match — check the host attribute "
+            "block in waterfall.yaml"
         )
 
-        legacy_path = tmp_path / "methodology.yaml"
-        legacy_path.write_text(legacy_text, encoding="utf-8")
+        colliding_path = tmp_path / "methodology.yaml"
+        colliding_path.write_text(colliding_text, encoding="utf-8")
 
         with caplog.at_level("WARNING"):
-            m = load_methodology(legacy_path)
+            m = load_methodology(colliding_path)
 
-        et = get_element_type(m, "implementation", "deployment")
+        et = get_element_type(m, "implementation", "host")
         assert et is not None
         attr_names = {a.name for a in et.attributes}
         assert "status" not in attr_names
-        # The other deployment attributes are untouched.
-        assert {
-            "build_artifact",
-            "environment",
-            "version",
-            "commit",
-            "deployed_at",
-        } <= attr_names
+        # The other host attributes are untouched.
+        assert {"kind", "commit", "plan_id", "log_config"} <= attr_names
 
         assert any(
-            "status" in record.message and "deployment" in record.message
+            "status" in record.message and "host" in record.message
             for record in caplog.records
         )

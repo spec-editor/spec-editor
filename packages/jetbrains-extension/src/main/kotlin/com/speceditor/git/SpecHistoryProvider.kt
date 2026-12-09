@@ -1,8 +1,8 @@
 package com.speceditor.git
 
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
-import git4idea.GitUtil
 import git4idea.history.GitHistoryUtils
 import git4idea.repo.GitRepositoryManager
 
@@ -29,7 +29,7 @@ class SpecHistoryProvider(private val project: Project) {
                     CommitInfo(
                         hash = commit.id.asString(),
                         author = commit.author.name,
-                        date = commit.authorDate.toString(),
+                        date = commit.authorTime.toString(),
                         message = commit.fullMessage.lines().firstOrNull() ?: ""
                     )
                 }
@@ -55,9 +55,10 @@ class SpecHistoryProvider(private val project: Project) {
      * Find the Git repository root for a project path.
      */
     fun findRepoRoot(basePath: String): VirtualFile? {
-        val vFile = GitUtil.findGitDir(java.io.File(basePath))
+        val base = LocalFileSystem.getInstance().findFileByIoFile(java.io.File(basePath))
             ?: return null
-        return vFile.parent
+        return generateSequence(base) { it.parent }
+            .firstOrNull { it.findChild(".git") != null }
     }
 
     data class CommitInfo(

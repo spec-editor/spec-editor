@@ -1,6 +1,6 @@
 """Preprocessor tests — classification and extraction of requirements."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -31,11 +31,11 @@ class TestRequirementClassifier:
     def test_classifies_requirement(self):
         from src.ingestion.preprocessor import RequirementClassifier
 
-        provider = FakeProvider(["ДА"])
+        provider = FakeProvider(["\u0414\u0410"])
         classifier = RequirementClassifier(provider)
 
         result = classifier.classify(
-            "Нужно добавить экспорт данных в PDF для всех отчётов"
+            "\u041d\u0443\u0436\u043d\u043e \u0434\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u044d\u043a\u0441\u043f\u043e\u0440\u0442 \u0434\u0430\u043d\u043d\u044b\u0445 \u0432 PDF \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043e\u0442\u0447\u0451\u0442\u043e\u0432"
         )
         assert result.is_requirement is True
         assert result.confidence > 0.5
@@ -43,10 +43,12 @@ class TestRequirementClassifier:
     def test_classifies_spam(self):
         from src.ingestion.preprocessor import RequirementClassifier
 
-        provider = FakeProvider(["НЕТ"])
+        provider = FakeProvider(["\u041d\u0415\u0422"])
         classifier = RequirementClassifier(provider)
 
-        result = classifier.classify("Привет! Как дела?")
+        result = classifier.classify(
+            "\u041f\u0440\u0438\u0432\u0435\u0442! \u041a\u0430\u043a \u0434\u0435\u043b\u0430?"
+        )
         assert result.is_requirement is False
         assert result.confidence < 0.5
 
@@ -63,10 +65,12 @@ class TestRequirementClassifier:
     def test_handles_ambiguous(self):
         from src.ingestion.preprocessor import RequirementClassifier
 
-        provider = FakeProvider(["НЕ УВЕРЕН"])
+        provider = FakeProvider(["\u041d\u0415 \u0423\u0412\u0415\u0420\u0415\u041d"])
         classifier = RequirementClassifier(provider)
 
-        result = classifier.classify("Может быть добавить поиск?")
+        result = classifier.classify(
+            "\u041c\u043e\u0436\u0435\u0442 \u0431\u044b\u0442\u044c \u0434\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u043f\u043e\u0438\u0441\u043a?"
+        )
         assert result.is_requirement is False
 
 
@@ -78,15 +82,17 @@ class TestFactExtractor:
 
         provider = FakeProvider(
             [
-                '{"title": "Экспорт в PDF", "description": "Пользователи хотят '
-                'экспортировать отчёты в PDF формат", "aspect": "user_scenarios", '
+                '{"title": "\u042d\u043a\u0441\u043f\u043e\u0440\u0442 \u0432 PDF", "description": "\u041f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u0438 \u0445\u043e\u0442\u044f\u0442 '
+                '\u044d\u043a\u0441\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u043e\u0442\u0447\u0451\u0442\u044b \u0432 PDF \u0444\u043e\u0440\u043c\u0430\u0442", "aspect": "user_scenarios", '
                 '"priority": "medium"}',
             ]
         )
         extractor = FactExtractor(provider)
 
-        fact = extractor.extract("Нужно добавить экспорт данных в PDF для всех отчётов")
-        assert fact.title == "Экспорт в PDF"
+        fact = extractor.extract(
+            "\u041d\u0443\u0436\u043d\u043e \u0434\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u044d\u043a\u0441\u043f\u043e\u0440\u0442 \u0434\u0430\u043d\u043d\u044b\u0445 \u0432 PDF \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043e\u0442\u0447\u0451\u0442\u043e\u0432"
+        )
+        assert fact.title == "\u042d\u043a\u0441\u043f\u043e\u0440\u0442 \u0432 PDF"
         assert "PDF" in fact.description
         assert fact.aspect == "user_scenarios"
         assert fact.priority == "medium"
@@ -94,10 +100,16 @@ class TestFactExtractor:
     def test_extract_handles_invalid_json(self):
         from src.ingestion.preprocessor import FactExtractor
 
-        provider = FakeProvider(["not json at all, just Экспорт в PDF описание"])
+        provider = FakeProvider(
+            [
+                "not json at all, just \u042d\u043a\u0441\u043f\u043e\u0440\u0442 \u0432 PDF \u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435"
+            ]
+        )
         extractor = FactExtractor(provider)
 
-        fact = extractor.extract("Добавить экспорт")
+        fact = extractor.extract(
+            "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u044d\u043a\u0441\u043f\u043e\u0440\u0442"
+        )
         assert fact.title != ""
 
 
@@ -110,7 +122,9 @@ class TestSourcePreprocessor:
         source_dir = tmp_path / "project"
         raw_dir = source_dir / "sources_raw"
         raw_dir.mkdir(parents=True)
-        (raw_dir / "req1.txt").write_text("Добавить экспорт в PDF")
+        (raw_dir / "req1.txt").write_text(
+            "\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u044d\u043a\u0441\u043f\u043e\u0440\u0442 \u0432 PDF"
+        )
 
         classifier = MagicMock()
         # Mock for batch classification
@@ -148,7 +162,9 @@ class TestSourcePreprocessor:
         source_dir = tmp_path / "project"
         raw_dir = source_dir / "sources_raw"
         raw_dir.mkdir(parents=True)
-        (raw_dir / "spam.txt").write_text("Привет! Как дела?")
+        (raw_dir / "spam.txt").write_text(
+            "\u041f\u0440\u0438\u0432\u0435\u0442! \u041a\u0430\u043a \u0434\u0435\u043b\u0430?"
+        )
 
         classifier = MagicMock()
         classifier.classify_batch = MagicMock(

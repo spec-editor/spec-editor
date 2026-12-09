@@ -1,15 +1,14 @@
 # Spec Editor — Monorepo CI
 #
-# Runs on every push and PR to main.
+# Runs on every push and PR.
+# @implements CA-020
 # Tests Python core, builds all extensions, verifies frontend.
 
 name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
   workflow_call:
 
@@ -24,21 +23,115 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
-    # Advisory until the ruff backlog inherited from 0.2.x is cleared: every
-    # other job depends on this one (`needs: lint`), so a red lint must not
-    # hide the test, oss-without-pro and packaging results.
-    continue-on-error: true
+    # @implements COM-610 — strict gate over the public tree; required.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install ruff
-        run: pip install ruff
+      - name: Install ruff and mypy
+        run: pip install ruff mypy
       - name: Ruff check
-        run: ruff check src/ tests/ --output-format=github
+        run: ruff check src tests plugins/atlas
+      # @implements COM-610#AC-11 — formatting findings fail the required lint job.
       - name: Ruff format check
-        run: ruff format --check src/ tests/
+        run: ruff format --check src tests plugins/atlas
+      # @implements COM-2195 — plain mypy gate, no new ignores.
+      - name: Type check
+        run: mypy src --ignore-missing-imports
+      # @implements REQ-207 — reject scratch files in the e2e suite.
+      - name: E2E scratch spec lint (REQ-207)
+        run: python scripts/check_e2e_no_tmp_specs.py
+      # @implements COM-997 — config references must resolve to plugins/.
+      - name: Plugin reference lint (COM-997)
+        run: |
+          pip install pyyaml
+          python scripts/lint_plugin_references.py
+      # @implements COM-1372 — every delivery flag needs a reader and a toggle test.
+      - name: Delivery flag readers (COM-1372)
+        run: |
+          for script in plugins/*/scripts/check_flag_readers.py; do
+            if [ -f "$script" ]; then python "$script"; fi
+          done
+
+  # @implements COM-609 @implements COM-608 — public-tree audit, and build +
+  # tests with the plugin directory absent. Both steps are required.
+  public-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # @implements COM-609 — the audit and the snapshot check import src (the
+      # translation checks), so the package dependencies are installed first.
+      - name: Install the audit's dependencies (COM-609)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      # @implements COM-1526 — the audit passes with plugins/atlas/ present.
+      - name: Public-tree audit (COM-385)
+        run: python scripts/check_public_tree.py
+      - name: Export and check the publication snapshot (COM-608)
+        run: python scripts/check_publication_snapshot.py --export "$RUNNER_TEMP/snapshot"
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/snapshot
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" ruff mypy
+      - name: Core imports and CLI starts without the plugin
+        working-directory: ${{ runner.temp }}/snapshot
+        run: |
+          python -c "import src"
+          python -m src --help
+      # @implements COM-610 — ruff check, ruff format --check and mypy on the
+      # exported snapshot; any finding fails public-tree, which ci-pass requires.
+      - name: Strict lint on the snapshot (COM-610)
+        working-directory: ${{ runner.temp }}/snapshot
+        run: |
+          ruff check src tests plugins/atlas
+          ruff format --check src tests plugins/atlas
+          mypy src --ignore-missing-imports
+      # @implements REQ-500 — external tools the public tests run: ripgrep from
+      # the system package manager, and the node modules of the packages under test.
+      - name: Install ripgrep (REQ-500)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # In dependency order: e2e links e2e-kit (built by its own npm ci), and
+      # the frontend links Playwright from e2e.
+      - name: Install node modules the tests need (REQ-500)
+        working-directory: ${{ runner.temp }}/snapshot
+        run: |
+          for package in e2e-kit e2e frontend vscode-extension; do
+            (cd "packages/$package" && npm ci)
+          done
+      - name: Tests without the plugin
+        working-directory: ${{ runner.temp }}/snapshot
+        run: python -m pytest tests/ -v --tb=short
+
+  # @implements REQ-280: the built core wheel installs on the oldest and newest declared Python.
+  # @implements REQ-472: "3.14" names the minor line without a patch, so setup-python takes the newest 3.14 patch release.
+  wheel-install:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Build and install the core wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir "$RUNNER_TEMP/dist" .
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$RUNNER_TEMP"/dist/*.whl
+          "$RUNNER_TEMP/venv/bin/spec-editor" --version
 
   test:
     needs: lint
@@ -55,6 +148,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+      # The suite below asserts the same walk
+      # (tests/test_llm_gateway_chokepoint.py); as its own step it names the
+      # offending file in one line instead of inside the pytest output, and it
+      # runs before the suite because a role that builds its own provider
+      # client has left the run recorder behind (COM-133/COM-033).
+      - name: No provider client outside the gateway (COM-133)
+        run: python scripts/check_llm_gateway_chokepoint.py
+      # @implements COM-1321 -- the mandatory-client adapters of `mcp install`
+      # are named in CI so a failure there is visible on its own.
+      - name: mcp install client adapters (COM-1321, COM-1322)
+        run: python -m pytest tests/cli/test_mcp_install.py -v --tb=short
       - name: Run tests
         run: python -m pytest tests/ -v --tb=short
       - name: Coverage report
@@ -72,15 +176,29 @@ jobs:
   # it runs the same suite under SPEC_EDITOR_PROFILE=oss, which disables every
   # plugin *before* it is imported (see docs/PLUGIN-PROFILES.md).
   #
-  # It is worth running even on a checkout where plugins/ is empty — the Pro
-  # plugin is private and absent from this repository. What it catches there
+  # It is worth running even on a checkout where plugins/ is empty — the plugin
+  # is private and absent from this repository. What it catches there
   # is core growing a hard import of plugin code, or a new built-in plugin
   # arriving without anyone deciding whether OSS should carry it. On a
   # checkout that *does* have the plugin (the maintainer's tree, the private
   # mirror), it additionally proves the boundary holds with the plugin sitting
   # right there on disk.
 
-  oss-without-pro:
+  # @implements COM-1269 -- F401/F821 stay at zero over the whole tree;
+  # __init__.py re-exports are exempt (per-file-ignores in pyproject.toml).
+  undefined-names:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff
+      - name: No undefined or unused names
+        run: ruff check --select F401,F821 --no-cache src tests
+
+  oss-core-only:
     needs: lint
     runs-on: ubuntu-latest
     env:
@@ -134,6 +252,227 @@ jobs:
           PY
       - name: Run the core suite without any plugin
         run: python -m pytest tests/ -v --tb=short
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # @implements COM-609 -- the stand builds the frontend and drives it with
+      # Chromium. Dependency order: e2e links e2e-kit, the frontend links e2e.
+      - name: Install what the end-to-end run needs (COM-609)
+        run: |
+          for package in e2e-kit e2e frontend; do
+            (cd "packages/$package" && npm ci)
+          done
+          (cd packages/e2e && npx playwright install --with-deps chromium)
+      # @implements COM-609 -- end-to-end run of the open core, plugin directory absent.
+      - name: End-to-end run of the open core
+        run: |
+          cd packages/e2e
+          SPEC_EDITOR_PROFILE=oss ./run.sh --no-report --grep @oss-e2e
+
+  # ===========================================================================
+  # UI contracts: REQ-054, REQ-055, CON-020
+  # ===========================================================================
+  #
+  # Three rules the 2026-09-25 UX review found broken (SRC-BUG-110) and that
+  # nothing else in this workflow can see:
+  #
+  # - REQ-054, the stand panel never embedding the spec-editor into itself,
+  #   at any nesting depth;
+  # - REQ-055, one interface language per screen, and no two comparable
+  #   controls labelled in different languages;
+  # - CON-020, a loading indicator that always ends in data, empty or a
+  #   timeout error carrying the source name and the retry marker.
+  #
+  # The first step runs the suite that pins all three (`src/ui/checks.py`),
+  # so a self-embedding guard or a loading-state contract that regresses is
+  # a red job naming the contract rather than one line inside the whole
+  # Python suite. The second runs the language check over the committed
+  # label sources of this tree — `packages/*/src/config/ui-presentation.json`
+  # — and fails on a screen that mixes languages, on two controls of the
+  # same meaning labelled in different languages, and (fail-closed) on a
+  # label source that has gone missing or stopped parsing.
+  #
+  # Python only, committed files only: no network, no browser, no stand, and
+  # the same verdict on a laptop via `make check-ui-language`. The web UI's
+  # own halves of CON-020 and REQ-055 (`components/ui.tsx`,
+  # `config/uiPresentation.ts`) are vitest suites and run in `frontend`.
+
+  ui-checks:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Self-embedding guard, language check, loading-state contract
+        run: |
+          python -m pytest \
+            tests/test_ui_checks.py \
+            tests/test_ui_language_scan.py \
+            -v --tb=short
+      - name: One interface language across the label sources (REQ-055)
+        run: python -m src.ui.scan
+
+  # ===========================================================================
+  # Installed plugins: the suites they bring with them
+  # ===========================================================================
+  #
+  # A plugin keeps its own tests next to its own code (docs/PLUGINS.md), so
+  # the `test` job above — which runs tests/ only — never sees them. This job
+  # runs whatever an installed plugin brought along: its Python suite under
+  # plugins/<id>/tests/ and its UI (vitest) suite under plugins/<id>/ui/.
+  #
+  # Phrased as a loop over plugins/*, not as a list of plugins, for the same
+  # reason `oss-core-only` asks by location: no plugin is named here, and a
+  # plugin nobody has written yet is picked up without editing this file.
+  #
+  # On this repository plugins/ is empty (every directory plugin is ignored),
+  # so the job prints "no plugin suites" and passes. What it is for is the
+  # checkout that *does* have one — the maintainer's tree, the private
+  # mirror — where it is the difference between a plugin's suite running on
+  # every push and running only on somebody's laptop. Browser-driven tests
+  # inside such a suite skip themselves when no Chromium is installed, so
+  # this stays a unit/integration job.
+
+  plugin-suites:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          for manifest in plugins/*/pyproject.toml; do
+            if [ -f "$manifest" ]; then pip install -e "$(dirname "$manifest")"; fi
+          done
+      - name: Each installed plugin's Python suite
+        run: |
+          found=0
+          for dir in plugins/*/tests; do
+            if [ -d "$dir" ]; then
+              found=1
+              python -m pytest "$dir" -v --tb=short
+            fi
+          done
+          if [ "$found" = "0" ]; then echo "no plugin test suites"; fi
+      - name: Sweep performance on the sampled journal (COM-1657)
+        run: |
+          for dir in plugins/*/tests; do
+            if [ -f "$dir/test_sweep_performance.py" ]; then
+              python -m pytest -q "$dir/test_sweep_performance.py" -k sweep_performance_sampled_journal
+            fi
+          done
+      - name: Each installed plugin's UI suite
+        run: |
+          found=0
+          for dir in plugins/*/ui; do
+            if [ -f "$dir/package.json" ]; then
+              found=1
+              (cd "$dir" && npm ci && npm test)
+            fi
+          done
+          if [ "$found" = "0" ]; then echo "no plugin UI test suites"; fi
+
+  # ===========================================================================
+  # Breakpoint lifecycle: the browser suite for CON-002/CON-003
+  # ===========================================================================
+  #
+  # `plugin-suites` above collects these modules too, but they skip
+  # themselves there: they drive the *web UI*, so they need a Chromium and a
+  # built plugin UI bundle, and that job installs neither on purpose (it is a
+  # unit/integration job). A suite that only ever skips is a suite nobody
+  # runs, which is exactly what SRC-BP-004's lifecycle contract cannot
+  # afford — CON-002/CON-003 are about focus, keyboard, confirmation and
+  # deep links, none of which a non-browser test can see.
+  #
+  # So: this job installs both and runs them for real. It is scoped to the
+  # lifecycle modules rather than to every browser scenario the plugin
+  # ships, so its runtime stays bounded and a red run names one contract.
+  #
+  # On this repository plugins/ is empty (every directory plugin is
+  # ignored), so the job prints "no breakpoint lifecycle suites" and
+  # passes; on a checkout that has the plugin it is the difference between
+  # the contract being checked on every push and on somebody's laptop.
+  #
+  # Same reasoning covers each plugin's `sdk-web` package (WID-031's
+  # capture affordance: hover highlight, note toast Submit/Cancel, success
+  # link + auto-dismiss, retryable failure): its own Playwright suite
+  # (`npm test`, `plugins/*/sdk-web/test/demo.spec.ts`) drives a real
+  # browser against a stub ingest server, so it needs the Chromium this job
+  # already installs rather than the non-browser `plugin-suites` job.
+
+  breakpoint-lifecycle-e2e:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          for manifest in plugins/*/pyproject.toml; do
+            if [ -f "$manifest" ]; then pip install -e "$(dirname "$manifest")"; fi
+          done
+      - name: Install Playwright + Chromium
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Install the frontend the suite serves
+        working-directory: packages/frontend
+        run: npm ci
+      - name: Build each plugin's UI bundle
+        # The browser loads the BUILT bundle (the MCP server serves it from
+        # /capabilities), never the sources — an unbuilt one makes every
+        # plugin view simply not exist, and the suite skip.
+        run: |
+          for dir in plugins/*/ui; do
+            if [ -f "$dir/package.json" ]; then (cd "$dir" && npm ci && npm run build); fi
+          done
+      - name: The CON-002/CON-003 lifecycle suites
+        run: |
+          found=0
+          for suite in plugins/*/tests/e2e/test_e2e_breakpoint_lifecycle*.py; do
+            if [ -f "$suite" ]; then
+              found=1
+              python -m pytest "$suite" -v --tb=short
+            fi
+          done
+          if [ "$found" = "0" ]; then echo "no breakpoint lifecycle suites"; fi
+      - name: Each installed plugin's SDK-web suite (WID-031 capture affordance)
+        run: |
+          found=0
+          for dir in plugins/*/sdk-web; do
+            if [ -f "$dir/package.json" ]; then
+              found=1
+              (cd "$dir" && npm ci && npx playwright install --with-deps chromium && npm test)
+            fi
+          done
+          if [ "$found" = "0" ]; then echo "no plugin sdk-web suites"; fi
+      - name: Upload step screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: breakpoint-lifecycle-e2e
+          path: test-results/breakpoint-lifecycle*
+          if-no-files-found: ignore
 
   # ===========================================================================
   # VSCode Extension: typecheck + package
@@ -193,9 +532,61 @@ jobs:
       - name: Install
         working-directory: packages/frontend
         run: npm ci
+      - name: data-spec-id markup contract (REQ-006)
+        # Before the build, so a missing or unknown marker is reported as
+        # itself rather than as whatever the bundler makes of it.
+        run: node scripts/check-spec-id-markup.mjs --no-built
+      - name: No stub controls (WID-057)
+        run: node scripts/check-no-stub-controls.mjs
+      - name: No Cyrillic literals in UI source (REQ-072)
+        run: node scripts/check-no-cyrillic-ui.mjs
+      - name: No test files under the pages directory (REQ-044)
+        # Before the build, same reason as the markup check above: a test
+        # file collected as a page fails "Collecting page data" with no
+        # indication of why (SRC-BUG-105) unless this catches it first.
+        run: node scripts/check-frontend-test-placement.mjs
+      - name: Frontend unit suite (REQ-006 markup tests included)
+        # The step above runs the check once, over this tree. This runs the
+        # suites that pin the check itself: `specIdMarkup.test.ts` breaks the
+        # contract on purpose (an unmarked new view, an unknown id, a widget
+        # outside its screen, a marker deleted from a copy of these very
+        # sources) and requires a non-zero exit for each, and
+        # `specIdMarkupDom.test.tsx` mounts the real components and resolves
+        # the markers off the rendered DOM. Without this, a check that had
+        # quietly stopped failing would still show green above.
+        working-directory: packages/frontend
+        run: npm test
       - name: Build (static export)
         working-directory: packages/frontend
         run: npm run export
+      - name: The markers survived the bundler (REQ-006)
+        # Breakpoint `about` bindings resolve through data-spec-id at
+        # runtime, so an attribute stripped from the production build is the
+        # contract broken where it matters. `out/` exists now, so the check
+        # picks it up without being told.
+        run: node scripts/check-spec-id-markup.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the core + Playwright Chromium
+        # The smoke check below serves the export just built above and
+        # drives it with a real browser against a real MCP server, so it
+        # needs both the Python package and a Chromium. Without them the
+        # test skips itself, which here would mean the production half of
+        # REQ-006 is checked by nobody.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" playwright
+          python -m playwright install --with-deps chromium
+      - name: The markers reach the DOM of the production build (REQ-006)
+        # The grep above proves the ids are still somewhere in the chunks;
+        # this proves they are still attributes on rendered nodes.
+        run: python -m pytest tests/test_e2e_spec_id_production_build.py -v --tb=short
+      # @implements COM-1384 — a fresh installation must survive two starts.
+      - name: New project from zero (COM-1384)
+        env:
+          SPEC_EDITOR_FRONTEND_DIR: ${{ github.workspace }}/packages/frontend/out
+        run: python -m pytest tests/test_new_project_from_zero.py -q -rA
 
   # ===========================================================================
   # ZED Extension: compile check
@@ -236,11 +627,95 @@ jobs:
   # Summary
   # ===========================================================================
 
+  # @implements COM-1336 — operation wheel_install_smoke: the built wheel,
+  # installed in a clean venv away from the checkout, reports VERSION and
+  # initialises a project.
+  wheel_install_smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir "$RUNNER_TEMP/wheelhouse"
+      - name: Install in a clean venv and run the CLI
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHONPATH: ""
+          PYTHONHOME: ""
+          PYTHONNOUSERSITE: "1"
+          SPEC_EDITOR_HOME: ${{ runner.temp }}/smoke-home
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke-venv"
+          smoke_python="$RUNNER_TEMP/smoke-venv/bin/python"
+          smoke_cli="$RUNNER_TEMP/smoke-venv/bin/spec-editor"
+          "$smoke_python" -m pip install "$RUNNER_TEMP"/wheelhouse/*.whl
+          "$smoke_python" -c 'import importlib.metadata as m; assert m.version("spec-editor")'
+          expected="$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/VERSION")"
+          actual="$(cd "$RUNNER_TEMP" && "$smoke_cli" --version | awk '{print $NF}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "spec-editor --version printed '$actual', VERSION is '$expected'" >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/smoke-project"
+          cd "$RUNNER_TEMP"
+          # @implements COM-1321 -- the built wheel ships `mcp install`.
+          "$smoke_cli" mcp install --help
+          "$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" --non-interactive --methodology waterfall
+          test -n "$(ls -A "$RUNNER_TEMP/smoke-project")"
+
+  # @implements COM-1527 — Atlas build: wasm32 artefact and dist-plugin.
+  atlas-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install wasm-bindgen-cli 0.2.129
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Atlas build and tests
+        env:
+          VIZ_HARNESS_PORT: "5401"
+          VIZ_PLUGIN_PORT: "5402"
+        run: make build-atlas
+
+  # @implements COM-1537 — build the native core wheel and smoke-test it.
+  native-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: make native-core
+      - name: Smoke-test the wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/native-venv"
+          "$RUNNER_TEMP/native-venv/bin/pip" install dist-native/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/native-venv/bin/python" -c "import spec_editor_core as c; assert c.ABI_MINIMUM == '3.12'; c.ModelIndex; c.JournalIndex"
+
   ci-pass:
     needs:
       [
+        native-core,
+        lint,
+        public-tree,
         test,
-        oss-without-pro,
+        oss-core-only,
+        wheel_install_smoke,
+        ui-checks,
+        plugin-suites,
+        breakpoint-lifecycle-e2e,
         vscode-extension,
         frontend,
         zed-extension,
@@ -251,27 +726,49 @@ jobs:
     steps:
       - name: Check results
         env:
+          NATIVE: ${{ needs.native-core.result }}
+          LINT: ${{ needs.lint.result }}
+          PUBLIC: ${{ needs.public-tree.result }}
           TEST: ${{ needs.test.result }}
-          OSS: ${{ needs.oss-without-pro.result }}
+          OSS: ${{ needs.oss-core-only.result }}
+          WHEEL: ${{ needs.wheel_install_smoke.result }}
+          UI: ${{ needs.ui-checks.result }}
+          PLUGINS: ${{ needs.plugin-suites.result }}
+          LIFECYCLE: ${{ needs.breakpoint-lifecycle-e2e.result }}
           VSCODE: ${{ needs.vscode-extension.result }}
           FRONTEND: ${{ needs.frontend.result }}
           ZED: ${{ needs.zed-extension.result }}
           JETBRAINS: ${{ needs.jetbrains-extension.result }}
         run: |
           echo "## CI Results" >> "$GITHUB_STEP_SUMMARY"
-          for pair in "test=$TEST" "oss-without-pro=$OSS" "vscode-extension=$VSCODE" "frontend=$FRONTEND" "zed-extension=$ZED" "jetbrains-extension=$JETBRAINS"; do
+          for pair in "native-core=$NATIVE" "lint=$LINT" "public-tree=$PUBLIC" "test=$TEST" "oss-core-only=$OSS" "wheel_install_smoke=$WHEEL" "ui-checks=$UI" "plugin-suites=$PLUGINS" "breakpoint-lifecycle-e2e=$LIFECYCLE" "vscode-extension=$VSCODE" "frontend=$FRONTEND" "zed-extension=$ZED" "jetbrains-extension=$JETBRAINS"; do
             job="${pair%%=*}"; result="${pair#*=}"
             if [ "$result" = "success" ]; then icon="✅"; else icon="❌"; fi
             echo "$icon **$job**: $result" >> "$GITHUB_STEP_SUMMARY"
           done
-          # Required jobs: Python tests, the OSS boundary, VSCode extension,
-          # frontend. Zed/JetBrains are informational.
+          # Required jobs: Python tests, the OSS boundary, the suites of
+          # whatever plugins are installed, the CON-002/CON-003 lifecycle
+          # browser suite, VSCode extension, frontend. Zed/JetBrains are
+          # informational.
           #
-          # oss-without-pro is required on purpose: a boundary job that can go
+          # breakpoint-lifecycle-e2e is required for the same reason it was
+          # split out of plugin-suites: that contract is focus, keyboard,
+          # confirmation and deep links, so a suite that can go red without
+          # blocking a merge would be checking none of them. It costs
+          # nothing on a checkout without the plugin, where it prints "no
+          # breakpoint lifecycle suites" and passes.
+          #
+          # oss-core-only is required on purpose: a boundary job that can go
           # red without blocking a merge is a boundary that rots quietly, which
           # is the situation the 2026-09-20 audit found. Demote it here if the
           # owner would rather it stay advisory for a while.
-          for result in "$TEST" "$OSS" "$VSCODE" "$FRONTEND"; do
+          #
+          # ui-checks is required because REQ-054, REQ-055 and CON-020 are
+          # exactly the kind of rule that regresses unnoticed: a stand panel
+          # embedding the app into itself, a caption added in the second
+          # language and a loading indicator that never ends all render
+          # perfectly well, and none of them fails another job.
+          for result in "$NATIVE" "$LINT" "$PUBLIC" "$TEST" "$OSS" "$WHEEL" "$UI" "$PLUGINS" "$LIFECYCLE" "$VSCODE" "$FRONTEND"; do
             if [ "$result" != "success" ]; then
               echo "A required job did not succeed" >&2
               exit 1

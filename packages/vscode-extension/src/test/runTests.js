@@ -9,8 +9,7 @@
 const { runTests } = require("@vscode/test-electron");
 const path = require("path");
 const fs = require("fs");
-const { execSync } = require("child_process");
-const http = require("http");
+const net = require("net");
 
 const MCP_PORT = 8088;
 
@@ -41,53 +40,35 @@ function cleanTestWorkspace() {
   }
 }
 
-/** Kill any process on MCP_PORT and stop Docker if it owns the port. */
-function ensurePortFree() {
-  try {
-    // 1. Kill any local Python MCP server on the port
-    execSync(`lsof -ti :${MCP_PORT} | xargs kill -9 2>/dev/null`, {
-      stdio: "ignore",
-    });
-    console.log(`Cleaned port ${MCP_PORT}`);
-  } catch {
-    // nothing on port — fine
-  }
-
-  // 2. Stop Docker MCP container if running (docker-compose from project root)
-  try {
-    const projectRoot = path.resolve(__dirname, "../../../../");
-    execSync("docker compose stop mcp 2>/dev/null || true", {
-      cwd: projectRoot,
-      stdio: "ignore",
-      timeout: 5000,
-    });
-    console.log("Stopped Docker MCP container (if any)");
-  } catch {
-    // Docker not running or no container — fine
-  }
-
-  // 3. Wait for port to be actually free
-  return new Promise((resolve) => {
-    let attempts = 0;
-    const check = () => {
-      const req = http.request(
-        {
-          hostname: "127.0.0.1",
-          port: MCP_PORT,
-          path: "/",
-          method: "GET",
-          timeout: 500,
-        },
-        () => {
-          /* still listening — wait */ attempts++;
-          if (attempts < 10) setTimeout(check, 500);
-          else resolve();
-        },
+/**
+ * Resolve once MCP_PORT is free; reject when somebody else holds it.
+ *
+ * @implements COM-128 -- this step never frees the port by killing whoever
+ * listens on it. It used to run `lsof -ti :8088 | xargs kill -9` plus
+ * `docker compose stop mcp`, which took down processes this suite knows
+ * nothing about: the developer stand's own supervised MCP server (queue and
+ * runs in flight included) and the docker proxy publishing the same port
+ * (SRC-BUG-066). A restart is requested from inside the server and carried
+ * out by its supervisor; no other step applies code by killing a port. The
+ * extension under test spawns its own server here, so a busy port is a setup
+ * error to report — stop your own stand, or point `specEditor.mcpPort`
+ * elsewhere — and never a process to kill.
+ */
+function requirePortFree() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", (err) => {
+      reject(
+        new Error(
+          `port ${MCP_PORT} is already in use (${err.code}): the E2E run needs it ` +
+            `for the MCP server the extension spawns against the test workspace. ` +
+            `Stop your own stand on ${MCP_PORT} (or set specEditor.mcpPort to a ` +
+            `free port) and re-run — this runner does not kill port listeners.`,
+        ),
       );
-      req.on("error", () => resolve()); // ECONNREFUSED = port free
-      req.end();
-    };
-    check();
+    });
+    probe.once("listening", () => probe.close(() => resolve()));
+    probe.listen(MCP_PORT, "127.0.0.1");
   });
 }
 
@@ -108,9 +89,9 @@ async function main() {
     delete process.env.ELECTRON_RUN_AS_NODE;
     delete process.env.VSCODE_IPC_HOOK;
 
-    // Pre-test cleanup: ensure MCP port is free (kill local + Docker)
-    console.log("Cleaning up before tests...");
-    await ensurePortFree();
+    // Pre-test check: the MCP port must be free — we report it, never free it
+    console.log("Checking port " + MCP_PORT + " before tests...");
+    await requirePortFree();
     cleanTestWorkspace();
     // Path to the extension
     const extensionDevelopmentPath = path.resolve(__dirname, "../../");

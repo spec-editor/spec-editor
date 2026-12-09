@@ -18,6 +18,7 @@ import yaml
 
 import src.agents.registry as registry_mod
 from src.agents.registry import AgentRegistry
+from src.agents.teams import composed_provenance
 from src.hooks import SpecEditorPlugin
 
 
@@ -30,7 +31,11 @@ METHODOLOGY_WITH_ROLE: dict = {
     "name": "test",
     "version": "1.0",
     "aspects": [
-        {"name": "sources", "title": "Sources", "element_types": [{"name": "source", "title": "Source"}]},
+        {
+            "name": "sources",
+            "title": "Sources",
+            "element_types": [{"name": "source", "title": "Source"}],
+        },
     ],
     "roles": [
         {
@@ -82,12 +87,19 @@ class TestRoleSources:
             monkeypatch,
             [{"name": "sec", "title": "Security", "skills": ["security_review"]}],
         )
+        skill = tmp_path / "skills" / "security_review" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(
+            "---\nname: security_review\ndescription: Review security\n---\nReview security risks.\n"
+        )
         registry = AgentRegistry.load(tmp_path)
         role = registry.get_role("sec")
         assert role is not None
         assert role.source == "plugin"
 
-    def test_malformed_plugin_role_is_skipped_not_fatal(self, tmp_path: Path, monkeypatch, caplog):
+    def test_malformed_plugin_role_is_skipped_not_fatal(
+        self, tmp_path: Path, monkeypatch, caplog
+    ):
         _install_fake_plugin(
             monkeypatch,
             [
@@ -114,7 +126,9 @@ class TestRoleSources:
             registry = AgentRegistry.load(tmp_path)
         assert registry.list_roles() == []
 
-    def test_yaml_role_overrides_plugin_role_of_same_name(self, tmp_path: Path, monkeypatch):
+    def test_yaml_role_overrides_plugin_role_of_same_name(
+        self, tmp_path: Path, monkeypatch
+    ):
         _install_fake_plugin(
             monkeypatch, [{"name": "analyst", "title": "Plugin Analyst"}]
         )
@@ -303,6 +317,74 @@ class TestComposedFile:
         data = yaml.safe_load((tmp_path / "agents.composed.yaml").read_text())
         assert "analyst-1" not in (data.get("agents") or {})
 
+    def test_composed_provenance_survives_the_yaml_round_trip(self, tmp_path: Path):
+        """WID-035: what the composer stamps onto a composed agent (the role
+        it was instantiated from, the task it was assembled for, who composed
+        it) is written to agents.composed.yaml as plain top-level keys and
+        comes back intact — that file is what the Agents tree reads."""
+        _write_yaml(tmp_path / "methodology.yaml", METHODOLOGY_WITH_ROLE)
+        registry = AgentRegistry.load(tmp_path)
+        spec = registry.instantiate_role(
+            "analyst",
+            extra={
+                "source_role": "analyst",
+                "task_id": "T7",
+                "task_title": "Import the CSV",
+                "for_tasks": ["T7"],
+                "composed_for": "coder",
+            },
+        )
+        registry.save_composed([spec], origin="COM-039")
+
+        raw = yaml.safe_load(
+            (tmp_path / "agents.composed.yaml").read_text(encoding="utf-8")
+        )
+        entry = raw["agents"]["analyst-1"]
+        # Extras are unwrapped to top level — never re-nested under "extra" —
+        # and "source" is left out (force-set to "composed" on load).
+        assert "extra" not in entry
+        assert "source" not in entry
+        assert entry["source_role"] == "analyst"
+        assert entry["task_id"] == "T7"
+        assert entry["task_title"] == "Import the CSV"
+        assert entry["for_tasks"] == ["T7"]
+        assert entry["composed_for"] == "coder"
+        assert entry["origin"] == "COM-039"
+
+        reloaded = AgentRegistry.load(tmp_path).get_agent("analyst-1")
+        assert reloaded is not None
+        assert reloaded.source == "composed"
+        assert reloaded.extra["source_role"] == "analyst"
+        assert reloaded.extra["composed_for"] == "coder"
+        assert composed_provenance(reloaded) == {
+            "composed": True,
+            "source_role": "analyst",
+            "task": {"id": "T7", "title": "Import the CSV"},
+        }
+
+    def test_load_merges_composed_agents_next_to_the_projects_own(self, tmp_path: Path):
+        """WID-035: loading a project yields one agent map holding both the
+        methodology's/agents.yaml's agents and the composed ones, each
+        keeping its own source."""
+        _write_yaml(tmp_path / "methodology.yaml", METHODOLOGY_WITH_ROLE)
+        _write_yaml(
+            tmp_path / "agents.yaml",
+            {"version": 2, "agents": {"a1": {"name": "A1", "role": "coding"}}},
+        )
+        registry = AgentRegistry.load(tmp_path)
+        registry.save_composed(
+            [registry.instantiate_role("analyst", extra={"source_role": "analyst"})],
+            origin="imp-1",
+        )
+
+        reloaded = AgentRegistry.load(tmp_path)
+        by_key = {a.key: a for a in reloaded.list_agents()}
+        assert set(by_key) == {"a1", "analyst-1"}
+        assert by_key["a1"].source == "yaml"
+        assert by_key["analyst-1"].source == "composed"
+        assert composed_provenance(by_key["a1"])["composed"] is False
+        assert composed_provenance(by_key["analyst-1"])["composed"] is True
+
     def test_remove_composed_missing_key_returns_false(self, tmp_path: Path):
         registry = AgentRegistry.load(tmp_path)
         assert registry.remove_composed("does-not-exist") is False
@@ -324,12 +406,18 @@ class TestComposedFile:
 
 
 class TestAvailableSkillsIncludesRoleSkills:
-    def test_role_only_skill_appears_with_empty_prompt(self, tmp_path: Path):
+    def test_role_only_skill_without_a_prompt_is_refused(self, tmp_path: Path):
         data = dict(METHODOLOGY_WITH_ROLE)
         data["roles"] = [
-            {"name": "custom", "title": "Custom", "skills": ["role_only_skill"], "aspects": []}
+            {
+                "name": "custom",
+                "title": "Custom",
+                "skills": ["role_only_skill"],
+                "aspects": [],
+            }
         ]
         _write_yaml(tmp_path / "methodology.yaml", data)
-        registry = AgentRegistry.load(tmp_path)
-        skills = registry.available_skills(tmp_path)
-        assert skills.get("role_only_skill") == ""
+        with pytest.raises(
+            registry_mod.RoleSkillsConfigError, match="custom:role_only_skill"
+        ):
+            AgentRegistry.load(tmp_path)

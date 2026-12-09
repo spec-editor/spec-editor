@@ -1,0 +1,209 @@
+[
+  {
+    "module": "src.storage.archive",
+    "qualname": "_deprecated_at",
+    "file": "src/storage/archive.py",
+    "rows": [
+      "_deprecated_at"
+    ],
+    "batch": 4,
+    "source": "def _deprecated_at(project_path: Path, element_id: str, fallback: Path) -> datetime:\n    latest: datetime | None = None\n    try:\n        from src.journal.reader import JournalReader\n        for ev in _native_iter(JournalReader(project_path), kinds=['status/transition'], element=element_id):\n            if (ev.payload or {}).get('new_status') != 'deprecated':\n                continue\n            ts = datetime.fromisoformat(str(ev.ts).replace('Z', '+00:00'))\n            if ts.tzinfo is None:\n                ts = ts.replace(tzinfo=timezone.utc)\n            latest = ts\n    except Exception:\n        latest = None\n    if latest is None:\n        latest = datetime.fromtimestamp(fallback.stat().st_mtime, tz=timezone.utc)\n    return latest",
+    "sha256": "5b0b1b459a264b2b566561b2df918ea2ef0b18d0e74952a8036b28b8284bbdba"
+  },
+  {
+    "module": "src.config.methodology",
+    "qualname": "_journal_kernel_items",
+    "file": "src/config/methodology.py",
+    "rows": [
+      "_journal_kernel_items"
+    ],
+    "batch": 4,
+    "source": "def _journal_kernel_items(methodology: Methodology, path: Path, added: list[tuple[str, str]]) -> None:\n    try:\n        from src.journal import get_journal\n        from src.journal.reader import JournalReader\n        project = path.parent\n        writer = get_journal(project)\n        if writer is None:\n            return\n        kind = 'methodology/kernel-item-added'\n        seen = {(e.payload.get('aspect'), e.payload.get('item')) for e in _native_iter(JournalReader(project), kinds=[kind]) if e.payload.get('methodology') == methodology.name}\n        for aspect, item in added:\n            if (aspect, item) not in seen:\n                writer.append(kind, {'methodology': methodology.name, 'aspect': aspect, 'item': item})\n    except Exception:\n        logger.debug('kernel-item-added journalling failed', exc_info=True)",
+    "sha256": "07ba0c07361ec945b41fc96a6ca172a33072a43517332852276390feec41592e"
+  },
+  {
+    "module": "src.cli.commands_migrate",
+    "qualname": "migrate_question_element_links",
+    "file": "src/cli/commands_migrate.py",
+    "rows": [
+      "migrate_question_element_links"
+    ],
+    "batch": 4,
+    "source": "def migrate_question_element_links(project_path: Path, *, dry_run: bool, emit: EmitFn) -> int:\n    import re\n    from src.agents.questions import QuestionList\n    from src.journal.reader import JournalReader\n    questions = QuestionList(project_path)\n    open_unlinked = [q for q in questions.list_open() if not q.context.get('element_ids')]\n    unlinked = {q.id for q in open_unlinked}\n    linked: dict[str, list[str]] = {}\n    if unlinked:\n        for event in _native_iter(JournalReader(project_path), kinds=['escalation/human']):\n            payload = event.payload or {}\n            question_id = payload.get('question_id')\n            ids = [str(e) for e in payload.get('element_ids') or event.elements or []]\n            if question_id in unlinked and ids:\n                linked[question_id] = ids\n        prefix = re.compile('^\\\\s*\\\\[team:[^\\\\]]*\\\\]\\\\[([^\\\\]]+)\\\\]')\n        for q in open_unlinked:\n            match = prefix.match(q.question)\n            if q.id not in linked and match:\n                ids = [i.strip() for i in match.group(1).split(',') if i.strip()]\n                if ids:\n                    linked[q.id] = ids\n    if not linked:\n        emit('SKIP', 'question element links \u2014 no open question needs linking')\n        return 0\n    if dry_run:\n        emit('WOULD', f'question element links \u2014 {len(linked)} question(s) to link')\n        return len(linked)\n    for question_id, ids in linked.items():\n        questions.update_context(question_id, element_ids=ids)\n    emit_op_event('question/migrated', 'info', 'question/migrated', {'migration': 'question_element_links', 'questions': linked}, project_path=str(project_path), elements=sorted({e for ids in linked.values() for e in ids}), element_id='COM-885', delivery=True, operation='question/migrated')\n    emit('OK', f'question element links \u2014 {len(linked)} question(s) linked')\n    return len(linked)",
+    "sha256": "5db77d00932e0e10e1ecb9b9e698b82e357384b74340fbbb90c86857f0e17083"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_fold_profile_decisions",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_fold_profile_decisions"
+    ],
+    "batch": 4,
+    "source": "def _fold_profile_decisions(project_path: str | Path) -> tuple[dict[tuple[Any, Any], dict[str, Any]], dict[str, dict[str, Any]]]:\n    key = str(Path(project_path).resolve())\n    events = _native_events(project_path, ('llm/profile-decision',))\n    seen, last_by_route, last_by_profile = _PROFILE_FOLDS.get(key, (0, {}, {}))\n    if events and events[-1].seq <= seen:\n        return (last_by_route, last_by_profile)\n    last_by_route, last_by_profile = (dict(last_by_route), dict(last_by_profile))\n    for event in events:\n        if event.seq <= seen:\n            continue\n        payload = event.payload or {}\n        profile = payload.get('profile')\n        seen = event.seq\n        if profile is None:\n            continue\n        route_index = payload.get('route_index')\n        entry = {'profile': profile, 'route_index': route_index, 'provider': payload.get('provider'), 'model': payload.get('model'), 'decision': payload.get('decision'), 'failures_in_window': payload.get('failures_in_window'), 'attempt': payload.get('attempt'), 'ts': event.ts}\n        last_by_route[profile, route_index] = entry\n        last_by_profile[profile] = entry\n    _PROFILE_FOLDS[key] = (seen, last_by_route, last_by_profile)\n    return (last_by_route, last_by_profile)",
+    "sha256": "2beabcaf7ad003e40048fcb0aa0fbb8570d1f11a6d307e75f90fe8ebd6f74044"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "dropped_log_kinds_by_process",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "dropped_log_kinds_by_process"
+    ],
+    "batch": 3,
+    "source": "def dropped_log_kinds_by_process(project_path: str | Path, now: datetime) -> dict[str, list[str]]:\n    from src.journal.store import dropped_kinds_last_hour\n    cutoff = (now - timedelta(hours=1)).isoformat()\n    by_pid: dict[str, list[str]] = {}\n    for ev in _native_events(project_path, ('agent/heartbeat',)):\n        if ev.ts >= cutoff and 'dropped_kinds_last_hour' in ev.payload:\n            by_pid[str(ev.payload.get('pid'))] = list(ev.payload['dropped_kinds_last_hour'] or [])\n    by_pid[str(os.getpid())] = dropped_kinds_last_hour()\n    return by_pid",
+    "sha256": "e68198993882ac905d54956c054045280eaadddd6ed3d4fc6e9bd6143392e48f"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_dropped_log_records_by_process",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_dropped_log_records_by_process"
+    ],
+    "batch": 3,
+    "source": "def _dropped_log_records_by_process(project_path: str | Path, now: datetime) -> dict[str, int]:\n    from src.journal.store import dropped_events_last_hour\n    cutoff = (now - timedelta(hours=1)).isoformat()\n    by_pid: dict[str, int] = {}\n    for ev in _native_events(project_path, ('agent/heartbeat',)):\n        if ev.ts >= cutoff and 'dropped_log_records_last_hour' in ev.payload:\n            by_pid[str(ev.payload.get('pid'))] = int(ev.payload['dropped_log_records_last_hour'] or 0)\n    by_pid[str(os.getpid())] = dropped_events_last_hour()\n    return by_pid",
+    "sha256": "8bf51c49ddb81b61526d9484f2729b887107aa996e37b63322348a257808485d"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "agent_health",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "agent_health"
+    ],
+    "batch": 4,
+    "source": "def agent_health(project_path: str | Path) -> dict[str, Any]:\n    registry = AgentRegistry.load(project_path)\n    config = registry.config\n    try:\n        stats_state = load_projection(project_path, 'agent_stats')\n    except KeyError:\n        stats_state = {}\n    all_stats = stats_state.get('agents', {}) if isinstance(stats_state, dict) else {}\n    last_by_route, last_by_profile = _fold_profile_decisions(project_path)\n    suspended_by_profile: dict[str, list[dict[str, Any]]] = {}\n    for (profile, route_index), entry in last_by_route.items():\n        if entry.get('decision') not in _SUSPENDED_DECISIONS:\n            continue\n        suspended_by_profile.setdefault(profile, []).append({'profile': profile, 'route_index': route_index, 'provider': entry.get('provider'), 'model': entry.get('model'), 'since_ts': entry.get('ts')})\n    for routes in suspended_by_profile.values():\n        routes.sort(key=lambda r: (r['route_index'] is None, r['route_index']))\n    pause_state = get_pause_state(str(project_path))\n    pause_since = get_pause_since(str(project_path))\n    now = datetime.now(UTC)\n    agents: dict[str, Any] = {}\n    for key, spec in config.agents.items():\n        stats = all_stats.get(key) or {}\n        calls = int(stats.get('calls', 0) or 0)\n        cost_usd = float(stats.get('cost_usd', 0.0) or 0.0)\n        prompt_tokens = int(stats.get('prompt_tokens', 0) or 0)\n        cache_read_tokens = int(stats.get('cache_read_tokens', 0) or 0)\n        tasks_done = int(stats.get('tasks_done', 0) or 0)\n        tasks_failed = int(stats.get('tasks_failed', 0) or 0)\n        delegations_ok = int(stats.get('delegations_ok', 0) or 0)\n        delegations_failed = int(stats.get('delegations_failed', 0) or 0)\n        last_seen_ts = stats.get('last_seen_ts')\n        budget_calls = spec.budget.calls\n        budget_cost_usd = spec.budget.cost_usd\n        calls_ratio = calls / budget_calls if budget_calls else None\n        cost_ratio = cost_usd / budget_cost_usd if budget_cost_usd else None\n        cache_hit_ratio = cache_read_tokens / prompt_tokens if prompt_tokens else None\n        profile = spec.llm_profile\n        suspended_routes = suspended_by_profile.get(profile, []) if profile else []\n        last_profile_decision = last_by_profile.get(profile) if profile else None\n        paused = bool(pause_state.get(f'agent:{key}', False))\n        if suspended_routes or (cost_ratio is not None and cost_ratio >= 1):\n            health = 'error'\n        elif cost_ratio is not None and cost_ratio >= 0.8 or (calls_ratio is not None and calls_ratio >= 0.8) or tasks_failed > tasks_done:\n            health = 'warn'\n        else:\n            health = 'ok'\n        agents[key] = {'calls': calls, 'cost_usd': cost_usd, 'budget_calls': budget_calls, 'budget_cost_usd': budget_cost_usd, 'calls_ratio': calls_ratio, 'cost_ratio': cost_ratio, 'cache_hit_ratio': cache_hit_ratio, 'tasks_done': tasks_done, 'tasks_failed': tasks_failed, 'delegations_ok': delegations_ok, 'delegations_failed': delegations_failed, 'last_seen_ts': last_seen_ts, 'paused': paused, 'paused_since': pause_since.get(key) if paused else None, 'stale': _is_stale_with_liveness(project_path, spec.role, last_seen_ts, now), 'suspended_routes': suspended_routes, 'last_profile_decision': last_profile_decision, 'health': health}\n    result: dict[str, Any] = {'agents': agents, 'generated_at': now_ts(), 'dropped_log_records_last_hour': _dropped_log_records_by_process(project_path, now)}\n    from src.mcp.gc_maintain import gc_stats\n    result['gc'] = gc_stats()\n    git_objects = _native_events(project_path, ('ops/git-objects',))\n    result['git_objects'] = {**git_objects[-1].payload, 'ts': git_objects[-1].ts} if git_objects else None\n    from src.mcp.journal_tools import _deterministic_failure_share, _release_retry_state\n    result['release_retry_state'] = _release_retry_state(project_path)\n    result['deterministic_failure_share'] = _deterministic_failure_share(project_path)\n    result['disk_free_bytes'] = _disk_free_bytes(project_path)\n    result['largest_log_roots'] = _largest_log_roots(project_path)\n    result['storage'] = _storage_health(project_path, now)\n    result['hosts'] = _hosts_health(project_path)\n    result['worker_permits'] = _worker_permits_view(project_path, now)\n    result['role_slots'] = _role_slots_view(project_path, now)\n    from src.modules import modules_table, resolve_module_choice\n    result['modules'] = modules_table(project_path)\n    result['memory_backend'] = resolve_module_choice('memory', project_path)\n    host_load = _host_load()\n    if host_load is not None:\n        result['host_load'] = host_load\n    result['blue_revision'] = _blue_revision_age(project_path, now)\n    if (result['blue_revision'].get('age_hours') or 0) > _BLUE_AGE_WARN_HOURS:\n        result['warnings'] = [f\"blue revision is {result['blue_revision']['age_hours']} h old (> {_BLUE_AGE_WARN_HOURS} h)\"]\n    return result",
+    "sha256": "46ad64977979f12aa83b510cb0122a879f80a4d3130201a0489871f81300900f"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_role_slots_view",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_role_slots_view"
+    ],
+    "batch": 4,
+    "source": "def _role_slots_view(project_path: str | Path, now: datetime) -> dict[str, Any]:\n    roles: dict[str, dict[str, Any]] = {}\n    for ev in _native_events(project_path, ('delivery/workers-slots-started', 'delivery/workers-slots-capped')):\n        payload = ev.payload or {}\n        role = payload.get('role')\n        if not role:\n            continue\n        row = roles.setdefault(str(role), {})\n        configured = payload.get('configured_slots')\n        row['configured'] = configured\n        capped = ev.kind.endswith('capped')\n        row['effective'] = payload.get('effective_slots') if capped else configured\n    entries = _role_queue_entries(project_path, sorted(roles))\n    for role, row in roles.items():\n        rows = entries.get(role) or []\n        row['busy'] = sum((1 for e in rows if e.get('status') == 'claimed'))\n        row['queue_depth'] = sum((1 for e in rows if e.get('status') != 'claimed'))\n\n    def idle(row: dict[str, Any]) -> bool:\n        return row['queue_depth'] == 0 and row['busy'] < (row.get('effective') or 0)\n    project = str(Path(project_path).resolve())\n    incidents: list[str] = []\n    for role, row in roles.items():\n        key = (project, role)\n        if row['queue_depth'] <= ROLE_QUEUE_INCIDENT_TASKS:\n            _QUEUE_OVER_SINCE.pop(key, None)\n            _QUEUE_INCIDENT_RAISED.discard(key)\n            continue\n        since = _QUEUE_OVER_SINCE.setdefault(key, now)\n        if now - since >= timedelta(minutes=ROLE_QUEUE_INCIDENT_MINUTES) and key not in _QUEUE_INCIDENT_RAISED and any((idle(o) for r, o in roles.items() if r != role)):\n            from src.journal.context import emit\n            _QUEUE_INCIDENT_RAISED.add(key)\n            incidents.append(role)\n            emit('ops/incident', payload={'cause_key': 'role-queue-backlog', 'incident': 'SRC-128', 'role': role, 'queue_depth': row['queue_depth'], 'threshold': ROLE_QUEUE_INCIDENT_TASKS, 'minutes': ROLE_QUEUE_INCIDENT_MINUTES}, project_path=project_path)\n    return {'roles': roles, 'incidents': incidents}",
+    "sha256": "e0caba919e14dc801ad25595738aa508bd1a85ee70988da505af0f13179e630d"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_blue_revision_age",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_blue_revision_age"
+    ],
+    "batch": 4,
+    "source": "def _blue_revision_age(project_path: str | Path, now: datetime) -> dict[str, Any]:\n    last_failure = _last_promotion_failure(project_path)\n    events = _native_events(project_path, ('delivery/blue-revision-promoted',))\n    if not events:\n        return {'revision': None, 'promoted_at': None, 'age_hours': None, 'last_failure': last_failure}\n    payload = events[-1].payload or {}\n    promoted_at = payload.get('at') or events[-1].ts\n    age_hours = None\n    try:\n        ts = datetime.fromisoformat(str(promoted_at).replace('Z', '+00:00'))\n        if ts.tzinfo is None:\n            ts = ts.replace(tzinfo=UTC)\n        age_hours = round((now - ts).total_seconds() / 3600, 2)\n    except ValueError:\n        pass\n    return {'revision': payload.get('to_revision') or payload.get('revision'), 'promoted_at': promoted_at, 'age_hours': age_hours, 'last_failure': last_failure}",
+    "sha256": "35108f218c3a5812df2b2481a4ea023bd4b9f5e7fac4d6b11527e2eea75345b8"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_last_promotion_failure",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_last_promotion_failure"
+    ],
+    "batch": 4,
+    "source": "def _last_promotion_failure(project_path: str | Path) -> dict[str, Any] | None:\n    events = _native_events(project_path, ('delivery/blue-promotion-failed',))\n    if not events:\n        return None\n    payload = events[-1].payload or {}\n    return {'at': events[-1].ts, 'reason': payload.get('reason'), 'revision': payload.get('revision'), 'detail': payload.get('detail')}",
+    "sha256": "72a4878eb7bece2531f3034d361917bdc426daa873ca0df9195a15e854db5bea"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_hosts_health",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_hosts_health"
+    ],
+    "batch": 4,
+    "source": "def _hosts_health(project_path: str | Path) -> list[dict[str, Any]]:\n    from src.config.methodology import host_attr\n    from src.storage.filesystem import shared_storage\n    storage = shared_storage(Path(project_path))\n    hosts: list[dict[str, Any]] = []\n    last_deploy: dict[str, Any] = {}\n    failed_deploys: dict[str, int] = {}\n    for ev in _native_events(project_path, ('host/deployed', 'deploy/failed')):\n        payload = ev.payload or {}\n        host_id = str(payload.get('host'))\n        if ev.kind == 'deploy/failed':\n            failed_deploys[host_id] = failed_deploys.get(host_id, 0) + 1\n            continue\n        failed_deploys[host_id] = 0\n        last_deploy[host_id] = {'commit': payload.get('commit'), 'deployed_at': payload.get('deployed_at') or ev.ts}\n    running: dict[str, list[str]] = {}\n    for ev in _native_events(project_path, ('verify/criterion-started', 'verify/criterion-finished')):\n        payload = ev.payload or {}\n        refs = running.setdefault(str(payload.get('host')), [])\n        ref = str(payload.get('ref'))\n        if ev.kind == 'verify/criterion-started':\n            refs.append(ref)\n        elif ref in refs:\n            refs.remove(ref)\n    for summary in storage.list_all():\n        if summary.element_type != 'host':\n            continue\n        attrs = summary.attributes or {}\n        base = _probe_url(attrs.get(host_attr('base_url')))\n        mcp = _probe_url(attrs.get(host_attr('mcp_url')))\n        remote = _probe_address(attrs.get(host_attr('address')))\n        hosts.append({'id': summary.id, 'reachable': remote['ok'] and base['ok'] and mcp['ok'], 'address_probe': remote, 'versions': _host_versions(attrs.get(host_attr('address'))), 'last_deploy': last_deploy.get(summary.id), 'running_criteria': running.get(summary.id, []), 'ui_port': attrs.get(host_attr('ui_port')), 'mcp_port': attrs.get(host_attr('mcp_port')), 'current_revision': attrs.get(host_attr('current_revision')), 'deploy_failed': failed_deploys.get(summary.id, 0) > 0, 'consecutive_failed_deploys': failed_deploys.get(summary.id, 0), 'base_url_probe': base, 'mcp_url_probe': mcp, 'live': base['ok'] and mcp['ok'] and remote['ok'], 'failing_urls': [p['url'] or '' for p in (base, mcp) if not p['ok']]})\n    return hosts",
+    "sha256": "170feb1a4da3a11d49565a4e23507bc7a900485e5dca8d1070cc6819ace6f8ac"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "pipeline_status",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "pipeline_status"
+    ],
+    "batch": 3,
+    "source": "def pipeline_status(project_path: str | Path) -> dict[str, Any]:\n    registry = AgentRegistry.load(project_path)\n    stats = _optional_projection(project_path, 'agent_stats').get('agents', {})\n    pause_state = get_pause_state(str(project_path))\n    now = datetime.now(UTC)\n    last_beat: dict[str, datetime] = {}\n    for ev in _native_events(project_path, ('agent/heartbeat',)):\n        role = (ev.payload or {}).get('role')\n        if not role:\n            continue\n        try:\n            beat = datetime.fromisoformat(str(ev.ts).replace('Z', '+00:00'))\n        except ValueError:\n            continue\n        beat = beat if beat.tzinfo else beat.replace(tzinfo=UTC)\n        if beat > last_beat.get(str(role), datetime.min.replace(tzinfo=UTC)):\n            last_beat[str(role)] = beat\n    roles: dict[str, str] = {}\n    no_account: dict[str, str] = {}\n    for key, spec in registry.config.agents.items():\n        role = str(getattr(spec, 'role', None) or key)\n        last_seen = (stats.get(role) or stats.get(key) or {}).get('last_seen_ts')\n        beat = last_beat.get(role)\n        alive = beat is not None and (now - beat).total_seconds() < _AGENT_HEARTBEAT_FRESH_SECONDS\n        paused = bool(pause_state.get(f'agent:{key}', False) or pause_state.get(f'agent:{role}', False))\n        roles[key] = 'working' if not paused and (alive or not _is_stale(last_seen, now)) else 'stopped'\n    pool = _optional_projection(project_path, 'pool_records')\n    records = pool.get('records', [])\n    records = list(records.values()) if isinstance(records, dict) else records\n    parked = False\n    states: dict[str, dict[str, str]] = {}\n    for rec in records:\n        if not isinstance(rec, dict):\n            continue\n        state = 'free'\n        if rec.get('enabled') is False or rec.get('status') == 'disabled':\n            state = 'disabled'\n        until = rec.get('disabled_until')\n        if until:\n            try:\n                end = datetime.fromisoformat(str(until).replace('Z', '+00:00'))\n            except ValueError:\n                end = None\n            if end is not None:\n                if end.tzinfo is None:\n                    end = end.replace(tzinfo=UTC)\n                if end > now:\n                    parked = True\n                    if state == 'free':\n                        state = f'parked until {until}'\n        account = str(rec.get('account_id') or rec.get('id') or '?')\n        states.setdefault(str(rec.get('provider') or ''), {})[account] = state\n    for key, spec in registry.config.agents.items():\n        role = getattr(spec, 'role', None) or key\n        try:\n            provider = registry.resolve_role_llm(role).provider\n        except Exception as exc:\n            no_account[key] = f'model not resolvable: {exc}'\n            continue\n        accounts = states.get(provider, {})\n        if accounts and all((v != 'free' for v in accounts.values())):\n            detail = ', '.join((f'{a}: {v}' for a, v in accounts.items()))\n            no_account[key] = f'pool parked for provider {provider}: {detail}'\n    without_heartbeat: list[dict[str, Any]] = []\n    for key, state in roles.items():\n        beat = last_beat.get(str(getattr(registry.config.agents[key], 'role', None) or key))\n        if state != 'working' or beat is None:\n            continue\n        age = (now - beat).total_seconds()\n        if age >= _HEARTBEAT_SILENCE_SECONDS:\n            without_heartbeat.append({'role': key, 'age_seconds': int(age)})\n    stand = _optional_projection(project_path, 'stand')\n    last_restart: dict[str, Any] | None = None\n    try:\n        from src.mcp.restart import LAST_RESTART_PATH\n        raw = json.loads((Path(project_path) / LAST_RESTART_PATH).read_text(encoding='utf-8'))\n        if isinstance(raw, dict) and raw.get('reason') == 'health_probe_failed':\n            last_restart = {k: raw.get(k) for k in ('reason', 'probe', 'failures', 'started_at')}\n    except Exception:\n        last_restart = None\n    starting_since: int | None = None\n    try:\n        from src.mcp.restart import STARTING_PATH\n        raw = json.loads((Path(project_path) / STARTING_PATH).read_text(encoding='utf-8'))\n        if isinstance(raw, dict) and isinstance(raw.get('since_seconds'), int):\n            starting_since = raw['since_seconds']\n    except Exception:\n        starting_since = None\n    loop_down: dict[str, Any] | None = None\n    try:\n        raw = json.loads((Path(project_path) / '.spec-editor' / 'loop_down.json').read_text(encoding='utf-8'))\n        loop_down = raw if isinstance(raw, dict) else None\n    except Exception:\n        loop_down = None\n    engine_running = False\n    for ev in reversed(_native_events(project_path, ('engine/heartbeat',))):\n        try:\n            beat = datetime.fromisoformat(str(ev.ts).replace('Z', '+00:00'))\n        except ValueError:\n            continue\n        beat = beat if beat.tzinfo else beat.replace(tzinfo=UTC)\n        engine_running = (now - beat).total_seconds() < _ENGINE_HEARTBEAT_FRESH_SECONDS\n        break\n    attention_line = 'No heartbeat: ' + ', '.join((f\"{r['role']} ({r['age_seconds'] // 60} min)\" for r in without_heartbeat)) if without_heartbeat else ''\n    return {'attention': bool(without_heartbeat), 'attention_line': attention_line, 'last_restart': last_restart, 'starting_since': starting_since, 'execution_loop_down': loop_down, 'engine_running': loop_down is None and engine_running, 'roles': roles, 'pool_parked': parked, 'roles_without_account': list(no_account), 'roles_without_account_reasons': no_account, 'roles_without_heartbeat': without_heartbeat, 'stand_stale': stand.get('stale') is True, 'generated_at': now_ts()}",
+    "sha256": "66eb51a95ef1f8ad63dd70d60fc7c7344172e2297a92dbeb669e641957864123"
+  },
+  {
+    "module": "src.mcp.registry_tools",
+    "qualname": "_worker_permits_view",
+    "file": "src/mcp/registry_tools.py",
+    "rows": [
+      "_worker_permits_view"
+    ],
+    "batch": 4,
+    "source": "def _worker_permits_view(project_path: str | Path, now: datetime) -> dict[str, Any]:\n    from data.worker_permit import current_permit_holders\n    cutoff = (now - timedelta(minutes=1)).isoformat()\n    timeouts = [ev for ev in _native_events(project_path, ('worker/permit-timeout',)) if ev.ts >= cutoff and (not (ev.payload or {}).get('held'))]\n    rate = len(timeouts)\n    incident = rate > PERMIT_TIMEOUT_INCIDENT_PER_MINUTE\n    if incident:\n        from src.journal.context import emit\n        emit('ops/incident', payload={'cause_key': 'worker-permit-timeout-rate', 'timeouts_per_minute': rate, 'threshold': PERMIT_TIMEOUT_INCIDENT_PER_MINUTE}, project_path=project_path)\n    return {'holders': current_permit_holders(), 'timeouts_per_minute': rate, 'incident': incident}",
+    "sha256": "2e9d16acc96c898c49b644a09483bd29eeccf891c1c1208994aba20fe18c0c14"
+  },
+  {
+    "module": "src.mcp.journal_tools",
+    "qualname": "_stand_state",
+    "file": "src/mcp/journal_tools.py",
+    "rows": [
+      "_stand_state"
+    ],
+    "batch": 4,
+    "source": "def _stand_state(project_path: str | Path) -> dict[str, str | None]:\n    last_deploy: str | None = None\n    last_closure: str | None = None\n    broken_since: str | None = None\n    kinds = ('delivery/green-stand-deployed', 'delivery/plan-closed', *_STAND_DEPLOY_FAILED_KINDS)\n    for event in _native_iter(JournalReader(project_path), kinds=kinds):\n        if event.kind == 'delivery/green-stand-deployed':\n            last_deploy, broken_since = (event.ts, None)\n        elif event.kind == 'delivery/plan-closed':\n            if (event.payload or {}).get('status') in (None, 'done'):\n                last_closure = event.ts\n        elif broken_since is None:\n            broken_since = event.ts\n    return {'last_deploy_at': last_deploy, 'last_closure_at': last_closure, 'deploy_broken_since': broken_since}",
+    "sha256": "8b9757f8a11952f6925d7a076b64b9c3bcc9a7c850c9fc6dc8ec66d98eb51c59"
+  },
+  {
+    "module": "src.mcp.journal_tools",
+    "qualname": "_deploy_failing",
+    "file": "src/mcp/journal_tools.py",
+    "rows": [
+      "_deploy_failing"
+    ],
+    "batch": 4,
+    "source": "def _deploy_failing(project_path: str | Path) -> dict[str, Any] | None:\n    open_incidents: dict[str, dict[str, Any]] = {}\n    resolved: set[str] = set()\n    kinds = ('delivery/deploy-incident-opened', 'delivery/deploy-incident-repeat', 'delivery/deploy-incident-resolved')\n    for event in _native_iter(JournalReader(project_path), kinds=kinds):\n        payload = event.payload or {}\n        incident_id = str(payload.get('incident_id') or payload.get('cause_key') or '')\n        if event.kind == 'delivery/deploy-incident-resolved':\n            open_incidents.pop(incident_id, None)\n            resolved.add(incident_id)\n            continue\n        if incident_id in resolved:\n            continue\n        open_incidents.pop(incident_id, None)\n        open_incidents[incident_id] = {'signature': payload.get('error'), 'since': payload.get('first_failed_at') or event.ts, 'plans_waiting': len(payload.get('plan_ids') or []), 'last_failed_at': payload.get('last_failed_at') or event.ts}\n    return next(reversed(open_incidents.values()), None)",
+    "sha256": "0e301839dec7fe3996e0ecc382ac2e56b90d506af795a20ee4d100a26e43b19c"
+  },
+  {
+    "module": "src.mcp.validator",
+    "qualname": "_check_planner_prompt_cost",
+    "file": "src/mcp/validator.py",
+    "rows": [
+      "_check_planner_prompt_cost"
+    ],
+    "batch": 4,
+    "source": "def _check_planner_prompt_cost(report: ValidationReport, project_path: Any) -> None:\n    if project_path is None:\n        return\n    from src.journal.reader import JournalReader\n    try:\n        events = _native_iter(JournalReader(project_path), kinds=['llm/call-finished'])\n        for ev in events:\n            payload = ev.payload or {}\n            role = str(payload.get('role') or ev.agent or '')\n            tokens = int(payload.get('prompt_tokens') or 0)\n            if 'planner' not in role.lower() or tokens <= PLANNER_PROMPT_TOKEN_LIMIT:\n                continue\n            report.add_warning(None, 'cost', f\"planner_prompt_cost: run {ev.run_id}: planner call prompt {tokens} tokens exceeds {PLANNER_PROMPT_TOKEN_LIMIT}, cost ${float(payload.get('cost_usd') or 0):.2f}\")\n    except Exception:\n        logger.debug('planner prompt cost check skipped', exc_info=True)",
+    "sha256": "a92a587160033f52f4e12b05e068b79b35065129b2261d596e6aa67a2117f97b"
+  },
+  {
+    "module": "src.journal.manager_policy_simulation",
+    "qualname": "simulate_day",
+    "file": "src/journal/manager_policy_simulation.py",
+    "rows": [
+      "simulate_day"
+    ],
+    "batch": 2,
+    "source": "def simulate_day(project_path: str | Path, date: str, policy_version: int) -> str:\n    rules = _load_rules(project_path, policy_version)\n    events = [e for e in _native_iter(JournalReader(project_path), kinds=[DECISION_POINT_KIND]) if e.ts.startswith(date)]\n    if not events:\n        raise SimulationError(f'no journal records for {date}')\n    points = []\n    for e in events:\n        inputs = (e.payload or {}).get('inputs') or {}\n        points.append({'seq': e.seq, 'inputs': inputs, 'operator_decision': (e.payload or {}).get('operator_decision'), **_evaluate(rules, inputs)})\n    runs = _policy_dir(project_path) / 'runs'\n    runs.mkdir(parents=True, exist_ok=True)\n    run_id = f\"RUN-{len(list(runs.glob('RUN-*.json'))) + 1}\"\n    record = {'run_id': run_id, 'date': date, 'policy_version': policy_version, 'decisions': points, 'model_calls': 0}\n    (runs / f'{run_id}.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')\n    return run_id",
+    "sha256": "e90bac86258bb75d5fd5b86e4822273363beed900f906528820d5a9a8deaa027"
+  },
+  {
+    "module": "src.methodology.gate_review",
+    "qualname": "read_rounds",
+    "file": "src/methodology/gate_review.py",
+    "rows": [
+      "read_rounds"
+    ],
+    "batch": 4,
+    "source": "def read_rounds(journal: GateDecisionJournal, *, target: str | None=None) -> list[MediationRound]:\n    from src.journal.reader import JournalReader\n    reader = JournalReader(journal.project_path)\n    rounds: list[MediationRound] = []\n    for event in _native_iter(reader, kinds=[REVIEW_ROUND_KIND], element=target):\n        try:\n            record = MediationRound.model_validate(event.payload)\n        except Exception:\n            continue\n        if target is not None and record.target != target:\n            continue\n        rounds.append(record)\n    return rounds",
+    "sha256": "0b6c167b51269d3835863a68f53cd4146f53cdc52365454e97938f8d8b42e736"
+  },
+  {
+    "module": "src.mcp.sse_journal",
+    "qualname": "JournalSseBridge._poll_once",
+    "file": "src/mcp/sse_journal.py",
+    "rows": [],
+    "batch": 6,
+    "source": "def _poll_once(self) -> None:\n    with self._lock:\n        reader = self._reader\n        min_seq = self._next_seq\n    try:\n        events = _native_sequence(reader, min_seq=min_seq)\n    except Exception as exc:\n        logger.debug('journal_sse_bridge_read_failed', error=str(exc))\n        return\n    if not events:\n        return\n    highest_seq = min_seq - 1\n    for event in events:\n        self._publish(event)\n        highest_seq = max(highest_seq, event.seq)\n    with self._lock:\n        if highest_seq >= self._next_seq:\n            self._next_seq = highest_seq + 1",
+    "sha256": "795ac8719dda4f1d0d16ffc8ad3e63fabfc04e37c7fc8b6600bd21c71359e0da"
+  }
+]

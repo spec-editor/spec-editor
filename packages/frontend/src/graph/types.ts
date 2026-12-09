@@ -19,6 +19,8 @@ export type HealthStatus =
 export interface RelationshipEntry {
   role: string;
   target: string;
+  /** Recorded state of a `violates` link; `fix_verified` once the fix passed verify (REQ-217). */
+  state?: string | null;
 }
 
 /**
@@ -39,6 +41,8 @@ export interface ElementSummary {
   derived_from: string[];
   tags: string[];
   attributes?: Record<string, unknown>;
+  /** @implements CON-119 — last file change from list_all_elements, used for Report Age. */
+  file_modified?: string | null;
 }
 
 /** Per-node data carried by the graph model (no position — that's layout's job). */
@@ -51,6 +55,21 @@ export interface GraphNodeData {
   health: HealthStatus;
   environment?: string | null;
   degree: number;
+  /** Embedded child rows folded into this node by `applyProfile`. */
+  rows?: GraphRow[];
+  /** More than one outgoing flow edge: the node is a branching point (COM-1106). */
+  gateway?: boolean;
+  /** More than one incoming flow edge: the node is a merge point (COM-1106). */
+  merge?: boolean;
+  /** Set on a lane header whose lanes are collapsed (COM-1107). */
+  collapsed?: boolean;
+}
+
+/** One embedded child element shown as a row inside its parent node. */
+export interface GraphRow {
+  id: string;
+  title: string;
+  values: Record<string, unknown>;
 }
 
 /** Per-edge data: the relationship type and (optional) role label. */
@@ -58,12 +77,16 @@ export interface GraphEdgeData {
   relType: string;
   role?: string;
   /**
-   * Set on edges synthesized by a Pro-only subgraph builder's fallback
+   * Set on edges synthesized by a plugin-only subgraph builder's fallback
    * (a bug has no `violates` edge yet, so `references`/`derived_from`
    * links are used instead) — rendered dashed in a muted warning color,
    * never present on edges coming straight out of `buildGraph`.
    */
   suspected?: boolean;
+  /** Recorded state of the link, drives its colour (REQ-217). */
+  state?: string;
+  /** Id of the embedded row an edge was lifted from, set by `applyProfile`. */
+  rowMarker?: string;
 }
 
 /** An edge between two existing nodes in the model. */
@@ -86,4 +109,6 @@ export interface GraphModel {
   nodes: GraphNodeData[];
   edges: GraphEdge[];
   dangling: DanglingEdge[];
+  /** Ids with at least one @implements binding in the code index (code_bindings); they count as code. */
+  bound?: ReadonlySet<string>;
 }

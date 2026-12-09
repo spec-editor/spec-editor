@@ -1,11 +1,11 @@
-# Upgrading from 0.2.x to 1.4.0
+# Upgrading to 2.0
 
-1.4.0 is the first public release after 0.2.2 — versions 1.0.0 through
-1.3.0 were internal only and were never published, so this single guide
-folds everything an existing 0.2.x project needs into one upgrade path.
-Every step below is additive: nothing here is required to keep using Spec
-Editor exactly as it worked in 0.2.2, and every new `local.yaml`/
-`agents.yaml` key is optional. A separate set of features for running and
+<!-- @implements COM-613 -->
+<!-- @implements REQ-010 -->
+
+Version 2.0 uses the current configuration and model formats described below.
+Review configuration changes before upgrading; old formats are not a supported
+interface. A separate set of features for running and
 operating an implementation on top of a specification shipped internally
 during 1.0.0–1.3.0 and has since moved out of this repository into a
 private add-on (see `docs/PLUGINS.md`) — the open-source product this
@@ -63,7 +63,7 @@ has:
 Two new commands go with this:
 
 ```bash
-spec-editor methodologies                                # print the bundled catalog
+spec-editor methodology list                             # print the bundled catalog
 spec-editor methodology generate --domain "..."          # preview a generated methodology
 spec-editor methodology generate --domain "..." -o methodology.yaml --yes   # write it
 ```
@@ -83,10 +83,7 @@ only prints the proposed summary and YAML.
 
 ## 3. Agents and roles from the methodology
 
-`agents.yaml` now has a v2 shape, detected when the file has a top-level
-`version: 2`, a top-level `teams:` list, or any `agents:` entry with a
-`role:` key — anything else (including a missing file) is read exactly
-as before (legacy `agent_1`/`agent_2`/`orchestrator`). See
+`agents.yaml` uses the current schema with `teams:` and agent `role:` keys. See
 [`data/agents.example.yaml`](../data/agents.example.yaml) for the
 annotated v2 schema.
 
@@ -104,7 +101,7 @@ response):
   collision) this agent was instantiated from. Set automatically when
   `role:` matches a known role name.
 - **`source`** — `"yaml"` for anything you defined in `agents.yaml`,
-  `"default"` for the hardcoded fallback agents, `"composed"` for an
+  `"default"` for built-in agents, `"composed"` for an
   agent instantiated from a role and persisted into
   `agents.composed.yaml`.
 
@@ -192,7 +189,7 @@ bundles its webview at build time, so rebuild it after upgrading:
 cd packages/vscode-extension
 npm install
 npm run build          # or: npm run package, to also build and install a fresh .vsix
-code --install-extension spec-editor-vscode-1.4.0.vsix
+code --install-extension spec-editor-vscode-2.0.0.vsix
 ```
 
 Restart `spec-editor mcp` after upgrading so it picks up the
@@ -202,13 +199,8 @@ Restart `spec-editor mcp` after upgrading so it picks up the
 
 For local development, the frontend still runs with `next dev`
 (`cd packages/frontend && npm run dev`, `http://localhost:3000`). For a
-built, static copy served next to a long-running MCP server, use:
-
-```bash
-make dev-http   # MCP server over HTTP, 127.0.0.1:8088
-make build      # next build (static export)
-make web        # serves packages/frontend/out on 127.0.0.1:3080
-```
+built, static copy, run `spec-editor ui -p <project>` (default port 3080,
+`--port` to change it); there is no `make web` target.
 
 Nothing about an existing project needs to change for the web UI upgrade
 — element create/edit/delete now use a methodology-driven form (built

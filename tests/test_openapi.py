@@ -1,7 +1,5 @@
 """Tests for OpenAPI 3.x exporter."""
 
-from pathlib import Path
-
 import yaml
 
 from src.export.openapi_exporter import OpenAPIExporter, build_openapi_spec

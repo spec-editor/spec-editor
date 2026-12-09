@@ -1,0 +1,9 @@
+{
+  "measuredAt": "2026-10-18T08:52:49.995Z",
+  "operation": "Representative rename of ENT-001; 64-character revisions",
+  "rawBytes": 571,
+  "gzipBytes": 375,
+  "fullSnapshotBytes": 6952637,
+  "sourceRevision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+  "environment": "Node v24.14.0; frozen real model; compact UTF-8 JSON, gzip default level"
+}

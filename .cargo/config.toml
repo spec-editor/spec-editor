@@ -1,0 +1,9 @@
+[env]
+# libsqlite3-sys enables this by default. SQLite's implementation then puts
+# every connection's page cache in one mutex-protected eviction group. Our
+# independent readers instead use bounded connection-local caches.
+# Normalized inserts update several indexes/triggers. Keep small statement
+# rollback journals in memory up to 128 KiB, then spill; WAL durability stays
+# unchanged. The upstream 64 KiB threshold causes frequent temp-file writes.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT -DSQLITE_STMTJRNL_SPILL=131072"
+# copied from spec-editor-viz 7fba741 (.cargo/config.toml) by atlas_copy2.py

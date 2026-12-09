@@ -23,7 +23,8 @@ const HEALTH_LABEL: Record<HealthStatus, string> = {
   ok: "Healthy",
   violated: "Violated",
   affected: "Affected",
-  hole: "Coverage hole",
+  // CON-125: the map never says «hole».
+  hole: "No implementation or tests",
   bug: "Open bug",
   deprecated: "Deprecated",
 };

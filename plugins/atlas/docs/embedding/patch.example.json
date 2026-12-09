@@ -1,0 +1,32 @@
+{
+  "basedOnRevision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+  "patch": {
+    "schemaVersion": 2,
+    "sourcePath": "/Users/dmitry/Documents/Droid/spec-editor2",
+    "revision": "cc9ef2bbd2b86b54ba497ca10c8c8190c50b112c2180c8541384f50df48685e9",
+    "upsertedSummaries": [
+      {
+        "id": "ENT-001",
+        "aspect": "data_entities",
+        "elementType": "entity",
+        "title": "Element (renamed)",
+        "status": "confirmed",
+        "parent": null,
+        "children": [
+          "FIE-001",
+          "FIE-002",
+          "FIE-003",
+          "FIE-004",
+          "FIE-005",
+          "FIE-006",
+          "FIE-007",
+          "FIE-008",
+          "FIE-009",
+          "FIE-034"
+        ],
+        "tags": [],
+        "sourcePath": "aspects/data_entities/ENT-001.md"
+      }
+    ]
+  }
+}

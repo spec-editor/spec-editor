@@ -308,7 +308,7 @@ class TestStandaloneAdapterFilesystem:
         (tmp_path / ".hidden").write_text("")
 
         entries = adapter.list_directory(tmp_path)
-        assert entries == ["a.txt", "b.txt"]  # sorted, no hidden
+        assert entries == ["a.txt", "b.txt", "project.yaml"]  # sorted, no hidden
 
     def test_list_directory_empty(self, tmp_path: Path):
         adapter = StandaloneAdapter()
@@ -320,9 +320,18 @@ class TestStandaloneAdapterFilesystem:
         (tmp_path / "sub").mkdir()
         (tmp_path / "sub" / "b.txt").write_text("")
         (tmp_path / "sub" / ".hidden").write_text("")
+        (tmp_path / ".github" / "workflows").mkdir(parents=True)
+        (tmp_path / ".github" / "workflows" / "ci.yml").write_text("")
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "config").write_text("")
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / "x.js").write_text("")
 
         files = adapter.walk_directory(tmp_path)
         rel_paths = [str(f) for f in files]
+        assert ".github/workflows/ci.yml" in rel_paths
+        assert ".git/config" not in rel_paths
+        assert "node_modules/x.js" not in rel_paths
         assert "a.txt" in rel_paths
         assert "sub/b.txt" in rel_paths
         assert ".hidden" not in rel_paths

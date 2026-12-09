@@ -13,6 +13,8 @@ import com.speceditor.SpecEditorSettings
  *
  * Prompts for project name and methodology, then runs:
  *   spec-editor init <name> --methodology <method>
+ *
+ * @implements COM-621
  */
 class NewProjectAction : AnAction() {
 
@@ -43,8 +45,9 @@ class NewProjectAction : AnAction() {
         try {
             projDir.mkdirs()
             val pb = ProcessBuilder(
-                settings.state.pythonPath, "-m", "src.main", "init", name,
-                "--methodology", method
+                settings.state.pythonPath, "-m", "src.main", "init",
+                "--path", projDir.absolutePath,
+                "--methodology", method, "--non-interactive"
             ).apply {
                 directory(java.io.File(basePath))
                 redirectErrorStream(true)

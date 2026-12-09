@@ -206,6 +206,23 @@ describe("coerceAttributeValue", () => {
 });
 
 describe("nextIdFor", () => {
+  // @implements REQ-193 — bugs share the source type with plain requirements.
+  it("suggests a plain Source Requirement id even when bugs dominate the source list", () => {
+    const elements = [
+      { id: "SRC-684", aspect: "sources", element_type: "source" },
+      { id: "SRC-BUG-703", aspect: "sources", element_type: "source" },
+      { id: "SRC-BUG-707", aspect: "sources", element_type: "source" },
+      { id: "SRC-BUG-709", aspect: "sources", element_type: "source" },
+    ];
+    expect(nextIdFor(elements, "sources", "source")).toBe("SRC-685");
+  });
+
+  it("suggests the base prefix when only bug sources exist, as in the e2e fixture", () => {
+    expect(nextIdFor([
+      { id: "SRC-BUG-1", aspect: "sources", element_type: "source" },
+    ], "sources", "source")).toBe("SRC-001");
+  });
+
   it("continues the existing prefix for that aspect/type, zero-padded to 3 digits", () => {
     const elements = [
       { id: "MOD-001", aspect: "modules", element_type: "module" },
@@ -274,6 +291,7 @@ describe("toWritePayload", () => {
       fields,
     );
     expect(payload).toEqual({
+      intent: "create",
       aspect: "modules",
       element_type: "module",
       id: "MOD-001",

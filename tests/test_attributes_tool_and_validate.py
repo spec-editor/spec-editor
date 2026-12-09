@@ -11,6 +11,10 @@ errors, so that old/foreign data never fails validation outright.
 
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("identified_tool_caller")
+
 from src.agents.tools import run_validate_tool, write_element_tool
 from src.config.methodology import Methodology, load_methodology
 from src.storage.filesystem import FilesystemStorage
@@ -23,8 +27,8 @@ aspects:
   - name: implementation
     title: Implementation
     element_types:
-      - name: environment
-        title: Environment
+      - name: host
+        title: Host
         attributes:
           - name: kind
             type: string
@@ -55,15 +59,16 @@ class TestWriteElementToolAttributes:
             storage,
             methodology,
             aspect="implementation",
-            element_type="environment",
-            id="ENV-001",
+            element_type="host",
+            id="HOST-001",
             title="Production",
+            intent="create",
             derived_from=[],
             attributes={"kind": "prod", "base_url": "https://x"},
         )
         assert result["status"] == "ok"
 
-        loaded = storage.read_element("ENV-001")
+        loaded = storage.read_element("HOST-001")
         assert loaded.attributes["kind"] == "prod"
         assert loaded.attributes["base_url"] == "https://x"
 
@@ -75,9 +80,10 @@ class TestWriteElementToolAttributes:
             storage,
             methodology,
             aspect="implementation",
-            element_type="environment",
-            id="ENV-002",
+            element_type="host",
+            id="HOST-002",
             title="Staging",
+            intent="create",
             derived_from=[],
             attributes={"bogus": "x"},
         )
@@ -85,7 +91,7 @@ class TestWriteElementToolAttributes:
         assert "bogus" in result["message"]
         for name in ("kind", "base_url", "max_conns"):
             assert name in result["message"]
-        assert not storage.exists("ENV-002")
+        assert not storage.exists("HOST-002")
 
     async def test_number_attribute_coerced_from_string(self, tmp_path: Path):
         storage, methodology = _make_project(tmp_path)
@@ -93,15 +99,16 @@ class TestWriteElementToolAttributes:
             storage,
             methodology,
             aspect="implementation",
-            element_type="environment",
-            id="ENV-003",
+            element_type="host",
+            id="HOST-003",
             title="QA",
+            intent="create",
             derived_from=[],
-            attributes={"max_conns": "42"},
+            attributes={"kind": "test", "max_conns": "42"},
         )
         assert result["status"] == "ok"
 
-        loaded = storage.read_element("ENV-003")
+        loaded = storage.read_element("HOST-003")
         assert loaded.attributes["max_conns"] == 42
 
     async def test_type_mismatch_returns_error(self, tmp_path: Path):
@@ -110,15 +117,16 @@ class TestWriteElementToolAttributes:
             storage,
             methodology,
             aspect="implementation",
-            element_type="environment",
-            id="ENV-004",
+            element_type="host",
+            id="HOST-004",
             title="Bad",
+            intent="create",
             derived_from=[],
-            attributes={"max_conns": "not-a-number"},
+            attributes={"kind": "test", "max_conns": "not-a-number"},
         )
         assert result["status"] == "error"
         assert "max_conns" in result["message"]
-        assert not storage.exists("ENV-004")
+        assert not storage.exists("HOST-004")
 
 
 class TestRunValidateAttributeWarnings:
@@ -136,9 +144,9 @@ class TestRunValidateAttributeWarnings:
         # methodology — see src/storage/parser.py:_is_attribute_key.
         storage.write_element(
             Element(
-                id="ENV-010",
+                id="HOST-010",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Undeclared attr",
                 status=ElementStatus.REVIEWED,
                 attributes={"priority_score": 5},
@@ -146,12 +154,12 @@ class TestRunValidateAttributeWarnings:
         )
         storage.write_element(
             Element(
-                id="ENV-011",
+                id="HOST-011",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Bad type",
                 status=ElementStatus.REVIEWED,
-                attributes={"max_conns": "not-a-number"},
+                attributes={"kind": "test", "max_conns": "not-a-number"},
             )
         )
 

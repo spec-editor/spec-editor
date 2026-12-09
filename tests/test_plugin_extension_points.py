@@ -39,6 +39,7 @@ from src.journal.models import get_merged_known_kinds, is_known_kind
 from src.journal.projections import PROJECTIONS, get_merged_projections, get_projection
 from src.mcp.server import MCPHandler, _MCPHTTPHandler
 from src.mcp.system_tools import _get_plugin_system_commands, handle_system_command
+from src.tracing import verifies
 
 # ======================================================================
 # Isolation: never let a test-injected plugin/service leak into another test
@@ -81,6 +82,7 @@ def static_dir(tmp_path: Path) -> Path:
     (d / "icon.svg").write_text("<svg></svg>")
     (d / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     (d / "font.woff2").write_bytes(b"wOF2fake")
+    (d / "engine.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
     return d
 
 
@@ -154,7 +156,7 @@ class _FakePlugin(SpecEditorPlugin):
         self._server_tools = server_tools or {}
         self._tool_classes = tool_classes or {}
         # "element_versions" is core's one remaining PROJECTIONS key as of
-        # phase 11.2 (agent_stats/pipeline_state/run_tree moved to the Pro
+        # phase 11.2 (agent_stats/pipeline_state/run_tree moved to the
         # plugin) — still a valid "a plugin tries to shadow a core key"
         # fixture regardless of which key core happens to keep.
         self._projection_key = (
@@ -223,7 +225,7 @@ class _FakePlugin(SpecEditorPlugin):
 
 
 @pytest.fixture
-def http_server(project: Path, static_dir: Path):
+def http_server(project: Path, static_dir: Path, loopback_listener):
     """Real HTTP server with one fake plugin (routes + manifest/static +
     a fake service) registered."""
     service = _FakeService()
@@ -246,9 +248,19 @@ def http_server(project: Path, static_dir: Path):
         thread.join(timeout=5)
 
 
-def _get(port: int, path: str) -> tuple[int, bytes, dict]:
+_UI_ORIGIN = "http://127.0.0.1:3123"  # the project's web UI (COM-2251)
+
+
+@pytest.fixture
+def ui_origin(monkeypatch) -> str:
+    """The origin CORS headers are echoed to: the UI port of the project."""
+    monkeypatch.setattr(_MCPHTTPHandler, "ui_port", 3123)
+    return _UI_ORIGIN
+
+
+def _get(port: int, path: str, origin: str | None = None) -> tuple[int, bytes, dict]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    conn.request("GET", path)
+    conn.request("GET", path, headers={"Origin": origin} if origin else {})
     resp = conn.getresponse()
     data = resp.read()
     headers = dict(resp.getheaders())
@@ -276,10 +288,12 @@ def _post(port: int, path: str, body: bytes) -> tuple[int, bytes]:
 
 
 class TestPluginHttpRoutes:
-    def test_get_exact_route(self, http_server):
-        status, body, headers = _get(http_server.port, "/plugins/fake/exact?q=hi")
+    def test_get_exact_route(self, http_server, ui_origin):
+        status, body, headers = _get(
+            http_server.port, "/plugins/fake/exact?q=hi", origin=ui_origin
+        )
         assert status == 200
-        assert headers.get("Access-Control-Allow-Origin") == "*"
+        assert headers.get("Access-Control-Allow-Origin") == ui_origin
         payload = json.loads(body)
         assert payload == {
             "ok": True,
@@ -340,20 +354,25 @@ class TestProjectionsAndEventKinds:
         merged = get_merged_projections()
         assert merged["fake_projection"].key == "fake_projection"
         # "element_versions" is core's one remaining PROJECTIONS key as of
-        # phase 11.2 ("run_tree" et al. moved to the Pro plugin) — still
-        # present unconditionally, whether or not a Pro plugin happens to
+        # phase 11.2 ("run_tree" et al. moved to the plugin) — still
+        # present unconditionally, whether or not a plugin happens to
         # be installed in this test run.
         assert "element_versions" in merged  # core keys still all present
 
         state = get_projection(project, "fake_projection")
         assert state["count"] == 0
 
-    def test_plugin_projection_shadowing_core_key_is_skipped(self):
+    def test_plugin_projection_shadowing_core_key_aborts_startup(self):
+        from src.journal.projections import ProjectionKeyCollisionError
+
         plugin = _FakePlugin(shadow_core_projection=True)  # tries "element_versions"
         register_test_plugin(plugin)
 
-        merged = get_merged_projections()
-        assert merged["element_versions"] is PROJECTIONS["element_versions"]  # core wins
+        with pytest.raises(ProjectionKeyCollisionError) as excinfo:
+            get_merged_projections()
+        assert excinfo.value.key == "element_versions"
+        # Core's own registry is untouched by the aborted merge.
+        assert PROJECTIONS["element_versions"] is not None
 
     def test_plugin_vs_plugin_projection_collision_first_registered_wins(self):
         plugin_a = _FakePlugin(projection_key="dup_key")
@@ -459,7 +478,10 @@ class TestPluginSystemCommands:
 
     def test_unknown_command_still_errors(self):
         result = handle_system_command({"command": "still_unknown_xyz"})
-        assert result == {"status": "error", "message": "Unknown command 'still_unknown_xyz'"}
+        assert result == {
+            "status": "error",
+            "message": "Unknown command 'still_unknown_xyz'",
+        }
 
 
 # ======================================================================
@@ -524,7 +546,9 @@ class TestCapabilities:
 
 class TestFrontendManifestAndStatic:
     def test_manifest_rewrites_entry_and_styles_to_served_urls(self, http_server):
-        status, body, _ = _get(http_server.port, "/plugins/faketestplugin/manifest.json")
+        status, body, _ = _get(
+            http_server.port, "/plugins/faketestplugin/manifest.json"
+        )
         assert status == 200
         manifest = json.loads(body)
         assert manifest["name"] == "faketestplugin"
@@ -548,7 +572,9 @@ class TestFrontendManifestAndStatic:
             ("font.woff2", "font/woff2"),
         ],
     )
-    def test_static_asset_content_types(self, http_server, filename, expected_content_type):
+    def test_static_asset_content_types(
+        self, http_server, filename, expected_content_type
+    ):
         status, body, headers = _get(
             http_server.port, f"/plugins/faketestplugin/ui/{filename}"
         )
@@ -556,6 +582,54 @@ class TestFrontendManifestAndStatic:
         assert headers.get("Content-Type") == expected_content_type
         assert headers.get("Cache-Control") == "no-cache"
         assert len(body) > 0
+
+    @verifies("COM-1509", note="wasm type, cross-origin headers.")
+    def test_plugin_asset_wasm_content_type_and_cors(self, http_server, ui_origin):
+        """"""
+        status, body, headers = _get(
+            http_server.port,
+            "/plugins/faketestplugin/ui/engine.wasm",
+            origin=ui_origin,
+        )
+        assert status == 200
+        assert headers.get("Content-Type") == "application/wasm"
+        assert headers.get("Access-Control-Allow-Origin") == ui_origin
+        assert headers.get("Cross-Origin-Resource-Policy") == "cross-origin"
+        assert body.startswith(b"\x00asm")
+
+    def test_plugin_asset_wasm_worker_script_is_javascript(
+        self, http_server, ui_origin
+    ):
+        status, _, headers = _get(
+            http_server.port,
+            "/plugins/faketestplugin/ui/fake-ui.js",
+            origin=ui_origin,
+        )
+        assert status == 200
+        assert headers.get("Content-Type") == "application/javascript"
+        assert headers.get("Access-Control-Allow-Origin") == ui_origin
+
+    @verifies("COM-1509", note="the bundle comes from the pinned build.")
+    def test_plugin_bundle_from_pinned_build(self, http_server, tmp_path, monkeypatch):
+        """"""
+        import src.mcp.server as server_mod
+
+        tree = tmp_path / "tree" / "plugins" / "cyc" / "dist"
+        build = tmp_path / "build"
+        pinned = build / "plugins" / "cyc" / "dist"
+        tree.mkdir(parents=True)
+        pinned.mkdir(parents=True)
+        (tree / "app.js").write_bytes(b"working-tree")
+        (pinned / "app.js").write_bytes(b"pinned-build")
+        (tree / "only-tree.js").write_bytes(b"x")
+        monkeypatch.setattr(server_mod, "_plugin_build_root", lambda: build)
+        http_server.plugin._static_dir = tree
+
+        status, body, _ = _get(http_server.port, "/plugins/faketestplugin/ui/app.js")
+        assert status == 200
+        assert body == b"pinned-build"
+        status, _, _ = _get(http_server.port, "/plugins/faketestplugin/ui/only-tree.js")
+        assert status == 404
 
     def test_static_asset_path_traversal_rejected(self, http_server):
         status, _, _ = _get(

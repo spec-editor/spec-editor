@@ -1,21 +1,17 @@
 """CLI subcommand."""
 
 import shutil
-import tempfile
-import webbrowser
 from importlib import resources
 from pathlib import Path
 
 import click
-import frontmatter
-from rich.console import Console
 from rich.panel import Panel
-from rich.syntax import Syntax
 from rich.table import Table
 
-from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
+from src.cli.commands import cli, console
 from src.context.builder import ContextBuilder
-from src.storage.filesystem import FilesystemStorage
+from src.storage.filesystem import shared_storage
+from src.tracing import implements
 from src.view.renderer import MermaidRenderer
 
 # view — render spec graph as interactive HTML/Mermaid, or show element content
@@ -52,12 +48,17 @@ from src.view.renderer import MermaidRenderer
 @click.option(
     "--aspect", "-a", default=None, help="Show all elements in aspect (e.g. modules)"
 )
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--dry-run", is_flag=True, help="Name the HTML file and write nothing")
+@implements("COM-600")
 def view(
     path: str,
     output: str | None,
     diagram: str | None,
     element: str | None,
     aspect: str | None,
+    json_output: bool = False,
+    dry_run: bool = False,
 ) -> None:
     """Render the specification as an interactive Mermaid graph in the browser.
 
@@ -71,25 +72,51 @@ def view(
 
     project_path = _Path(path).resolve()
 
+    if json_output and element:
+        import json as _json
+
+        try:
+            el = shared_storage(project_path).read_element(element)
+        except KeyError:
+            click.echo(_json.dumps({"error": f"Element not found: {element}"}))
+            raise SystemExit(1)
+        click.echo(
+            _json.dumps(el.model_dump(mode="json"), ensure_ascii=False, indent=2)
+        )
+        return
+
     # --- Element content mode: show element in terminal ---
     if element:
         _show_element_content(project_path, element)
         return
 
     # --- Graph mode ---
-    from src.view.renderer import MermaidRenderer
 
-    renderer = MermaidRenderer()
     out = Path(output) if output else None
+    if dry_run:
+        target = str(out.resolve()) if out else "a temporary file"
+        if json_output:
+            import json as _json
+
+            click.echo(_json.dumps({"dry_run": True, "would_write": target}))
+        else:
+            console.print(f"Dry run: would render the spec graph to {target}")
+        return
+    renderer = MermaidRenderer()
     result = renderer.render_html(
         project_path, out, element_id=diagram, aspect_name=aspect
     )
+    if json_output:
+        import json as _json
+
+        click.echo(_json.dumps({"output": str(result)}))
+        return
     console.print(f"[green]Spec graph rendered:[/green] {result}")
 
 
 def _show_element_content(project_path: Path, element_id: str) -> None:
     """Read an element by ID and print its full content to terminal."""
-    storage = FilesystemStorage(project_path)
+    storage = shared_storage(project_path)
     try:
         el = storage.read_element(element_id)
     except KeyError:
@@ -122,9 +149,7 @@ def _show_element_content(project_path: Path, element_id: str) -> None:
         meta_table.add_row("Covered by", ", ".join(el.covered_by))
     if el.provenance:
         meta_table.add_row("Source", el.provenance.source)
-        meta_table.add_row(
-            "Confidence", f"{el.provenance.confidence:.0%}"
-        )
+        meta_table.add_row("Confidence", f"{el.provenance.confidence:.0%}")
     console.print(meta_table)
 
     # Relationships
@@ -143,7 +168,9 @@ def _show_element_content(project_path: Path, element_id: str) -> None:
         console.print()
         console.print(Panel(el.content.strip(), title="Content", border_style="dim"))
     else:
-        console.print(Panel("[dim](no content)[/dim]", title="Content", border_style="dim"))
+        console.print(
+            Panel("[dim](no content)[/dim]", title="Content", border_style="dim")
+        )
 
     console.print()
 
@@ -155,18 +182,21 @@ def _show_element_content(project_path: Path, element_id: str) -> None:
 
 @cli.command()
 @click.option(
-    "--output",
-    "-o",
+    "--path",
+    "-p",
+    "output",
     default=None,
-    help="Output directory (default: system temp dir / 'spec-editor-demo')",
+    help="Demo directory (default: system temp dir / 'spec-editor-demo')",
 )
-def demo(output: str | None) -> None:
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--dry-run", is_flag=True, help="Name the demo folder and write nothing")
+@implements("COM-600", "COM-2783", note="the suggested command parses as written.")
+def demo(output: str | None, json_output: bool = False, dry_run: bool = False) -> None:
     """Quick demo: see a pre-generated specification without any LLM calls.
 
     Copies the bookstore example to a temp directory and opens
     the interactive spec graph in your browser. No API key required.
     """
-    import shutil
     import sys
 
     # Find bundled bookstore example
@@ -180,17 +210,28 @@ def demo(output: str | None) -> None:
         demo_dir = Path(output).resolve()
     else:
         import tempfile
+
         demo_dir = Path(tempfile.gettempdir()) / "spec-editor-demo"
+    if dry_run:
+        if json_output:
+            import json as _json
+
+            click.echo(_json.dumps({"dry_run": True, "would_write": str(demo_dir)}))
+        else:
+            console.print(f"Dry run: would (re)create the demo project in {demo_dir}")
+        return
     # Fresh start: remove old demo if present
     if demo_dir.exists():
         shutil.rmtree(demo_dir)
-    shutil.copytree(examples_dir, demo_dir)
+    with resources.as_file(examples_dir) as examples_path:
+        shutil.copytree(examples_path, demo_dir)
 
     # Copy methodology.yaml for validate/export/run commands
     builtin_methods = resources.files("data") / "methodologies"
     method_file = builtin_methods / "waterfall.yaml"
-    if method_file.exists():
-        shutil.copy(method_file, demo_dir / "methodology.yaml")
+    if method_file.is_file():
+        with resources.as_file(method_file) as method_path:
+            shutil.copy(method_path, demo_dir / "methodology.yaml")
 
     # Copy agents.yaml for spec-editor run
     agents_yaml = demo_dir / "agents.yaml"
@@ -219,17 +260,23 @@ max_time_minutes: 30
     # `spec-editor` from PATH or `./.venv/bin/spec-editor`)
     spec_bin = sys.argv[0] if sys.argv[0] else "spec-editor"
 
+    if json_output:
+        import json as _json
+
+        click.echo(_json.dumps({"path": str(demo_dir)}))
+        return
+
     console.print(f"[green]Demo project ready:[/green] {demo_dir}")
     console.print()
     console.print("[bold]What's inside:[/bold]")
-    console.print(f"  📄 input.md — raw requirements document (team chat style)")
-    console.print(f"  📂 aspects/   — structured specification (15 elements)")
+    console.print("  📄 input.md — raw requirements document (team chat style)")
+    console.print("  📂 aspects/   — structured specification (15 elements)")
     console.print(
-        f"     ├── modules/       (5): Catalog, Cart, Checkout, Accounts, Admin"
+        "     ├── modules/       (5): Catalog, Cart, Checkout, Accounts, Admin"
     )
-    console.print(f"     ├── scenarios/     (2): Browse, Checkout")
-    console.print(f"     ├── entities/      (4): Book, Order, User, CartItem")
-    console.print(f"     └── non_functional/(4): Performance, Capacity, PCI-DSS, GDPR")
+    console.print("     ├── scenarios/     (2): Browse, Checkout")
+    console.print("     ├── entities/      (4): Book, Order, User, CartItem")
+    console.print("     └── non_functional/(4): Performance, Capacity, PCI-DSS, GDPR")
     console.print()
     console.print("[bold]Try these next:[/bold]")
     console.print(
@@ -242,7 +289,7 @@ max_time_minutes: 30
     console.print()
     console.print("[bold]Want to build specs for your own project?[/bold]")
     console.print("  1. Put requirements docs, chat logs, or PDFs into a folder")
-    console.print(f"  2. {spec_bin} init my-project && cd my-project")
+    console.print(f"  2. {spec_bin} init -p my-project && cd my-project")
     console.print(f"  3. {spec_bin} run       # agents debate, produce aspects/")
     console.print(f"  4. {spec_bin} mcp &     # start MCP server in background")
     console.print("  5. Connect your AI coding agent (Claude Code, Cursor, Zed)")
@@ -256,100 +303,7 @@ max_time_minutes: 30
     renderer = MermaidRenderer()
     html_path = demo_dir / "spec-graph.html"
     renderer.render_html(demo_dir, html_path)
-    console.print(f"[green]Opened spec graph in browser[/green]")
-
-
-# ======================================================================
-# decisions — list/view architecture decision records
-# ======================================================================
-
-
-@cli.command()
-@click.option(
-    "--path",
-    "-p",
-    default=".",
-    envvar="SPEC_EDITOR_PROJECT",
-    type=click.Path(exists=True),
-    help="Path to project (or SPEC_EDITOR_PROJECT)",
-)
-@click.option("--id", "-i", default=None, help="Show specific decision by ID")
-@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def decisions(path: str, id: str | None, json_output: bool) -> None:
-    """List or view architecture decision records (ADR)."""
-    from pathlib import Path as _Path
-
-    import frontmatter as _fm
-
-    project = _Path(path).resolve()
-    decisions_dir = project / "aspects" / "decisions"
-
-    if not decisions_dir.is_dir():
-        console.print("[yellow]No decisions recorded yet.[/yellow]")
-        console.print("Agents create decisions automatically during spec-editor run.")
-        return
-
-    decision_files = sorted(decisions_dir.glob("*.md"))
-    if not decision_files:
-        console.print("[yellow]No decision records found.[/yellow]")
-        return
-
-    if id:
-        # Show specific decision
-        df = decisions_dir / f"{id}.md"
-        if not df.exists():
-            console.print(f"[red]Decision {id} not found[/red]")
-            raise SystemExit(1)
-        post = _fm.load(str(df))
-        console.print(
-            f"[bold]{post.metadata.get('id', '?')}: {post.metadata.get('title', '?')}[/bold]"
-        )
-        console.print(f"  Status: {post.metadata.get('status', 'draft')}")
-        console.print(f"  Relates to: {post.metadata.get('relates_to', [])}")
-        console.print()
-        console.print(post.content)
-        return
-
-    if json_output:
-        import json as _json
-
-        decisions_list = []
-        for df in decision_files:
-            post = _fm.load(str(df))
-            decisions_list.append(
-                {
-                    "id": post.metadata.get("id"),
-                    "title": post.metadata.get("title"),
-                    "status": post.metadata.get("status", "draft"),
-                    "relates_to": post.metadata.get("relates_to", []),
-                    "content": post.content.strip()[:300],
-                }
-            )
-        console.print(_json.dumps(decisions_list, indent=2, ensure_ascii=False))
-        return
-
-    # Table view
-    table = Table(title=f"Architecture Decisions ({len(decision_files)})")
-    table.add_column("ID", style="cyan")
-    table.add_column("Title")
-    table.add_column("Status")
-    table.add_column("Relates to")
-
-    for df in decision_files:
-        post = _fm.load(str(df))
-        m = post.metadata
-        rels = ", ".join(m.get("relates_to", [])[:3])
-        if len(m.get("relates_to", [])) > 3:
-            rels += "..."
-        table.add_row(
-            m.get("id", "?"),
-            m.get("title", "?"),
-            m.get("status", "draft"),
-            rels or "—",
-        )
-
-    console.print(table)
-    console.print(f"\n[dim]Use --id <ID> to view full decision content[/dim]")
+    console.print("[green]Opened spec graph in browser[/green]")
 
 
 @cli.command(name="context")
@@ -364,15 +318,15 @@ def decisions(path: str, id: str | None, json_output: bool) -> None:
 @click.option("--file", "-f", default=None, help="Code file for context")
 @click.option("--element", "-e", default=None, help="Spec element ID")
 @click.option("--task", "-t", default=None, help="Task description search")
-def context_cmd(path, file, element, task):
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def context_cmd(path, file, element, task, json_output=False):
     """Build spec context for AI coding assistants."""
     from pathlib import Path as _Path
 
-    from src.context.builder import ContextBuilder
-    from src.storage.filesystem import FilesystemStorage
+    from src.storage.filesystem import shared_storage
 
     project = _Path(path).resolve()
-    storage = FilesystemStorage(project)
+    storage = shared_storage(project)
     builder = ContextBuilder(storage, project)
     if file:
         ctx = builder.for_file(_Path(file))
@@ -383,4 +337,9 @@ def context_cmd(path, file, element, task):
     else:
         console.print("[red]Specify --file, --element, or --task[/red]")
         raise SystemExit(1)
+    if json_output:
+        import json as _json
+
+        click.echo(_json.dumps({"context": str(ctx)}, ensure_ascii=False))
+        return
     console.print(ctx)

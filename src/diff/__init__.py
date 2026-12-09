@@ -2,7 +2,7 @@
 
 Phase 6.1 (``Product/v1-design-and-plan.md`` lines ~520-593). Every version
 of an element is content-addressed text stored by
-:class:`~src.storage.blobs.BlobStore`; :func:`~src.diff.compute.diff_versions`
+:class:`~src.storage.content_store.ContentStore`; :func:`~src.diff.compute.diff_versions`
 parses two such texts (with the methodology's own
 :class:`~src.storage.parser.ParseSchema`) and produces one
 :class:`~src.diff.models.ElementDelta`; :func:`~src.diff.changeset.build_changeset`

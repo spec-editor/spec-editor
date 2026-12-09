@@ -55,13 +55,18 @@ class LogChatChannel(ChatChannel):
     def __init__(self, config: ChannelConfig) -> None:
         super().__init__(config)
         import sys
-        print(f"[chat:{config.type}] LogChatChannel active — messages logged to stderr", file=sys.stderr)
+
+        print(
+            f"[chat:{config.type}] LogChatChannel active — messages logged to stderr",
+            file=sys.stderr,
+        )
 
     async def pull(self) -> list[ChatItem]:
         return []
 
     async def push(self, event: LifecycleEvent) -> bool:
         import sys
+
         print(
             f"[chat:{self._type}] push {event.event_type}: {event.message[:120]}",
             file=sys.stderr,

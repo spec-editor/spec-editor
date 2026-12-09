@@ -5,7 +5,7 @@ Avoids os.kill / POSIX signals that fail on Windows.
 
 import os as _os
 import signal as _signal
-import sys as _sys
+import sys
 
 
 def is_process_running(pid: int) -> bool:
@@ -18,8 +18,9 @@ def is_process_running(pid: int) -> bool:
         pass
 
     # Windows fallback
-    if _sys.platform == "win32":
+    if sys.platform == "win32":
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
@@ -35,8 +36,9 @@ def terminate_process(pid: int) -> bool:
 
     POSIX: SIGTERM. Windows: TerminateProcess.
     """
-    if _sys.platform == "win32":
+    if sys.platform == "win32":
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
         PROCESS_TERMINATE = 0x0001
         handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
@@ -58,7 +60,7 @@ def get_signal_for_stop() -> int:
 
     POSIX: SIGTERM. Windows: SIGBREAK.
     """
-    if _sys.platform == "win32":
+    if sys.platform == "win32":
         return _signal.SIGBREAK
     return _signal.SIGTERM
 
@@ -94,4 +96,5 @@ def set_signal_handlers(
 def get_temp_dir() -> str:
     """Cross-platform temp directory path."""
     import tempfile
+
     return tempfile.gettempdir()

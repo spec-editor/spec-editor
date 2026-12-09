@@ -187,6 +187,7 @@ function fallbackPrefix(elementType: string): string {
  * (`fallbackPrefix`) when there are none yet. The numeric suffix is the
  * highest one found under the winning prefix, plus one, zero-padded to (at
  * least) 3 digits. */
+/** @implements REQ-193 */
 export function nextIdFor(
   elements: readonly ElementIdish[],
   aspect: string,
@@ -200,7 +201,9 @@ export function nextIdFor(
   for (const e of matching) {
     const m = SPLIT_ID.exec(e.id);
     if (!m) continue;
-    const prefix = m[1];
+    // Subtype ids (`SRC-BUG-703`) count towards their base prefix (`SRC`),
+    // so a plain element is never offered a subtype id.
+    const prefix = m[1].split("-")[0];
     prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + 1);
   }
 
@@ -222,7 +225,7 @@ export function nextIdFor(
   let maxNum = 0;
   for (const e of matching) {
     const m = SPLIT_ID.exec(e.id);
-    if (!m || m[1] !== prefix) continue;
+    if (!m || m[1] !== prefix) continue; // plain `PREFIX-NNN` only
     const n = parseInt(m[2], 10);
     if (!Number.isNaN(n) && n > maxNum) maxNum = n;
   }
@@ -269,6 +272,7 @@ export function relationshipTypesFor(
 export function toWritePayload(
   values: FormValues,
   fields: readonly FormField[],
+  intent: "create" | "update" = "create",
 ): WriteElementPayload {
   const attributes: Record<string, unknown> = {};
   for (const field of fields) {
@@ -280,6 +284,7 @@ export function toWritePayload(
   }
 
   const payload: WriteElementPayload = {
+    intent,
     aspect: values.aspect,
     element_type: values.element_type,
     id: values.id.trim(),

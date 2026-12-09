@@ -9,9 +9,13 @@ only the handlers moved, merged in by ``build_read_only_handlers``'s
 plugin loop.
 """
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
+from src.agents.tools_traceability import (
+    verify_implements_tool,
+    verify_traceability_tool,
+)
 from src.config import get_logger
 from src.config.methodology import Methodology
 from src.providers.base import ToolDef
@@ -107,35 +111,9 @@ async def export_srs_tool(
     }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # ======================================================================
 # ToolDef entries
 # ======================================================================
-
-
 
 
 CODE_RO_TOOLS: list[ToolDef] = [
@@ -158,17 +136,32 @@ CODE_RO_TOOLS: list[ToolDef] = [
             {"reason": {"type": "string", "description": "Reason for compaction"}}
         ),
     ),
-    # request_helper/search_code/get_file_tree/read_lints/
-    # verify_implements/verify_traceability/annotate_code/search_symbol:
-    # both schema AND handler are plugin-owned — see docs/PLUGINS.md.
+    ToolDef(
+        name="verify_traceability",
+        description="[Trace] Check the declared links between aspects (source to requirement to component and the others): reports broken links and elements with no source. Reads the model only, not the code index.",
+        parameters=_params({}),
+    ),
+    ToolDef(
+        name="verify_implements",
+        description="[Trace] Check that implementation elements declare resolvable implements links. element_id limits the check to one element. Reads the model only, not the code index.",
+        parameters=_params(
+            {
+                "element_id": {
+                    "type": "string",
+                    "description": "Element to check (optional; default all implementation elements)",
+                }
+            }
+        ),
+    ),
+    # request_helper/search_code/get_file_tree/read_lints/annotate_code/
+    # search_symbol: both schema AND handler are plugin-owned — see
+    # docs/PLUGINS.md.
 ]
 
 
 # ======================================================================
 # Handler registration
 # ======================================================================
-
-
 
 
 def add_code_tools_handlers(
@@ -194,14 +187,15 @@ def add_code_tools_handlers(
     """
     del spawner
     sd = source_dir or ""
-    handlers.update(
-        {
-            "export_srs": lambda: export_srs_tool(storage, sd, srs_template_path),
-            "compact_context": lambda reason="": compact_context_tool(
-                agent_for_compact, reason
-            ),
-            "read_source_document": lambda filename=None: read_source_document(
-                sd, filename
-            ),
-        }
-    )
+    entries: dict[str, Callable] = {
+        "export_srs": lambda: export_srs_tool(storage, sd, srs_template_path),
+        "compact_context": lambda reason="": compact_context_tool(
+            agent_for_compact, reason
+        ),
+        "verify_traceability": lambda **kw: verify_traceability_tool(storage, **kw),
+        "verify_implements": lambda **kw: verify_implements_tool(storage, **kw),
+        "read_source_document": lambda filename=None: read_source_document(
+            sd, filename
+        ),
+    }
+    handlers.update(entries)

@@ -1,0 +1,10 @@
+name: kernel
+common_attributes:
+  - name: operations
+    type: list
+aspects:
+  - name: decisions
+    title: Decisions
+    element_types:
+      - name: decision
+

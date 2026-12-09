@@ -1,0 +1,194 @@
+"""Incremental duty approvals, report cursor and UTC daily KPIs."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from src.journal.models import JournalEvent
+from src.tracing import implements, implements_module
+
+implements_module(
+    "COM-1679",
+    "COM-1681",
+    "COM-1283",
+    "COM-1761",
+    note="duty/escalated without question text folds, so the projection loads.; initial() carries state version 1 (open_proposals included).",
+)
+
+
+class DutyProjection:
+    key = "duty"
+
+    def initial(self) -> dict[str, Any]:
+        return {
+            # SRC-689 added open_proposals; SRC-2120 added per-day unappliable
+            # decision share and operator compensating action counters.
+            "version": 4,
+            "last_report_at": None,
+            "last_cycle_at": None,
+            "last_seq": 0,
+            "findings": [],
+            "actions": [],
+            "decisions": {},
+            "subjects": {},
+            "days": {},
+            "faults": {},
+            "escalated_questions": {},
+            "detection_seconds": [],
+            "open_proposals": {},
+            "no_effect": {},
+            "applied_at": {},
+            "ceiling_hit": {},
+            "element_applied_counts": {},
+            "element_limit_hit": {},
+        }
+
+    def fold(self, state: dict[str, Any], event: JournalEvent) -> dict[str, Any]:
+        # The cache watermark advances on every event, or a journal without
+        # duty events is refolded from scratch on each read (REQ-216).
+        state["last_seq"] = event.seq
+        if not event.kind.startswith("duty/") and event.kind != "operator/intervention":
+            return state
+        p = event.payload or {}
+        day = event.ts[:10]
+        daily = state["days"].setdefault(
+            day,
+            {
+                "actions": 0,
+                "false_actions": 0,
+                "escalations": 0,
+                "decisions": 0,
+                "unappliable": 0,
+                "operator_compensating_actions": 0,
+            },
+        )
+        if event.kind == "duty/heartbeat":
+            state["last_cycle_at"] = p["at"]
+        elif event.kind == "duty/report":
+            state["last_report_at"] = p["at"]
+            state["findings"] = [
+                f for f in state["findings"] if f["seq"] > p["through_seq"]
+            ]
+            state["actions"] = [
+                a for a in state["actions"] if a["seq"] > p["through_seq"]
+            ]
+            state["detection_seconds"] = [
+                d for d in state["detection_seconds"] if d["seq"] > p["through_seq"]
+            ]
+        elif event.kind == "duty/finding":
+            state["findings"].append({**p, "seq": event.seq})
+            if p["check"] == "action-ceiling":
+                state["ceiling_hit"][p["subject"]] = True
+                return state
+            if p["check"] == "element-action-limit":
+                ek = f"{(p.get('evidence') or {}).get('class', '')}|{p['subject']}"
+                state["element_limit_hit"][ek] = True
+                return state
+            key = f"{p['check']}:{p['subject']}"
+            if key not in state["faults"]:
+                state["faults"][key] = True
+                if p.get("fault_at") is not None:
+                    detected = datetime.fromisoformat(
+                        event.ts.replace("Z", "+00:00")
+                    ).timestamp()
+                    state["detection_seconds"].append(
+                        {"seq": event.seq, "seconds": max(0, detected - p["fault_at"])}
+                    )
+        elif event.kind == "duty/fault-resolved":
+            state["ceiling_hit"].pop(p["subject"], None)
+            if p.get("check") == "element-action-limit":
+                ek = f"{p.get('class', '')}|{p['subject']}"
+                state["element_limit_hit"].pop(ek, None)
+            state["faults"].pop(f"{p['check']}:{p['subject']}", None)
+        elif event.kind == "duty/proposal-cleared":
+            state["open_proposals"].pop(p["key"], None)
+        elif event.kind in {
+            "duty/action",
+            "duty/action-proposed",
+            "duty/action-failed",
+        }:
+            state["actions"].append(
+                {**p, "seq": event.seq, "outcome": event.kind.removeprefix("duty/")}
+            )
+            state["subjects"][p["action_id"]] = {
+                "class": p["class"],
+                "applied": event.kind == "duty/action",
+                "day": day,
+            }
+            if event.kind == "duty/action":
+                daily["actions"] += 1
+                stamp = datetime.fromisoformat(event.ts.replace("Z", "+00:00"))
+                state["applied_at"].setdefault(p["class"], []).append(stamp.timestamp())
+                elem = p.get("element_id") or p["subject"]
+                ek = f"{p['class']}|{elem}"
+                state["element_applied_counts"][ek] = (
+                    state["element_applied_counts"].get(ek, 0) + 1
+                )
+                nk = f"{p['class']}|{p['subject']}"
+                if "before" in p and p["before"] == p.get("after"):
+                    state["no_effect"][nk] = p["before"]
+                else:
+                    state["no_effect"].pop(nk, None)
+            if event.kind == "duty/action-proposed":
+                state["open_proposals"][f"{p['class']}|{p['subject']}"] = p["action_id"]
+        elif event.kind == "duty/escalated":
+            daily["escalations"] += 1
+            # The round-limit handover (COM-1677) names no question text.
+            if "question" in p:
+                state["escalated_questions"][p["question"]] = p["question_id"]
+            state["actions"].append(
+                {
+                    "seq": event.seq,
+                    "class": "escalate",
+                    "subject": p["question_id"],
+                    "outcome": "human-escalation",
+                }
+            )
+        elif event.kind == "duty/action-reviewed":
+            action_id = p.get("action_id")
+            action = state["subjects"].get(action_id)
+            # Only one human decision per actual proposal/action, in its class.
+            if (
+                action
+                and action["class"] == p.get("class")
+                and p.get("actor") in {"human", "owner", "operator"}
+                and type(p.get("agreed")) is bool
+                and action_id not in state["decisions"]
+            ):
+                state["decisions"][action_id] = {
+                    "class": p["class"],
+                    "agreed": p["agreed"],
+                }
+                if not p["agreed"] and action["applied"]:
+                    state["days"][action["day"]]["false_actions"] += 1
+        elif event.kind == "duty/decision":
+            daily["decisions"] = daily.get("decisions", 0) + 1
+        elif event.kind == "duty/unappliable":
+            daily["unappliable"] = daily.get("unappliable", 0) + 1
+        elif event.kind in {"duty/missed-case", "operator/intervention"}:
+            daily["operator_compensating_actions"] = (
+                daily.get("operator_compensating_actions", 0) + 1
+            )
+        return state
+
+
+@implements("COM-1946")
+def duty_kpis(state: dict[str, Any], now: float) -> dict[str, Any]:
+    day = datetime.fromtimestamp(now, UTC).date().isoformat()
+    daily = state["days"].get(day, {})
+    delays = state["detection_seconds"]
+    unappliable = daily.get("unappliable", 0)
+    total_decisions = daily.get("actions", 0) + max(
+        daily.get("decisions", 0), unappliable
+    )
+    return {
+        "fault_to_detection_s": sum(d["seconds"] for d in delays) / len(delays)
+        if delays
+        else None,
+        "actions_per_day": daily.get("actions", 0),
+        "false_actions": daily.get("false_actions", 0),
+        "escalations_per_day": daily.get("escalations", 0),
+        "unappliable_share": (
+            unappliable / total_decisions if total_decisions else None
+        ),
+        "operator_compensating_actions": daily.get("operator_compensating_actions", 0),
+    }

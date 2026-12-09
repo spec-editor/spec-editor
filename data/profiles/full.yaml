@@ -1,0 +1,12 @@
+# The full profile — core plus every plugin present in the tree.
+#
+# This is what spec-editor does with no profile selected at all, named so
+# that a CI job, a benchmark, or a bug report can state which side of the
+# core/plugin boundary it ran on instead of leaving it implied. Keeping both
+# sides explicit is the point: "passes with the plugin" and "passes without the plugin"
+# become two named runs rather than one run and an assumption.
+#
+# Select it with SPEC_EDITOR_PROFILE=full. See docs/PLUGIN-PROFILES.md.
+name: full
+default: on
+plugins: {}

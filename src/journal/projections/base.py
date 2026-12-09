@@ -45,4 +45,7 @@ def apply(
     state = projection.initial() if state is None else state
     for event in events:
         state = projection.fold(state, event)
+    finalize = getattr(projection, "finalize", None)
+    if finalize is not None:
+        state = finalize(state)
     return state

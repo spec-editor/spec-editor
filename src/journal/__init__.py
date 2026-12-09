@@ -25,12 +25,14 @@ from src.journal.models import (
 )
 from src.journal.reader import JournalReader
 from src.journal.writer import JournalWriter
+from src.tracing import implements
 
 # Class-level cache: resolved absolute project path (str) -> JournalWriter.
 # Avoids re-scanning the journal directory for the last seq on every emit.
 _journal_cache: dict[str, JournalWriter] = {}
 
 
+@implements("COM-844", note="plugin discovery (needed by the fingerprint) runs")
 def get_journal(project_path: str | Path) -> JournalWriter | None:
     """Return the cached :class:`JournalWriter` for ``project_path``, or ``None``.
 
@@ -50,6 +52,14 @@ def get_journal(project_path: str | Path) -> JournalWriter | None:
         return cached
     from src.journal.fingerprint import record_plugin_set
 
+    # here, not inside the first write, so a delivery write's bounded wait
+    # covers the store lock only. Discovery reads no journal file.
+    try:
+        from src.hooks import get_plugins
+
+        get_plugins()
+    except Exception:
+        pass
     try:
         # Armed, not fired: the fingerprint is written immediately before this
         # writer's first real event, and not at all if it never writes one.

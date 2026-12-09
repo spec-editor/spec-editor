@@ -4,16 +4,17 @@ import os
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 import click
-from rich.console import Console
 from rich.table import Table
 
-from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
+from src.cli.commands import cli, console
 from src.config.methodology import load_methodology
 from src.mcp.metrics import MetricsReport, compute_metrics
 from src.mcp.validator import ValidationReport, validate
-from src.storage.filesystem import FilesystemStorage
+from src.storage.filesystem import FilesystemStorage, shared_storage
+from src.tracing import implements
 
 # ======================================================================
 # check_environment — shared pre-flight validation
@@ -47,9 +48,7 @@ def check_environment(
                 f"agent subprocesses cannot be spawned"
             )
         elif not os.access(spec_bin, os.X_OK):
-            errors.append(
-                f"spec-editor at {spec_bin} is not executable"
-            )
+            errors.append(f"spec-editor at {spec_bin} is not executable")
 
     # ── 2. Redis connectivity ──
     redis_ok = False
@@ -64,9 +63,13 @@ def check_environment(
         pass
 
     if require_redis and not redis_ok:
-        errors.append("Redis is not reachable at 127.0.0.1:6379 — agent task queues won't work")
+        errors.append(
+            "Redis is not reachable at 127.0.0.1:6379 — agent task queues won't work"
+        )
     elif not redis_ok:
-        warnings.append("Redis is not reachable at 127.0.0.1:6379 — agent task queues won't work")
+        warnings.append(
+            "Redis is not reachable at 127.0.0.1:6379 — agent task queues won't work"
+        )
 
     # ── 3. methodology.yaml ──
     from src.config.engine import resolve_project_path
@@ -100,6 +103,96 @@ def check_environment(
     return True
 
 
+@implements("COM-410")
+def _relocate_via_server_or_local(
+    project_path: Path, storage: Any, aspect: str | None
+) -> dict:
+    """``validate --fix``: the running MCP server moves the files when one runs."""
+    import http.client
+    import json
+
+    from src.cli.commands_ui import _find_mcp
+    from src.storage.filesystem import relocate_summary
+
+    port = _find_mcp(project_path)
+    if port is not None:
+        args = {"command": "relocate_elements", "project_path": str(project_path)}
+        if aspect:
+            args["aspect"] = aspect
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "spec_editor_system", "arguments": args},
+            }
+        )
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+        try:
+            conn.request("POST", "/mcp", body, {"Content-Type": "application/json"})
+            payload = json.loads(conn.getresponse().read())
+            result = payload.get("result") or {}
+            if not result.get("isError"):
+                return json.loads(result["content"][0]["text"])
+        except (OSError, ValueError, KeyError, IndexError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+    return relocate_summary(storage, aspect=aspect)
+
+
+@implements("COM-2898", "COM-2898.enforce_validate_strict")
+def enforce_validate_strict(report: ValidationReport, strict: bool = False) -> int:
+    """Return the CLI exit code for a validation report under ``--strict``."""
+    if not report.passed or report.errors or (strict and report.warnings):
+        return 1
+    return 0
+
+
+def _validate_json(path: str, strict: bool, scope: str) -> None:
+    import json
+
+    from src.config.engine import resolve_project_path
+
+    out: dict = {}
+    code = 0
+    project_path = Path(path).resolve()
+    if scope in ("model", "all"):
+        resolved = resolve_project_path(project_path)
+        root = resolved if resolved is not None else project_path
+        method_path = root / "methodology.yaml"
+        if not method_path.exists():
+            click.echo(json.dumps({"error": "methodology.yaml not found"}))
+            raise SystemExit(1)
+        report = validate(shared_storage(root), load_methodology(method_path))
+        out["model"] = {
+            "passed": report.passed,
+            "errors": [
+                {"element_id": e.element_id, "field": e.field, "message": e.message}
+                for e in report.errors
+            ],
+            "warnings": [
+                {"element_id": w.element_id, "field": w.field, "message": w.message}
+                for w in report.warnings
+            ],
+        }
+        if enforce_validate_strict(report, strict=strict):
+            code = 1
+    if scope in ("links", "all"):
+        from src.link_drift import validate_links
+
+        lr = validate_links(repo_root=project_path, strict=strict)
+        out["links"] = [
+            {"address": c.address, "reason": c.reason, "detail": c.detail}
+            for c in lr.cases
+        ]
+        if strict and lr.cases:
+            code = lr.exit_code
+    click.echo(json.dumps(out, ensure_ascii=False))
+    if code:
+        raise SystemExit(code)
+
+
 @cli.command()
 @click.option(
     "--path",
@@ -110,8 +203,47 @@ def check_environment(
     help="Path to project (or SPEC_EDITOR_PROJECT)",
 )
 @click.option("--strict", is_flag=True, help="Strict mode (warnings → errors)")
-def validate_cmd(path: str, strict: bool) -> None:
-    """Validate the specification."""
+@click.option(
+    "--scope",
+    type=click.Choice(["model", "links", "all"]),
+    default="model",
+    show_default=True,
+    help="What to validate: the model, @implements links, or both",
+)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option(
+    "--fix",
+    is_flag=True,
+    help="Move misplaced element files onto their parent-chain paths",
+)
+@click.option(
+    "--aspect",
+    default=None,
+    help="With --fix: only move elements of this aspect",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="With --fix: list the moves and move nothing"
+)
+@implements("DSC-017", "COM-410", "COM-600", "COM-2898")
+def validate_cmd(
+    path: str,
+    strict: bool,
+    scope: str,
+    json_output: bool,
+    fix: bool,
+    aspect: str | None,
+    dry_run: bool,
+) -> None:
+    """Validate the specification (model and/or code links)."""
+    if aspect and not fix:
+        raise click.UsageError("--aspect requires --fix")
+    if json_output:
+        _validate_json(path, strict, scope)
+        return
+    if scope in ("links", "all"):
+        _validate_links(path, strict)
+    if scope == "links":
+        return
     from src.config.engine import resolve_project_path
 
     project_path = Path(path).resolve()
@@ -136,7 +268,26 @@ def validate_cmd(path: str, strict: bool) -> None:
     console.print(f"  [dim]Aspects:[/dim] {aspect_names}")
 
     # Step 2: Read elements
-    storage = FilesystemStorage(project_path)
+    storage = shared_storage(project_path)
+    if fix:
+        if dry_run:
+            from src.storage.filesystem import relocate_summary
+
+            summary = relocate_summary(storage, aspect=aspect, dry_run=True)
+        else:
+            summary = _relocate_via_server_or_local(project_path, storage, aspect)
+        verb = "would move" if dry_run else "moved"
+        for m in summary["moved"]:
+            console.print(
+                f"  [green]{verb}[/green] {m['id']}: {m['from']} -> {m['to']}"
+            )
+        console.print(f"  [dim]Files moved:[/dim] {len(summary['moved'])}")
+        for k in summary["skipped"]:
+            console.print(f"  [yellow]skipped[/yellow] {k['id']}: {k['reason']}")
+        if summary["undo"]:
+            console.print("  [dim]Undo (rename under aspects/):[/dim]")
+            for u in summary["undo"]:
+                console.print(f"    {u['from']} -> {u['to']}")
     all_summaries = storage.list_all()
     elem_count = len(all_summaries)
     console.print(f"  [dim]Elements found:[/dim] {elem_count}")
@@ -207,9 +358,10 @@ def validate_cmd(path: str, strict: bool) -> None:
             console.print(f"  [yellow]![/yellow] [{loc}] {warn.message}")
 
     console.print()
+    exit_code = enforce_validate_strict(report, strict=strict)
     if report.passed and not report.warnings:
         console.print(f"[green]Passed. {elem_count} elements, no errors.[/green]")
-    elif report.passed:
+    elif exit_code == 0:
         console.print(
             f"[yellow]Passed with {len(report.warnings)} warning(s).[/yellow]"
         )
@@ -218,6 +370,35 @@ def validate_cmd(path: str, strict: bool) -> None:
             f"[red]Failed: {len(report.errors)} error(s), "
             f"{len(report.warnings)} warning(s).[/red]"
         )
+    if exit_code:
+        raise SystemExit(exit_code)
+
+
+# ======================================================================
+# validate-links
+# ======================================================================
+
+
+def _validate_links(path: str, strict: bool) -> None:
+    """Check @implements links for drift against the model and the code."""
+    from src.link_drift import validate_links
+
+    project_path = Path(path).resolve()
+    report = validate_links(repo_root=project_path, strict=strict)
+
+    if not report.cases:
+        console.print("[green]No link drift found.[/green]")
+        return
+
+    for case in report.cases:
+        console.print(
+            f"  [red]DRIFT[/red] [{case.address}] {case.reason}: {case.detail}"
+        )
+
+    if strict:
+        console.print(f"[red]Failed: {len(report.cases)} drift case(s).[/red]")
+        raise SystemExit(report.exit_code)
+    console.print(f"[yellow]{len(report.cases)} drift case(s) found.[/yellow]")
 
 
 # ======================================================================
@@ -234,25 +415,131 @@ def validate_cmd(path: str, strict: bool) -> None:
     type=click.Path(exists=True),
     help="Path to project (or SPEC_EDITOR_PROJECT)",
 )
-@click.option("--aspect", "-a", default=None, help="Show only the specified aspect")
-@click.option("--metrics", "-m", is_flag=True, help="Show metrics")
-def status_cmd(path: str, aspect: str | None, metrics: bool) -> None:
+@click.option(
+    "--aspect", "-a", default=None, help="With --list: only the specified aspect"
+)
+@click.option("--list", "list_elements", is_flag=True, help="List the elements")
+@click.option("--metrics", "-m", is_flag=True, help="Show metrics (always shown)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def status_cmd(
+    path: str,
+    aspect: str | None,
+    list_elements: bool,
+    metrics: bool,
+    json_output: bool,
+) -> None:
     """Show the state of the specification."""
+    from src.cli.commands import _quiet_logging
+    from src.mcp.restart import format_pipeline_lifecycle, report_pipeline_lifecycle
+
+    # Log lines carry element ids: keep them off the summary's stdout.
+    _quiet_logging()
     project_path = Path(path).resolve()
+    lifecycle = report_pipeline_lifecycle(project_path)
+    if not json_output:
+        # COM-2621: the pipeline lifecycle state and the running warm-up step.
+        console.print(format_pipeline_lifecycle(lifecycle), markup=False)
+        # Pre-flight environment check (spec-editor binary is critical)
+        check_environment(project_path, require_redis=False)
+    storage = shared_storage(project_path)
+    summary = _status_summary(project_path, lifecycle, storage)
 
-    # Pre-flight environment check (spec-editor binary is critical)
-    check_environment(project_path, require_redis=False)
-    storage = FilesystemStorage(project_path)
+    if json_output:
+        import json
 
-    if metrics:
-        _show_metrics(storage)
+        if list_elements:
+            summary["elements"] = _element_rows(storage, aspect)
+        click.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
 
-    if aspect:
-        elements = storage.list_aspect(aspect)
-    else:
-        elements = storage.list_all()
+    print_status_summary(summary)
+    if list_elements:
+        print_element_list(_element_rows(storage, aspect))
+    print_ui_link(project_path)
 
-    table = Table(title=f"Specification elements ({len(elements)})")
+
+@implements("COM-2804", "COM-2804.print_status_summary")
+def _status_summary(
+    project_path: Path, lifecycle: dict[str, Any], storage: FilesystemStorage
+) -> dict[str, Any]:
+    """The status summary: counts and metrics only, never an element id."""
+    report: MetricsReport = compute_metrics(storage)
+    return {
+        "project": str(project_path),
+        "pipeline": lifecycle,
+        "elements_by_status": dict(sorted(report.by_status.items())),
+        "elements_by_aspect": dict(sorted(report.aspects.items())),
+        "metrics": report.model_dump(
+            include={
+                "total_elements",
+                "total_relationships",
+                "cross_aspect_relationships",
+                "connectivity_index",
+                "orphan_elements",
+                "coverage_ratio",
+            }
+        ),
+    }
+
+
+@implements("COM-2804", "COM-2804.print_status_summary")
+def print_status_summary(summary: dict[str, Any]) -> None:
+    """Print the project, the metrics and the counts by status and by aspect."""
+    console.print(
+        f"Project: {summary['project']}",
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
+    metrics = summary["metrics"]
+    table = Table(title="Connectivity metrics")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="white")
+    table.add_row("Total elements", str(metrics["total_elements"]))
+    table.add_row("Total relationships", str(metrics["total_relationships"]))
+    table.add_row(
+        "Cross-aspect relationships", str(metrics["cross_aspect_relationships"])
+    )
+    table.add_row("Connectivity index", f"{metrics['connectivity_index']:.4f}")
+    table.add_row("Orphan elements", str(metrics["orphan_elements"]))
+    table.add_row("Coverage (confirmed)", f"{metrics['coverage_ratio']:.2%}")
+    console.print(table)
+
+    for label, key in (
+        ("status", "elements_by_status"),
+        ("aspect", "elements_by_aspect"),
+    ):
+        if not summary[key]:
+            continue
+        counts = Table(title=f"By {label}")
+        counts.add_column(label.capitalize())
+        counts.add_column("Elements")
+        for name, count in summary[key].items():
+            counts.add_row(name, str(count))
+        console.print(counts)
+
+
+@implements("COM-2805", "COM-2805.print_element_list")
+def _element_rows(storage: FilesystemStorage, aspect: str | None) -> list[dict]:
+    """The listed elements, narrowed to ``aspect``, sorted by aspect and id."""
+    items = storage.list_aspect(aspect) if aspect else storage.list_all()
+    return [
+        {
+            "id": e.id,
+            "title": e.title,
+            "aspect": e.aspect,
+            "type": e.element_type,
+            "status": e.status.value,
+            "parent": e.parent,
+        }
+        for e in sorted(items, key=lambda e: (e.aspect, e.id))
+    ]
+
+
+@implements("COM-2805", "COM-2805.print_element_list")
+def print_element_list(rows: list[dict]) -> None:
+    """Print the element table requested with ``status --list``."""
+    table = Table(title=f"Specification elements ({len(rows)})")
     table.add_column("ID", style="cyan")
     table.add_column("Title", style="white")
     table.add_column("Aspect", style="green")
@@ -260,42 +547,49 @@ def status_cmd(path: str, aspect: str | None, metrics: bool) -> None:
     table.add_column("Status", style="yellow")
     table.add_column("Parent", style="dim")
 
-    for el in sorted(elements, key=lambda e: (e.aspect, e.id)):
+    for row in rows:
         table.add_row(
-            el.id,
-            el.title,
-            el.aspect,
-            el.element_type,
-            el.status.value,
-            el.parent or "-",
+            row["id"],
+            row["title"],
+            row["aspect"],
+            row["type"],
+            row["status"],
+            row["parent"] or "-",
         )
 
     console.print(table)
 
 
-def _show_metrics(storage: FilesystemStorage) -> None:
-    report: MetricsReport = compute_metrics(storage)
-
-    table = Table(title="Connectivity metrics")
-    table.add_column("Metric", style="cyan")
-    table.add_column("Value", style="white")
-    table.add_row("Total elements", str(report.total_elements))
-    table.add_row("Total relationships", str(report.total_relationships))
-    table.add_row("Cross-aspect relationships", str(report.cross_aspect_relationships))
-    table.add_row("Connectivity index", f"{report.connectivity_index:.4f}")
-    table.add_row("Orphan elements", str(report.orphan_elements))
-    table.add_row("Coverage (confirmed)", f"{report.coverage_ratio:.2%}")
-    console.print(table)
-
-    if report.aspects:
-        aspect_table = Table(title="By aspect")
-        aspect_table.add_column("Aspect")
-        aspect_table.add_column("Elements")
-        for name, count in sorted(report.aspects.items()):
-            aspect_table.add_row(name, str(count))
-        console.print(aspect_table)
+UI_HOST = "127.0.0.1"
 
 
+def _ui_running(port: int, host: str = UI_HOST) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def ui_port(project_path: str | Path) -> int:
+    """The web UI port of ``project_path``, read from its registry record (COM-2056)."""
+    from src.config.project_registry import project_ports
+
+    return project_ports(project_path)["ui"]
+
+
+@implements("COM-1349")
+def print_ui_link(project_path: str | Path) -> None:
+    """Print the web interface line with a running / not running state."""
+    port = ui_port(project_path)
+    state = "running" if _ui_running(port) else "not running"
+    console.print(
+        f"Web interface: spec-editor ui → http://{UI_HOST}:{port} ({state})",
+        markup=False,
+        highlight=False,
+    )
 
 
 def _print_log(log_file: Path, lines: int = 0) -> None:
@@ -334,7 +628,7 @@ def _print_entry(entry):
         decision = entry.get("decision", "")
         if decision == "TERMINATED":
             # Pretty completion summary
-            console.print(f"\n[bold green]═══   ═══[/bold green]")
+            console.print("\n[bold green]═══   ═══[/bold green]")
             for line in reason.split("\n"):
                 console.print(f"  {line}")
             console.print()

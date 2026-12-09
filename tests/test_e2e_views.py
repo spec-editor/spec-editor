@@ -21,7 +21,7 @@ Reference implementations mirrored here:
       going through MCP tool calls.
 
 Frontend/MCP wiring: rather than the Next.js dev server's own ``/api/mcp``
-rewrite (which needs ``SPEC_MCP_PORT`` baked in at request time), the page
+rewrite (which needs ``SPEC_MCP_URL`` baked in at request time), the page
 is given ``window.__SPEC_EDITOR_MCP_PORT__`` via ``add_init_script`` before
 first navigation — see ``src/mcp/McpClient.ts::getMcpUrl`` — so the browser
 talks to the MCP HTTP server directly regardless of which port Next.js
@@ -41,7 +41,6 @@ keeps the network perpetually busy).
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import sys
 import time
@@ -49,6 +48,17 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
+
+from src.tracing import verifies
+
+pytestmark = pytest.mark.usefixtures("loopback_listener")
+
+from tests.installation_isolation import (
+    allocate_worker_port,
+    package_workspace,
+    start_mcp_http,
+    stop_process,
+)
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -92,9 +102,7 @@ _FATAL_CONSOLE_MARKERS = ("TypeError", "ReferenceError")
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return allocate_worker_port()
 
 
 def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
@@ -118,29 +126,22 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
 
 
 def _start_mcp(project_path: str, mcp_port: int) -> subprocess.Popen:
-    return subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"from src.mcp.server import mcp_server; "
-            f"mcp_server(path='{project_path}', transport='http', port={mcp_port}, host='127.0.0.1')",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
+    return start_mcp_http(project_path, mcp_port)
 
 
 def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
-    frontend_dir = REPO_ROOT / "packages" / "frontend"
+    frontend_dir = package_workspace("frontend")
     env = __import__("os").environ.copy()
-    env["SPEC_MCP_PORT"] = str(mcp_port)
+    # The /api/mcp proxy takes the stand's full MCP address (REQ-112).
+    env["SPEC_MCP_URL"] = f"http://127.0.0.1:{mcp_port}/mcp"
+    env["SPEC_NEXT_DIST_DIR"] = ".next"
     return subprocess.Popen(
         ["npm", "run", "dev", "--", "-p", str(frontend_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(frontend_dir),
         env=env,
+        start_new_session=True,
     )
 
 
@@ -149,13 +150,20 @@ def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
 # =============================================================================
 
 
+@verifies("REQ-216", "COM-2817", note="the pinned build is a macOS application.")
 def test_all_views_load_without_errors(tmp_path: Path) -> None:
     """Diagram and Trace map each render their root container, show their
-    expected content, and throw no pageerror / TypeError / ReferenceError."""
+    expected content, and throw no pageerror / TypeError / ReferenceError.
+
+
+    """
     if sync_playwright is None:
         pytest.skip("playwright is not installed")
     if not CHROME_BINARY.exists():
-        pytest.skip(f"Chromium test binary not found at {CHROME_BINARY}")
+        pytest.skip(
+            f"macOS Chromium test binary not found at {CHROME_BINARY} "
+            f"(platform: {sys.platform})"
+        )
 
     project = build_project(tmp_path / "e2e-views-project")
     mcp_port = _free_port()
@@ -167,13 +175,17 @@ def test_all_views_load_without_errors(tmp_path: Path) -> None:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
 
         frontend_proc = _start_frontend(mcp_port, frontend_port)
-        assert _wait_for_http(frontend_port, timeout=30.0), "Frontend dev server didn't start"
+        assert _wait_for_http(frontend_port, timeout=30.0), (
+            "Frontend dev server didn't start"
+        )
 
         base_url = f"http://127.0.0.1:{frontend_port}/"
 
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(executable_path=str(CHROME_BINARY), headless=True)
+                browser = pw.chromium.launch(
+                    executable_path=str(CHROME_BINARY), headless=True
+                )
             except PlaywrightError as exc:
                 pytest.skip(f"Could not launch Chromium test binary: {exc}")
                 return
@@ -202,34 +214,49 @@ def test_all_views_load_without_errors(tmp_path: Path) -> None:
                     console_errors.clear()
 
                     page.evaluate(
-                        "(v) => window.localStorage.setItem('specEditor.viewMode', v)", view
+                        "(v) => window.localStorage.setItem('specEditor.viewMode', v)",
+                        view,
                     )
-                    page.reload(wait_until="load")
+                    # The bare root always opens Inbox (REQ-193); a named view restores
+                    # the stored view mode.
+                    page.goto(f"{base_url}?view={view}", wait_until="load")
                     page.wait_for_timeout(4000)
 
-                    assert not page_errors, f"[{view}] uncaught pageerror(s): {page_errors}"
-                    assert not console_errors, f"[{view}] fatal console error(s): {console_errors}"
+                    assert not page_errors, (
+                        f"[{view}] uncaught pageerror(s): {page_errors}"
+                    )
+                    assert not console_errors, (
+                        f"[{view}] fatal console error(s): {console_errors}"
+                    )
 
                     root = page.locator(f'[data-testid="view-{view}"]')
-                    assert root.count() >= 1, f"[{view}] root container [data-testid=view-{view}] not found"
-
-                    if view == "trace":
-                        count = page.locator('[data-testid="view-trace"] .react-flow__node').count()
-                        assert count > 0, "trace: expected >0 .react-flow__node"
+                    assert root.count() >= 1, (
+                        f"[{view}] root container [data-testid=view-{view}] not found"
+                    )
 
                     screenshot_path = tmp_path / f"view-{view}.png"
                     page.screenshot(path=str(screenshot_path))
+
+                # The Trace map graph itself: Design × Graph `view=trace` is
+                # the Atlas plugin's traces (REQ-178); the React Flow trace
+                # map stays under Run × Graph, drawn for a selected element.
+                page.goto(
+                    f"{base_url}?time=run&media=image&view=lifecycle&element=MOD-1",
+                    wait_until="load",
+                )
+                nodes = page.locator('[data-testid="view-run-image"] .react-flow__node')
+                nodes.first.wait_for(state="visible", timeout=15000)
+                assert not page_errors, (
+                    f"[run-image] uncaught pageerror(s): {page_errors}"
+                )
+                assert not console_errors, (
+                    f"[run-image] fatal console error(s): {console_errors}"
+                )
+                assert nodes.count() > 0, "trace map: expected >0 .react-flow__node"
+
+                page.screenshot(path=str(tmp_path / "view-run-image.png"))
             finally:
                 browser.close()
     finally:
-        if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-        mcp_proc.terminate()
-        try:
-            mcp_proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            mcp_proc.kill()
+        stop_process(frontend_proc, process_group=True)
+        stop_process(mcp_proc)

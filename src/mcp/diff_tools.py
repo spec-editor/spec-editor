@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any
 
 from src.diff.changeset import VALID_SCOPE_KINDS, build_changeset
-from src.journal.projections import get_projection
-from src.storage.blobs import BlobStore
+from src.journal.projections.element_versions import read_element_versions
+from src.storage.content_store import ContentStore
 from src.storage.parser import parse_md_text
+from src.tracing import implements
 
 _PROJECT_PATH_PROPERTY = {
     "type": "string",
@@ -39,6 +40,7 @@ _PROJECT_PATH_PROPERTY = {
 # ======================================================================
 
 
+@implements("COM-2028", note="the first plugin's ``changeset_builder`` answers")
 def changeset_get(
     project_path: str | Path,
     storage: Any,
@@ -59,7 +61,24 @@ def changeset_get(
     default true) unions in code deltas — see
     :func:`src.diff.changeset.build_changeset`'s docstring for the
     per-scope code-range rule.
+
+
+    instead, when one is installed.
     """
+    from src.hooks import get_plugins
+
+    for plugin in get_plugins():
+        builder = plugin.changeset_builder(storage, str(project_path))
+        if builder is not None:
+            return builder(
+                scope_kind=scope_kind,
+                scope_id=scope_id,
+                since_ts=since_ts,
+                until_ts=until_ts,
+                agent=agent,
+                include_content=include_content,
+                include_code=include_code,
+            )
     if scope_kind not in VALID_SCOPE_KINDS:
         return {
             "error": (
@@ -157,10 +176,11 @@ def element_at(
     ``{"element": <Element dict>, "text": <raw .md text>}``, or
     ``{"error": ...}`` if no blob exists for ``hash``.
     """
-    blobs = BlobStore(project_path)
+    blobs = ContentStore(project_path, subdir="blobs")
     text = blobs.get(hash)
     if text is None:
         return {"error": f"No stored version found for hash {hash!r}"}
+    assert isinstance(text, str)  # text-mode blob
     schema = getattr(storage, "schema", None)
     element = parse_md_text(text, schema=schema)
     return {"element": element.model_dump(mode="json"), "text": text}
@@ -208,7 +228,7 @@ def element_versions(project_path: str | Path, *, element_id: str) -> dict[str, 
     no recorded versions (never written, or journal disabled at write
     time) returns an empty ``versions`` list rather than an error.
     """
-    state = get_projection(project_path, "element_versions")
+    state = read_element_versions(project_path, element_id=element_id)
     entry = state.get("elements", {}).get(element_id)
     if entry is None:
         return {"element_id": element_id, "versions": [], "current_hash": None}
@@ -216,6 +236,42 @@ def element_versions(project_path: str | Path, *, element_id: str) -> dict[str, 
         "element_id": element_id,
         "versions": entry.get("versions", []),
         "current_hash": entry.get("current_hash"),
+    }
+
+
+@implements("COM-1603")
+def check_version_chain_tool(project_path: str | Path, storage: Any) -> dict[str, Any]:
+    """One-time read-only check of the version chain (COM-1603)."""
+    from src.journal.reader import JournalReader
+    from src.storage.version_chain import check_version_chain
+
+    events = [
+        {
+            "kind": ev.kind,
+            "seq": ev.seq,
+            "run_id": ev.run_id,
+            "payload": dict(ev.payload or {}),
+        }
+        for ev in JournalReader(Path(project_path)).iter_events(
+            kinds=["element/changed"]
+        )
+    ]
+    return check_version_chain(project_path, storage._aspects_path, events)
+
+
+def check_version_chain_schema() -> dict[str, Any]:
+    return {
+        "name": "check_version_chain",
+        "description": (
+            "[Diff] One-time check: list the elements whose file differs from "
+            "their last recorded version and the chain breaks grouped by "
+            "reason. Read-only; rewrites no file."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_path": _PROJECT_PATH_PROPERTY},
+            "required": ["project_path"],
+        },
     }
 
 
@@ -237,9 +293,3 @@ def element_versions_schema() -> dict[str, Any]:
             "required": ["project_path", "element_id"],
         },
     }
-
-
-
-
-
-

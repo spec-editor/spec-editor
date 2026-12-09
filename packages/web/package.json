@@ -1,0 +1,21 @@
+{
+  "name": "@spec-editor/web",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Spec Editor web UI shell",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "check:spec-markup": "vitest run src/__tests__/specIdMarkupDom.test.tsx"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "jsdom": "^25.0.0",
+    "vitest": "^2.1.0"
+  }
+}

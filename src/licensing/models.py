@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -16,9 +15,9 @@ from pydantic import BaseModel, Field
 class ProductTier(str, Enum):
     """Product tier determined by license validation."""
 
-    FREE = "free"          # No license key — core spec-editor features only
-    PRO = "pro"            # Valid Pro license — cycle plugin, multi-agent codegen
-    CLOUD = "cloud"        # Cloud token key — LLM proxy access
+    FREE = "free"  # No license key — core spec-editor features only
+    PAID = "paid"  # Valid paid license — cycle plugin, multi-agent codegen
+    CLOUD = "cloud"  # Cloud token key — LLM proxy access
 
 
 class LicenseStatus(BaseModel):
@@ -31,8 +30,8 @@ class LicenseStatus(BaseModel):
     purchase_date: str = Field(default="")
     refunded: bool = Field(default=False)
     chargebacked: bool = Field(default=False)
-    subscription_cancelled_at: Optional[str] = Field(default=None)
-    subscription_failed_at: Optional[str] = Field(default=None)
+    subscription_cancelled_at: str | None = Field(default=None)
+    subscription_failed_at: str | None = Field(default=None)
     subscription_cancelled: bool = Field(default=False)
     subscription_failed: bool = Field(default=False)
     seat_limit: int = Field(default=1)
@@ -68,8 +67,8 @@ class LicenseInfo(BaseModel):
     """Aggregated license information for display."""
 
     status: LicenseStatus
-    cloud_balance: Optional[CloudTokenBalance] = None
-    cache_age_seconds: Optional[float] = Field(
+    cloud_balance: CloudTokenBalance | None = None
+    cache_age_seconds: float | None = Field(
         default=None,
         description="Age of the cached validation result",
     )

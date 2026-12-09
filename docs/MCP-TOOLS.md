@@ -1,0 +1,93 @@
+# MCP tools
+
+Public MCP tools of the core server, one line each: name and purpose. Checked against the registry by `test_docs_match_registry`.
+
+- `add_relationship` — Add a relationship between elements.
+- `agent_health` — [Registry] Per-agent health snapshot: LLM call/cost counters vs. budget (calls_ratio, cost_ratio), cache_hit_ratio, task/delegation outcomes, staleness (last_seen_ts > 30min AND no recent heartbeat...
+- `allocate_id` — Reserve and return the next free id for a prefix (e.g. 'MOD', 'REQ'), without writing an element
+- `analyze_image` — [Export] Analyze an image (diagram, screenshot, mockup) using local vision LLM. Runs fully offline
+- `answer_question` — Dismiss a question from questions.jsonl
+- `atlas_add_relationship` — Add one exact relationship record (own record id) at expected_revision.
+- `atlas_allocate_id` — Reserve an id for a new element; the revision is unchanged.
+- `atlas_delete_element` — Delete an element with the storage cascade at expected_revision.
+- `atlas_remove_relationship` — Remove one relationship record by record id at expected_revision.
+- `atlas_write_element` — Create (allocated id, refused when taken, never merged by title) or update (only provided fields change) an element at expected_revision.
+- `capabilities` — [System] Read-only capability discovery
+- `changeset_get` — [Diff] Build a ChangeSet: first-before/last-after deltas for every element touched within a scope. scope_kind is one of: element (an element's full history), run (one run's touched elements), run_t...
+- `check_analysis_doc` — Check an analysis document (elements, links, questions) against the model and list every violation
+- `check_version_chain` — [Diff] One-time check: list the elements whose file differs from their last recorded version and the chain breaks grouped by reason
+- `cleanup_deprecated_sources` — Select deprecated, or confirmed and released, sources of any kind whose linked elements are all confirmed or deprecated
+- `code_bindings` — [Spec] An element's @implements code bindings (path, line, symbol, language, revision, drift); a MOD aggregates its children.
+- `compact_context` — [Agent] Compact the agent context to free memory
+- `confirm_relationship` — Confirm a relationship, clearing its suspect-link state (ENT-002, FIE-027): re-takes both endpoints' content snapshots, refreshes linked_at, and records confirmed_by/confirmed_at.
+- `coverage_divergence` — [Spec] Model/code divergence sections of the coverage report.
+- `delete_element` — Delete an element by ID. force=true requires human confirmation to delete protected sources.
+- `delivery_board` — [Journal] Run-time delivery lanes in one call (analysis, manager, coding, testing, devops, owner, closed_unconfirmed): one row per element in flight with an event inside the window, from the delive...
+- `duty_summary_get` — [Duty] The duty summary of an arbitrary interval [since, until), assembled from the journal alone (COM-353): failures, done/verified/released, account limits and interventions, each row with a ref...
+- `element_at` — [Diff] Get one stored version of an element by its blob hash: the parsed element plus its raw markdown text
+- `element_attributes` — [Spec] Attributes of specific elements — the part list_all_elements deliberately leaves out
+- `element_events` — [Journal] Raw events with payloads for one element, oldest first, paginated by seq cursor (limit <= 200).
+- `element_versions` — [Diff] List one element's version history: for each version, seq/ts/run_id/agent/action/before_hash/after_hash, plus the element's current_hash
+- `element_view` — [Spec] One element's view along the time (design-time/run-time) x media (text/image/dynamic) axes, in one call
+- `export_srs` — [Export] Export specification to SRS format (IEEE 830)
+- `find_related` — [Spec] Find elements related to the specified one.
+- `generate_diagram` — [Export] Generate a Mermaid diagram for a specification aspect
+- `get_file_tree` — [Code] Show project file structure
+- `get_lineage` — [Spec] Full transitive ancestor/descendant lineage of an element (WID-062), grouped by direction and relationship type.
+- `get_methodology` — [Spec] Get the methodology description.
+- `get_project_info` — [Project] Get full methodology + statistics for any project without loading it
+- `get_question` — [Agent] One question in full by id (text, answer, options, context), whatever its status.
+- `get_trace` — [Runtime] Effective trace level of an element on a host and its origin (own, inherited from an ancestor id, or methodology default).
+- `get_view_layout` — [Visual] Read the saved layout of a profile and scope (visual/layouts/<profile>/<scope>.json).
+- `git_branches` — [Export] List git branches
+- `git_diff` — [Export] Get current unstaged git diff for a spec element file
+- `git_history` — [Export] Get git commit history for a spec element file
+- `inbox` — [Journal] What is waiting for an addressee: open questions for for_role (or every open question for '', 'operator', 'human').
+- `is_run_active` — [Project] Check if an agent run is currently executing in the project
+- `journal_query` — [Journal] Query the append-only run/agent/tool journal
+- `list_all_elements` — [Spec] List all project elements with optional pagination (REQ-003)
+- `list_aspect` — [Spec] List all elements of an aspect with optional pagination (REQ-003).
+- `list_diagram_types` — [Export] List available diagram types for an aspect
+- `list_hosts` — [Journal] List implementation hosts grouped by kind (dev / test / prod), each with its current commit, last deploy time, plan and an open-bug count.
+- `list_projects` — [Project] List all discovered spec-editor projects with methodology summaries
+- `list_questions` — [Agent] Show open agent questions from questions.jsonl. status=all — all questions.
+- `list_skills` — [Skills] Level 2 of the skills catalog: metadata and triggers of the skills you name (from the index in your prompt)
+- `list_trace` — [Runtime] Elements with a host trace level: element, host, level, expiry and origin (own, or inherited from the nearest ancestor).
+- `load_card` — [Spec] Ready element card aggregate from journal projections, with no event replay.
+- `notify_analysts_confirmed` — Ask the analysts to check that the fix of every confirmed SRC-BUG-* is recorded in the requirements (puts a question in the Inbox).
+- `pipeline_status` — [Registry] Light pipeline status for the header indicator: engine_running, per-role working/stopped, paused_roles with reasons, pool_parked, roles_without_account, stand_stale
+- `prerequisites_get` — [Journal] For a source or element: its open depends_on prerequisites with their stage, and its runtime waits
+- `profile_capture` — Capture a CPU/GIL profile of a process target.
+- `profile_get` — Read a captured profile artifact.
+- `profile_list` — List persisted runtime profiles, newest first, optionally for one host and/or revision.
+- `projection_get` — [Journal] Get a read-model projection folded from the journal event stream
+- `query_runtime` — [Runtime] Operation events of an element and all its descendants (the whole project without element), oldest to newest, in pages: pass next_cursor back as cursor for the next older page
+- `read_element` — [Spec] Read an element by ID. Use deep=true to also get children, parent, and relationship targets in one call
+- `read_operator_kpis` — [Stats] Cost per confirmed source and median lead time per stage from recorded per-source cost and stage minutes. Read-only
+- `read_source_document` — [Export] Read RAW input documents from source/ folder (chats, PDFs, text files)
+- `registry_get` — [Registry] Get the agent/team registry: teams, agents (skills, aspects, resolved llm route, budget, memory, delegation, gates, paused, source, role_ref, and the composed-agent provenance composed/s...
+- `remove_relationship` — Remove a relationship.
+- `request_clarification` — Request clarification from a person: files a question with answer options in the Inbox and does not block work.
+- `request_helper` — Request a helper analyst for a specific task.
+- `run_metrics` — [Spec] Compute connectivity metrics.
+- `run_transcript_get` — [Runtime] The recorder's jsonl transcript records of one run, by part (system/user/response/tools/all, default all)
+- `run_validate` — [Spec] Run MCP specification validation.
+- `runtime_summary` — [Journal] Aggregate of journal events over an element's subtree: summary first (run/check/failure and per-kind counts), then the 10 most recent events without payloads, from one windowed element-in...
+- `search_elements` — [Spec] Full-text search by ID, title, and content with optional pagination (REQ-003)
+- `set_trace` — [Runtime] Set the trace level of an element on a host. debug/trace require ttl (seconds).
+- `set_view_layout` — [Visual] Save the layout of a profile and scope to visual/layouts/<profile>/<scope>.json.
+- `spec_editor_system` — [System] Teams, agents, tasks, questions, chat, capture, convert, pause toggles, and the pipeline runner
+- `summarize_runtime` — [Runtime] Event counts per time bin and level, computed by the event store (no raw events), for an element and its descendants or the whole system.
+- `tool_usage` — [Stats] Calls per role x tool from mcp/tool_called events and coder/tester tool_use records, with p50/p95 latency, read-vs-write share, top elements read, and tokens/$ per role (window) and per task
+- `trace_run` — [Runtime] Every operation event of one run_id from the project event store, oldest first. run_id is required.
+- `tree` — [Spec] Permanent left-hand element tree, one call: every aspect's parent/child hierarchy with a per-node element count
+- `usage_sums_get` — [Stats] Tokens and equivalent (list-price) cost of a source or an element, summed per task, plan, element and source. Read-only
+- `verify_implements` — [Trace] Check that implementation elements declare resolvable implements links. element_id limits the check to one element
+- `verify_traceability` — [Trace] Check the declared links between aspects (source to requirement to component and the others): reports broken links and elements with no source
+- `view_skill` — [Skills] Level 3 of the skills catalog: the full SKILL.md text of one named skill
+- `write_element` — Create or update an element.
+- `write_elements` — Write a list of elements in one call (each item takes the write_element arguments); the index is updated incrementally.
+- `claim_session_task` — List the open plan tasks, or claim one for a session
+- `handback_session_task` — Hand a claimed task back with its report through the coder_done gate
+- `show_task_holder` — Show which session holds which task
+- `wait_for_task_event` — Wait, polling the event file only, until a task has a new event

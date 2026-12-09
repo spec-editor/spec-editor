@@ -23,11 +23,15 @@ venv/
 hooks.yaml
 # Real API keys, license keys — use local.example.yaml
 local.yaml
+# Real public REST API keys — use public_api_keys.example.yaml
+public_api_keys.yaml
 
 # ──────────────────────────────────────────────────────────────
 # IDE / Editor
 # ──────────────────────────────────────────────────────────────
 .vscode/
+# the plugin ships a command-started .mcp.json (COM-2049)
+# the plugin ships a command-started .mcp.json (COM-2049)
 .idea/
 *.swp
 *.swo
@@ -74,6 +78,8 @@ non_functional/
 aspects/
 !data/examples/bookstore/aspects/
 !data/examples/bookstore/aspects/**
+# @implements COM-642 -- the negation above must not publish Finder metadata.
+data/examples/bookstore/aspects/**/.DS_Store
 
 # ──────────────────────────────────────────────────────────────
 # Project-local overrides (templates are tracked instead)
@@ -82,6 +88,9 @@ source/
 methodology.yaml
 !data/methodology.yaml
 agents.yaml
+# Runtime registry of task-composed agents (written by the pipeline)
+agents.composed.yaml
+agents.composed.yaml.lock
 # Copied from data/skills.yaml by spec-editor init
 skills.yaml
 
@@ -101,6 +110,8 @@ sources_raw/
 # Agent execution logs
 # ──────────────────────────────────────────────────────────────
 logs/
+# REQ-376: the files-browser test fixture is a source file, not an agent log
+!tests/fixtures/files_browser/logs/
 
 # ──────────────────────────────────────────────────────────────
 # Test / CI artifacts
@@ -120,12 +131,13 @@ new_features.txt
 deploy.yaml
 
 # ──────────────────────────────────────────────────────────────
-# Paid / Pro content — NOT in OSS repo
+# Paid / plugin content — NOT in OSS repo
 # ──────────────────────────────────────────────────────────────
 paid-methodologies/
 # Cloud token proxy backend (paid)
 cloud-proxy/
-plugins/
+plugins/*
+!plugins/atlas/
 # GumRoad API integration (paid)
 src/licensing/gumroad.py
 
@@ -158,6 +170,7 @@ landing/
 # ──────────────────────────────────────────────────────────────
 backend/
 run.log
+!tests/fixtures/files_browser/logs/run.log
 
 # ──────────────────────────────────────────────────────────────
 # Agent skills (personal / custom)
@@ -199,6 +212,10 @@ packages/vscode-extension/.vscode-test/
 # ──────────────────────────────────────────────────────────────
 packages/frontend/.next/
 packages/frontend/out/
+packages/frontend/.export.lock
+# COM-1778: temporary frontend build output is excluded from publication.
+packages/frontend/tmp/
+packages/frontend/.next-*/
 packages/frontend/node_modules/
 
 # ──────────────────────────────────────────────────────────────
@@ -212,6 +229,8 @@ packages/vscode-extension/out/
 # Rust / Zed extension build output
 # ──────────────────────────────────────────────────────────────
 packages/zed-extension/target/
+crates/*/target/
+/target/
 
 # ──────────────────────────────────────────────────────────────
 # JetBrains extension build output
@@ -229,6 +248,8 @@ docs/SEARCH_SYMBOL_BENCHMARK.md
 docs/TEST_COVERAGE.md
 nohup.out
 /journal/
+# Generated live-journal performance sample (@implements COM-1657)
+/journal_fixture/
 
 # ──────────────────────────────────────────────────────────────
 # e2e (packages/e2e) — run output and generated fixture project
@@ -241,6 +262,12 @@ packages/e2e/replays/
 # Backups written by `spec-editor migrate`
 *.bak-*
 
+# Operator hotfix backups and editor scratch files (@implements COM-1957)
+*.bak
+*.bak_*
+*.orig
+*~
+
 # Local-only tooling and editor state (never published)
 .claude/skills/
 .claude/worktrees/
@@ -249,4 +276,83 @@ proxy/
 
 # Runtime state of the dogfooding project in this checkout
 questions.jsonl
+questions.jsonl.*.tmp
+questions.jsonl.lock
+questions.counter
+questions.counter.tmp
+.owner_push.json.lock
 dry_run_output/
+
+# Log-channel read offsets (runtime state of the file_log channel)
+.file_log_state.json
+
+# Append lock of the local stats store (runtime state, not data)
+delivery/stats/.tasks-*.jsonl.lock
+
+# Per-run coder worktrees (COM-073/COM-300) and the deploy snapshots the
+# build and the live server read (COM-301): both are local checkouts, never
+# content of the repository.
+.worktrees/
+.deploy-snapshots/
+
+# Runtime state as a whole (@implements REQ-111). Nothing under it is tracked
+# today; a file that must be tracked is added explicitly with `git add -f`
+# (git keeps tracking it), since `!runtime/<file>` cannot re-include a path
+# under an ignored directory.
+runtime/
+
+# Quarantined corrupt files and pre-merge backups
+*.corrupt*
+*.before_merge
+packages/frontend/.next-deploy/
+delivery/*
+!delivery/routing.yaml
+.release-check/
+# Runtime leftovers of local runs: release-check queue locks, a fixture written at the
+# repository root, a folder named by an unexpanded "$TMPDIR"
+.release-check-queue/
+/sse-fixture/
+plugins/atlas/$TMPDIR/
+# Root npm files the single npm layout forbids (tests/test_npm_single_layout.py)
+/package.json
+/pnpm-workspace.yaml
+# Local test-run output (scripts/test-sn1.sh, parallel pytest reports; operator 22.10)
+/runs/
+
+# vitest cache/results
+.vite/
+
+# atlas plugin build outputs and local inputs (built in CI / generated by the product)
+plugins/atlas/dist-plugin/
+plugins/atlas/dist-harness/
+plugins/atlas/test-results-plugin/
+plugins/atlas/.local/
+plugins/atlas/target/
+# COM-1506: copied atlas sources that the generic `build/` and `index.html` rules above would drop
+# from the tree (`npm run check` type-checks vite configs importing tools/build/scoped-css.ts)
+!plugins/atlas/tools/build/
+!plugins/atlas/harness/index.html
+!crates/viz-source-spec-editor/fixtures/**
+dist-native/
+/packages/frontend/.e2e-build.lock/
+
+# Local native-core wheel builds (SRC-BUG-1030); never part of the public tree
+/.local/
+
+# Local handoff / status notes
+/current-status.MD
+
+# JetBrains IntelliJ Platform Gradle plugin cache
+.intellijPlatform/
+
+# Local Claude Code settings & private/runtime operator state
+/.claude/settings.json
+/.blue-revisions/
+/backups/
+/owner_push.json
+/provider_outages.json
+/standing_decisions.jsonl
+/duty_classes.json
+/packages/frontend/.atlas_smoke_promoted
+/Product/
+

@@ -2,15 +2,18 @@
 
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import structlog
 
 from src.config.settings import Settings
+from src.tracing import implements
+from src.utils.log_signature import stamp_signature
 
 
 def setup_logging(settings: Settings) -> None:
-    """Configure structlog and FeatureLogger according to settings."""
+    """Configure structlog and the tracing scenario filters according to settings."""
 
     log_level = getattr(logging, settings.log_level.upper(), logging.INFO)
 
@@ -26,6 +29,7 @@ def setup_logging(settings: Settings) -> None:
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
+        stamp_signature,  # COM-956
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.dev.set_exc_info,
     ]
@@ -49,31 +53,40 @@ def setup_logging(settings: Settings) -> None:
 
     # If a file is specified — add a file handler to the root logger
     if settings.log_file:
-        log_path = Path(settings.log_file)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_path, encoding="utf-8")
-        file_handler.setLevel(log_level)
-        logging.getLogger().addHandler(file_handler)
-
-    # Enable feature tracing for specified scenarios
-    _setup_trace_scenarios(settings)
+        install_rotating_log_handler(
+            Path(settings.log_file),
+            max_file_mb=settings.log_retention_max_file_mb,
+            backups=settings.log_retention_backups,
+            level=log_level,
+        )
 
 
-def _setup_trace_scenarios(settings: Settings) -> None:
-    """Parse SPEC_EDITOR__TRACE_SCENARIOS and enable FeatureLogger filters."""
-    from src.tracing import FeatureLogger
+@implements("COM-1006", "COM-1007")
+def install_rotating_log_handler(
+    log_path: Path,
+    *,
+    max_file_mb: int = 50,
+    backups: int = 3,
+    level: int = logging.INFO,
+    logger: logging.Logger | None = None,
+) -> logging.Handler:
+    """Attach a size-rotating file handler for server and loop logs.
 
-    raw = settings.trace_scenarios.strip()
-    if not raw:
-        return
 
-    if raw == "*":
-        FeatureLogger.enable_all()
-    else:
-        for sid in raw.split(","):
-            sid = sid.strip()
-            if sid:
-                FeatureLogger.enable(sid)
+
+    Rotates at ``logging.retention.max_file_mb`` keeping ``backups`` files.
+    Not for per-run LLM transcripts, which are append-only (REQ-007).
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        log_path,
+        maxBytes=max_file_mb * 1024 * 1024,
+        backupCount=backups,
+        encoding="utf-8",
+    )
+    handler.setLevel(level)
+    (logger or logging.getLogger()).addHandler(handler)
+    return handler
 
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:

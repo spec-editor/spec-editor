@@ -21,10 +21,11 @@ import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from src.config import get_logger
 from src.journal.models import JournalEvent
+from src.tracing import implements
 
 logger = get_logger(__name__)
 
@@ -144,6 +145,7 @@ def emit(
     agent: str | None = None,
     elements: Iterable[str] = (),
     env: str | None = None,
+    ts: str | None = None,
 ) -> JournalEvent | None:
     """Best-effort journal emit. Never raises.
 
@@ -154,7 +156,13 @@ def emit(
     raising) if the journal is disabled, the project path cannot be
     resolved, or the write fails for any reason — producers must keep
     working even when the journal does not.
+
+    ``ts`` lets a producer that already knows the moment its event
+    belongs to (a simulated tick, a replay) stamp the event with that
+    moment instead of the wall clock — the writer defaults to
+    :func:`~src.journal.models.now_ts` only when ``ts`` is left out.
     """
+    resolved_project_path = None
     try:
         # Local import: avoids a hard import-time dependency and lets the
         # kill switch / cache live in src.journal without a cycle.
@@ -162,9 +170,7 @@ def emit(
 
         ctx = get_run_context()
         resolved_project_path = (
-            project_path
-            or ctx["project_path"]
-            or os.environ.get("SPEC_EDITOR_PROJECT")
+            project_path or ctx["project_path"] or os.environ.get("SPEC_EDITOR_PROJECT")
         )
         if not resolved_project_path:
             return None
@@ -181,7 +187,50 @@ def emit(
             agent=agent or ctx["agent"],
             elements=list(elements),
             env=env or ctx["env"],
+            ts=ts,
         )
     except Exception as exc:
-        logger.debug("journal_emit_failed", kind=kind, error=str(exc))
+        from src.journal.store import (
+            busy_deadline,
+            record_dropped_event,
+            report_error_once,
+        )
+
+        # A failing writer (not a bad kind/payload) is counted as journal_emit_failed (COM-955).
+        # Under emit_op_event's bounded inline write the caller defers the event or
+        # counts the drop under its own kind (COM-844, COM-1147).
+        if busy_deadline.get() is None or isinstance(exc, ValueError):
+            record_dropped_event(
+                kind if isinstance(exc, ValueError) else "journal_emit_failed", exc
+            )
+
+        from src.journal.writer import (
+            JournalContinuityError,
+            report_journal_write_refused,
+        )
+
+        if isinstance(exc, JournalContinuityError) and resolved_project_path:
+            report_journal_write_refused(resolved_project_path, exc)  # COM-1246
+        report_error_once("emit", exc)
         return None
+
+
+@implements("COM-2195")
+class WriteProvenance(TypedDict):
+    """Keyword arguments ``write_element`` takes for the ambient provenance."""
+
+    actor: str | None
+    run_id: str | None
+
+
+@implements("COM-702")
+def status_provenance(default_actor: str | None = None) -> WriteProvenance:
+    """The ambient actor and run id, as ``write_element`` keyword arguments.
+
+    Outside a run context the actor is ``default_actor`` (an explicit
+    ``agent:<role>`` / ``human:cli``).
+
+
+    """
+    ctx = get_run_context()
+    return {"actor": ctx["agent"] or default_actor, "run_id": ctx["run_id"]}

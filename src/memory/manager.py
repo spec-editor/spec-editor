@@ -2,18 +2,26 @@
 fans out lifecycle hooks to its configured :class:`~src.memory.base.MemoryProvider`
 instances.
 
-Layer order (fixed): ``persona -> customer -> personal -> episodic -> task``.
-``persona``/``task`` are the literal strings the caller passes in;
+Layer order (fixed): ``persona -> soul -> customer -> personal -> episodic
+-> task``. ``persona``/``task`` are the literal strings the caller passes
+in; ``soul`` is the caller-supplied, run-start-frozen text of the role's
+SOUL identity file (see :mod:`src.roles.soul_loader`, COM-054) — a block
+kept independent of the ``customer``/``personal`` MEMORY-snapshot layers
+below it, since identity (human-edited, fixed) and MEMORY (agent-curated,
+adapts with experience) are deliberately not the same block;
 ``customer``/``personal`` come from each provider's ``customer_block`` /
 ``system_prompt_block``; ``episodic`` comes from each provider's
-``prefetch``. The concatenation of persona+customer+personal is the
+``prefetch``. The concatenation of persona+soul+customer+personal is the
 *stable prefix* — it does not change within a session (providers freeze
-their snapshot in ``initialize``), which is what keeps LLM prompt caching
-effective; episodic/task vary every turn.
+their snapshot in ``initialize``, and ``soul`` is frozen at construction),
+which is what keeps LLM prompt caching effective; episodic/task vary every
+turn.
 
 Every :meth:`assemble` call emits a ``prompt/assembled`` journal event
 with layer sizes and hashes only — never prompt text (see
 ``src/journal/models.py::check_privacy``).
+
+
 """
 
 from __future__ import annotations
@@ -25,13 +33,16 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from src.config import get_logger
-from src.journal.context import emit as journal_emit
 from src.memory.base import MemoryProvider
 from src.providers.base import Message, ToolDef
+from src.tracing import emit_op_event, implements, implements_module
+
+implements_module("COM-054")
+
 
 logger = get_logger(__name__)
 
-_LAYER_ORDER = ("persona", "customer", "personal", "episodic", "task")
+_LAYER_ORDER = ("persona", "soul", "customer", "personal", "episodic", "task")
 
 
 def _hash16(text: str) -> str:
@@ -62,10 +73,16 @@ class MemoryManager:
         project_path: str | Path,
         agent_key: str,
         providers: list[MemoryProvider],
+        *,
+        soul: str = "",
     ) -> None:
         self._project_path = Path(project_path)
         self.agent_key = agent_key
         self._providers = list(providers)
+        # The role's SOUL identity text (COM-054), frozen at construction —
+        # human-edited, never rewritten by an agent, and kept out of the
+        # customer/personal MEMORY-snapshot layers it sits next to.
+        self._soul = soul or ""
         for provider in self._providers:
             try:
                 provider.initialize(agent_key)
@@ -79,11 +96,20 @@ class MemoryManager:
 
     # ── Assembly ──────────────────────────────────────────────────────
 
+    @implements("COM-2085", note="@implements COM-2206")
     def assemble(
-        self, persona: str, task_context: str = "", query: str = ""
+        self,
+        persona: str,
+        task_context: str = "",
+        query: str = "",
+        task_id: str = "",
     ) -> AssembledPrompt:
-        """Build the layered system prompt in fixed order and journal it."""
-        sections: dict[str, str] = {"persona": persona or ""}
+        """Build the layered system prompt in fixed order and journal it.
+
+        Journal ``memory/read`` only for nonempty memory, carrying the task id
+        when supplied.
+        """
+        sections: dict[str, str] = {"persona": persona or "", "soul": self._soul}
 
         customer_parts = [
             self._safe(
@@ -117,10 +143,17 @@ class MemoryManager:
             for name in _LAYER_ORDER
         ]
         text = "\n\n".join(sections[name] for name in _LAYER_ORDER if sections[name])
-        prefix_text = sections["persona"] + sections["customer"] + sections["personal"]
+        prefix_text = (
+            sections["persona"]
+            + sections["soul"]
+            + sections["customer"]
+            + sections["personal"]
+        )
         prefix_hash = _hash16(prefix_text)
 
-        journal_emit(
+        emit_op_event(
+            "prompt/assembled",
+            "info",
             "prompt/assembled",
             {
                 "agent": self.agent_key,
@@ -130,7 +163,32 @@ class MemoryManager:
             },
             project_path=self._project_path,
             agent=self.agent_key,
+            element_id="COM-054",
+            delivery=True,
+            operation="prompt/assembled",
+            outcome="ok",
         )
+
+        memory_chars = sum(
+            len(sections[name]) for name in ("customer", "personal", "episodic")
+        )
+        if memory_chars:
+            emit_op_event(
+                "memory/read",
+                "info",
+                "memory/read",
+                {
+                    "agent": self.agent_key,
+                    "task_id": task_id,
+                    "chars": memory_chars,
+                },
+                project_path=self._project_path,
+                agent=self.agent_key,
+                element_id="COM-2085",
+                delivery=True,
+                operation="read_role_memory_at_start",
+                outcome="ok",
+            )
 
         return AssembledPrompt(text=text, layers=layers, prefix_hash=prefix_hash)
 

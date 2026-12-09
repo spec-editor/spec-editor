@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from src.config._data_path import data_path
 from src.config.methodology import (
     Methodology,
     MethodologyManager,
@@ -12,6 +13,12 @@ from src.config.methodology import (
     get_element_type,
     load_methodology,
 )
+from src.tracing import implements_module, verifies
+
+implements_module(
+    "REQ-280", note="methodology acceptance checks used by the Python install check."
+)
+
 
 # ======================================================================
 # Data: sample methodologies for testing
@@ -232,7 +239,12 @@ class TestMethodologyLoader:
         m = load_methodology(path)
         assert m.name == "minimal"
         assert m.version == "1.0"
-        assert len(m.aspects) == 1
+        assert {a.name for a in m.aspects} == {
+            m.aspects[0].name,
+            "sources",
+            "implementation",
+            "metrics",
+        }
 
     def test_load_agile_methodology(self, tmp_path):
         path = tmp_path / "agile.yaml"
@@ -240,7 +252,12 @@ class TestMethodologyLoader:
 
         m = load_methodology(path)
         assert m.name == "agile"
-        assert len(m.aspects) == 1
+        assert {a.name for a in m.aspects} == {
+            m.aspects[0].name,
+            "sources",
+            "implementation",
+            "metrics",
+        }
         backlog = m.aspects[0]
         assert backlog.name == "backlog"
 
@@ -284,7 +301,7 @@ class TestMethodologyLoader:
         assert m.name == "waterfall"
         assert (
             len(m.aspects) == 8
-        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics
+        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics (kernel)
 
 
 class TestMethodologyQueries:
@@ -394,12 +411,14 @@ class TestMethodologyManager:
         # they are not in the OSS repo
 
     def test_list_available_custom_dir(self, tmp_path):
-        _write_yaml(tmp_path / "custom.yaml", MINIMAL_METHODOLOGY)
-        mgr = MethodologyManager(methodologies_dir=tmp_path)
+        _write_yaml(tmp_path / "catalog" / "custom.yaml", MINIMAL_METHODOLOGY)
+        mgr = MethodologyManager(methodologies_dir=tmp_path / "catalog")
         assert mgr.list_available() == ["custom"]
 
     def test_list_available_empty_dir(self, tmp_path):
-        mgr = MethodologyManager(methodologies_dir=tmp_path)
+        catalog = tmp_path / "catalog"
+        catalog.mkdir()
+        mgr = MethodologyManager(methodologies_dir=catalog)
         assert mgr.list_available() == []
 
     def test_find_existing(self):
@@ -418,7 +437,7 @@ class TestMethodologyManager:
         assert m.name == "waterfall"
         assert (
             len(m.aspects) == 8
-        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics
+        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics (kernel)
 
     def test_load_agile(self, tmp_path):
         """Load agile from test data (paid, moved out of OSS repo)."""
@@ -426,7 +445,12 @@ class TestMethodologyManager:
         mgr = MethodologyManager(methodologies_dir=tmp_path)
         m = mgr.load("agile")
         assert m.name == "agile"
-        assert len(m.aspects) == 1
+        assert {a.name for a in m.aspects} == {
+            m.aspects[0].name,
+            "sources",
+            "implementation",
+            "metrics",
+        }
         assert m.aspects[0].name == "backlog"
 
     def test_load_api_first(self, tmp_path):
@@ -435,7 +459,12 @@ class TestMethodologyManager:
         mgr = MethodologyManager(methodologies_dir=tmp_path)
         m = mgr.load("api_first")
         assert m.name == "api_first"
-        assert len(m.aspects) == 1
+        assert {a.name for a in m.aspects} == {
+            m.aspects[0].name,
+            "sources",
+            "implementation",
+            "metrics",
+        }
         assert m.aspects[0].name == "api"
 
     def test_load_nonexistent_raises(self):
@@ -449,4 +478,1730 @@ class TestMethodologyManager:
         assert m.name == "waterfall"
         assert (
             len(m.aspects) == 8
-        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics
+        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics (kernel)
+
+
+# ======================================================================
+# COM-559 / COM-561 / COM-562: acceptance entry points
+# ======================================================================
+
+
+class TestRiskLevelVerificationMethod:
+    """COM-559.validate_attributes: risk_level / verification_method enums."""
+
+    @staticmethod
+    async def _validate(tmp_path: Path, attributes: dict) -> list[str]:
+        from src.agents.tools import run_validate_tool
+        from src.storage.filesystem import FilesystemStorage
+        from src.storage.models import Element, ElementStatus
+
+        path = data_path("methodologies/waterfall.yaml")
+        (tmp_path / "methodology.yaml").write_text(
+            path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        storage = FilesystemStorage(tmp_path)
+        storage.write_element(
+            Element(
+                id="COM-900",
+                aspect="modules",
+                element_type="component",
+                title="Requirement",
+                status=ElementStatus.REVIEWED,
+                attributes=attributes,
+            )
+        )
+        report = await run_validate_tool(storage, load_methodology(path))
+        return [w["message"] for w in report["warnings"]]
+
+    async def test_risk_level_verification_method_optional(self, tmp_path: Path):
+        messages = await self._validate(tmp_path, {})
+        assert not any(m.startswith("attribute_value") for m in messages)
+
+    async def test_risk_level_value_outside_enum_is_defect(self, tmp_path: Path):
+        messages = await self._validate(tmp_path, {"risk_level": "bogus"})
+        assert any(
+            m.startswith("attribute_value") and "COM-900" in m and "risk_level" in m
+            for m in messages
+        )
+
+    async def test_verification_method_value_outside_enum_is_defect(
+        self, tmp_path: Path
+    ):
+        messages = await self._validate(tmp_path, {"verification_method": "bogus"})
+        assert any("COM-900" in m and "verification_method" in m for m in messages)
+
+    async def test_risk_level_verification_method_valid(self, tmp_path: Path):
+        messages = await self._validate(
+            tmp_path, {"risk_level": "high", "verification_method": "test"}
+        )
+        assert not any(m.startswith("attribute_value") for m in messages)
+
+
+def test_validate_links_strict_drift_gate(tmp_path: Path):
+    """COM-561.validate_links: strict fails on drift, soft mode exits 0."""
+    from src.link_drift import validate_links
+
+    (tmp_path / "aspects" / "modules").mkdir(parents=True)
+    (tmp_path / "aspects" / "modules" / "COM-900.md").write_text(
+        "---\nid: COM-900\n---\nx\n", encoding="utf-8"
+    )
+    (tmp_path / "src").mkdir()
+    code = tmp_path / "src" / "thing.py"
+    code.write_text(
+        '@implements("COM-900.do_thing")\ndef do_thing():\n    pass\n',
+        encoding="utf-8",
+    )
+    assert validate_links(repo_root=tmp_path, strict=True).exit_code == 0
+
+    code.write_text("x = 1\n", encoding="utf-8")
+    strict = validate_links(repo_root=tmp_path, strict=True)
+    assert strict.exit_code != 0
+    assert any(c.reason == "missing_function" for c in strict.cases)
+
+
+@verifies("COM-562.import_openslo", note="fields, origin, update, manual, dry run.")
+def test_openslo_import_creates_and_updates_metrics(tmp_path: Path):
+    """COM-562.import_openslo: creates metrics elements, repeat updates them."""
+    from src.ingestion.openslo_import import import_openslo
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    (tmp_path / "methodology.yaml").write_text(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    storage = FilesystemStorage(tmp_path)
+    # Same title as an imported objective: import must still leave it alone.
+    storage.write_element(
+        Element(
+            id="GAU-900",
+            aspect="metrics",
+            element_type="gauge",
+            title="avail",
+            content="manual",
+            status=ElementStatus.DRAFT,
+            attributes={"metric_name": "manual_metric", "target": "1"},
+        )
+    )
+    manual = storage.read_element("GAU-900")
+
+    def description(avail_indicator: str, avail_target: str) -> str:
+        return "---\n".join(
+            f"apiVersion: openslo/v1\nkind: SLO\nmetadata:\n  name: {name}\n"
+            f"spec:\n  service: s\n  indicatorRef: {indicator}\n"
+            f"  objectives:\n    - target: {target}\n"
+            for name, indicator, target in (
+                ("avail", avail_indicator, avail_target),
+                ("latency", "latency-ind", "0.95"),
+            )
+        )
+
+    def metrics_ids() -> set[str]:
+        return {s.id for s in storage.list_aspect("metrics")}
+
+    def assert_gauge(element_id, title, indicator, target) -> None:
+        gauge = storage.read_element(element_id)
+        assert (gauge.aspect, gauge.element_type) == ("metrics", "gauge")
+        assert gauge.title == title
+        assert gauge.attributes["metric_name"] == indicator
+        assert gauge.attributes["target"] == target
+        assert gauge.provenance.source == f"openslo:{slo}:{title}"
+
+    slo = tmp_path / "slo.yaml"
+    slo.write_text(description("ind", "0.999"), encoding="utf-8")
+
+    preview = import_openslo(storage, slo, dry_run=True)
+    assert preview.would_create == ["avail", "latency"]
+    assert preview.created == preview.updated == []
+    assert metrics_ids() == {"GAU-900"}
+
+    first = import_openslo(storage, slo)
+    assert len(first.created) == 2
+    assert metrics_ids() == {"GAU-900", *first.created}
+    avail_id, latency_id = first.created
+    assert_gauge(avail_id, "avail", "ind", "0.999")
+    assert_gauge(latency_id, "latency", "latency-ind", "0.95")
+
+    slo.write_text(description("ind-v2", "0.9995"), encoding="utf-8")
+    second = import_openslo(storage, slo)
+    assert second.created == []
+    assert second.updated == first.created
+    assert metrics_ids() == {"GAU-900", *first.created}
+    assert_gauge(avail_id, "avail", "ind-v2", "0.9995")
+    assert_gauge(latency_id, "latency", "latency-ind", "0.95")
+    assert storage.read_element("GAU-900") == manual
+
+
+# ======================================================================
+# COM-859: content language setting
+# ======================================================================
+
+
+@verifies("COM-859", note="MOD-005.resolve_content_language default.")
+def test_content_language_defaults_to_english(monkeypatch):
+    """"""
+    from src.methodology.content_language import resolve_content_language
+
+    monkeypatch.delenv("SPEC_EDITOR__CONTENT_LANGUAGE", raising=False)
+    assert resolve_content_language() == "en"
+
+
+@verifies("COM-859", note="the set language wins over the default.")
+def test_content_language_follows_setting(monkeypatch):
+    """"""
+    from src.methodology.content_language import resolve_content_language
+
+    monkeypatch.setenv("SPEC_EDITOR__CONTENT_LANGUAGE", "ru")
+    assert resolve_content_language() == "ru"
+
+
+# ======================================================================
+# COM-1156: kpi element type
+# ======================================================================
+
+
+@verifies("COM-1156.declare_kpi_type", note="kpi sits in `metrics`.")
+def test_kpi_type_declared_in_waterfall_metrics():
+    """"""
+    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    assert get_aspect(method, "metrics") is not None
+    kpi = get_element_type(method, "metrics", "kpi")
+    assert kpi is not None
+    names = {a.name for a in kpi.attributes}
+    assert {
+        "formula",
+        "window",
+        "unit",
+        "target",
+        "direction",
+        "tolerance",
+        "owner_role",
+        "review_every",
+    } <= names
+
+
+@verifies("COM-1156.lint_kpi_formula", note="unknown measure is an error.")
+def test_kpi_formula_lint_flags_undeclared_measure():
+    """"""
+    from src.mcp.kpi import lint_kpi_formula
+    from src.storage.models import Element
+
+    def make(formula: str) -> Element:
+        return Element(
+            aspect="metrics",
+            element_type="kpi",
+            id="KPI-900",
+            title="t",
+            attributes={"formula": formula},
+        )
+
+    assert lint_kpi_formula(make("ratio(count(bug), cost_usd()) [24h]")) == []
+    errors = lint_kpi_formula(make("mystery(x) [7d]"))
+    assert len(errors) == 1 and "mystery" in errors[0]
+
+
+@verifies("COM-1156.propose_starting_kpis", note="template provenance.")
+def test_kpi_templates_propose_starting_elements():
+    """"""
+    from src.mcp.kpi import propose_starting_kpis
+
+    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    proposals = propose_starting_kpis(method)
+    assert proposals
+    assert all(p.attributes["template"] for p in proposals)
+    assert proposals[0].id == "KPI-001"
+
+
+# ======================================================================
+# COM-1193 / COM-1194: kernel completion, once-per-process warning, incident
+# ======================================================================
+
+
+def _project_methodology_without_kpi(tmp_path: Path) -> Path:
+    path = tmp_path / "methodology.yaml"
+    _write_yaml(path, MINIMAL_METHODOLOGY)
+    return path
+
+
+def test_kernel_attributes_complete_existing_source_type_without_replacing_declarations(
+    tmp_path: Path,
+):
+    """Source approval remains writable with an older project methodology."""
+    from src.config.methodology import add_missing_kernel_items
+
+    path = tmp_path / "methodology.yaml"
+    _write_yaml(
+        path,
+        {
+            "name": "older-project",
+            "version": "1",
+            "aspects": [
+                {
+                    "name": "sources",
+                    "title": "Sources",
+                    "element_types": [
+                        {
+                            "name": "source",
+                            "title": "Project source",
+                            "attributes": [
+                                {
+                                    "name": "priority",
+                                    "type": "number",
+                                    "title": "Project priority",
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    method = load_methodology(path)
+    source = get_element_type(method, "sources", "source")
+    attrs = {attr.name: attr for attr in source.attributes}
+    assert attrs["owner_approved"].type == "boolean"
+    assert attrs["approved_by"].type == "object"
+    assert attrs["priority"].type == "number"
+    assert attrs["priority"].title == "Project priority"
+    assert source.title == "Project source"
+    assert add_missing_kernel_items(method, path) == []
+    assert len(attrs) == len(source.attributes)
+
+
+@verifies("COM-1193", note="the loader adds the kernel's `kpi` type.")
+def test_kernel_item_added_completes_project_methodology(tmp_path: Path):
+    """"""
+    meth = load_methodology(_project_methodology_without_kpi(tmp_path))
+    assert get_element_type(meth, "metrics", "kpi") is not None
+
+
+@verifies("COM-1193", note="declared items are never redefined.")
+def test_kernel_item_added_keeps_declared_items(tmp_path: Path):
+    """"""
+    meth = load_methodology(_project_methodology_without_kpi(tmp_path))
+    feature = get_element_type(meth, "features", "feature")
+    assert feature is not None and feature.title == "Feature"
+
+
+@verifies("COM-1193", note="write_element can accept a `kpi` element.")
+def test_kernel_item_added_write_kpi(tmp_path: Path):
+    """"""
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element
+
+    (tmp_path / "project.yaml").write_text("key: kernel-write-kpi\n", encoding="utf-8")
+    path = _project_methodology_without_kpi(tmp_path)
+    meth = load_methodology(path)
+    metrics = get_aspect(meth, "metrics")
+    assert metrics is not None
+    assert "kpi" in {et.name for et in metrics.element_types}
+
+    storage = shared_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="KPI-001",
+            aspect="metrics",
+            element_type="kpi",
+            title="Latency KPI",
+            attributes={"target": 100},
+        ),
+        dedupe_by_title=False,
+    )
+    written = storage.read_element("KPI-001")
+    assert written is not None
+    assert written.aspect == "metrics"
+    assert written.element_type == "kpi"
+    assert written.title == "Latency KPI"
+
+
+@verifies(
+    "COM-1193", note="one journal entry per added item, only with project manifest."
+)
+def test_kernel_item_added_journalled_once(tmp_path: Path):
+    """"""
+    from src.journal import reset_journal_cache
+    from src.journal.reader import JournalReader
+
+    reset_journal_cache()
+    proj = tmp_path / "with_manifest"
+    proj.mkdir()
+    (proj / "project.yaml").write_text("key: kernel-journal-once\n", encoding="utf-8")
+    path = _project_methodology_without_kpi(proj)
+
+    meth = load_methodology(path)
+    first_events = list(
+        JournalReader(proj).iter_events(kinds=["methodology/kernel-item-added"])
+    )
+    assert first_events
+    assert any(
+        e.payload.get("methodology") == meth.name
+        and e.payload.get("aspect") == "metrics"
+        and e.payload.get("item") == "aspect"
+        for e in first_events
+    )
+    first_keys = [
+        (e.payload.get("methodology"), e.payload.get("aspect"), e.payload.get("item"))
+        for e in first_events
+    ]
+    assert len(first_keys) == len(set(first_keys))
+
+    load_methodology(path)
+    second_events = list(
+        JournalReader(proj).iter_events(kinds=["methodology/kernel-item-added"])
+    )
+    assert len(second_events) == len(first_events)
+
+    no_manifest = tmp_path / "no_manifest"
+    no_manifest.mkdir()
+    no_manifest_path = _project_methodology_without_kpi(no_manifest)
+    load_methodology(no_manifest_path)
+    assert (
+        list(
+            JournalReader(no_manifest).iter_events(
+                kinds=["methodology/kernel-item-added"]
+            )
+        )
+        == []
+    )
+
+
+@verifies("COM-1194", note="the warning is emitted once per process.")
+def test_kernel_warning_once(tmp_path: Path, monkeypatch, caplog):
+    """"""
+    from src.config import methodology as m
+
+    monkeypatch.setattr(m, "_KERNEL_WARNED", set())
+    monkeypatch.delenv("SPEC_EDITOR_KERNEL_WARNED", raising=False)
+    meth = Methodology(name="x", version="1", description="")
+    path = tmp_path / "methodology.yaml"
+    with caplog.at_level("WARNING", logger=m.logger.name):
+        m.report_missing_kernel_item(meth, path, ["aspect 'a'"])
+        m.report_missing_kernel_item(meth, path, ["aspect 'a'"])
+        m.report_missing_kernel_item(meth, path, ["aspect 'b'"])
+    warnings = [r for r in caplog.records if "missing kernel" in r.getMessage()]
+    assert len(warnings) == 1
+    monkeypatch.delenv("SPEC_EDITOR_KERNEL_WARNED", raising=False)
+
+
+@verifies("COM-1194", note="a missing host attribute is an incident.")
+def test_kernel_item_incident_for_needed_item(tmp_path: Path, monkeypatch):
+    """"""
+    import src.tracing as tracing
+    from src.config import methodology as m
+
+    events: list[tuple] = []
+    monkeypatch.setattr(tracing, "emit_op_event", lambda *a, **k: events.append(a))
+    monkeypatch.setattr(m, "_KERNEL_WARNED", set())
+    monkeypatch.setenv("SPEC_EDITOR_KERNEL_WARNED", "1")
+    meth = Methodology(name="x", version="1", description="")
+    m.report_missing_kernel_item(
+        meth, tmp_path / "methodology.yaml", ["host attribute 'foo'"]
+    )
+    assert events and events[0][0] == "incident/kernel-item-missing"
+
+
+def _decision_records(aspects_dir: Path) -> list[str]:
+    """Every element file under ``aspects_dir`` that is a decision record:
+    it sits in a ``decisions`` folder, names the aspect ``decisions`` or the
+    type ``decision``, or carries a ``DEC-`` id. Deleted copies are skipped."""
+    found: list[str] = []
+    for path in sorted(aspects_dir.rglob("*.md")):
+        rel = path.relative_to(aspects_dir)
+        if rel.parts[0] == "_deleted":
+            continue
+        text = path.read_text(encoding="utf-8")
+        meta: dict = {}
+        if text.startswith("---"):
+            head = text.split("---", 2)
+            if len(head) == 3:
+                meta = yaml.safe_load(head[1]) or {}
+        element_type = str(meta.get("element_type") or "")
+        if (
+            "decisions" in rel.parts[:-1]
+            or meta.get("aspect") == "decisions"
+            or element_type.rsplit(".", 1)[-1] == "decision"
+            or str(meta.get("id") or path.stem).startswith("DEC-")
+        ):
+            found.append(str(path))
+    return found
+
+
+@verifies("REQ-140", note="no decisions aspect, no decision type, no DEC")
+def test_decisions_aspect_removed():
+    """REQ-140: no ``decisions`` aspect, no ``decision`` type and no ``DEC-``
+    element in the kernel and waterfall methodologies; no decision record in
+    the project model or the bundled example models; no ``decision`` command."""
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+
+    root = Path(__file__).resolve().parent.parent
+    models = [root / "aspects", *sorted((root / "data" / "examples").glob("*/aspects"))]
+    for aspects_dir in models:
+        if aspects_dir.is_dir():
+            assert not (aspects_dir / "decisions").exists(), aspects_dir
+            assert _decision_records(aspects_dir) == [], aspects_dir
+
+    for name in ("methodologies/waterfall.yaml", "methodologies/_kernel.yaml"):
+        path = data_path(name)
+        method = load_methodology(path)
+        assert get_aspect(method, "decisions") is None, name
+        assert all(
+            t.name != "decision" for a in method.aspects for t in a.element_types
+        ), name
+        text = path.read_text(encoding="utf-8")
+        assert "DEC-" not in text, name
+    assert "decision" not in cli.commands
+    for subcmd in ("list", "show"):
+        result = CliRunner().invoke(cli, ["decision", subcmd])
+        assert result.exit_code != 0
+        assert "No such command" in result.output
+
+
+def test_validate_links_nested_element(tmp_path: Path):
+    """COM-561: an element nested under its parent exists for validate_links."""
+    from src.link_drift import validate_links
+
+    nested = tmp_path / "aspects" / "modules" / "MOD-001"
+    nested.mkdir(parents=True)
+    (nested / "COM-901.md").write_text(
+        "---\nid: COM-901\naspect: modules\ntitle: t\nstatus: draft\n---\nx\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "t.py").write_text(
+        '@implements("COM-901.do")\ndef do():\n    pass\n', encoding="utf-8"
+    )
+    report = validate_links(repo_root=tmp_path, strict=True)
+    assert not any(c.reason == "deleted_element" for c in report.cases)
+
+
+def test_validate_links_non_python_scope(tmp_path: Path):
+    """COM-561/COM-1055: a comment marker in a non-Python file is scanned."""
+    from src.link_drift import scan_implements_markers
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.ts").write_text(
+        "// @implements COM-902\nexport function f() {}\n", encoding="utf-8"
+    )
+    assert "COM-902" in scan_implements_markers(tmp_path / "src")
+
+
+@verifies("COM-1313", note="one row per (name, language), distinct labels.")
+def test_methodology_versions_listed_per_language():
+    """"""
+    from src.config.methodology import MethodologyManager
+    from src.config.methodology_catalog import list_methodology_versions
+
+    entries = list_methodology_versions(MethodologyManager())
+    keys = [(e.title, e.language) for e in entries if e.error is None]
+    assert len(keys) == len(set(keys))
+    labels = [e.label for e in entries if e.error is None]
+    assert len(labels) == len(set(labels))
+    assert ("waterfall", "en") in keys and ("waterfall", "ru") in keys
+
+
+def test_methodology_versions_load_chosen_language():
+    from src.config.methodology import MethodologyManager
+    from src.config.methodology_catalog import load_methodology_version
+
+    ru = load_methodology_version(MethodologyManager(), "waterfall", "ru")
+    assert "ru" in ru.tags
+
+
+def _strip_translatable(node):
+    """Structure of a methodology with title/description/when_absent/tags removed."""
+    if isinstance(node, dict):
+        return {
+            k: _strip_translatable(v)
+            for k, v in node.items()
+            if k not in ("title", "description", "when_absent", "tags")
+        }
+    if isinstance(node, list):
+        return [_strip_translatable(v) for v in node]
+    return node
+
+
+@verifies("REQ-280", note="match methodology records by name across translations.")
+def _align_named_records(en, tr):
+    """"""
+    if all(isinstance(item, dict) and "name" in item for item in en + tr):
+        return (
+            sorted(en, key=lambda item: item["name"]),
+            sorted(tr, key=lambda item: item["name"]),
+        )
+    return en, tr
+
+
+def _structure_diffs(en, tr, path="$"):
+    """Paths where the structures differ (title/description/tags ignored)."""
+    if isinstance(en, dict) and isinstance(tr, dict):
+        out = []
+        for k in sorted(set(en) | set(tr), key=str):
+            if k in ("title", "description", "when_absent", "tags"):
+                continue
+            if k not in tr:
+                out.append(f"{path}.{k}: missing in translation")
+            elif k not in en:
+                out.append(f"{path}.{k}: absent in waterfall.yaml")
+            else:
+                out += _structure_diffs(en[k], tr[k], f"{path}.{k}")
+        return out
+    if isinstance(en, list) and isinstance(tr, list) and len(en) == len(tr):
+        en, tr = _align_named_records(en, tr)
+        return [
+            d
+            for i, (a, b) in enumerate(zip(en, tr))
+            for d in _structure_diffs(a, b, f"{path}[{i}]")
+        ]
+    return [] if en == tr else [f"{path}: {en!r} != {tr!r}"]
+
+
+_TOKEN_RE = __import__("re").compile(r"`[^`]+`|\{[^{}]*\}|%\([^)]*\)s")
+
+
+def _token_diffs(en, tr, path="$"):
+    """Paths where backticked / {placeholder} tokens of text fields differ."""
+    out = []
+    if isinstance(en, dict) and isinstance(tr, dict):
+        for k in en:
+            if k not in tr:
+                continue
+            if (
+                k in ("title", "description", "when_absent")
+                and isinstance(en[k], str)
+                and isinstance(tr[k], str)
+            ):
+                if sorted(_TOKEN_RE.findall(en[k])) != sorted(_TOKEN_RE.findall(tr[k])):
+                    out.append(f"{path}.{k}: technical tokens changed")
+            else:
+                out += _token_diffs(en[k], tr[k], f"{path}.{k}")
+    elif isinstance(en, list) and isinstance(tr, list):
+        en, tr = _align_named_records(en, tr)
+        for i, (a, b) in enumerate(zip(en, tr)):
+            out += _token_diffs(a, b, f"{path}[{i}]")
+    return out
+
+
+@pytest.mark.parametrize("lang", ["ru", "fr", "es", "pt", "de", "id", "ko", "tr", "zh"])
+@verifies(
+    "COM-1313",
+    "COM-2095.declare_engine_attributes",
+    note="translations differ from English only in",
+)
+def test_translation_structure(lang):
+    """
+    title, description and tags; tokens intact; file loads."""
+    from src.config.methodology import load_methodology
+
+    root = Path(__file__).resolve().parent.parent / "data" / "methodologies"
+    path = root / f"waterfall-{lang}.yaml"
+    if not path.exists():
+        pytest.skip(f"{path.name} not delivered")
+    en = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
+    tr = yaml.safe_load(path.read_text(encoding="utf-8"))
+    diffs = [f"{path.name} {d}" for d in _structure_diffs(en, tr)]
+    diffs += [f"{path.name} {d}" for d in _token_diffs(en, tr)]
+    assert not diffs, "\n".join(diffs)
+    load_methodology(path)
+
+
+def test_translation_structure_names_file_and_path_on_new_key():
+    """Fixture: waterfall.yaml gains a key the translation lacks."""
+    root = Path(__file__).resolve().parent.parent / "data" / "methodologies"
+    en = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
+    tr = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
+    en["aspects"] = en.get("aspects", {})
+    en["new_key"] = {"x": 1}
+    diffs = [f"waterfall-ru.yaml {d}" for d in _structure_diffs(en, tr)]
+    assert diffs == ["waterfall-ru.yaml $.new_key: missing in translation"]
+
+
+@verifies("REQ-280", note="reordering preserves checks of each named record.")
+def test_translation_structure_reordered_records_still_checks_values_and_tokens():
+    """"""
+    en = [
+        {"name": "a", "type": "string", "title": "Use `a`"},
+        {"name": "b", "type": "number", "title": "Use `b`"},
+    ]
+    tr = [dict(record) for record in reversed(en)]
+    assert _structure_diffs(en, tr) == []
+    assert _token_diffs(en, tr) == []
+
+    tr[0]["type"] = "string"
+    tr[0]["title"] = "Use `changed`"
+    assert _structure_diffs(en, tr) == ["$[1].type: 'number' != 'string'"]
+    assert _token_diffs(en, tr) == ["$[1].title: technical tokens changed"]
+
+
+@verifies("COM-1313", note="init picks the locale's version and records the file.")
+def test_init_methodology_language_from_locale(tmp_path):
+    """"""
+    from click.testing import CliRunner
+
+    from src.cli.commands_init import init
+    from src.config.methodology_catalog import locale_language
+
+    assert locale_language("ru_RU.UTF-8") == "ru"
+    assert locale_language("de_DE.UTF-8") == "de"
+    assert locale_language("xx_XX.UTF-8") == "en"
+    res = CliRunner().invoke(
+        init, ["--path", str(tmp_path), "--non-interactive", "--language", "ru"]
+    )
+    assert res.exit_code == 0, res.output
+    local = yaml.safe_load((tmp_path / "local.yaml").read_text(encoding="utf-8"))
+    assert local["methodology_file"] == "waterfall-ru.yaml"
+
+
+@verifies("COM-1742.seed_starting_kpis", note="starting_kpis per zone.")
+def test_seed_starting_kpis_cover_role_zones():
+    """"""
+    from src.mcp.kpi import seed_starting_kpis
+
+    seeded = seed_starting_kpis(
+        load_methodology(data_path("methodologies/waterfall.yaml"))
+    )
+    assert {t["owner_role"] for t in seeded} == {
+        "devops",
+        "tester",
+        "delivery-coordinator",
+        "analysis-coordinator",
+        "duty-coordinator",
+    }
+    assert all(
+        t["formula"] and t["window"] and "target" in t and "tolerance" in t
+        for t in seeded
+    )
+
+
+@verifies("COM-1743", note="propose_starting_kpis skips present templates.")
+def test_propose_starting_kpis_is_idempotent():
+    """"""
+    from src.mcp.kpi import propose_starting_kpis
+
+    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    first = propose_starting_kpis(method)
+    again = propose_starting_kpis(
+        method, {p.id for p in first}, {p.attributes["template"] for p in first}
+    )
+    assert first and again == []
+
+
+@verifies("COM-1743.propose_starting_kpis", note="real CLI and model storage.")
+def test_propose_starting_kpis_command_persists_drafts_once(tmp_path, monkeypatch):
+    """"""
+    from click.testing import CliRunner
+
+    import src.tracing as tracing
+    from src.cli.commands_init import propose_starting_kpis_command
+    from src.journal.reader import JournalReader
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element, ElementStatus
+
+    monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
+    (tmp_path / "project.yaml").write_text("key: kpi-test\n")
+    (tmp_path / "methodology.yaml").write_text(
+        data_path("methodologies/waterfall.yaml").read_text()
+    )
+    storage = shared_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="KPI-001",
+            aspect="metrics",
+            element_type="kpi",
+            title="Owner KPI",
+            attributes={"target": 42},
+        ),
+        dedupe_by_title=False,
+    )
+    runner = CliRunner()
+    first = runner.invoke(propose_starting_kpis_command, ["--path", str(tmp_path)])
+    assert first.exit_code == 0, first.output
+    assert "Proposed 19" in first.output
+    proposed = [
+        storage.read_element(e.id) for e in storage.list_all() if e.id != "KPI-001"
+    ]
+    assert len(proposed) == 19
+    assert all(
+        e.status == ElementStatus.DRAFT
+        and e.attributes["template"].startswith("start-")
+        for e in proposed
+    )
+    assert {e.attributes["owner_role"] for e in proposed} == {
+        "devops",
+        "tester",
+        "delivery-coordinator",
+        "analysis-coordinator",
+        "duty-coordinator",
+    }
+    assert storage.read_element("KPI-001").attributes["target"] == 42
+    second = runner.invoke(propose_starting_kpis_command, ["--path", str(tmp_path)])
+    assert second.exit_code == 0, second.output
+    assert "Proposed 0" in second.output
+    assert len(storage.list_all()) == 20
+    assert len(list(JournalReader(tmp_path).iter_events(kinds=["kpi/proposed"]))) == 1
+
+
+# ======================================================================
+# Core package metadata (REQ-280, REQ-281)
+# ======================================================================
+
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _pyproject() -> dict:
+    import tomllib
+
+    return tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+@verifies("REQ-280")
+def test_declared_range_is_capped_and_matches_classifiers():
+    """"""
+    project = _pyproject()["project"]
+    spec = project["requires-python"]
+    assert ">=3.11" in spec and "<3." in spec
+    upper = int(spec.split("<3.")[1].split(",")[0])
+    versions = sorted(
+        int(c.rsplit("3.", 1)[1])
+        for c in project["classifiers"]
+        if c.startswith("Programming Language :: Python :: 3.")
+    )
+    assert versions == list(range(11, upper))
+
+
+@verifies("REQ-281")
+def test_core_dependencies_lack_embedding():
+    """"""
+    project = _pyproject()["project"]
+    core = " ".join(project["dependencies"]).lower()
+    assert "fastembed" not in core and "onnxruntime" not in core
+    extra = " ".join(project["optional-dependencies"]["embeddings"]).lower()
+    assert "fastembed" in extra and "onnxruntime" in extra
+
+
+@verifies("REQ-280")
+def test_ci_wheel_install_matrix():
+    """"""
+    ci = (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = ci.split("wheel-install:")[1].split("\n  test:")[0]
+    assert '"3.11"' in job and '"3.14"' in job
+    assert "spec-editor" in job and "--version" in job and "*.whl" in job
+
+
+# ======================================================================
+# COM-2096: upgrade_project_methodology
+# ======================================================================
+
+
+def _stale_project(tmp_path: Path) -> Path:
+    """A project whose methodology.yaml lacks `observation` and has its own change."""
+    from src.config.methodology import upgrade_project_methodology  # noqa: F401
+
+    raw = yaml.safe_load(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
+    )
+    for aspect in raw["aspects"]:
+        for et in aspect["element_types"]:
+            et["attributes"] = [
+                a for a in et.get("attributes", []) if a["name"] != "observation"
+            ]
+    raw["aspects"][0]["element_types"][0]["attributes"].append(
+        {"name": "my_extra", "type": "string", "title": "Project own"}
+    )
+    _write_yaml(tmp_path / "methodology.yaml", raw)
+    return tmp_path
+
+
+def test_upgrade_project_methodology(tmp_path):
+    from src.config.methodology import upgrade_project_methodology
+
+    project = _stale_project(tmp_path)
+    merged = upgrade_project_methodology(project, data_path("methodologies"), "en")
+    assert merged and all(attr == "observation" for _, _, attr in merged)
+    assert ("modules", "component", "observation") in merged
+    method = load_methodology(project / "methodology.yaml")
+    et = get_element_type(method, "modules", "component")
+    assert "observation" in {a.name for a in et.attributes}
+    first = method.aspects[0].element_types[0]
+    assert "my_extra" in {a.name for a in first.attributes}
+    before = (project / "methodology.yaml").read_text(encoding="utf-8")
+    assert upgrade_project_methodology(project, data_path("methodologies"), "en") == []
+    assert (project / "methodology.yaml").read_text(encoding="utf-8") == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("identified_tool_caller")
+@verifies(
+    "COM-2096",
+    note="upgraded methodology declares observation on every template element type that carries it and updating a requirement's observation.text succeeds.",
+)
+async def test_upgrade_then_write_observation(tmp_path):
+    from src.agents.tools import write_element_tool
+    from src.config.methodology import upgrade_project_methodology
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    project = _stale_project(tmp_path)
+    template = load_methodology(data_path("methodologies/waterfall.yaml"))
+    expected_types = {
+        (aspect.name, et.name)
+        for aspect in template.aspects
+        for et in aspect.element_types
+        if "observation" in {a.name for a in et.attributes}
+    }
+    assert expected_types
+    assert ("non_functional", "requirement") in expected_types
+
+    before_method = load_methodology(project / "methodology.yaml")
+    for aspect_name, et_name in expected_types:
+        et = get_element_type(before_method, aspect_name, et_name)
+        assert "observation" not in {a.name for a in et.attributes}
+
+    upgrade_project_methodology(project, data_path("methodologies"))
+    method = load_methodology(project / "methodology.yaml")
+    for aspect_name, et_name in expected_types:
+        et = get_element_type(method, aspect_name, et_name)
+        assert "observation" in {a.name for a in et.attributes}, (
+            f"{aspect_name}.{et_name} missing observation after upgrade"
+        )
+
+    storage = FilesystemStorage(project)
+    initial_obs = {
+        "text": "Initial observation",
+        "source": "SRC-001",
+        "added_at": "2026-11-01T00:00:00+00:00",
+    }
+    storage.write_element(
+        Element(
+            id="REQ-001",
+            aspect="non_functional",
+            element_type="requirement",
+            title="R",
+            status=ElementStatus.DRAFT,
+            attributes={"observation": initial_obs},
+        )
+    )
+    updated_obs = {**initial_obs, "text": "Changed"}
+    res = await write_element_tool(
+        storage,
+        method,
+        aspect="non_functional",
+        element_type="requirement",
+        title="R",
+        id="REQ-001",
+        intent="update",
+        attributes={"observation": updated_obs},
+    )
+    assert res.get("status") != "error", res
+    stored = storage.read_element("REQ-001")
+    assert stored.attributes["observation"] == updated_obs
+    assert stored.attributes["observation"]["text"] == "Changed"
+
+
+_UNUSUAL = (
+    "# project header comment   \n"
+    "name: 'waterfall'\n"
+    "aspects:\n"
+    '  - name: "modules"   # trailing comment\n'
+    "    title: >-\n"
+    "      Modules\n"
+    "      folded\n"
+    "    element_types:\n"
+    "      -   name: 'component'\n"
+    '          title: "Comp\\tonent"\n'
+    "          attributes:\n"
+    "              # keep me\n"
+    "              - {name: my_flow, type: string}\n"
+    '              - name: "my_quoted"\n'
+    "                title: |\n"
+    "                    literal\n"
+    "                      indented\n"
+    "                type: 'string'\n"
+    "\n"
+    "\n"
+    "# trailing file comment"
+)
+
+
+def _strip_observation_blocks_text(text: str) -> str:
+    """Remove `observation` attribute entries as raw text without re-serialising."""
+    from src.config.methodology import _content_end, _node_get, _node_items, _scalar
+
+    lines = text.splitlines(keepends=True)
+    root = yaml.compose(text)
+    spans: list[tuple[int, int]] = []
+    for aspect in _node_items(_node_get(root, "aspects")):
+        for et in _node_items(_node_get(aspect, "element_types")):
+            attrs = _node_get(et, "attributes")
+            items = _node_items(attrs)
+            if not items or getattr(attrs, "flow_style", False):
+                continue
+            remaining = [
+                item
+                for item in items
+                if _scalar(_node_get(item, "name")) != "observation"
+            ]
+            if not remaining or len(remaining) == len(items):
+                continue
+            for item in items:
+                if _scalar(_node_get(item, "name")) == "observation":
+                    start = item.start_mark.line
+                    end = _content_end(lines, item.end_mark.line, start)
+                    spans.append((start, end))
+    for start, end in sorted(spans, reverse=True):
+        del lines[start:end]
+    return "".join(lines)
+
+
+@verifies(
+    "COM-2096",
+    note="unusual quoting, folding and comments stay byte-identical while missing attribute blocks are added with an add-only diff.",
+)
+def test_upgrade_preserves_lines(tmp_path):
+    """"""
+    import difflib
+
+    from src.config.methodology import upgrade_project_methodology
+
+    target = tmp_path / "methodology.yaml"
+    original = _UNUSUAL.encode("utf-8")
+    target.write_bytes(original)
+    before_bytes = original.splitlines(keepends=True)
+    before_text = original.decode("utf-8").splitlines()
+
+    merged = upgrade_project_methodology(tmp_path, data_path("methodologies"), "en")
+    assert ("modules", "component", "observation") in merged
+    assert ("modules", "component", "interface") in merged
+
+    after_raw = target.read_bytes()
+    after_bytes = after_raw.splitlines(keepends=True)
+    it = iter(after_bytes)
+    assert all(
+        line in it for line in before_bytes
+    )  # every original line byte-identical
+    assert len(after_bytes) > len(before_bytes)
+
+    parsed = yaml.safe_load(after_raw)
+    comp = next(
+        et for et in parsed["aspects"][0]["element_types"] if et["name"] == "component"
+    )
+    attr_names = {a["name"] for a in comp["attributes"]}
+    assert {"my_flow", "my_quoted", "observation", "interface"} <= attr_names
+
+    after_text = after_raw.decode("utf-8").splitlines()
+    diff = [
+        d
+        for d in difflib.unified_diff(before_text, after_text, lineterm="", n=0)
+        if d[:1] in "+-" and not d.startswith(("+++", "---"))
+    ]
+    assert diff
+    assert all(d.startswith("+") for d in diff), diff
+    assert any("name: observation" in d for d in diff)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("identified_tool_caller")
+@verifies(
+    "COM-2096",
+    note="on a copy of this project's methodology.yaml the line diff has no removed lines, get_methodology declares observation, and updating REQ-055 observation.text succeeds.",
+)
+@verifies(
+    "COM-2817.pass_core_tests",
+    "COM-2817",
+    note="a tree without its own methodology.yaml copies the shipped template.",
+)
+async def test_upgrade_diff_added_only(tmp_path):
+    """"""
+    import difflib
+    import shutil
+
+    from src.agents.tools import get_methodology_tool, write_element_tool
+    from src.config.methodology import upgrade_project_methodology
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    source = _ROOT / "methodology.yaml"
+    if not source.is_file():  # exported/core-only tree has no project methodology.yaml
+        source = data_path("methodologies/waterfall.yaml")
+
+    direct_dir = tmp_path / "direct"
+    direct_dir.mkdir()
+    target = direct_dir / "methodology.yaml"
+    shutil.copyfile(source, target)
+    before = target.read_text(encoding="utf-8").splitlines()
+    direct_merged = upgrade_project_methodology(direct_dir, data_path("methodologies"))
+    after = target.read_text(encoding="utf-8").splitlines()
+    diff = [
+        d
+        for d in difflib.unified_diff(before, after, lineterm="", n=0)
+        if d[:1] in "+-" and not d.startswith(("+++", "---"))
+    ]
+    assert not [d for d in diff if d.startswith("-")], diff
+
+    # When the project's methodology.yaml already carries `observation`, also
+    # exercise an actual merge by textually removing `observation` blocks from
+    # a copy of the same file and verifying the add-only diff restores them.
+    if ("non_functional", "requirement", "observation") not in direct_merged:
+        stale_dir = tmp_path / "stale"
+        stale_dir.mkdir()
+        stale_target = stale_dir / "methodology.yaml"
+        stale_text = _strip_observation_blocks_text(source.read_text(encoding="utf-8"))
+        stale_target.write_text(stale_text, encoding="utf-8")
+        stale_before = stale_text.splitlines()
+        stale_merged = upgrade_project_methodology(
+            stale_dir, data_path("methodologies")
+        )
+        assert ("non_functional", "requirement", "observation") in stale_merged
+        stale_after = stale_target.read_text(encoding="utf-8").splitlines()
+        stale_diff = [
+            d
+            for d in difflib.unified_diff(stale_before, stale_after, lineterm="", n=0)
+            if d[:1] in "+-" and not d.startswith(("+++", "---"))
+        ]
+        assert not [d for d in stale_diff if d.startswith("-")], stale_diff
+        assert any(d.startswith("+") and "observation" in d for d in stale_diff), (
+            stale_diff
+        )
+        target = stale_target
+        project_dir = stale_dir
+    else:
+        assert any(d.startswith("+") and "observation" in d for d in diff), diff
+        project_dir = direct_dir
+
+    method = load_methodology(target)
+    doc = await get_methodology_tool(method)
+    nf_aspect = next(a for a in doc["aspects"] if a["name"] == "non_functional")
+    req_type = next(
+        et for et in nf_aspect["element_types"] if et["name"] == "requirement"
+    )
+    assert "observation" in {a["name"] for a in req_type["attributes"]}
+
+    template = load_methodology(data_path("methodologies/waterfall.yaml"))
+    template_obs_types = {
+        (aspect.name, et.name)
+        for aspect in template.aspects
+        for et in aspect.element_types
+        if "observation" in {a.name for a in et.attributes}
+    }
+    doc_attrs = {
+        (a["name"], et["name"]): {attr["name"] for attr in et["attributes"]}
+        for a in doc["aspects"]
+        for et in a["element_types"]
+    }
+    for pair in template_obs_types:
+        if pair in doc_attrs:
+            assert "observation" in doc_attrs[pair], (
+                f"get_methodology missing observation on {pair}"
+            )
+
+    storage = FilesystemStorage(project_dir)
+    initial_obs = {
+        "text": "Initial REQ-055 observation",
+        "source": "SRC-BUG-110",
+        "added_at": "2026-09-26T04:51:11.098Z",
+    }
+    storage.write_element(
+        Element(
+            id="REQ-055",
+            aspect="non_functional",
+            element_type="requirement",
+            title="Single interface language on all screens of the new UI",
+            status=ElementStatus.DRAFT,
+            attributes={"observation": initial_obs},
+        )
+    )
+    updated_obs = {**initial_obs, "text": "Updated REQ-055 observation"}
+    res = await write_element_tool(
+        storage,
+        method,
+        aspect="non_functional",
+        element_type="requirement",
+        title="Single interface language on all screens of the new UI",
+        id="REQ-055",
+        intent="update",
+        attributes={"observation": updated_obs},
+    )
+    assert res.get("status") != "error", res
+    stored = storage.read_element("REQ-055")
+    assert stored.attributes["observation"] == updated_obs
+    assert stored.attributes["observation"]["text"] == "Updated REQ-055 observation"
+
+
+@verifies(
+    "COM-2096", note="quoting, folding, comments and spacing stay byte-identical."
+)
+def test_upgrade_preserves_unusual_formatting_bytes(tmp_path):
+    """"""
+    from src.config.methodology import upgrade_project_methodology
+
+    target = tmp_path / "methodology.yaml"
+    original = _UNUSUAL.encode("utf-8")
+    target.write_bytes(original)
+    merged = upgrade_project_methodology(tmp_path, data_path("methodologies"), "en")
+    assert ("modules", "component", "observation") in merged
+    after = target.read_bytes()
+    before_lines = original.splitlines(keepends=True)
+    after_lines = after.splitlines(keepends=True)
+    it = iter(after_lines)
+    assert all(line in it for line in before_lines)
+    assert len(after_lines) > len(before_lines)
+    assert yaml.safe_load(after)["aspects"][0]["element_types"][0]["attributes"][0] == {
+        "name": "my_flow",
+        "type": "string",
+    }
+    before_text = target.read_text(encoding="utf-8")
+    assert upgrade_project_methodology(tmp_path, data_path("methodologies"), "en") == []
+    assert target.read_text(encoding="utf-8") == before_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("identified_tool_caller")
+@verifies(
+    "COM-2096",
+    note="observation.text updates through write_element on a copy of this project's methodology.yaml.",
+)
+@verifies(
+    "COM-2817.pass_core_tests",
+    "COM-2817",
+    note="a tree without its own methodology.yaml copies the shipped template.",
+)
+async def test_upgrade_project_copy_then_update_observation_text(tmp_path):
+    """"""
+    import shutil
+
+    from src.agents.tools import write_element_tool
+    from src.config.methodology import upgrade_project_methodology
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    source = _ROOT / "methodology.yaml"
+    if not source.is_file():  # the project model is not published
+        source = data_path("methodologies/waterfall.yaml")
+    shutil.copyfile(source, tmp_path / "methodology.yaml")
+    upgrade_project_methodology(tmp_path, data_path("methodologies"))
+    method = load_methodology(tmp_path / "methodology.yaml")
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="M",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    first = {
+        "text": "First",
+        "source": "SRC-001",
+        "added_at": "2026-11-01T00:00:00+00:00",
+    }
+    second = {**first, "text": "Second"}
+    for obs in (first, second):
+        res = await write_element_tool(
+            storage,
+            method,
+            aspect="modules",
+            element_type="module",
+            title="M",
+            id="MOD-001",
+            intent="update",
+            attributes={"observation": obs},
+        )
+        assert res.get("status") != "error", res
+    assert storage.read_element("MOD-001").attributes["observation"]["text"] == "Second"
+
+
+@verifies("COM-2197.seed_duty_kpis", note="six duty kpis, no duplicates.")
+def test_seed_duty_kpis(tmp_path, monkeypatch):
+    """"""
+    import src.tracing as tracing
+    from src.mcp.kpi import seed_duty_kpis
+    from src.storage.filesystem import shared_storage
+
+    monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
+    (tmp_path / "project.yaml").write_text("key: duty-kpi\n")
+    (tmp_path / "methodology.yaml").write_text(
+        data_path("methodologies/waterfall.yaml").read_text()
+    )
+    first = seed_duty_kpis(tmp_path)
+    assert len(first) == 6
+    storage = shared_storage(tmp_path)
+    kpis = [storage.read_element(e.id) for e in storage.list_all()]
+    assert len(kpis) == 6
+    assert {k.attributes["owner_role"] for k in kpis} == {"duty-coordinator"}
+    assert all(
+        k.attributes[a] not in (None, "")
+        for k in kpis
+        for a in ("formula", "window", "target", "tolerance")
+    )
+    targets = {k.attributes["template"]: k.attributes["target"] for k in kpis}
+    assert targets["duty-plan-without-live-work"] == 30
+    assert targets["duty-team-questions-unanswered"] == 0
+    assert targets["duty-decision-agreement"] == 0.9
+    assert targets["duty-false-findings-share"] == 0.1
+    from src.mcp.kpi import lint_kpi_formula
+
+    assert all(lint_kpi_formula(k) == [] for k in kpis)
+    incident = next(
+        k for k in kpis if k.attributes["template"] == "duty-incident-resolution"
+    )
+    assert incident.attributes["detection_target_ticks"] == 1
+    assert incident.attributes["target"] == 30
+    assert seed_duty_kpis(tmp_path) == []
+    assert len(storage.list_all()) == 6
+
+
+def _waterfall():
+    return load_methodology(data_path("methodologies/waterfall.yaml"))
+
+
+@verifies("COM-2314")
+def test_build_artifact_attributes():
+    """"""
+    et = get_element_type(_waterfall(), "implementation", "build_artifact")
+    names = {a.name for a in et.attributes}
+    assert {"build_command", "output", "tool", "inputs"} <= names
+
+
+@verifies("COM-2316", "REQ-423")
+def test_depends_on_targets():
+    """"""
+    m = _waterfall()
+    rt = next(
+        r for r in get_aspect(m, "modules").relationship_types if r.name == "depends_on"
+    )
+    assert {"modules", "implementation"} <= set(rt.target_aspects)
+    src = next(
+        r for r in get_aspect(m, "sources").relationship_types if r.name == "depends_on"
+    )
+    assert set(src.target_aspects) == {
+        "sources",
+        "user_scenarios",
+        "user_interface",
+        "data_entities",
+        "non_functional",
+    }
+
+
+@verifies("COM-2318")
+def test_module_implements_entity():
+    """"""
+    m = _waterfall()
+    impl = next(
+        r
+        for r in get_aspect(m, "implementation").relationship_types
+        if r.name == "implements"
+    )
+    assert "data_entities" not in impl.target_aspects
+    alt = next(
+        r
+        for r in get_aspect(m, "modules").relationship_types
+        if r.name == "operates_on"
+    )
+    assert alt.target_aspects == ["data_entities"]
+
+
+def _bundled_methodologies():
+    from src.config.methodology import load_kernel
+
+    paths = sorted(data_path("methodologies").glob("waterfall*.yaml"))
+    assert paths
+    methodologies = [load_methodology(p) for p in paths]
+    kernel = load_kernel()
+    assert kernel is not None
+    return [kernel, *methodologies]
+
+
+def _waterfall_project(tmp_path: Path):
+    from src.storage.filesystem import FilesystemStorage
+
+    text = (data_path("methodologies") / "waterfall.yaml").read_text(encoding="utf-8")
+    (tmp_path / "methodology.yaml").write_text(text, encoding="utf-8")
+    return FilesystemStorage(tmp_path), load_methodology(tmp_path / "methodology.yaml")
+
+
+@verifies("COM-1156.declare_kpi_type")
+@pytest.mark.usefixtures("identified_tool_caller")
+async def test_kpi_root_type(tmp_path: Path):
+    """"""
+    from src.agents.tools import write_element_tool
+    from src.config.methodology import get_hierarchy, get_root_types
+
+    storage, _ = _waterfall_project(tmp_path)
+    for n, m in enumerate(_bundled_methodologies(), start=901):
+        assert get_hierarchy(m, "metrics")["kpi"] is None
+        assert "kpi" in get_root_types(m)
+        kpi = get_element_type(m, "metrics", "kpi")
+        assert kpi.has_declared_parent()
+        assert kpi.parent is None
+        kpi_id = f"KPI-{n}"
+        result = await write_element_tool(
+            storage,
+            m,
+            aspect="metrics",
+            element_type="kpi",
+            id=kpi_id,
+            title=f"Daily cost {kpi_id} under {m.name}",
+            attributes={"formula": "cost_usd(role) [24h]", "window": "24h"},
+            intent="create",
+        )
+        assert result["status"] == "ok", (m.name, result)
+        assert result["element_id"] == kpi_id
+        assert storage.read_element(kpi_id).parent is None
+
+
+@verifies("COM-1156.declare_kpi_type")
+@pytest.mark.usefixtures("identified_tool_caller")
+async def test_metrics_hierarchy_unchanged(tmp_path: Path):
+    """"""
+    from src.agents.tools import run_validate_tool
+    from src.config.engine import MethodologyEngine
+    from src.config.methodology import get_hierarchy
+    from src.storage.models import Element
+
+    expected = {
+        "gauge": None,
+        "event": "gauge",
+        "dashboard": "event",
+        "alert": "dashboard",
+        "kpi": None,
+    }
+    for m in _bundled_methodologies():
+        assert get_hierarchy(m, "metrics") == expected, m.name
+
+    storage, methodology = _waterfall_project(tmp_path)
+    chain = [
+        ("gauge", "GAU-901", None),
+        ("event", "EVE-901", "GAU-901"),
+        ("dashboard", "DAS-901", "EVE-901"),
+        ("alert", "ALE-901", "DAS-901"),
+    ]
+    for element_type, element_id, parent in chain:
+        storage.write_element(
+            Element(
+                aspect="metrics",
+                element_type=element_type,
+                id=element_id,
+                title=f"Existing {element_type}",
+                parent=parent,
+            )
+        )
+    report = await run_validate_tool(storage, MethodologyEngine(methodology))
+    ids = {element_id for _, element_id, _ in chain}
+    assert [e for e in report["errors"] if e.get("element_id") in ids] == []
+
+
+@verifies(
+    "COM-1156.declare_kpi_type",
+    note="kpi attributes and relationships in every bundled methodology.",
+)
+def test_kpi_attributes():
+    """"""
+    from src.config.methodology import get_relationship_type
+
+    expected = {
+        "formula",
+        "window",
+        "unit",
+        "target",
+        "direction",
+        "tolerance",
+        "owner_role",
+        "review_every",
+    }
+    for m in _bundled_methodologies():
+        kpi = get_element_type(m, "metrics", "kpi")
+        assert kpi is not None
+        assert expected <= {a.name for a in kpi.attributes}
+        for rel in ("measures", "derived_from"):
+            assert get_relationship_type(m, rel) is not None
+
+
+@verifies(
+    "COM-1156.lint_kpi_formula",
+    note="undeclared measure is an error, declared ones pass.",
+)
+def test_kpi_lint_unknown_measure():
+    """"""
+    from src.mcp.kpi import lint_kpi_formula
+    from src.storage.models import Element
+
+    def make(formula: str) -> Element:
+        return Element(
+            aspect="metrics",
+            element_type="kpi",
+            id="KPI-901",
+            title="t",
+            attributes={"formula": formula},
+        )
+
+    for ok in (
+        "cost_usd(role) [24h]",
+        "stage_minutes(coding) [7d]",
+        "ratio(count(bug, open), count(task, all)) [7d]",
+        "median(stage_minutes(coding)) [7d]",
+        "p90(stage_minutes(coding)) [1h]",
+    ):
+        assert lint_kpi_formula(make(ok)) == [], ok
+    errors = lint_kpi_formula(make("ratio(foo(x), count(a, b)) [7d]"))
+    assert len(errors) == 1 and "foo" in errors[0]
+
+
+@verifies(
+    "COM-2748.write_product_kpi", note="init, product kpis, validate --strict clean."
+)
+def test_product_kpi_strict_clean(tmp_path: Path):
+    """@implements python -m pytest -q tests/test_methodology.py -k product_kpi_strict_clean"""
+    import json
+
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+    from src.config.methodology import load_methodology
+    from src.mcp.kpi import (
+        DUTY_ZONE_KPIS,
+        propose_missing_starting_kpis,
+        seed_duty_kpis,
+        seed_starting_kpis,
+        write_product_kpi,
+    )
+    from src.roles import self_improvement as si
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element
+
+    project = tmp_path / "empty"
+    project.mkdir()
+    out = CliRunner().invoke(cli, ["init", "--path", str(project), "--non-interactive"])
+    assert out.exit_code == 0, (out.output, out.exception)
+
+    # Every kpi the product writes into a project: starting, duty and role zone ones.
+    method = load_methodology(project / "methodology.yaml")
+    method.kpi_templates = seed_starting_kpis(method)
+    aspect_written = [e.id for e in propose_missing_starting_kpis(project, method)]
+    aspect_written += [e.id for e in seed_duty_kpis(project)]
+    role_written: list[str] = []
+    for role, specs in {**si.ROLE_KPIS, "reengineer": si._GENERIC_KPIS}.items():
+        role_written += si._ensure_kpi_elements(project, role, specs).values()
+    role_written += si._ensure_kpi_elements(
+        project, si.CODE_SIZE_ROLE, [{**s, "target": 1.0} for s, _ in si.CODE_SIZE_KPIS]
+    ).values()
+
+    storage = shared_storage(project)
+    kpis = {s.id for s in storage.list_all() if s.element_type == "kpi"}
+    assert len(aspect_written) >= 4 and set(aspect_written) <= kpis
+    role_store = si._load_role_kpi_store(project)
+    assert set(role_written) <= set(role_store)
+    assert not (set(role_written) & kpis)
+    for kid in role_written:
+        assert role_store[kid].get("formula"), kid
+    expected_count = (
+        len(method.kpi_templates)
+        + len(DUTY_ZONE_KPIS)
+        + sum(len(specs) for specs in si.ROLE_KPIS.values())
+        + len(si._GENERIC_KPIS)
+        + len(si.CODE_SIZE_KPIS)
+    )
+    assert len(set(aspect_written) | set(role_written)) == expected_count
+    for kpi_id in kpis:
+        assert storage.read_element(kpi_id).attributes.get("formula"), kpi_id
+
+    result = CliRunner().invoke(
+        cli, ["validate", "--path", str(project), "--strict", "--json"]
+    )
+    report = json.loads(result.output.strip().splitlines()[-1])["model"]
+    assert report["passed"] is True
+    assert report["errors"] == [], report["errors"]
+    assert not [w for w in report["warnings"] if "kpi_formula" in w["message"]]
+
+    # An undeclared formula measure never reaches the project.
+    bad = Element(
+        aspect="metrics",
+        element_type="kpi",
+        id="KPI-999",
+        title="Undeclared",
+        attributes={"formula": "ratio(foo(x), count(a, b)) over 7d"},
+    )
+    with pytest.raises(ValueError, match="kpi_formula_undeclared_measure"):
+        write_product_kpi(storage, bad)
+    assert "KPI-999" not in {s.id for s in shared_storage(project).list_all()}
+
+
+@verifies(
+    "COM-2898.enforce_validate_strict",
+    note="validate --strict exits non-zero on warnings in both text and --json modes and zero when clean.",
+)
+def test_validate_strict_warnings_consistent(tmp_path):
+    """enforce_validate_strict behaves identically in text and --json modes."""
+    import json
+
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+    from src.cli.commands_core import enforce_validate_strict
+    from src.mcp.validator import ValidationReport
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element
+
+    # Direct unit check of enforce_validate_strict
+    clean_report = ValidationReport(passed=True)
+    assert enforce_validate_strict(clean_report, strict=False) == 0
+    assert enforce_validate_strict(clean_report, strict=True) == 0
+
+    warn_report = ValidationReport(passed=True)
+    warn_report.add_warning("EL-1", "title", "sample warning")
+    assert enforce_validate_strict(warn_report, strict=False) == 0
+    assert enforce_validate_strict(warn_report, strict=True) == 1
+
+    err_report = ValidationReport(passed=False)
+    err_report.add_error("EL-1", "title", "sample error")
+    assert enforce_validate_strict(err_report, strict=False) == 1
+    assert enforce_validate_strict(err_report, strict=True) == 1
+
+    runner = CliRunner()
+
+    # 1. Clean project (0 errors, 0 warnings): exits 0 in both text and --json modes with --strict
+    import shutil
+
+    from src.config._data_path import data_path
+
+    clean_proj = tmp_path / "clean_proj"
+    clean_proj.mkdir()
+    shutil.copy(
+        data_path("methodologies") / "waterfall.yaml", clean_proj / "methodology.yaml"
+    )
+    (clean_proj / "aspects").mkdir()
+
+    clean_text = runner.invoke(cli, ["validate", "--path", str(clean_proj), "--strict"])
+    clean_json = runner.invoke(
+        cli, ["validate", "--path", str(clean_proj), "--strict", "--json"]
+    )
+    clean_payload = json.loads(clean_json.output.strip().splitlines()[-1])["model"]
+    assert clean_payload["errors"] == []
+    assert clean_payload["warnings"] == []
+    assert clean_text.exit_code == 0, clean_text.output
+    assert clean_json.exit_code == 0, clean_json.output
+
+    # 2. Projects with warnings only: exit 0 without --strict, non-zero with --strict
+    #    identically in BOTH text and --json modes on every project.
+    warn_proj_a = tmp_path / "warn_proj_a"
+    warn_proj_a.mkdir()
+    shutil.copy(
+        data_path("methodologies") / "waterfall.yaml",
+        warn_proj_a / "methodology.yaml",
+    )
+    storage = shared_storage(warn_proj_a)
+    storage.write_element(
+        Element(
+            aspect="modules",
+            element_type="module",
+            id="MOD-001",
+            title="Standalone module",
+        )
+    )
+
+    warn_proj_b = tmp_path / "warn_proj_b"
+    warn_proj_b.mkdir()
+    init_warn = runner.invoke(
+        cli, ["init", "--path", str(warn_proj_b), "--non-interactive"]
+    )
+    assert init_warn.exit_code == 0, init_warn.output
+    shared_storage(warn_proj_b).write_element(
+        Element(
+            aspect="modules",
+            element_type="module",
+            id="MOD-001",
+            title="Initialized module",
+            attributes={"undeclared_flag": True},
+        )
+    )
+
+    for proj in (warn_proj_a, warn_proj_b):
+        non_strict_text = runner.invoke(cli, ["validate", "--path", str(proj)])
+        non_strict_json = runner.invoke(
+            cli, ["validate", "--path", str(proj), "--json"]
+        )
+        assert non_strict_text.exit_code == 0, non_strict_text.output
+        assert non_strict_json.exit_code == 0, non_strict_json.output
+
+        strict_text = runner.invoke(cli, ["validate", "--path", str(proj), "--strict"])
+        strict_json = runner.invoke(
+            cli, ["validate", "--path", str(proj), "--strict", "--json"]
+        )
+        warn_payload = json.loads(strict_json.output.strip().splitlines()[-1])["model"]
+        assert warn_payload["errors"] == []
+        assert len(warn_payload["warnings"]) >= 1
+        assert strict_text.exit_code != 0, strict_text.output
+        assert strict_json.exit_code != 0, strict_json.output
+        assert strict_text.exit_code == strict_json.exit_code
+
+
+@verifies("COM-2096")
+def test_init_old_methodology_upgrade_sets_version(tmp_path, monkeypatch):
+    from src.cli.commands_init import _offer_methodology_upgrade
+    from src.config.methodology import upgrade_project_methodology
+
+    template_raw = yaml.safe_load(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
+    )
+    template_version = str(template_raw["version"])
+
+    old_raw = yaml.safe_load(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
+    )
+    old_raw["version"] = "1.0"
+    for aspect in old_raw["aspects"]:
+        aspect["element_types"] = [
+            item
+            for item in aspect["element_types"]
+            if item["name"] not in {"screen", "field"}
+        ]
+    target = tmp_path / "methodology.yaml"
+    header = "# project-local header comment\n"
+    target.write_text(
+        header + yaml.safe_dump(old_raw, sort_keys=False), encoding="utf-8"
+    )
+    before_lines = target.read_bytes().splitlines(keepends=True)
+    other_before = [line for line in before_lines if not line.startswith(b"version:")]
+
+    monkeypatch.setattr("src.cli.commands_init.click.confirm", lambda *a, **kw: True)
+    _offer_methodology_upgrade(tmp_path, "en", ask=True)
+
+    after_bytes = target.read_bytes()
+    after_lines = after_bytes.splitlines(keepends=True)
+    assert load_methodology(target).version == template_version
+    assert yaml.safe_load(after_bytes)["version"] == template_version
+    it = iter(after_lines)
+    assert all(line in it for line in other_before)
+    assert f"version: '{template_version}'\n".encode() in after_lines
+    assert b"version: '1.0'\n" not in after_lines
+    assert upgrade_project_methodology(tmp_path, data_path("methodologies"), "en") == []
+    assert target.read_bytes() == after_bytes
+
+
+@verifies("COM-1193")
+def test_init_empty_folder_no_op_failed(tmp_path: Path, monkeypatch):
+    """init on an empty folder skips project journalling for bundled templates and emits no op/failed."""
+    from click.testing import CliRunner
+
+    from src import tracing
+    from src.cli.commands_init import init
+    from src.journal import reset_journal_cache
+
+    reset_journal_cache()
+    monkeypatch.setattr(tracing, "_process_project", tmp_path)
+    failed: list[tuple[str, dict]] = []
+    orig_finish = tracing.finish_operation_event
+
+    def _spy(event: str, *args, **kwargs):
+        if event == "op/failed":
+            failed.append((event, dict(kwargs)))
+        return orig_finish(event, *args, **kwargs)
+
+    monkeypatch.setattr(tracing, "finish_operation_event", _spy)
+
+    res = CliRunner().invoke(
+        init, ["--path", str(tmp_path), "--non-interactive", "--language", "en"]
+    )
+    assert res.exit_code == 0, res.output
+    assert failed == []

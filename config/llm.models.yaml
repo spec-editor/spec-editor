@@ -1,0 +1,213 @@
+# ORIGIN AND RESOLUTION (COM-996 / COM-997, SRC-BUG-393): this file is the
+# registry that a plugin-resolved setting such as `registry_service` is read
+# from. When the provider plugin is not installed, the loader logs a one-line
+# warning (file, setting, plugin module, cause) and skips that setting, unless
+# it is marked required, in which case the load fails with the same line.
+# CI runs scripts/lint_plugin_references.py on every change (ci.yml `lint`
+# job) and fails when a reference names a plugin absent from plugins/.
+#
+# Origin (COM-997): this file and its former `model_router` plugin references
+# were written by the local user account `dmitry` (file owner; the file was
+# untracked, so git history holds no author) and modified in the working tree
+# for SRC-BUG-393. Resolution: the entries were REMOVED; no plugin was added to
+# plugins/. No `model_router` reference remains.
+#
+# ============================================================================
+# llm.models — the model registry (ENT-008), read by the Model Router (MOD-016)
+# ============================================================================
+# THE single file a human edits to say which models exist and what they are
+# allowed to cost. Prices, effort levels, role restrictions and per-call
+# ceilings are declared HERE and nowhere else: the router carries no model or
+# provider name of its own, so a model absent from this file is not routable,
+# and an edit here takes effect without a code change.
+#
+# Validation is strict
+# — an unknown key, a missing price, an effort multiplier of zero, a repeated
+# `id` or a `provider` that is not declared below fails the load with the
+# file, the record and the field named. Nothing half-loads.
+#
+# Fields of a record:
+#   id             unique id of the record inside this file; a routing policy
+#                  refers to a model by this id
+#   provider       one of the keys declared under `providers:` below
+#   model          the provider's own model id, as the provider spells it
+#   price          USD per 1,000,000 tokens, input and output (both required,
+#                  both above zero)
+#   efforts        every effort level this model may be called at, mapped to
+#                  the multiplier its cost is scaled by; declared cheapest
+#                  first. A level absent here is never used for this model.
+#   allowed_roles  roles allowed to route to this model; absent or empty =
+#                  every role. Each role named once.
+#   vision         true when this model can be given images, false (or absent)
+#                  when it cannot. Declared HERE and nowhere else: whoever
+#                  needs an image-capable model asks the registry for one, and
+#                  no code recognises a model by its name. At least one record
+#                  of this file must declare `vision: true`, otherwise the
+#                  registry does not load.
+#   max_cost_usd   ceiling of ONE call on this model, USD; required and
+#                  above zero — no other file states a ceiling
+#
+# NOT here: credentials, accounts and rotation. One provider account is a
+# record of `llm: models:` in the machine-local local.yaml (FIE-028), which
+# is where secrets stay. This file holds none, which is why it is committed.
+# ============================================================================
+
+version: 1
+
+# Every provider a record below may point at. The value is reserved for
+# future per-provider settings and may be left empty.
+providers:
+  chatgpt-subscription: {}
+  claude-code: {}
+  gemini-subscription: {}
+  litellm: {}
+
+# The ONE provider every role without its own `roles.<role>.llm` profile runs
+# inside — one setting for all roles, regardless of role (SRC-BUG-114). A role
+# with no profile is resolved among the records OF THIS PROVIDER (cheapest
+# first), never among every provider's records: a metered provider declared
+# below is reached only when a role's own profile — or this setting — names it.
+# `model:` and `effort:` are optional narrowings; left out, the cheapest record
+# of this provider that the role is allowed picks itself.
+# `llm: default_provider:` of local.yaml overrides this block.
+default_provider:
+  provider: claude-code
+
+models:
+  # ChatGPT plan records (codex-fast / codex-strong, allowed_roles: [operator]) were
+  # removed by the audit fixes of 17.10: "operator" is not a routing role, so no
+  # task could use them. See data/chatgpt.models.example.yaml to add real ones.
+
+  # ── subscription login: flat plan, amortised per token ──
+  - id: subscription-fast
+    provider: claude-code
+    model: sonnet
+    price: {input_per_m: 0.30, output_per_m: 1.50}
+    efforts:
+      low: 1.0
+      medium: 1.5
+    allowed_roles: [coding, devops, tester, tester-judge, delivery-coordinator, analysis-coordinator, analysis-validator, analyst, scenario_designer, developer, sre]  # operator 2026-10-18 11:10: scenario_designer added — it fell back to opus at 0.8–1.6 M tokens/session, $7.42 for 5 sessions (SRC-BUG-583)  # operator 2026-10-18 00:05 (P1 experiment, owner approved): analyst ran on opus via role fallback — $343 of $500 in 3 days  # operator 2026-10-04: project-manager added (83 % of the 03.10 spend was its Opus fallback); owner 2026-09-29 07:35 (speed-up p.8): judge + analysis-manager decisions on sonnet
+    vision: true
+    max_cost_usd: 0.50
+
+  - id: subscription-strong
+    provider: claude-code
+    model: opus
+    price: {input_per_m: 1.50, output_per_m: 7.50}
+    efforts:  # owner 22.10 08:09 MSK: xhigh added for the coding ladder; rollback backups/llm.models.yaml.before_effort_1022_0809
+      medium: 1.0
+      high: 2.0
+      xhigh: 3.0
+    # operator 31.10: SRC-1081 made an absent allowed_roles mean «no role»; this record was open to all,
+    # so every configured role is listed to keep routing unchanged (the release check refused coding).
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: true
+    max_cost_usd: 3.00
+
+  # owner 10.11 18:1x MSK: Fable 5.2 for the analysis of the server-memory fix source (full id: the
+  # CLI alias «fable» still resolves to 5.1). Analyst only; rollback ~/.spec-editor/operator/backups/llm.models.yaml.before_fable_1110
+  - id: subscription-fable
+    provider: claude-code
+    model: claude-fable-5-2
+    price: {input_per_m: 3.00, output_per_m: 15.00}
+    efforts:
+      medium: 1.0
+      high: 2.0
+    allowed_roles: [analyst]
+    vision: true
+    max_cost_usd: 8.00
+
+  # operator 20.10 16:25 MSK (owner: Codex GPT-6.1 Sol in parallel; coding High, Extra High for the
+  # ladder; testing High; analysts stay on claude-code) — SRC-684. Prices are internal accounting
+  # weights (data/chatgpt.models.example.yaml), not OpenAI prices. Rollback: backups/llm.models.yaml.before_codex_1020
+  - id: chatgpt-sol
+    provider: chatgpt-subscription
+    model: gpt-6.1-sol
+    price: {input_per_m: 1.0, output_per_m: 1.0}
+    efforts:
+      high: 1.0
+      xhigh: 1.5
+    # operator 15.11 14:20 MSK (owner): the analysis validator gives an independent second opinion
+    # on Codex (the analysts themselves stay on claude-code); evaluated by the cost of the result.
+    allowed_roles: [coding, tester, tester-judge, analysis-validator]
+    vision: true
+    max_cost_usd: 1.00
+
+  # ── Google Gemini / Antigravity subscription (agy CLI on the owner's own Google login) ──
+  # owner 04.12 17:44 (+08): Claude Code unavailable (d2 and d3); the ladder runs on Gemini 4 Neon,
+  # climbing by effort. Prices are internal accounting weights (like chatgpt-sol), not Google prices;
+  # a subscription account is never cost-ranked. Reached only when a role profile, default_provider
+  # or a routing rung names these records.
+  - id: gemini-neon
+    provider: gemini-subscription
+    model: gemini-4-neon
+    price: {input_per_m: 1.0, output_per_m: 1.0}
+    efforts:
+      low: 1.0
+      medium: 1.5
+      high: 2.0
+      xhigh: 3.0
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: false  # image passing through agy not verified yet; vision goes to antigravity-opus
+    max_cost_usd: 3.00
+
+  # owner 05.12 23:25 (+08): Gemini 4 Carbon is the apex/heavy tier above Neon (low..high);
+  # weighted above gemini-neon/xhigh so ladders escalate retries and high-risk tasks to Carbon
+  # and collect real head-to-head stats against Neon.
+  - id: gemini-carbon
+    provider: gemini-subscription
+    model: gemini-4-carbon
+    price: {input_per_m: 2.0, output_per_m: 2.0}
+    efforts:
+      low: 1.0
+      medium: 1.5
+      high: 2.0
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: false
+    max_cost_usd: 4.50
+
+  # owner 04.12 17:44 (+08): Opus 5.5 inside Antigravity for vision tasks (separate agy quota group
+  # "Claude and GPT models"). Scoped to vision roles so non-vision roles (reengineer, coding, sre,
+  # analyst, coordinators) stay on gemini-neon rather than escalating to Opus.
+  - id: antigravity-opus
+    provider: gemini-subscription
+    model: claude-opus-5-5
+    price: {input_per_m: 1.5, output_per_m: 1.5}
+    efforts:
+      low: 1.0
+      medium: 1.5
+      high: 2.0
+    allowed_roles: [tester, tester-judge]
+    vision: true
+    max_cost_usd: 3.00
+
+  # ── metered keys ──
+  # Declared, and reached only when something NAMES them: a role's own
+  # `roles.<role>.llm` profile, `default_provider:` above, or a routing rung of
+  # delivery/routing.yaml. A role without a profile is resolved inside
+  # `default_provider` (claude-code) and never lands here by being the cheapest
+  # thing in the file — that was SRC-BUG-114, and the resolution is now provider
+  # -scoped, so these records no longer have to be commented out to keep an
+  # unprofiled manager on the subscription.
+  - id: metered-cheap
+    provider: litellm
+    model: deepseek/deepseek-chat
+    price: {input_per_m: 0.27, output_per_m: 1.10}
+    efforts:
+      low: 1.0
+      medium: 1.4
+    allowed_roles: [coding, tester]
+    vision: false
+    max_cost_usd: 0.25
+
+  - id: metered-reasoner
+    provider: litellm
+    model: deepseek/deepseek-reasoner
+    price: {input_per_m: 0.55, output_per_m: 2.19}
+    efforts:
+      medium: 1.0
+      high: 1.8
+    # owner 31.10: everything runs on the Claude subscription; the duty (sre) must not land here.
+    allowed_roles: [coding, tester]
+    vision: false
+    max_cost_usd: 1.00

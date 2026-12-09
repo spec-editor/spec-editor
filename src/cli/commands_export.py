@@ -1,15 +1,10 @@
 """CLI subcommand."""
 
-import shutil
-import tempfile
 from pathlib import Path
 
 import click
-import yaml
-from rich.console import Console
-from rich.table import Table
 
-from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
+from src.cli.commands import cli
 from src.cli.commands_export_helpers import (
     _export_compliance,
     _export_html,
@@ -18,10 +13,11 @@ from src.cli.commands_export_helpers import (
     _export_srs,
     _export_trlc,
 )
-from src.storage.filesystem import FilesystemStorage
+from src.storage.filesystem import shared_storage
+from src.tracing import implements
 
 
-@cli.command()
+@cli.group(invoke_without_command=True)
 @click.option(
     "--path",
     "-p",
@@ -51,11 +47,22 @@ from src.storage.filesystem import FilesystemStorage
     type=click.Choice(["srs", "html", "trlc", "openapi", "jira", "compliance"]),
     help="Export format",
 )
+@click.option(
+    "--json", "json_output", is_flag=True, help="Output a JSON result summary"
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Name the export target and write nothing"
+)
+@click.pass_context
+@implements("DSC-007", "COM-600", "COM-2896")
 def export(
+    ctx: click.Context,
     path: str,
     output: str | None,
     template: str,
     format: str = "srs",
+    json_output: bool = False,
+    dry_run: bool = False,
 ) -> None:
     """Export the specification to various formats.
 
@@ -66,13 +73,61 @@ def export(
       openapi  — OpenAPI 3.0 YAML (api-first methodology)
       jira     — Jira CSV for sprint backlog import (agile methodology)
       compliance — Compliance traceability matrix XLSX (regulatory methodology)
+
+
     """
-    from pathlib import Path
 
-    from src.storage.filesystem import FilesystemStorage
+    if ctx.invoked_subcommand:
+        return
+    if dry_run:
+        target = str(Path(output).resolve()) if output else "stdout"
+        if json_output:
+            import json
 
+            click.echo(
+                json.dumps({"dry_run": True, "format": format, "would_write": target})
+            )
+        else:
+            click.echo(f"Dry run: would export {format} to {target}")
+        return
     project_path = Path(path).resolve()
-    storage = FilesystemStorage(project_path)
+    storage = shared_storage(project_path)
+
+    if json_output:
+        import contextlib
+        import io
+        import json as _json
+
+        buf = io.StringIO()
+        code = 0
+        with contextlib.redirect_stdout(buf):
+            try:
+                _run_export(storage, project_path, output, template, format)
+            except SystemExit as exc:
+                code = (
+                    exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+                )
+            except click.ClickException as exc:
+                buf.write(f"Error: {exc.format_message()}\n")
+                code = exc.exit_code
+        click.echo(
+            _json.dumps(
+                {
+                    "ok": code == 0,
+                    "format": format,
+                    "output": output,
+                    "stdout": buf.getvalue(),
+                },
+                ensure_ascii=False,
+            )
+        )
+        if code:
+            raise SystemExit(code)
+        return
+    _run_export(storage, project_path, output, template, format)
+
+
+def _run_export(storage, project_path, output, template, format) -> None:
 
     if format == "html":
         _export_html(storage, project_path, output)

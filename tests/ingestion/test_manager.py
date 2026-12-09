@@ -35,7 +35,7 @@ class FakeStorage:
     def read_element(self, element_id: str) -> Element:
         return self._elements[element_id]
 
-    def write_element(self, element: Element) -> None:
+    def write_element(self, element: Element, **_provenance) -> None:
         self._elements[element.id] = element
 
 
@@ -54,14 +54,21 @@ class TestParseResponse:
         assert _parse_llm_response('["NFR-001", "MOD-002"]') == ["NFR-001", "MOD-002"]
 
     def test_parses_with_extra_text(self):
-        r = _parse_llm_response('Вот: ["NFR-001"]\nГотово.')
+        r = _parse_llm_response(
+            '\u0412\u043e\u0442: ["NFR-001"]\n\u0413\u043e\u0442\u043e\u0432\u043e.'
+        )
         assert r == ["NFR-001"]
 
     def test_empty_array(self):
         assert _parse_llm_response("[]") == []
 
     def test_no_json(self):
-        assert _parse_llm_response("Нет совпадений") == []
+        assert (
+            _parse_llm_response(
+                "\u041d\u0435\u0442 \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u0439"
+            )
+            == []
+        )
 
     def test_invalid_json(self):
         assert _parse_llm_response("[invalid}") == []
@@ -89,12 +96,18 @@ class TestBuildElementList:
 
 class TestDeprecateFromFile:
     @pytest.mark.asyncio
-    async def test_dry_run_finds_matches(self):
+    async def test_dry_run_lists_candidates_without_model(self):
         s = FakeStorage(
             [
-                _elem("NFR-pdf", "Экспорт в PDF"),
+                _elem(
+                    "NFR-pdf", "\u042d\u043a\u0441\u043f\u043e\u0440\u0442 \u0432 PDF"
+                ),
                 _elem("MOD-api", "API Gateway"),
-                _elem("NFR-tg", "Уведомления Telegram", "reviewed"),
+                _elem(
+                    "NFR-tg",
+                    "\u0423\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f Telegram",
+                    "reviewed",
+                ),
             ]
         )
         provider = MagicMock()
@@ -105,17 +118,22 @@ class TestDeprecateFromFile:
             )
         )
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            f.write("Убрать экспорт и телеграм")
+            f.write(
+                "\u0423\u0431\u0440\u0430\u0442\u044c \u044d\u043a\u0441\u043f\u043e\u0440\u0442 \u0438 \u0442\u0435\u043b\u0435\u0433\u0440\u0430\u043c"
+            )
             f.flush()
             r = await deprecate_from_file(s, provider, Path(f.name), dry_run=True)
+        provider.complete.assert_not_called()
         assert r["dry_run"]
-        assert len(r["deprecated"]) == 2
-        ids = {d["id"] for d in r["deprecated"]}
-        assert ids == {"NFR-pdf", "NFR-tg"}
+        assert r["deprecated"] == []
+        ids = {d["id"] for d in r["candidates"]}
+        assert ids == {"NFR-pdf", "MOD-api", "NFR-tg"}
 
     @pytest.mark.asyncio
     async def test_dry_run_does_not_modify(self):
-        s = FakeStorage([_elem("NFR-pdf", "Экспорт")])
+        s = FakeStorage(
+            [_elem("NFR-pdf", "\u042d\u043a\u0441\u043f\u043e\u0440\u0442")]
+        )
         provider = MagicMock()
         provider.complete = AsyncMock(
             return_value=LLMResponse(
@@ -124,14 +142,16 @@ class TestDeprecateFromFile:
             )
         )
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            f.write("Убрать")
+            f.write("\u0423\u0431\u0440\u0430\u0442\u044c")
             f.flush()
             await deprecate_from_file(s, provider, Path(f.name), dry_run=True)
         assert s.read_element("NFR-pdf").status == ElementStatus.CONFIRMED
 
     @pytest.mark.asyncio
     async def test_real_deprecate(self):
-        s = FakeStorage([_elem("NFR-pdf", "Экспорт")])
+        s = FakeStorage(
+            [_elem("NFR-pdf", "\u042d\u043a\u0441\u043f\u043e\u0440\u0442")]
+        )
         provider = MagicMock()
         provider.complete = AsyncMock(
             return_value=LLMResponse(
@@ -140,7 +160,7 @@ class TestDeprecateFromFile:
             )
         )
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            f.write("Убрать")
+            f.write("\u0423\u0431\u0440\u0430\u0442\u044c")
             f.flush()
             await deprecate_from_file(s, provider, Path(f.name), dry_run=False)
         assert s.read_element("NFR-pdf").status == ElementStatus.DEPRECATED
@@ -156,9 +176,11 @@ class TestDeprecateFromFile:
             )
         )
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            f.write("Убрать телеграм")
+            f.write(
+                "\u0423\u0431\u0440\u0430\u0442\u044c \u0442\u0435\u043b\u0435\u0433\u0440\u0430\u043c"
+            )
             f.flush()
-            r = await deprecate_from_file(s, provider, Path(f.name))
+            r = await deprecate_from_file(s, provider, Path(f.name), dry_run=False)
         assert r["deprecated"] == []
 
     @pytest.mark.asyncio
@@ -177,9 +199,9 @@ class TestDeprecateFromFile:
             )
         )
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            f.write("Убрать")
+            f.write("\u0423\u0431\u0440\u0430\u0442\u044c")
             f.flush()
-            r = await deprecate_from_file(s, provider, Path(f.name))
+            r = await deprecate_from_file(s, provider, Path(f.name), dry_run=False)
         assert len(r["deprecated"]) == 1
         assert "FAKE-999" in r["not_found"]
 

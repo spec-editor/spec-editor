@@ -15,7 +15,6 @@ diagram all have something real to show).
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import sys
 import time
@@ -23,6 +22,18 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
+
+from src.tracing import verifies
+
+pytestmark = pytest.mark.usefixtures("loopback_listener")
+
+from tests.installation_isolation import (
+    allocate_worker_port,
+    artifact_dir,
+    package_workspace,
+    start_mcp_http,
+    stop_process,
+)
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -38,16 +49,24 @@ CHROME_BINARY = Path(
     "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 )
 
-SCREENSHOT_DIR = REPO_ROOT / "test-results" / "tooltips"
+SCREENSHOT_DIR = artifact_dir("e2e_tooltips")
 
 # Expected tip text — kept in sync with the `data-tip` strings in
-# `EditToolbar`/`pages/index.tsx`. Asserted against verbatim so a future
-# wording change here fails loudly instead of the test silently checking
-# nothing. (The tree aspect-group header's tip belongs to `ElementTree.tsx`,
-# owned by a parallel task, so it's only checked for presence — see step 5
-# below — not asserted verbatim.)
-VALIDATE_TIP = "Run the spec's validation checks now and show the results in the Validation tab."
-SIDEBAR_TIP = "Toggle the left panel."
+# `EditToolbar.tsx` and `config/ui-presentation.json`. Asserted against
+# verbatim so a future wording change here fails loudly instead of the test
+# silently checking nothing. (The tree aspect-group header's tip belongs to
+# `ElementTree.tsx`, owned by a parallel task, so it's only checked for
+# presence — see step 5 below — not asserted verbatim.) The former Validate
+# and ☰ Sidebar header buttons are gone from the shell; their checks now run
+# on the "＋ New element" button and the tree's "Unlinked" toggle.
+NEW_ELEMENT_TIP = "Open a form to create a new element in the current aspect."
+UNLINKED_TIP = "Show only elements with no incoming or outgoing relations."
+GRAPH_ASPECT_TIP = "Whether to show this aspect's elements on the graph."
+
+_PLUGINS_READY = (
+    "() => window.__specEditor && window.__specEditor.plugins "
+    "&& window.__specEditor.plugins.status === 'ready'"
+)
 
 
 # =============================================================================
@@ -56,9 +75,7 @@ SIDEBAR_TIP = "Toggle the left panel."
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return allocate_worker_port()
 
 
 def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
@@ -77,31 +94,24 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
 
 
 def _start_mcp(project_path: str, mcp_port: int) -> subprocess.Popen:
-    return subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"from src.mcp.server import mcp_server; "
-            f"mcp_server(path='{project_path}', transport='http', port={mcp_port}, host='127.0.0.1')",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
+    return start_mcp_http(project_path, mcp_port)
 
 
 def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
     import os
 
-    frontend_dir = REPO_ROOT / "packages" / "frontend"
+    frontend_dir = package_workspace("frontend")
     env = os.environ.copy()
-    env["SPEC_MCP_PORT"] = str(mcp_port)
+    # The /api/mcp proxy takes the stand's full MCP address (REQ-112).
+    env["SPEC_MCP_URL"] = f"http://127.0.0.1:{mcp_port}/mcp"
+    env["SPEC_NEXT_DIST_DIR"] = ".next"
     return subprocess.Popen(
         ["npm", "run", "dev", "--", "-p", str(frontend_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(frontend_dir),
         env=env,
+        start_new_session=True,
     )
 
 
@@ -110,13 +120,20 @@ def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
 # =============================================================================
 
 
+@verifies("REQ-216", "COM-2817", note="the pinned build is a macOS application.")
 def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
     """The global tooltip layer: delayed show, immediate hide (mouseout/
-    Escape), and correct text for a header button and an aspect chip."""
+    Escape), and correct text for a header button and an aspect chip.
+
+
+    """
     if sync_playwright is None:
         pytest.skip("playwright is not installed")
     if not CHROME_BINARY.exists():
-        pytest.skip(f"Chromium test binary not found at {CHROME_BINARY}")
+        pytest.skip(
+            f"macOS Chromium test binary not found at {CHROME_BINARY} "
+            f"(platform: {sys.platform})"
+        )
 
     from scripts.e2e_fixture import build_project
 
@@ -132,13 +149,17 @@ def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
 
         frontend_proc = _start_frontend(mcp_port, frontend_port)
-        assert _wait_for_http(frontend_port, timeout=30.0), "Frontend dev server didn't start"
+        assert _wait_for_http(frontend_port, timeout=30.0), (
+            "Frontend dev server didn't start"
+        )
 
         base_url = f"http://127.0.0.1:{frontend_port}/"
 
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(executable_path=str(CHROME_BINARY), headless=True)
+                browser = pw.chromium.launch(
+                    executable_path=str(CHROME_BINARY), headless=True
+                )
             except PlaywrightError as exc:
                 pytest.skip(f"Could not launch Chromium test binary: {exc}")
                 return
@@ -146,25 +167,33 @@ def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
             try:
                 page = browser.new_page(viewport={"width": 1400, "height": 900})
                 page.add_init_script(f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};")
-                page.goto(base_url, wait_until="load")
+                # The bare root opens Inbox (REQ-193); the Spec view carries
+                # the edit toolbar. Wait for plugins to settle so a late
+                # header control doesn't shift the hovered one.
+                page.goto(f"{base_url}?view=diagram", wait_until="load")
+                page.wait_for_function(_PLUGINS_READY, timeout=30000)
 
                 tooltip = page.locator(".ui-tooltip")
 
-                # ── 1. Validate button: no tooltip before the delay, the
-                # expected text after it. ──────────────────────────────────
-                validate_btn = page.locator(".edit-toolbar-btn", has_text="Validate").first
-                validate_btn.wait_for(state="visible", timeout=15000)
+                # ── 1. "＋ New element" button: no tooltip before the delay,
+                # the expected text after it. ───────────────────────────────
+                new_element_btn = page.locator(
+                    ".edit-toolbar-btn", has_text="New element"
+                ).first
+                new_element_btn.wait_for(state="visible", timeout=15000)
 
-                validate_btn.hover()
+                new_element_btn.hover()
                 page.wait_for_timeout(300)
-                assert tooltip.count() == 0, "tooltip must not appear before the 1000ms delay"
+                assert tooltip.count() == 0, (
+                    "tooltip must not appear before the 1000ms delay"
+                )
 
                 page.wait_for_timeout(1000)  # total ~1300ms since hover started
                 tooltip.wait_for(state="visible", timeout=2000)
-                assert tooltip.text_content() == VALIDATE_TIP, (
+                assert tooltip.text_content() == NEW_ELEMENT_TIP, (
                     f"unexpected tooltip text: {tooltip.text_content()!r}"
                 )
-                assert validate_btn.get_attribute("aria-describedby"), (
+                assert new_element_btn.get_attribute("aria-describedby"), (
                     "hovered control should get aria-describedby while the tip is shown"
                 )
 
@@ -173,20 +202,20 @@ def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
                 tooltip.wait_for(state="hidden", timeout=200)
 
                 # ── 3. Escape hides an already-shown tooltip. ──────────────
-                validate_btn.hover()
+                new_element_btn.hover()
                 page.wait_for_timeout(1100)
                 tooltip.wait_for(state="visible", timeout=2000)
                 page.keyboard.press("Escape")
                 tooltip.wait_for(state="hidden", timeout=200)
                 page.mouse.move(5, 5)
 
-                # ── 4. Header button tip (☰ Sidebar) — screenshot 01. ──────
-                sidebar_btn = page.locator(".toolbar-btn", has_text="Sidebar").first
-                sidebar_btn.wait_for(state="visible", timeout=10000)
-                sidebar_btn.hover()
+                # ── 4. Toolbar button tip (tree "Unlinked") — screenshot 01.
+                unlinked_btn = page.locator('[data-testid="tree-unlinked-toggle"]')
+                unlinked_btn.wait_for(state="visible", timeout=10000)
+                unlinked_btn.hover()
                 page.wait_for_timeout(1100)
                 tooltip.wait_for(state="visible", timeout=2000)
-                assert tooltip.text_content() == SIDEBAR_TIP
+                assert tooltip.text_content() == UNLINKED_TIP
                 page.screenshot(path=str(SCREENSHOT_DIR / "01-header-button-tip.png"))
                 page.mouse.move(5, 5)
                 tooltip.wait_for(state="hidden", timeout=200)
@@ -198,18 +227,30 @@ def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
                 # it) — here we just check the tree's own aspect-group
                 # header still tips, without asserting its exact text
                 # (`ElementTree.tsx` is owned by that parallel task). ──────
-                modules_group_header = page.locator('[data-testid="tree-aspect-modules"]')
+                modules_group_header = page.locator(
+                    '[data-testid="tree-aspect-modules"]'
+                )
                 modules_group_header.wait_for(state="visible", timeout=10000)
                 modules_group_header.hover()
                 page.wait_for_timeout(1100)
                 tooltip.wait_for(state="visible", timeout=2000)
-                assert tooltip.text_content(), "expected a non-empty tooltip for the tree aspect header"
+                assert tooltip.text_content(), (
+                    "expected a non-empty tooltip for the tree aspect header"
+                )
                 page.mouse.move(5, 5)
                 tooltip.wait_for(state="hidden", timeout=200)
 
-                # ── 6. Sub-view tab tip — screenshot 02. ─────────────
-                diagram_view_chip = page.locator('[data-testid="subview-tab-diagram"]')
+                # ── 6. View tile tip (the axis matrix, WID-012, replaced the
+                # sub-view tabs) — screenshot 02. ─────────────────────────────
+                diagram_view_chip = page.locator('[data-testid="axis-view-diagram"]')
                 diagram_view_chip.wait_for(state="visible", timeout=10000)
+                # The tile sits in `.axis-matrix-corner`, a scroll container
+                # (overflow-x: auto): hover()'s own scroll-into-view can fire
+                # a `scroll` after the mouseover, and the tooltip layer hides
+                # on scroll — cancelling the pending tip. Scroll first and let
+                # that event land, so hover() itself scrolls nothing.
+                diagram_view_chip.scroll_into_view_if_needed()
+                page.wait_for_timeout(200)
                 diagram_view_chip.hover()
                 page.wait_for_timeout(1100)
                 tooltip.wait_for(state="visible", timeout=2000)
@@ -230,51 +271,55 @@ def test_tooltip_delay_show_hide_and_positioning(tmp_path: Path) -> None:
                 page.mouse.move(5, 5)
                 tooltip.wait_for(state="hidden", timeout=200)
 
-                # ── 8. Diagram toolbar tip — screenshot 04. The header
-                # aspect chips (`pages/index.tsx`) now render only once the
-                # sidebar is collapsed, so collapse it first, then select
-                # "modules" so the diagram (and its zoom toolbar) actually
-                # render. ───────────────────────────────────────────────────
-                sidebar_btn.click()
-                modules_chip = page.locator(".aspect-chips .chip", has_text="modules").first
-                modules_chip.wait_for(state="visible", timeout=10000)
-                modules_chip.click()
-                fit_btn = page.locator(".diagram-toolbar button", has_text="Fit").first
-                fit_btn.wait_for(state="visible", timeout=15000)
-                fit_btn.hover()
+                # ── 8. Graph toolbar tip — screenshot 04. The graph (the
+                # trace map with its aspect chips) lives under Run × Graph
+                # once an element is selected (REQ-178: Design × Graph is
+                # Atlas). ───────────────────────────────────────────────────
+                page.goto(
+                    f"{base_url}?time=run&media=image&view=lifecycle&element=MOD-1",
+                    wait_until="load",
+                )
+                page.wait_for_function(_PLUGINS_READY, timeout=30000)
+                modules_chip = page.locator(
+                    '[data-testid="view-run-image"] .chip.chip-type',
+                    has_text="modules",
+                ).first
+                modules_chip.wait_for(state="visible", timeout=15000)
+                modules_chip.hover()
                 page.wait_for_timeout(1100)
                 tooltip.wait_for(state="visible", timeout=2000)
+                assert tooltip.text_content() == GRAPH_ASPECT_TIP
                 page.screenshot(path=str(SCREENSHOT_DIR / "04-diagram-toolbar-tip.png"))
                 page.mouse.move(5, 5)
                 tooltip.wait_for(state="hidden", timeout=200)
             finally:
                 browser.close()
     finally:
-        if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-        mcp_proc.terminate()
-        try:
-            mcp_proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            mcp_proc.kill()
+        stop_process(frontend_proc, process_group=True)
+        stop_process(mcp_proc)
 
 
+@verifies("REQ-216", "COM-2817", note="the pinned build is a macOS application.")
 def test_react_flow_attribution_hidden(tmp_path: Path) -> None:
     """The owner asked to hide the clickable "React Flow" attribution link.
     `GraphCanvas`'s `<ReactFlow>` now sets `proOptions={{ hideAttribution:
-    true }}` — confirm the Trace map (`?view=trace`), the OSS shell's own
-    view built on `GraphCanvas`, doesn't render a `.react-flow__attribution`
-    element. (The Agents graph, `?view=agents`, is plugin-provided and
+    true }}` — confirm the Trace map, the OSS shell's own view built on
+    `GraphCanvas`, doesn't render a `.react-flow__attribution` element. The
+    Trace map is reached under Run × Graph with an element selected
+    (REQ-178: `?view=trace` under Design × Graph is the Atlas plugin's
+    traces). (The Agents graph, `?view=agents`, is plugin-provided and
     isn't registered in the OSS shell at all — its half of this check
-    lives in the plugin's own e2e suite.)"""
+    lives in the plugin's own e2e suite.)
+
+
+    """
     if sync_playwright is None:
         pytest.skip("playwright is not installed")
     if not CHROME_BINARY.exists():
-        pytest.skip(f"Chromium test binary not found at {CHROME_BINARY}")
+        pytest.skip(
+            f"macOS Chromium test binary not found at {CHROME_BINARY} "
+            f"(platform: {sys.platform})"
+        )
 
     from scripts.e2e_fixture import build_project
 
@@ -288,11 +333,15 @@ def test_react_flow_attribution_hidden(tmp_path: Path) -> None:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
 
         frontend_proc = _start_frontend(mcp_port, frontend_port)
-        assert _wait_for_http(frontend_port, timeout=30.0), "Frontend dev server didn't start"
+        assert _wait_for_http(frontend_port, timeout=30.0), (
+            "Frontend dev server didn't start"
+        )
 
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(executable_path=str(CHROME_BINARY), headless=True)
+                browser = pw.chromium.launch(
+                    executable_path=str(CHROME_BINARY), headless=True
+                )
             except PlaywrightError as exc:
                 pytest.skip(f"Could not launch Chromium test binary: {exc}")
                 return
@@ -301,27 +350,26 @@ def test_react_flow_attribution_hidden(tmp_path: Path) -> None:
                 page = browser.new_page(viewport={"width": 1400, "height": 900})
                 page.add_init_script(f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};")
 
-                for view in ("trace",):
-                    page.goto(f"http://127.0.0.1:{frontend_port}/?view={view}", wait_until="load")
-                    page.locator(f'[data-testid="view-{view}"]').wait_for(state="visible", timeout=15000)
-                    page.locator(".react-flow").first.wait_for(state="visible", timeout=15000)
+                for view in ("run-image",):
+                    page.goto(
+                        f"http://127.0.0.1:{frontend_port}/"
+                        "?time=run&media=image&view=lifecycle&element=MOD-1",
+                        wait_until="load",
+                    )
+                    page.locator(f'[data-testid="view-{view}"]').wait_for(
+                        state="visible", timeout=15000
+                    )
+                    page.locator(
+                        f'[data-testid="view-{view}"] .react-flow'
+                    ).first.wait_for(state="visible", timeout=15000)
                     # Give React Flow a moment past its own mount/paint
                     # before asserting the attribution link is absent.
                     page.wait_for_timeout(300)
                     assert page.locator(".react-flow__attribution").count() == 0, (
-                        f"?view={view} still renders a React Flow attribution link"
+                        f"[{view}] still renders a React Flow attribution link"
                     )
             finally:
                 browser.close()
     finally:
-        if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-        mcp_proc.terminate()
-        try:
-            mcp_proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            mcp_proc.kill()
+        stop_process(frontend_proc, process_group=True)
+        stop_process(mcp_proc)

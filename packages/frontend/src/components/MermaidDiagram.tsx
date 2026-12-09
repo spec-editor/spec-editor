@@ -1,6 +1,9 @@
 "use client";
+import { resolveColor } from "../styles/theme";
+import { useThemeVersion } from "../styles/themeChoice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
+import { fetchElementTree } from "@/mcp/elementList";
 import { LoadingState, ErrorBanner } from "@/components/ui";
 import { svgNodeToElementId } from "@/diagram/nodeIds";
 import {
@@ -21,7 +24,7 @@ interface Props {
   onNodeClick?: (nodeId: string) => void;
   /** Drill into `elementId`'s scoped sub-diagram. If omitted, drill-down is
    * managed internally (a `drillPath` stack overrides `nodePath` for the
-   * `generate_local_diagram` request) — see the module comment below. */
+   * `generate_diagram` request). */
   onDrillDown?: (elementId: string) => void;
   /** Pop one level of drill-down. If omitted, handled internally. */
   onDrillUp?: () => void;
@@ -55,6 +58,11 @@ function findSvgGroupId(target: EventTarget | null): string | null {
   return null;
 }
 
+// @implements DSC-019
+// @implements WID-021
+// @implements STE-020
+// @implements REQ-129
+// @implements COM-2141
 export function MermaidDiagram({
   aspect,
   diagramType,
@@ -104,13 +112,18 @@ export function MermaidDiagram({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aspect, nodePath]);
 
+  // Bumped when the colour theme changes (data-theme on <html>, or the OS
+  // scheme while Default) so the diagram is re-rendered from the new CSS
+  // variables without a reload.
+  const themeVersion = useThemeVersion();
+
   // Element ids known to the project — used to map a raw SVG group id to
   // an element id (see nodeIds.ts). Project-wide, not aspect-scoped, so
   // fetched once.
   useEffect(() => {
     let cancelled = false;
-    mcp
-      .callToolJson<{ elements: Array<{ id: string }> }>("list_all_elements", {})
+    // REQ-038: shared with the tree/validation panel's read of the same list.
+    fetchElementTree<{ elements: Array<{ id: string }> }>(mcp)
       .then((r) => {
         if (cancelled) return;
         knownIdsRef.current = new Set((r.elements || []).map((e) => e.id));
@@ -133,20 +146,14 @@ export function MermaidDiagram({
           (window as any).__SPEC_EDITOR_DIAGRAM_ENGINE__ || "template";
         const relationScope =
           (window as any).__SPEC_EDITOR_RELATION_SCOPE__ || "";
-        const toolName =
-          diagramEngine === "local_llm"
-            ? "generate_local_diagram"
-            : "generate_diagram";
-
         const args: Record<string, unknown> = {
           aspect,
+          diagram_type: diagramType || "flowchart",
+          engine: diagramEngine,
         };
-        if (toolName === "generate_diagram") {
-          args.diagram_type = diagramType || "flowchart";
-        }
         if (effectiveNodePath) args.node_path = effectiveNodePath;
         if (relationScope) args.relation_scope = relationScope;
-        const r = (await mcp.callTool(toolName, args)) as any;
+        const r = (await mcp.callTool("generate_diagram", args)) as any;
         if (c) return;
         let src = r.content?.[0]?.text;
         if (!src) {
@@ -169,22 +176,21 @@ export function MermaidDiagram({
             )
           : (await import("mermaid")).default;
 
-        if (!vscodeMode) {
-          mermaid.initialize({
-            startOnLoad: false,
-            theme: "dark",
-            maxEdges: 3000,
-            maxTextSize: 90000,
-            securityLevel: "strict",
-            themeVariables: {
-              primaryColor: "#4A90D9",
-              primaryTextColor: "#eee",
-              lineColor: "#888",
-              secondaryColor: "#16213e",
-              tertiaryColor: "#1a1a2e",
-            },
-          });
-        }
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: "base",
+          maxEdges: 3000,
+          maxTextSize: 90000,
+          securityLevel: "strict",
+          suppressErrorRendering: true,
+          themeVariables: {
+            primaryColor: resolveColor("var(--accent)"),
+            primaryTextColor: resolveColor("var(--text)"),
+            lineColor: resolveColor("var(--text-muted)"),
+            secondaryColor: resolveColor("var(--bg-panel)"),
+            tertiaryColor: resolveColor("var(--bg-input)"),
+          },
+        });
 
         // Insert SVG into host. The host div is always in DOM (hidden
         // during loading) so hostRef.current is never null.
@@ -208,7 +214,7 @@ export function MermaidDiagram({
       c = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aspect, diagramType, effectiveNodePath, mcp]);
+  }, [aspect, diagramType, effectiveNodePath, mcp, themeVersion]);
 
   // ── Selection highlight — never touches innerHTML, just a class. ──────
   useEffect(() => {
@@ -391,6 +397,7 @@ export function MermaidDiagram({
     [drillDown],
   );
 
+  // @implements STE-021
   const handleViewportMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const startX = e.clientX;
@@ -429,6 +436,36 @@ export function MermaidDiagram({
     },
     [runFit],
   );
+
+  // @implements COM-2141: the .puml text comes from the server (same selection and
+  // diagram type as the view); the frontend only downloads it with the theme.
+  const handleExportPlantuml = async () => {
+    try {
+      const args: Record<string, unknown> = {
+        aspect,
+        diagram_type: diagramType || "flowchart",
+        format: "plantuml",
+      };
+      const relationScope = (window as any).__SPEC_EDITOR_RELATION_SCOPE__ || "";
+      if (effectiveNodePath) args.node_path = effectiveNodePath;
+      if (relationScope) args.relation_scope = relationScope;
+      const r = (await mcp.callTool("generate_diagram", args)) as any;
+      const p = JSON.parse(r.content?.[0]?.text || "{}");
+      if (!p.diagram) throw new Error(p.error || "Empty PlantUML response");
+      const save = (name: string, text: string) => {
+        const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+      save(`${aspect}-${diagramType || "flowchart"}.puml`, p.diagram);
+      save(p.theme_file || "_theme.iuml", p.theme || "");
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
 
   // Animate diagram transitions
   var switchingClass = loading ? " switching" : "";
@@ -517,6 +554,15 @@ export function MermaidDiagram({
             </button>
             <button type="button" data-tip="Return the diagram to its default zoom level." onClick={handleReset100}>
               100%
+            </button>
+            <button
+              type="button"
+              data-spec-id="CON-180"
+              data-testid="export-plantuml"
+              data-tip="Download the shown diagram as a .puml file together with its _theme.iuml."
+              onClick={handleExportPlantuml}
+            >
+              .puml
             </button>
           </div>
           <div

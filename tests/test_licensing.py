@@ -14,14 +14,12 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.licensing import (
-    LicenseProvider,
     NoopLicenseProvider,
     create_license_provider,
 )
@@ -50,7 +48,7 @@ class TestNoopLicenseProvider:
     @pytest.mark.asyncio
     async def test_validate_any_product(self):
         provider = NoopLicenseProvider()
-        status = await provider.validate_key("key", product="pro")
+        status = await provider.validate_key("key", product="paid")
         assert status.valid is True
         assert status.tier == ProductTier.FREE
 
@@ -80,9 +78,9 @@ class TestLicenseCache:
             key = "TEST-KEY-1234-5678-ABCD"
             status = LicenseStatus(
                 valid=True,
-                tier=ProductTier.PRO,
+                tier=ProductTier.PAID,
                 email="test@example.com",
-                product_name="Spec Editor Pro",
+                product_name="Spec Editor Plugin",
             )
 
             # Initially no cache
@@ -93,7 +91,7 @@ class TestLicenseCache:
             cached = cache.get(key)
             assert cached is not None
             assert cached.valid is True
-            assert cached.tier == ProductTier.PRO
+            assert cached.tier == ProductTier.PAID
             assert cached.email == "test@example.com"
 
         finally:
@@ -107,7 +105,7 @@ class TestLicenseCache:
             # Use TTL of 0 days — immediate expiry
             cache = LicenseCache(cache_path, default_ttl_days=0)
             key = "EXPIRED-KEY"
-            status = LicenseStatus(valid=True, tier=ProductTier.PRO)
+            status = LicenseStatus(valid=True, tier=ProductTier.PAID)
 
             cache.put(key, status, ttl_days=0)
             # Should be expired immediately
@@ -124,7 +122,7 @@ class TestLicenseCache:
         try:
             cache = LicenseCache(cache_path, default_ttl_days=30)
             key = "TO-REMOVE"
-            status = LicenseStatus(valid=True, tier=ProductTier.PRO)
+            status = LicenseStatus(valid=True, tier=ProductTier.PAID)
 
             cache.put(key, status)
             assert cache.get(key) is not None
@@ -142,7 +140,7 @@ class TestLicenseCache:
         try:
             cache = LicenseCache(cache_path)
             key = "AGE-TEST"
-            status = LicenseStatus(valid=True, tier=ProductTier.PRO)
+            status = LicenseStatus(valid=True, tier=ProductTier.PAID)
 
             assert cache.get_age_seconds(key) is None
             cache.put(key, status)
@@ -164,7 +162,7 @@ class TestLicenseCache:
             # Should not crash on corrupt file
             assert cache.get("any-key") is None
             # Should be able to write to it
-            cache.put("new-key", LicenseStatus(valid=True, tier=ProductTier.PRO))
+            cache.put("new-key", LicenseStatus(valid=True, tier=ProductTier.PAID))
 
         finally:
             Path(cache_path).unlink(missing_ok=True)
@@ -187,11 +185,11 @@ class TestLicenseModels:
 
     def test_product_tier_values(self):
         assert ProductTier.FREE.value == "free"
-        assert ProductTier.PRO.value == "pro"
+        assert ProductTier.PAID.value == "paid"
         assert ProductTier.CLOUD.value == "cloud"
 
     def test_license_info_aggregation(self):
-        status = LicenseStatus(valid=True, tier=ProductTier.PRO)
+        status = LicenseStatus(valid=True, tier=ProductTier.PAID)
         info = LicenseInfo(status=status, cache_age_seconds=42.5)
         assert info.status == status
         assert info.cache_age_seconds == 42.5
@@ -215,7 +213,7 @@ class TestGumRoadProvider:
             "success": True,
             "uses": 1,
             "purchase": {
-                "product_name": "Spec Editor Pro",
+                "product_name": "Spec Editor Plugin",
                 "email": "buyer@example.com",
                 "created_at": "2026-07-01T00:00:00Z",
                 "refunded": False,
@@ -237,9 +235,9 @@ class TestGumRoadProvider:
 
         status = await provider.validate_key("VALID-KEY-1234-5678-ABCD")
         assert status.valid is True
-        assert status.tier == ProductTier.PRO
+        assert status.tier == ProductTier.PAID
         assert status.email == "buyer@example.com"
-        assert status.product_name == "Spec Editor Pro"
+        assert status.product_name == "Spec Editor Plugin"
 
         await provider.close()
 
@@ -278,7 +276,7 @@ class TestGumRoadProvider:
             "success": True,  # GumRoad returns success=true even if refunded
             "uses": 0,
             "purchase": {
-                "product_name": "Spec Editor Pro",
+                "product_name": "Spec Editor Plugin",
                 "email": "refunded@example.com",
                 "refunded": True,
                 "chargebacked": False,
@@ -318,17 +316,22 @@ class TestGumRoadProvider:
             secret.encode("utf-8"), payload, hashlib.sha256
         ).hexdigest()
 
-        assert GumRoadLicenseProvider.verify_webhook_signature(
-            payload, valid_sig, secret
-        ) is True
+        assert (
+            GumRoadLicenseProvider.verify_webhook_signature(payload, valid_sig, secret)
+            is True
+        )
 
-        assert GumRoadLicenseProvider.verify_webhook_signature(
-            payload, "wrong-signature", secret
-        ) is False
+        assert (
+            GumRoadLicenseProvider.verify_webhook_signature(
+                payload, "wrong-signature", secret
+            )
+            is False
+        )
 
-        assert GumRoadLicenseProvider.verify_webhook_signature(
-            payload, "", secret
-        ) is False
+        assert (
+            GumRoadLicenseProvider.verify_webhook_signature(payload, "", secret)
+            is False
+        )
 
     def test_webhook_parse(self):
         from src.licensing.gumroad import GumRoadLicenseProvider
@@ -410,8 +413,8 @@ class TestFileLicenseProvider:
             json.dump(
                 {
                     "license_key": "FILE-KEY-1234",
-                    "product": "pro",
-                    "tier": "pro",
+                    "product": "paid",
+                    "tier": "paid",
                     "issued_to": "acme-corp",
                     "issued_at": "2026-01-01T00:00:00Z",
                     "expires_at": "2027-01-01T00:00:00Z",
@@ -423,10 +426,10 @@ class TestFileLicenseProvider:
 
         try:
             provider = FileLicenseProvider(Path(license_path))
-            status = asyncio.run(provider.validate_key("FILE-KEY-1234", "pro"))
+            status = asyncio.run(provider.validate_key("FILE-KEY-1234", "paid"))
 
             assert status.valid is True
-            assert status.tier == ProductTier.PRO
+            assert status.tier == ProductTier.PAID
             assert status.email == "acme-corp"
             assert status.seat_limit == 10
 
@@ -442,8 +445,8 @@ class TestFileLicenseProvider:
             json.dump(
                 {
                     "license_key": "EXPIRED-KEY",
-                    "product": "pro",
-                    "tier": "pro",
+                    "product": "paid",
+                    "tier": "paid",
                     "issued_to": "old-corp",
                     "expires_at": "2020-01-01T00:00:00Z",
                 },
@@ -453,7 +456,7 @@ class TestFileLicenseProvider:
 
         try:
             provider = FileLicenseProvider(Path(license_path))
-            status = asyncio.run(provider.validate_key("EXPIRED-KEY", "pro"))
+            status = asyncio.run(provider.validate_key("EXPIRED-KEY", "paid"))
 
             assert status.valid is False
             assert "expired" in status.message.lower()
@@ -465,7 +468,7 @@ class TestFileLicenseProvider:
         from src.licensing.file_backend import FileLicenseProvider
 
         provider = FileLicenseProvider(Path("/nonexistent/license.file"))
-        status = asyncio.run(provider.validate_key("any-key", "pro"))
+        status = asyncio.run(provider.validate_key("any-key", "paid"))
 
         assert status.valid is False
         assert "not found" in status.message.lower()
@@ -478,8 +481,8 @@ class TestFileLicenseProvider:
         ) as f:
             json.dump(
                 {
-                    "license_key": "PRO-KEY",
-                    "product": "cloud",  # Cloud license, but checking for "pro"
+                    "license_key": "PAID-KEY",
+                    "product": "cloud",  # Cloud license, but checking for "paid"
                     "tier": "cloud",
                 },
                 f,
@@ -488,7 +491,7 @@ class TestFileLicenseProvider:
 
         try:
             provider = FileLicenseProvider(Path(license_path))
-            status = asyncio.run(provider.validate_key("PRO-KEY", "pro"))
+            status = asyncio.run(provider.validate_key("PAID-KEY", "paid"))
 
             assert status.valid is False
             assert "cloud" in status.message.lower()
@@ -514,9 +517,7 @@ class TestCreateLicenseProvider:
     def test_noop_from_config(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             local_yaml = Path(tmpdir) / "local.yaml"
-            local_yaml.write_text(
-                json.dumps({"license": {"backend": "noop"}})
-            )
+            local_yaml.write_text(json.dumps({"license": {"backend": "noop"}}))
 
             provider = create_license_provider(tmpdir)
             assert isinstance(provider, NoopLicenseProvider)
@@ -538,6 +539,7 @@ class TestCreateLicenseProvider:
 
             provider = create_license_provider(tmpdir)
             from src.licensing.gumroad import GumRoadLicenseProvider
+
             assert isinstance(provider, GumRoadLicenseProvider)
 
     def test_file_from_config(self):
@@ -556,6 +558,7 @@ class TestCreateLicenseProvider:
 
             provider = create_license_provider(tmpdir)
             from src.licensing.file_backend import FileLicenseProvider
+
             assert isinstance(provider, FileLicenseProvider)
 
 

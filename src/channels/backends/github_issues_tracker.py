@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.channels.http_helpers import get_aiohttp, http_get, http_patch, http_post
+from src.channels.http_helpers import http_get, http_patch, http_post
 from src.channels.models import ChannelConfig, LifecycleEvent, TrackerItem
 from src.channels.tracker_channel import TrackerChannel
 
@@ -43,25 +43,36 @@ class GitHubIssuesTrackerChannel(TrackerChannel):
         if not self._token or not self._owner or not self._repo:
             return []
         sync_label = (self._config.mapping.get("labels") or ["spec-editor"])[0]
-        headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github.v3+json"}
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/vnd.github.v3+json",
+        }
         url = f"https://api.github.com/repos/{self._owner}/{self._repo}/issues"
-        status, data = await http_get(url, headers=headers, params={"labels": sync_label, "state": "all", "per_page": 50})
+        status, data = await http_get(
+            url,
+            headers=headers,
+            params={"labels": sync_label, "state": "all", "per_page": 50},
+        )
         if status != 200 or not data:
             return []
         items = []
         for issue in data:
             if "pull_request" in issue:
                 continue
-            items.append(TrackerItem(
-                id=str(issue.get("number", "")),
-                title=issue.get("title", ""),
-                description=issue.get("body", "") or "",
-                status="closed" if issue.get("state") == "closed" else "open",
-                labels=[lb["name"] for lb in issue.get("labels", [])],
-                assignee=issue.get("assignee", {}).get("login") if issue.get("assignee") else None,
-                url=issue.get("html_url", ""),
-                raw=issue,
-            ))
+            items.append(
+                TrackerItem(
+                    id=str(issue.get("number", "")),
+                    title=issue.get("title", ""),
+                    description=issue.get("body", "") or "",
+                    status="closed" if issue.get("state") == "closed" else "open",
+                    labels=[lb["name"] for lb in issue.get("labels", [])],
+                    assignee=issue.get("assignee", {}).get("login")
+                    if issue.get("assignee")
+                    else None,
+                    url=issue.get("html_url", ""),
+                    raw=issue,
+                )
+            )
         return items
 
     async def push(self, event: LifecycleEvent) -> bool:
@@ -78,7 +89,9 @@ class GitHubIssuesTrackerChannel(TrackerChannel):
         payload = {"state": gh_state} if gh_state in ("open", "closed") else {}
         comment_on = self._config.response.get("comment_on", [])
         if event.event_type in comment_on and event.message:
-            await http_post(f"{url}/comments", headers=headers, json_data={"body": event.message})
+            await http_post(
+                f"{url}/comments", headers=headers, json_data={"body": event.message}
+            )
         if payload:
             status, _ = await http_patch(url, headers=headers, json_data=payload)
             return status in (200, 201, 204)
@@ -87,7 +100,10 @@ class GitHubIssuesTrackerChannel(TrackerChannel):
     async def validate_connection(self) -> dict[str, Any]:
         if not self._token:
             return {"ok": False, "error": "Missing token"}
-        headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github.v3+json"}
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/vnd.github.v3+json",
+        }
         url = f"https://api.github.com/repos/{self._owner}/{self._repo}"
         status, data = await http_get(url, headers=headers)
         if status == 200 and data:

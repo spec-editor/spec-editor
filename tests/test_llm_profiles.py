@@ -2,7 +2,7 @@
 
 Covers: src/providers/health.py (LLMHealthStore), src/providers/profiles.py
 (ProfileProvider, NonRetryableProviderError, is_non_retryable,
-AllRoutesSuspended), and src/providers/__init__.py's
+AllRoutesSuspendedError), and src/providers/__init__.py's
 create_provider_for_agent/create_provider_for_role factories.
 
 All provider calls go through FakeProvider — no network, no sleeping
@@ -24,11 +24,12 @@ from src.providers import create_provider_for_agent, create_provider_for_role
 from src.providers.base import LLMProvider, LLMResponse, Message, MessageRole, ToolDef
 from src.providers.health import LLMHealthStore
 from src.providers.profiles import (
-    AllRoutesSuspended,
+    AllRoutesSuspendedError,
     NonRetryableProviderError,
     ProfileProvider,
     is_non_retryable,
 )
+from src.tracing import verifies
 
 DATA_AGENTS_EXAMPLE = (
     Path(__file__).resolve().parent.parent / "data" / "agents.example.yaml"
@@ -311,7 +312,11 @@ class TestProfileProviderSuspension:
         clock = FakeClock()
         store = LLMHealthStore(tmp_path / "health.sqlite")
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], _policy(), store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            _policy(),
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -341,7 +346,11 @@ class TestProfileProviderSuspension:
         store = LLMHealthStore(tmp_path / "health.sqlite")
         policy = _policy(suspend_s=30)
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], policy, store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            policy,
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -376,7 +385,11 @@ class TestProfileProviderSuspension:
         store = LLMHealthStore(tmp_path / "health.sqlite")
         policy = _policy(suspend_s=30)
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], policy, store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            policy,
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -411,7 +424,11 @@ class TestProfileProviderSuspension:
         store = LLMHealthStore(tmp_path / "health.sqlite")
         policy = _policy(failures=2, first_output_s=1)
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], policy, store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            policy,
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -437,7 +454,11 @@ class TestProfileProviderSuspension:
         store = LLMHealthStore(tmp_path / "health.sqlite")
         policy = _policy(failures=3)
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], policy, store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            policy,
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -462,7 +483,11 @@ class TestProfileProviderSuspension:
         store = LLMHealthStore(tmp_path / "health.sqlite")
         policy = _policy(failures=2, suspend_s=1000)
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], policy, store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            policy,
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -473,7 +498,7 @@ class TestProfileProviderSuspension:
                 await profile.complete(_msgs())
             clock.advance(1)
 
-        with pytest.raises(AllRoutesSuspended) as exc_info:
+        with pytest.raises(AllRoutesSuspendedError) as exc_info:
             await profile.complete(_msgs())
         assert exc_info.value.profile == "reasoning"
         # Both routes are reported skipped (health-check only, never
@@ -553,7 +578,11 @@ class TestProfileProviderSuspension:
         clock = FakeClock()
         store = LLMHealthStore(tmp_path / "health.sqlite")
         profile = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], _policy(), store, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            _policy(),
+            store,
+            tmp_path,
             clock=clock,
         )
 
@@ -572,7 +601,11 @@ class TestProfileProviderSuspension:
         clock = FakeClock()
         store_a = LLMHealthStore(path)
         profile_a = ProfileProvider(
-            "reasoning", [(route1, p1), (route2, p2)], _policy(), store_a, tmp_path,
+            "reasoning",
+            [(route1, p1), (route2, p2)],
+            _policy(),
+            store_a,
+            tmp_path,
             clock=clock,
         )
         for _ in range(3):
@@ -585,13 +618,18 @@ class TestProfileProviderSuspension:
         p2_b = FakeProvider(["ok", "ok"])
         store_b = LLMHealthStore(path)
         profile_b = ProfileProvider(
-            "reasoning", [(route1, p1_b), (route2, p2_b)], _policy(), store_b, tmp_path,
+            "reasoning",
+            [(route1, p1_b), (route2, p2_b)],
+            _policy(),
+            store_b,
+            tmp_path,
             clock=clock,
         )
         await profile_b.complete(_msgs())
         assert _decisions(profile_b)[0] == "skipped_suspended"
         assert p1_b.calls == 0
 
+    @verifies("COM-609", "COM-2523.stamp_build_revision")
     async def test_journal_events_written_for_decisions(self, tmp_path: Path) -> None:
         route1 = LLMRoute(provider="fake", model="m1")
         route2 = LLMRoute(provider="fake", model="m2")
@@ -610,8 +648,17 @@ class TestProfileProviderSuspension:
         for e in events:
             assert e.payload["profile"] == "reasoning"
             assert set(e.payload) == {
-                "profile", "route_index", "provider", "model", "decision",
-                "failures_in_window", "attempt",
+                "profile",
+                "route_index",
+                "provider",
+                "model",
+                "decision",
+                "failures_in_window",
+                "attempt",
+                "project",
+                "copy",
+                "writer_id",
+                "build_revision",  # COM-2523: every event payload carries it
             }
 
 
@@ -620,7 +667,10 @@ class TestProfileProviderSuspension:
 # ──────────────────────────────────────────────────────────────────
 
 
-def _fake_create_provider(config, settings=None):
+def _fake_create_provider(config, settings=None, *, project_path=None):
+    # project_path is what a claude-code role provider needs to resolve MCP
+    # access at all (COM-162) — the factory must always pass it on.
+    assert project_path is not None
     return FakeProvider(["ok"], model=config.model)
 
 
@@ -738,3 +788,278 @@ class TestCreateProviderForAgent:
         events = list(reader.iter_events(kinds=["llm/profile-decision"]))
         assert len(events) >= 1
         assert events[0].payload["profile"] == "reasoning"
+
+
+@verifies("COM-2016", note="agents commands without the commercial plugin.")
+class TestAgentsWithoutPlugin:
+    """"""
+
+    ARGS = (["start"], ["stop"], ["status"], ["restart"])
+
+    @staticmethod
+    def _plugin(monkeypatch, commands):
+        monkeypatch.setattr(
+            "src.mcp.system_tools._get_plugin_system_commands", lambda: commands
+        )
+
+    def test_agents_without_plugin_oss_profile(self, monkeypatch, tmp_path):
+        from click.testing import CliRunner
+
+        from src.cli.commands_agents import PLUGIN_MISSING_EXIT, agents_group
+
+        monkeypatch.setenv("SPEC_EDITOR_PROFILE", "oss")
+        self._plugin(monkeypatch, {})
+        monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+        for args in self.ARGS:
+            r = CliRunner().invoke(agents_group, [*args, "-p", str(tmp_path)])
+            assert "Unknown command" not in r.output
+            assert "Traceback" not in r.output
+            if args != ["restart"]:
+                # COM-2451: under oss these cover the open-core analyst roles.
+                assert r.exit_code == 0, r.output
+                assert "commercial plugin" not in r.output
+                continue
+            assert r.exit_code == PLUGIN_MISSING_EXIT not in (0, 1, 2)
+            assert len(r.output.strip().splitlines()) == 1
+            assert "commercial plugin" in r.output
+
+    def test_agents_without_plugin_project_lifecycle_oss(self, monkeypatch, tmp_path):
+        from src.cli import commands_dispatcher
+
+        monkeypatch.setenv("SPEC_EDITOR_PROFILE", "oss")
+        self._plugin(monkeypatch, {})
+        ops = commands_dispatcher._registered_ops(
+            "k", {"path": str(tmp_path), "port": 1}
+        )
+        assert ops.start("loop") == 0  # skipped; no process spawned
+
+    def test_agents_without_plugin_with_plugin(self, monkeypatch, tmp_path):
+        from click.testing import CliRunner
+
+        from src.cli import commands_agents
+
+        self._plugin(
+            monkeypatch,
+            {c: (lambda a: {"status": "ok"}) for c in commands_agents._PLUGIN_COMMANDS},
+        )
+        r = CliRunner().invoke(
+            commands_agents.agents_group, ["stop", "-p", str(tmp_path)]
+        )
+        assert "commercial plugin" not in r.output
+        assert r.exit_code == 0
+
+
+def _free_port() -> int:
+    """A local port nothing listens on (bound once, then released)."""
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _stand_in_queue(project: Path):
+    """The plugin's enqueue, list and cancel commands on a file queue in ``project``."""
+    import uuid
+
+    pending = project / "tasks" / "pending"
+
+    def command(arguments):
+        name = arguments["command"]
+        if name == "enqueue_task":
+            pending.mkdir(parents=True, exist_ok=True)
+            task_id = uuid.uuid4().hex
+            (pending / f"{task_id}.json").write_text("{}", encoding="utf-8")
+            return {"status": "ok", "task_id": task_id}
+        if name == "cancel_task":
+            (pending / f"{arguments['task_id']}.json").unlink()
+            return {"status": "ok"}
+        assert name == "list_tasks", name
+        items = [{"id": p.stem, "status": "pending"} for p in pending.glob("*.json")]
+        return {"status": "ok", "items": items}
+
+    return command
+
+
+def _refused_reengineer(project: Path, monkeypatch, started, cancel_failures=0):
+    """Run ``spec-editor reengineer --json`` whose start the configuration check refuses.
+
+    The plugin's system commands queue, list and cancel the task in the
+    project's file queue, and a stand-in does so in a core-only install;
+    ``worker_start`` answers ``started`` without spawning, and the first ``cancel_failures`` cancels fail as a busy queue would.
+    Returns the CLI result, its JSON outcome and the queued task id.
+    """
+    import json
+
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+    from src.cli.commands_agents import commercial_plugin_present
+    from src.config.release_config_check import (
+        ConfigRefusedError,
+        refuse_unloadable_config,
+    )
+    from src.mcp import system_tools
+    from src.tracing import drain_op_events
+
+    project.mkdir(parents=True, exist_ok=True)
+    manifest = project / "project.yaml"
+    if not manifest.exists():  # a nested project needs its own identity
+        manifest.write_text(f"key: {project.name}\n", encoding="utf-8")
+    (project / "methodology.yaml").write_text("name: t\n", encoding="utf-8")
+    (project / "local.yaml").write_text(
+        f"project_path: {project}\nqueue_url: file://tasks\n", encoding="utf-8"
+    )
+    # An unsupported agents.yaml schema: the loop refuses its start.
+    (project / "agents.yaml").write_text("version: 1\nagents: []\n", encoding="utf-8")
+    real = system_tools.handle_system_command
+    if not commercial_plugin_present():
+        real = _stand_in_queue(project)
+    left = {"cancel": cancel_failures}
+    queued: list[str] = []
+
+    def routed(arguments, storage=None):
+        command = arguments["command"]
+        if command == "worker_start":
+            return dict(started)
+        if command == "list_tasks":
+            try:  # the loop's own start check journals config/start-refused
+                refuse_unloadable_config(project, process="execution_loop")
+            except ConfigRefusedError:
+                pass
+            drain_op_events()
+        if command == "cancel_task" and left["cancel"]:
+            left["cancel"] -= 1
+            return {"status": "error", "message": "queue busy"}
+        result = real(arguments)
+        if command == "enqueue_task":
+            queued.append(result["task_id"])
+        return result
+
+    monkeypatch.setattr(system_tools, "handle_system_command", routed)
+    monkeypatch.setattr("src.cli.commands_agents.time.sleep", lambda _s: None)
+    out = CliRunner().invoke(
+        cli,
+        ["reengineer", "--json", str(project), "-p", str(project)],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    lines = [ln for ln in out.output.splitlines() if ln.startswith("{")]
+    assert lines, (out.exit_code, out.output, out.exception)
+    assert len(queued) == 1, out.output
+    return out, json.loads(lines[-1]), queued[0]
+
+
+def _queued_records(root: Path, task_id: str) -> list[Path]:
+    """The queue records of ``task_id`` under ``root``, wherever its file queue lives."""
+    return [
+        record
+        for record in root.rglob(f"{task_id}.json")
+        if record.parent.name in ("pending", "in_progress")
+    ]
+
+
+def _suggested_commands(*texts: str | None) -> list[str]:
+    """Every ``spec-editor ...`` command the texts name, as written."""
+    import re
+
+    return [
+        found.strip()
+        for text in texts
+        for found in re.findall(r"spec-editor [^;\n]+", text or "")
+    ]
+
+
+@verifies(
+    "COM-2783",
+    note="check_suggested_commands: the refusal and status line commands run as written.",
+)
+@pytest.mark.usefixtures("agent_runtime", "usable_model_pool", "answering_mcp")
+def test_refusal_suggested_commands_exist(tmp_path, monkeypatch):
+    """
+
+    A refused reengineer start whose own abandon failed names the cancel
+    command, and its status line names the stop command for the MCP server
+    still listening. Each named command is run as written through the CLI:
+    none answers Unknown command or a usage error, and the cancel removes the
+    task it names.
+    """
+    import shlex
+    import socket
+
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+
+    with socket.socket() as live:
+        live.bind(("127.0.0.1", 0))
+        live.listen()
+        started = {
+            "status": "ok",
+            "control_loop": "running",
+            "control_port": live.getsockname()[1],
+        }
+        out, outcome, task_id = _refused_reengineer(
+            tmp_path, monkeypatch, started, cancel_failures=1
+        )
+        assert out.exit_code == 1, out.output
+        assert "start refused" in outcome["message"]
+        assert "task kept in the queue" in outcome["message"]
+        assert [r.parent.name for r in _queued_records(tmp_path, task_id)] == [
+            "pending"
+        ]
+
+        commands = _suggested_commands(outcome["message"], outcome.get("notice"))
+        assert any(
+            c.startswith(f"spec-editor agents cancel {task_id} ") for c in commands
+        )
+        assert any(c.startswith("spec-editor agents stop --services") for c in commands)
+        for command in commands:
+            args = shlex.split(command)
+            assert args[0] == "spec-editor"
+            ran = CliRunner().invoke(cli, args[1:], env={"SPEC_EDITOR_QUIET": "1"})
+            assert ran.exit_code == 0, (command, ran.output)
+            for answer in ("Unknown command", "No such command", "No such option"):
+                assert answer not in ran.output, (command, ran.output)
+    assert _queued_records(tmp_path, task_id) == []
+
+
+@verifies(
+    "COM-2784",
+    note="report_live_processes: the status line after a refusal lists only live processes.",
+)
+@pytest.mark.usefixtures("agent_runtime", "usable_model_pool", "answering_mcp")
+def test_status_after_refusal_live_processes(tmp_path, monkeypatch):
+    """
+
+    The start reported the MCP server, the loop and the UI as running, and all
+    of them have exited by the time the start is refused: the status line
+    lists none of them as still running. With the MCP server still listening
+    only it is listed, not the exited loop and UI beside it.
+    """
+    import socket
+
+    ui_port = _free_port()
+    monkeypatch.setattr("src.cli.commands_agents._ui_port", lambda _path: ui_port)
+    exited = {
+        "status": "ok",
+        "control_loop": "running",
+        "control_port": _free_port(),
+        "execution_loop": "running",
+        "web_interface": "running",
+    }
+    out, outcome, _task = _refused_reengineer(tmp_path / "exited", monkeypatch, exited)
+    assert out.exit_code == 1, out.output
+    assert "start refused" in outcome["message"]
+    assert "notice" not in outcome and "started" not in outcome
+    assert "still running" not in out.output
+
+    with socket.socket() as live:
+        live.bind(("127.0.0.1", 0))
+        live.listen()
+        mcp_port = live.getsockname()[1]
+        out, outcome, _task = _refused_reengineer(
+            tmp_path / "live", monkeypatch, {**exited, "control_port": mcp_port}
+        )
+    assert out.exit_code == 1, out.output
+    assert outcome["started"] == {"mcp": mcp_port}
+    assert outcome["notice"].startswith(f"still running: mcp (port {mcp_port});")

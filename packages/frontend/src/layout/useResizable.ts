@@ -1,6 +1,8 @@
 "use client";
 
 /**
+ * @implements WID-109
+ * @implements CON-107
  * useResizable — a drag-to-resize handle for a fixed-width side panel
  * (owner decision 2026-09-20 #3: "resizable side panels, like standard
  * UI"). Used by `pages/index.tsx` for both `.panel-left` (the sidebar) and
@@ -15,7 +17,21 @@
  * this codebase's existing SSR-safe `load*`/`save*` pairs (e.g.
  * `components/sidebar/model.ts`'s `loadSidebarTab`/`saveSidebarTab`).
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+
+/** Keyboard resize step in px (WID-109 child controls). */
+export const KEYBOARD_STEP = 16;
+
+// useLayoutEffect warns during SSR; it only matters in the browser.
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 /** Clamp `value` into `[min, max]`; a non-finite `value` (bad localStorage
  * content, a NaN from a broken drag delta, ...) falls back to `min` rather
@@ -68,7 +84,11 @@ export interface UseResizableOptions {
    * anything has ever been persisted (or storage is unavailable). */
   defaultWidth: number;
   min: number;
-  max: number;
+  /** Upper bound in px; a function is re-evaluated on every use so it can
+   * track the viewport (e.g. 60% of `window.innerWidth`). */
+  max: number | (() => number);
+  /** Container whose size affects `max`, for a panel sharing space with a list. */
+  boundsElement?: HTMLElement | null;
   /**
    * Which way the panel grows as the pointer moves right:
    *  - `"right"` (default) — the resizer sits on the panel's right edge
@@ -89,6 +109,13 @@ export interface UseResizableResult {
   handleProps: {
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
     onDoubleClick: () => void;
+    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => void;
+    role: "separator";
+    tabIndex: 0;
+    "aria-orientation": "vertical";
+    "aria-valuemin": number;
+    "aria-valuemax": number;
+    "aria-valuenow": number;
   };
 }
 
@@ -104,16 +131,55 @@ export function useResizable({
   storageKey,
   defaultWidth,
   min,
-  max,
+  max: maxOpt,
+  boundsElement,
   grow = "right",
 }: UseResizableOptions): UseResizableResult {
-  const [width, setWidth] = useState<number>(() => loadStoredWidth(storageKey, defaultWidth, min, max));
+  // A ref keeps `getMax` stable when `max` is an inline function: otherwise
+  // the restore effect below re-runs on every render and fights the drag.
+  const maxRef = useRef(maxOpt);
+  maxRef.current = maxOpt;
+  const getMax = useCallback(() => {
+    const m = maxRef.current;
+    return typeof m === "function" ? m() : m;
+  }, []);
+  const max = getMax();
+  const [width, setWidth] = useState<number>(() => clampWidth(defaultWidth, min, max));
+  // Restore the persisted width before first paint (no flash of default).
+  useIsoLayoutEffect(() => {
+    setWidth(loadStoredWidth(storageKey, defaultWidth, min, getMax()));
+  }, [storageKey, defaultWidth, min, getMax]);
+  // Re-clamp an already open panel too: a width restored or expanded at
+  // 1440 must still leave room for the Inbox list after shrinking to 1100
+  // or widening the sidebar.
+  useIsoLayoutEffect(() => {
+    setWidth((current) => clampWidth(current, min, max));
+  }, [min, max]);
+  useEffect(() => {
+    const updateBounds = () => setWidth((current) => clampWidth(current, min, getMax()));
+    window.addEventListener("resize", updateBounds);
+    const observer = boundsElement && typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(updateBounds)
+      : null;
+    if (boundsElement) observer?.observe(boundsElement);
+    return () => {
+      window.removeEventListener("resize", updateBounds);
+      observer?.disconnect();
+    };
+  }, [boundsElement, min, getMax]);
+  const restored = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef<{ pointerX: number; startWidth: number } | null>(null);
 
   // Persist on every settled width — including the double-click reset,
   // not just drag-driven changes.
   useEffect(() => {
+    // Skip the first run: it holds the pre-restore default and would
+    // overwrite the stored value.
+    if (!restored.current) {
+      restored.current = true;
+      return;
+    }
     saveStoredWidth(storageKey, width);
   }, [storageKey, width]);
 
@@ -125,7 +191,7 @@ export function useResizable({
       if (!start) return;
       const dx = e.clientX - start.pointerX;
       const delta = grow === "left" ? -dx : dx;
-      setWidth(clampWidth(start.startWidth + delta, min, max));
+      setWidth(clampWidth(start.startWidth + delta, min, getMax()));
     }
     function onPointerUp() {
       dragStart.current = null;
@@ -148,7 +214,7 @@ export function useResizable({
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevUserSelect;
     };
-  }, [isDragging, grow, min, max]);
+  }, [isDragging, grow, min, getMax]);
 
   const onPointerDown = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
@@ -162,8 +228,38 @@ export function useResizable({
   );
 
   const onDoubleClick = useCallback(() => {
-    setWidth(clampWidth(defaultWidth, min, max));
-  }, [defaultWidth, min, max]);
+    setWidth(clampWidth(defaultWidth, min, getMax()));
+  }, [defaultWidth, min, getMax]);
 
-  return { width, isDragging, handleProps: { onPointerDown, onDoubleClick } };
+  const onKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLElement>) => {
+      const sign = grow === "left" ? -1 : 1;
+      const hi = getMax();
+      let next: number;
+      if (e.key === "ArrowLeft") next = width - sign * KEYBOARD_STEP;
+      else if (e.key === "ArrowRight") next = width + sign * KEYBOARD_STEP;
+      else if (e.key === "Home") next = min;
+      else if (e.key === "End") next = hi;
+      else return;
+      e.preventDefault();
+      setWidth(clampWidth(next, min, hi));
+    },
+    [width, grow, min, getMax],
+  );
+
+  return {
+    width,
+    isDragging,
+    handleProps: {
+      onPointerDown,
+      onDoubleClick,
+      onKeyDown,
+      role: "separator",
+      tabIndex: 0,
+      "aria-orientation": "vertical",
+      "aria-valuemin": min,
+      "aria-valuemax": max,
+      "aria-valuenow": Math.round(width),
+    },
+  };
 }

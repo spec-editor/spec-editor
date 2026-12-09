@@ -1,0 +1,116 @@
+{
+  "types": [
+    {
+      "id": "graph",
+      "label": "Graph",
+      "tip": "Show elements and their relationships as a node-and-arrow graph.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "layered",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "flowchart",
+      "label": "Flowchart",
+      "tip": "Show elements as a top-down flowchart of their relationships.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "flow",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "sequence",
+      "label": "Sequence",
+      "tip": "Show elements as a sequence diagram of interactions over time.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "flow",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "class",
+      "label": "Class",
+      "tip": "Show elements as classes with their attributes and relationships.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "er",
+      "renderer": "reactflow",
+      "notation": "uml-class",
+      "export": "mermaid"
+    },
+    {
+      "id": "er",
+      "label": "ER",
+      "tip": "Show elements as an entity-relationship diagram.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "er",
+      "renderer": "reactflow",
+      "notation": "er-crowsfoot",
+      "export": "mermaid"
+    },
+    {
+      "id": "state",
+      "label": "State",
+      "tip": "Show elements as states with the transitions between them.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "flow",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "gantt",
+      "label": "Gantt",
+      "tip": "Show elements laid out on a Gantt chart timeline.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "time",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "pie",
+      "label": "Pie",
+      "tip": "Show elements as a pie chart proportioned by count.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "layered",
+      "renderer": "chart",
+      "export": "mermaid"
+    },
+    {
+      "id": "mindmap",
+      "label": "Mind Map",
+      "tip": "Show elements as a mind map radiating from the aspect.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "radial",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "timeline",
+      "label": "Timeline",
+      "tip": "Show elements placed along a chronological timeline.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "time",
+      "renderer": "reactflow",
+      "export": "mermaid"
+    },
+    {
+      "id": "sankey",
+      "label": "Sankey",
+      "tip": "Show relationships between elements as a Sankey flow diagram.",
+      "elementKinds": [],
+      "relations": [],
+      "layout": "flow",
+      "renderer": "chart",
+      "export": "mermaid"
+    }
+  ]
+}

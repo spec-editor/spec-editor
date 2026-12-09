@@ -1,0 +1,577 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./console-guard.js";
+import { mcpCallTool, openCardMenu, openElementViewByUrl, readPorts, seedDeliveryBoard, step } from "./helpers.js";
+
+const LANES = ["analysis", "manager", "coding", "testing", "devops", "owner", "closed_unconfirmed"];
+
+/** Lane titles of the presentation catalog in the UI language. */
+function laneTitles(): Record<string, string> {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const catalog = JSON.parse(
+    fs.readFileSync(path.join(here, "../../frontend/src/config/ui-presentation.json"), "utf8"),
+  ) as Record<string, unknown>;
+  const titles: Record<string, string> = {};
+  const walk = (o: unknown) => {
+    if (!o || typeof o !== "object") return;
+    for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+      if (k.startsWith("boardLane_") && typeof v === "string") titles[k.slice("boardLane_".length)] = v;
+      else walk(v);
+    }
+  };
+  walk(catalog);
+  return titles;
+}
+
+/** Opens design × dynamic and its tab «Delivery»; returns the tab root. */
+async function openDeliveryTab(page: Page, elementId?: string, window = "24h") {
+  await openElementViewByUrl(page, { elementId, time: "design", media: "dynamic", window });
+  await page.getByRole("tab", { name: "Delivery" }).or(page.getByRole("button", { name: "Delivery" })).first().click();
+  const tab = page.locator('[data-spec-id="WID-084"][data-testid="view-delivery"]');
+  await expect(tab).toBeVisible({ timeout: 15_000 });
+  return tab;
+}
+
+/** One MCP tool call against the fixture's server; returns the parsed JSON text.
+ * @implements REQ-213
+ */
+async function mcpJson<T>(mcpPort: number, name: string, args: Record<string, unknown>): Promise<T> {
+  return JSON.parse(await mcpCallTool(mcpPort, name, args)) as T;
+}
+
+/**
+ * S41 — design × dynamic tab «Delivery»: re-plan on an element row opens a
+ * confirmation naming the action and the element; confirming sends the
+ * existing re-plan call (spec_editor_system manager_action, delivery-coordinator
+ * intake), whose `task/queued` journal event names the returned task, and
+ * the row shows the call's result next to its state. The tab is compared
+ * with a reference screenshot.
+ *
+ * @implements CON-050
+ */
+test("re-plan from an element row writes the journal event @delivery-manual-actions", async ({ page }) => {
+  const ports = readPorts();
+  await seedDeliveryBoard(page);
+  const tab = await openDeliveryTab(page);
+  const row = tab.locator('[data-testid="delivery-row"]').filter({ has: page.getByTestId("delivery-action-replan") }).filter({ hasText: "MOD-1" }).first();
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  const elementId = ((await row.locator("strong").first().innerText()).split(/\s/)[0] ?? "").trim();
+  expect(elementId).toBe("MOD-1");
+
+  await openCardMenu(row);
+  await row.getByTestId("delivery-action-replan").click();
+  const confirm = tab.getByTestId("delivery-confirm");
+  await expect(confirm).toContainText("Re-plan");
+  await expect(confirm).toContainText(elementId);
+  await confirm.getByTestId("delivery-confirm-ok").click();
+  await expect(confirm).toHaveCount(0);
+
+  // The result sits in the card menu, which the board reload closes: read its text, not its rendering.
+  const result = row.getByTestId("delivery-result-row");
+  await expect(result).toContainText("Queued as task", { timeout: 15_000 });
+  const taskId = /task (\S+)/.exec((await result.textContent()) ?? "")?.[1] ?? "";
+  expect(taskId).not.toBe("");
+  // The row's new state follows the call's response.
+  await row.hover();
+  await expect(result).toContainText((await row.getByTestId("delivery-where-now").textContent()) ?? "");
+
+  await expect
+    .poll(async () => {
+      const j = await mcpJson<{ events?: unknown[] }>(ports.mcpPort, "journal_query", { kinds: ["task/queued"], limit: 200 });
+      return (j.events ?? []).some((e) => JSON.stringify(e).includes(taskId));
+    }, { timeout: 15_000 })
+    .toBe(true);
+
+  await step(page, null, "delivery-manual-actions", { description: `re-plan ${elementId} confirmed` });
+  await expect(tab).toHaveScreenshot("delivery-manual-actions.png", {
+    maxDiffPixelRatio: 0.05,
+    mask: [tab.getByTestId("delivery-columns").locator("article")],
+  });
+});
+
+/**
+ * S41 — confirmed re-plan on an element row: the `task/queued` journal event
+ * names the returned task and the row's state text follows the call's response.
+ * No screenshot comparison.
+ *
+ * @implements CON-050
+ */
+test("confirmed re-plan writes the journal event and updates the row @delivery-replan-journal", async ({ page }) => {
+  const ports = readPorts();
+  await seedDeliveryBoard(page);
+  const tab = await openDeliveryTab(page);
+  const row = tab.locator('[data-testid="delivery-row"]').filter({ has: page.getByTestId("delivery-action-replan") }).filter({ hasText: "MOD-1" }).first();
+  await expect(row).toBeVisible({ timeout: 15_000 });
+
+  await openCardMenu(row);
+  await row.getByTestId("delivery-action-replan").click();
+  const confirm = tab.getByTestId("delivery-confirm");
+  await expect(confirm).toContainText("MOD-1");
+  await confirm.getByTestId("delivery-confirm-ok").click();
+  await expect(confirm).toHaveCount(0);
+
+  const result = row.getByTestId("delivery-result-row");
+  await expect(result).toContainText("Queued as task", { timeout: 15_000 });
+  const taskId = /task (\S+)/.exec((await result.textContent()) ?? "")?.[1] ?? "";
+  expect(taskId).not.toBe("");
+
+  await expect
+    .poll(async () => {
+      const j = await mcpJson<{ events?: unknown[] }>(ports.mcpPort, "journal_query", { kinds: ["task/queued"], limit: 200 });
+      return (j.events ?? []).some((e) => JSON.stringify(e).includes(taskId));
+    }, { timeout: 15_000 })
+    .toBe(true);
+
+  // The row state text follows the response.
+  await row.hover();
+  await expect(result).toContainText((await row.getByTestId("delivery-where-now").textContent()) ?? "");
+});
+
+/**
+ * S41 — design × dynamic tab «Delivery»: with nothing selected the seven lanes
+ * carry their catalog titles and the cards show source, element, plan, where
+ * now, last plan event and next step, loaded in one `delivery_board` call. With
+ * an element that has descendants in flight selected (the seeded SCN-1, whose
+ * step STP-3 is in DevOps) only cards of the element and its descendants remain
+ * and the lifecycle strip sits above them. A card click outside its links selects
+ * its element, a question id selects the question, and run × text carries no
+ * board. The tab is compared with a reference screenshot.
+ *
+ * @implements WID-084
+ * @implements WID-089
+ */
+test("design dynamic Delivery tab narrows to subtree @delivery-tab", async ({ page }) => {
+  const calls: Array<{ window: string; element_id?: string }> = [];
+  await seedDeliveryBoard(page, { calls });
+  const selected = "SCN-1";
+  const subtree = ["SCN-1", "STP-3"];
+
+  // Nothing selected: lanes with catalog titles, the six columns, one MCP call.
+  const tab = await openDeliveryTab(page);
+  const board = tab.getByTestId("delivery-board");
+  const titles = laneTitles();
+  for (const lane of LANES) {
+    const section = board.locator(`[data-testid="delivery-lane-${lane}"]`);
+    await expect(section).toBeVisible();
+    await expect(section.locator("h3")).toContainText(titles[lane]!);
+  }
+  const first = board.locator('[data-testid="delivery-row"]').first();
+  await expect(first).toBeVisible({ timeout: 15_000 });
+  await first.hover();
+  for (const part of ["delivery-where-now", "delivery-last-event", "delivery-next-step"]) {
+    await expect(first.getByTestId(part)).toHaveCount(1);
+  }
+  await expect(tab.locator('[data-spec-id="WID-089"]')).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  expect(calls).toHaveLength(1);
+
+  // The question id of a row selects that question. CON-088: the where-now text
+  // (with the link) shows only in the popup of the hovered card, so hover the Owner card.
+  await board.locator('[data-testid="delivery-lane-owner"] [data-testid="delivery-row"]').first().hover();
+  const questionLink = board.getByTestId("delivery-question-link").first();
+  await expect(questionLink).toBeVisible();
+  const questionId = (await questionLink.innerText()).trim();
+  await questionLink.click();
+  await expect(page).toHaveURL(new RegExp(`element=${questionId}`));
+
+  // Element selected: no stage strip (CON-203), only the subtree's rows.
+  const narrowedTab = await openDeliveryTab(page, selected);
+  const strip = narrowedTab.locator('[data-spec-id="WID-089"]');
+  const narrowedBoard = narrowedTab.getByTestId("delivery-board");
+  await expect(strip).toHaveCount(0);
+  await expect(narrowedBoard).toBeVisible();
+  const rows = narrowedBoard.locator('[data-testid="delivery-row"]');
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+  const ids = await rows.evaluateAll((cards) =>
+    cards.map((c) => (c.querySelector("strong")?.textContent ?? "").trim().split(/\s/)[0] ?? ""),
+  );
+  expect(ids.length).toBeGreaterThan(0);
+  for (const id of ids) expect(subtree).toContain(id);
+  expect(calls.at(-1)).toMatchObject({ element_id: selected });
+
+  await step(page, null, "delivery-tab", { description: `design × dynamic, Delivery, ${selected} selected` });
+  await expect(narrowedTab).toHaveScreenshot("delivery-tab.png", {
+    maxDiffPixelRatio: 0.05,
+    mask: [narrowedBoard.locator("article")],
+  });
+
+  // A click on the card outside its links selects the card's element.
+  const opened = ids[0]!;
+  await rows.first().getByTestId("delivery-lane-state").click();
+  await expect(page).toHaveURL(new RegExp(`element=${opened}(&|$)`));
+
+  // Run × text carries no board.
+  await openElementViewByUrl(page, { time: "run", media: "text", window: "24h" });
+  await expect(page.getByTestId("delivery-board")).toHaveCount(0);
+});
+
+/**
+ * S41 — Delivery row action controls: the breakpoint row's lifecycle action
+ * and an element row's re-plan open their confirmation without changing the
+ * selected element; cancelling leaves everything as it was; a click on a row
+ * outside its controls selects that row's element. The tab is compared with
+ * a reference screenshot.
+ *
+ * @implements WID-084
+ * @implements CON-051
+ */
+test("row action controls do not open the element @delivery-row-actions", async ({ page }) => {
+  await seedDeliveryBoard(page);
+  const tab = await openDeliveryTab(page);
+  const rows = tab.locator('[data-testid="delivery-row"]');
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+  const urlBefore = page.url();
+
+  // Lifecycle action on the breakpoint row: confirmation, no selection change, cancel.
+  const bpRow = rows.filter({ hasText: "SRC-BP-1" }).first();
+  await expect(bpRow).toBeVisible({ timeout: 15_000 });
+  await openCardMenu(bpRow);
+  await bpRow.getByTestId("delivery-bp-lifecycle-toggle").click();
+  const bpConfirm = page.getByTestId("bp-obsolete-toggle-dialog");
+  await expect(bpConfirm).toBeVisible();
+  expect(page.url()).toBe(urlBefore);
+  await bpConfirm.getByTestId("bp-obsolete-toggle-cancel").click();
+  await expect(bpConfirm).toHaveCount(0);
+  expect(page.url()).toBe(urlBefore);
+
+  // Re-plan on an element row: confirmation names the element, cancel.
+  const row = rows.filter({ hasText: "MOD-1" }).first();
+  const elementId = ((await row.locator("strong").first().innerText()).split(/\s/)[0] ?? "").trim();
+  expect(elementId).toBe("MOD-1");
+  await openCardMenu(row);
+  await row.getByTestId("delivery-action-replan").click();
+  await expect(tab.getByTestId("delivery-confirm")).toContainText(elementId);
+  expect(page.url()).toBe(urlBefore);
+  await tab.getByTestId("delivery-confirm-cancel").click();
+  await expect(tab.getByTestId("delivery-confirm")).toHaveCount(0);
+  expect(page.url()).toBe(urlBefore);
+
+  await step(page, null, "delivery-row-actions", { description: "row actions cancelled, nothing selected" });
+  await expect(tab).toHaveScreenshot("delivery-row-actions.png", {
+    maxDiffPixelRatio: 0.05,
+    mask: [tab.getByTestId("delivery-columns").locator("article")],
+  });
+
+  // A card clicked outside its controls selects that card's element.
+  const ids = await rows.evaluateAll((cards) =>
+    cards.map((c) => (c.querySelector("strong")?.textContent ?? "").trim().split(/\s/)[0] ?? ""),
+  );
+  expect(ids).toContain("MOD-1");
+  for (const [i, id] of ids.entries()) {
+    await openDeliveryTab(page);
+    await rows.nth(i).getByTestId("delivery-last-event").click();
+    await expect(page).toHaveURL(new RegExp(`element=${id}(&|$)`));
+  }
+});
+
+/**
+ * S41 — each id occurs once in the text of every Delivery row: a source row
+ * in the Analysis lane does not repeat its id as element, and a row whose
+ * element comes from a source in another lane names each id once.
+ *
+ * @implements WID-084
+ */
+test("each id appears once per Delivery row @delivery-id-once", async ({ page }) => {
+  // The seeded board: a source (SRC-BUG-1) in the Analysis lane and MOD-1 derived
+  // from it, running in the Coding lane under a task id that embeds its plan and element ids.
+  await seedDeliveryBoard(page);
+
+  const tab = await openDeliveryTab(page);
+  const rows = tab.locator('[data-testid="delivery-row"]');
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+
+  const texts = await rows.evaluateAll((cards) =>
+    cards.map((c) => ({
+      lane: c.closest("section")?.getAttribute("data-testid") ?? "",
+      element: (c.querySelector("strong")?.textContent ?? "").trim().split(/\s/)[0] ?? "",
+      text: (c as HTMLElement).innerText,
+    })),
+  );
+  const sourceRow = texts.find((r) => r.lane === "delivery-lane-analysis" && r.element.startsWith("SRC-"));
+  expect(sourceRow, "a source in flight in the Analysis lane").toBeTruthy();
+  expect(
+    texts.some((r) => r.lane !== "delivery-lane-analysis" && /\bSRC-[A-Z0-9-]*\d/.test(r.text) && !r.element.startsWith("SRC-")),
+    "an element derived from a source in another lane",
+  ).toBe(true);
+  // A source row: its Where now names it nowhere but in the ID column.
+  expect(sourceRow!.text.split(sourceRow!.element).length - 1).toBe(1);
+
+  for (const r of texts) {
+    const counts = new Map<string, number>();
+    for (const id of r.text.match(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+\b/g) ?? []) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    for (const [id, n] of counts) expect(n, `${id} in row ${JSON.stringify(r.text)}`).toBe(1);
+  }
+});
+
+/**
+ * @implements WID-103 — the lanes are side-by-side columns: the board scrolls
+ * horizontally to the last lane, which is outside the first screen; the centre
+ * panel keeps vertical scroll and its horizontal overflow stays hidden.
+ */
+test("delivery board scrolls to lanes below the first screen @centre-panel-scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await seedDeliveryBoard(page);
+  const tab = await openDeliveryTab(page);
+  const header = tab.locator('[data-testid="delivery-lane-closed_unconfirmed"] h3');
+  await expect(header).toHaveCount(1);
+  await expect(header).not.toBeInViewport();
+  const panel = page.locator(".panel-center");
+  const before = await panel.evaluate((el) => ({
+    x: getComputedStyle(el).overflowX,
+    y: getComputedStyle(el).overflowY,
+  }));
+  expect(before.x).toBe("hidden");
+  expect(before.y).toBe("auto");
+  await tab.getByTestId("delivery-columns").hover();
+  await page.mouse.wheel(5000, 0);
+  await expect(header).toBeInViewport();
+  await step(page, null, "centre-panel-scroll", { description: "Delivery board after wheel, last lane visible" });
+});
+
+/**
+ * S41 — one element in flight plus an open incident/deploy-failing: the board
+ * carries exactly one element row and the «deploy failing: <signature> since
+ * <time>, N plans waiting» row beside it. The `delivery_board` reply is fixed
+ * so both facts are deterministic.
+ *
+ * @implements WID-084
+ * @implements CON-073
+ */
+test("one element in flight with open deploy-failing incident @delivery-deploy-failing", async ({ page }) => {
+  const payload = {
+    available: true,
+    window: "24h",
+    lanes: [
+      {
+        lane: "coding",
+        count: 1,
+        rows: [
+          {
+            element: "WID-084",
+            source: "SRC-083",
+            plan: "PLAN-1",
+            where_now: { state: "running" },
+            last_plan_event: "task/started",
+            next_step: "deploy",
+            question_id: null,
+          },
+        ],
+      },
+    ],
+    deploy_failing: { signature: "build-error-42", since: "2026-01-01T10:00:00Z", plans_waiting: 3 },
+  };
+  await page.route("**/mcp", async (route) => {
+    const req = route.request();
+    const body = JSON.parse(req.postData() ?? "{}") as { id?: unknown; params?: { name?: string } };
+    if (body.params?.name !== "delivery_board") return route.continue();
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+      }),
+    });
+  });
+
+  const tab = await openDeliveryTab(page);
+  await expect(tab.locator('[data-testid="delivery-row"]')).toHaveCount(1, { timeout: 15_000 });
+  const row = tab.getByTestId("delivery-deploy-failing");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("deploy failing: build-error-42 since");
+  await expect(row).toContainText("3 plans waiting");
+});
+
+/**
+ * S41 — window scope and single call: the board lists the elements with a
+ * plan event inside the window (2 h old: both windows; 3 days old: 7d only),
+ * every load sends exactly one `delivery_board` call, and the tab carries no
+ * duty summary, costs by source or semantic index.
+ *
+ * @implements WID-084
+ */
+test("Delivery tab window scope and single call @delivery-window-scope", async ({ page }) => {
+  const calls: Array<{ window: string; element_id?: string }> = [];
+  // Seeded: WID-084 has a 2 h old plan event (both windows), CON-022 a 3 days old one (7d only).
+  const older = {
+    element: "CON-022",
+    source: "SRC-BUG-1",
+    plan: "PLAN-CON-022",
+    where_now: { state: "running" },
+    last_plan_event: "task/started",
+    next_step: "deploy",
+    question_id: null,
+  };
+  await seedDeliveryBoard(page, { calls, windowRows: { "7d": [older] } });
+
+  const tab = await openDeliveryTab(page);
+  const rows = tab.locator('[data-testid="delivery-row"]');
+  await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+  const count24 = await rows.count();
+  await expect(tab).not.toContainText("CON-022");
+  expect(calls.filter((c) => c.window === "24h")).toHaveLength(1);
+
+  // The window is the page address' `window`; the tab has no window button.
+  await openDeliveryTab(page, undefined, "7d");
+  await expect(rows).toHaveCount(count24 + 1, { timeout: 15_000 });
+  await expect(tab).toContainText("CON-022");
+  await page.waitForTimeout(1_000);
+  expect(calls.filter((c) => c.window === "7d")).toHaveLength(1);
+
+  for (const text of [/duty summary/i, /costs? by source/i, /semantic index/i]) {
+    await expect(tab).not.toContainText(text);
+  }
+});
+
+/**
+ * S41 — the Delivery tab lanes are side-by-side columns of cards, not table
+ * rows, at 1440×900 and 1920×1080: a count badge in each header, horizontal
+ * scroll when the columns do not fit, the selected card highlighted and the
+ * lifecycle strip above the board. A screenshot is saved at each size.
+ *
+ * @implements CON-088
+ */
+/**
+ * S41 — run × image never shows the element lifecycle strip, even with the
+ * fixture element selected.
+ *
+ * @implements WID-089
+ */
+test("no lifecycle strip in run × image @lifecycle-strip-not-run-image", async ({ page }) => {
+  await openElementViewByUrl(page, { elementId: "IMP-1", time: "run", media: "image" });
+  await expect(page.locator('[data-spec-id="WID-089"]')).toHaveCount(0);
+});
+
+test("Delivery lanes as card columns @delivery-cards", async ({ page }) => {
+  test.setTimeout(120_000);
+  await seedDeliveryBoard(page);
+  for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
+    await page.setViewportSize({ width, height });
+    let tab = await openDeliveryTab(page);
+    const columns = tab.getByTestId("delivery-columns");
+    await expect(columns).toBeVisible();
+    await expect(tab.locator("table")).toHaveCount(0);
+    await expect(columns.locator("article.card").first()).toBeVisible({ timeout: 15_000 });
+
+    const boxes: Array<{ x: number; y: number }> = [];
+    let nonEmpty = 0;
+    for (const id of LANES) {
+      const lane = columns.getByTestId(`delivery-lane-${id}`);
+      await expect(lane.getByTestId("delivery-lane-count")).toBeVisible();
+      const box = await lane.boundingBox();
+      if (box) boxes.push(box);
+      if ((await lane.locator("article.card").count()) > 0) nonEmpty++;
+    }
+    expect(nonEmpty).toBeGreaterThanOrEqual(3);
+    for (const b of boxes) expect(Math.abs(b.y - boxes[0]!.y)).toBeLessThan(2);
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.x).toBeGreaterThan(boxes[i - 1]!.x);
+
+    const fits = await columns.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    if (width === 1440) expect(fits, "columns overflow at 1440").toBe(false);
+    expect(await columns.evaluate((el) => getComputedStyle(el).overflowX)).toBe("auto");
+
+    // Select one element: its card is highlighted, no stage strip above the board.
+    const first = columns.locator("article.card").first();
+    const elementId = ((await first.locator("strong").first().innerText()).split(/\s/)[0] ?? "").trim();
+    tab = await openDeliveryTab(page, elementId);
+    const selected = tab.getByTestId("delivery-columns").locator("article.card-selected");
+    await expect(selected.first()).toBeVisible({ timeout: 15_000 });
+    const strip = tab.locator('[data-spec-id="WID-089"]');
+    await expect(strip).toHaveCount(0);
+
+    await step(page, null, `delivery-cards-${width}`, { description: `card columns at ${width}×${height}` });
+    await page.screenshot({ path: `test-results/delivery-cards-${width}x${height}.png` });
+  }
+});
+
+/**
+ * S41 — a delivery card always shows the element title; the where-now text
+ * appears in a popup only while the pointer is over the card.
+ *
+ * @implements CON-088
+ */
+test("delivery card shows the title and the state text only in a popup @delivery-card-title-popup", async ({ page }) => {
+  // The live delivery_board row carries the element title; the seed adds it here.
+  await seedDeliveryBoard(page, { titles: { "MOD-1": "Payment module" } });
+  const tab = await openDeliveryTab(page);
+  const card = tab.locator('[data-testid="delivery-row"]').filter({ hasText: "MOD-1" }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(card.locator(".card-title")).not.toHaveText("");
+  await expect(card.getByTestId("delivery-where-now")).toHaveCount(0);
+  await card.hover();
+  await expect(card.getByTestId("delivery-where-now")).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(card.getByTestId("delivery-where-now")).toHaveCount(0);
+});
+
+/**
+ * S41 — Delivery board displays each open element's current stage and time in
+ * stage from the flow projection (E6), supports row interaction to open the
+ * element, emits no console errors or error toasts, and attaches a screenshot.
+ *
+ * @implements WID-084
+ * @implements WID-084.render_delivery_board
+ */
+test("Delivery board shows open element stage and time in stage on row interaction @delivery-element-stage-time", async ({ page }, testInfo) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+  await seedDeliveryBoard(page, {
+    titles: {
+      "SRC-BUG-1": "Checkout crash on retry",
+      "MOD-1": "Payment module",
+      "IMP-1": "Charge retry handler",
+    },
+    flowBudgets: {
+      "SRC-BUG-1": { stage: "analysis", time_in_stage_s: 45, budget_s: 600, overrun_s: 0, is_over_budget: false },
+      "MOD-1": { stage: "coding", time_in_stage_s: 500, budget_s: 300, overrun_s: 200, is_over_budget: true },
+      "IMP-1": { stage: "waiting_for_verification", time_in_stage_s: 3900, budget_s: 1800, overrun_s: 2100, is_over_budget: true },
+    },
+  });
+
+  const tab = await openDeliveryTab(page);
+  const board = tab.getByTestId("delivery-board");
+  await expect(board).toBeVisible({ timeout: 15_000 });
+
+  const codingRow = board.locator('[data-testid="delivery-row"]').filter({ hasText: "MOD-1" }).first();
+  await expect(codingRow).toBeVisible({ timeout: 15_000 });
+  await expect(codingRow.getByTestId("delivery-stage")).toHaveText("Coding");
+  await expect(codingRow.getByTestId("delivery-time-in-stage")).toHaveText("8 min 20 s");
+
+  const testingRow = board.locator('[data-testid="delivery-row"]').filter({ hasText: "IMP-1" }).first();
+  await expect(testingRow.getByTestId("delivery-stage")).toHaveText("Waiting for verification");
+  await expect(testingRow.getByTestId("delivery-time-in-stage")).toHaveText("1 h 5 min");
+
+  const analysisRow = board.locator('[data-testid="delivery-row"]').filter({ hasText: "SRC-BUG-1" }).first();
+  await expect(analysisRow.getByTestId("delivery-stage")).toHaveText("Analysis");
+  await expect(analysisRow.getByTestId("delivery-time-in-stage")).toHaveText("45 s");
+
+  // Interact with an open element row: hover to inspect tooltip, click row to open the element.
+  await codingRow.hover();
+  await expect(codingRow.getByTestId("delivery-where-now")).toBeVisible();
+  await codingRow.getByTestId("delivery-flow-stage").click();
+  await expect(page).toHaveURL(/element=MOD-1(&|$)/);
+  await expect(tab.getByTestId("delivery-breadcrumb")).toContainText("MOD-1");
+
+  const selectedRow = board.locator('[data-testid="delivery-row"]').filter({ hasText: "MOD-1" }).first();
+  await expect(selectedRow).toHaveAttribute("aria-current", "true", { timeout: 15_000 });
+  await expect(selectedRow.getByTestId("delivery-stage")).toHaveText("Coding");
+  await expect(selectedRow.getByTestId("delivery-time-in-stage")).toHaveText("8 min 20 s");
+
+  await expect(page.locator('.error-state, .toast-error, [data-testid="error-toast"]')).toHaveCount(0);
+
+  await step(page, null, "delivery-element-stage-time", { description: "Delivery board open element stage and time in stage" });
+  await testInfo.attach("delivery-element-stage-time", {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+
+  expect(consoleErrors, "no console errors").toEqual([]);
+});

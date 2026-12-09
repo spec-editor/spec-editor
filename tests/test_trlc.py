@@ -5,8 +5,6 @@ with types, references, and static analysis. We generate .trlc files
 from our specification elements.
 """
 
-from pathlib import Path
-
 from src.export.trlc import (
     TRLCExporter,
     element_to_trlc,

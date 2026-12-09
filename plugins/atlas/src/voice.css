@@ -1,0 +1,42 @@
+.voice-panel{flex:none;border-top:1px solid #cfdee3;background:#f8fbfc;padding:8px 12px;z-index:6;max-height:43%;overflow:auto;font-size:12px}
+.voice-controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.voice-controls button,.voice-followups button,.voice-settings button,.voice-export,.voice-history button{min-height:36px;border:1px solid #cbdce1;border-radius:8px;background:white;padding:6px 10px;color:#203c4c;cursor:pointer}
+.voice-controls form{display:flex;flex:1;gap:5px;min-width:170px}.voice-controls input,.voice-expanded input:not([type=checkbox]),.voice-settings select{min-width:0;min-height:36px;padding:6px 9px;border:1px solid #cbdce1;border-radius:7px;background:white;color:#203c4c}.voice-controls form input{flex:1;width:0}
+.voice-controls .voice-mic{touch-action:none;user-select:none;background:#007f88;color:white;display:flex;gap:7px;align-items:center;border-color:#007f88}.voice-controls .voice-mic.listening{background:#a23b40;border-color:#a23b40}.voice-panel button:disabled{opacity:.5;cursor:default}.voice-panel button:focus-visible,.voice-panel input:focus-visible,.voice-panel select:focus-visible{outline:3px solid #40bbc1;outline-offset:2px}
+.voice-message{margin:6px 0 0;color:#3e5967;line-height:1.45}.voice-followups{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;align-items:center}.voice-export{margin-top:5px}.voice-expanded{padding-top:10px}.voice-settings{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.voice-settings label{display:flex;gap:6px;align-items:center}.voice-provider,.voice-help{color:#55707c;line-height:1.45;margin:8px 0}.voice-history{padding-left:20px;max-height:190px;overflow:auto;margin-bottom:0}.voice-history li{margin-bottom:10px}.voice-history p{margin:3px 0;line-height:1.45}
+@media(pointer:coarse){.voice-controls button,.voice-followups button,.voice-settings button,.voice-controls input,.voice-settings select{min-height:44px}}
+.topbar .voice-panel{flex:1;min-width:250px;border:0;padding:0;background:transparent;max-height:none;overflow:visible;position:relative;font-size:11px}.topbar .voice-controls{flex-wrap:nowrap;gap:5px}.topbar .voice-controls form.search{margin:0;max-width:none;padding:2px 5px;gap:4px}.topbar .voice-controls form input{min-height:36px;border:0;padding:4px}.topbar .voice-mic>span:last-child{display:none}.topbar .voice-controls>button{white-space:nowrap;padding:5px 7px;font-size:10px}.topbar .voice-message{position:absolute;top:100%;left:0;right:0;max-height:40px;overflow:auto;font-size:10px;margin:2px 0;background:var(--atlas-surface,#fff);padding:3px 6px;border-radius:4px}.topbar .voice-followups{position:absolute;top:calc(100% + 45px);background:var(--atlas-surface,#fff);padding:5px;border:1px solid var(--atlas-border,#cbdce1);border-radius:6px;max-height:160px;overflow:auto}.topbar .voice-export{position:absolute;top:calc(100% + 90px)}.topbar .voice-expanded{position:absolute;top:calc(100% + 45px);left:0;right:0;max-height:55vh;overflow:auto;background:var(--atlas-surface,#fff);padding:12px;border:1px solid var(--atlas-border,#cbdce1);border-radius:7px;box-shadow:0 8px 25px #112e3e33;z-index:15}.topbar .voice-panel:has(.voice-expanded) .voice-followups{position:relative;top:auto;max-width:100%;margin-top:45px}.topbar .voice-controls button{min-width:30px}.topbar .voice-controls .voice-mic{min-width:36px}
+@media(max-width:1250px){.topbar .brand{font-size:14px}.topbar .project-label{display:none}.topbar .voice-controls>button{font-size:9px}.topbar .voice-panel{min-width:220px}}@media(pointer:coarse){.topbar .voice-controls .voice-mic{min-width:44px}.topbar .voice-controls form input{min-height:44px}}
+.topbar .voice-panel:has(.voice-expanded) .voice-followups{position:absolute;display:none}.topbar .voice-panel:has(.voice-expanded)>.voice-export{display:none}
+.search-results[popover]{position:fixed;inset:auto;margin:0;box-sizing:border-box}
+.voice-compact-icon{display:none}
+.voice-run-icon{display:none}
+/* @implements REQ-182 -- controls above the canvas stay on one row (max 2 rows / 90px) */
+.voice-controls{flex-wrap:nowrap;max-height:90px;overflow:hidden}.voice-controls form{min-width:0}.voice-controls>button{flex:none;white-space:nowrap}
+.voice-controls .voice-button-label{display:none}.voice-controls .voice-compact-icon{display:inline-block}
+.voice-followups:empty,.voice-message:empty{display:none}
+
+/* @implements CON-135 */
+.se-atlas .ask-context {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;border:1px solid var(--border);border-radius:12px;padding:1px 5px;}
+.se-atlas .ask-context button {padding:0 3px;border:0;background:transparent;}
+.se-atlas .search-results button[data-highlighted=true] {background:var(--surface-hover,#8882);outline:1px solid var(--accent,#507caf);outline-offset:-1px;}
+.se-atlas .search-results [data-testid=atlas-ask] {display:flex;flex-wrap:wrap;gap:5px;}
+.se-atlas .search-results [data-testid=atlas-ask] small {margin-left:auto;opacity:.7;}
+
+/* @implements REQ-176: the idle hint only exists in the host toolbar; the standalone topbar overlay stays clean */
+.topbar .voice-message.voice-hint:not(#atlas-toolbar-host *){display:none}
+
+/* @implements REQ-175 @implements REQ-176 @implements REQ-205: the idle hint reserves one line even when the no-wrap shell leaves little search width. */
+.se-atlas.se-atlas-toolbar .voice-message.voice-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* @implements REQ-176 @implements REQ-181 @implements COM-1532: compact voice controls and the selected-element chip fit the available toolbar width without covering controls or the inspector. */
+@media(max-width:1199px){
+  .se-atlas.se-atlas-toolbar .voice-run-label{display:none}
+  .se-atlas.se-atlas-toolbar .voice-run-icon{display:inline-block}
+}
+@container(max-width:480px){
+  .se-atlas.se-atlas-toolbar .voice-run-label{display:none}
+  .se-atlas.se-atlas-toolbar .voice-run-icon{display:inline-block}
+  .se-atlas.se-atlas-toolbar .voice-controls form{flex:1 1 0;min-width:0;overflow:hidden}
+  .se-atlas.se-atlas-toolbar .voice-controls>button{position:relative;z-index:1;flex:none}
+  .se-atlas.se-atlas-toolbar .ask-context{min-width:0}
+  .se-atlas.se-atlas-toolbar .ask-context code{min-width:0;overflow:hidden;text-overflow:ellipsis}
+}

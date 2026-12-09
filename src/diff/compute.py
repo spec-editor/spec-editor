@@ -62,7 +62,7 @@ def diff_versions(
     """Diff a "before" and "after" version of one element.
 
     ``before_text``/``after_text`` are raw ``.md`` text (frontmatter +
-    body), as stored by :class:`~src.storage.blobs.BlobStore` — ``None``
+    body), as stored by :class:`~src.storage.content_store.ContentStore` — ``None``
     means that side has no version (created: before_text=None; deleted:
     after_text=None). ``action``, if not given, is derived from which
     sides are present ("created"/"deleted"/"updated"/"unknown"); pass it
@@ -117,7 +117,7 @@ def diff_versions(
 
     return ElementDelta(
         id=resolved_id,
-        action=action,
+        action=action,  # type: ignore[arg-type]
         aspect=aspect,
         element_type=element_type,
         title=title,
@@ -125,7 +125,7 @@ def diff_versions(
         attributes_changed=attributes_changed,
         relationships_added=relationships_added,
         relationships_removed=relationships_removed,
-        content_diff=content_diff,
+        content_diff=content_diff,  # type: ignore[arg-type]
         before_hash=before_hash,
         after_hash=after_hash,
     )

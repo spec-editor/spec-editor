@@ -73,11 +73,19 @@ def plugin_fingerprint() -> dict[str, Any]:
             entry["features"] = list(declared["features"])
         plugins.append(entry)
 
-    return {
+    fingerprint: dict[str, Any] = {
         "profile": profile.name,
         "core_version": _core_version(),
         "plugins": plugins,
     }
+    from src.extensions.registry import refused_extensions
+
+    refused = refused_extensions()
+    if refused:
+        # COM-1495: a plugin refused for a signature mismatch is reported with
+        # the method name and the difference, not silently missing.
+        fingerprint["refused_extensions"] = refused
+    return fingerprint
 
 
 def _core_version() -> str:

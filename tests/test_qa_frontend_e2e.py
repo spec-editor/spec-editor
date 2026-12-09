@@ -48,7 +48,7 @@ def _make_project(tmp_path: Path) -> Path:
 class McpServer:
     """In-process MCP HTTP server fixture."""
 
-    def __init__(self, tmp_path: Path, port: int = 15300):
+    def __init__(self, tmp_path: Path, port: int = 0):
         self.port = port
         project = _make_project(tmp_path)
         self.handler = MCPHandler(project_path=project, writable=True)
@@ -58,13 +58,14 @@ class McpServer:
         from http.server import ThreadingHTTPServer
 
         self._server = ThreadingHTTPServer(("127.0.0.1", self.port), _MCPHTTPHandler)
-        self._server.allow_reuse_address = True
+        self.port = self._server.server_port
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
     def stop(self):
         self._server.shutdown()
         self._thread.join(timeout=2)
+        self._server.server_close()
 
     def rpc(self, method: str, params: dict | None = None) -> dict:
         body = json.dumps(
@@ -88,11 +89,8 @@ class McpServer:
 
 
 @pytest.fixture
-def mcp(tmp_path):
-    import random
-
-    port = random.randint(15500, 15900)
-    server = McpServer(tmp_path, port=port)
+def mcp(tmp_path, loopback_listener):
+    server = McpServer(tmp_path)
     server.start()
     yield server
     server.stop()
@@ -134,6 +132,7 @@ class TestElementTreeData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA1",
@@ -157,6 +156,7 @@ class TestElementTreeData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA2",
@@ -173,6 +173,7 @@ class TestElementTreeData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "user_scenarios",
                 "element_type": "user_scenario",
                 "id": "US-QA1",
@@ -194,6 +195,7 @@ class TestElementDetailData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA3",
@@ -218,6 +220,7 @@ class TestElementDetailData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA4",
@@ -228,6 +231,7 @@ class TestElementDetailData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA5",
@@ -266,6 +270,7 @@ class TestElementDetailData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA6",
@@ -286,6 +291,7 @@ class TestMermaidDiagramData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA7",
@@ -310,6 +316,7 @@ class TestValidationPanelData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA8",
@@ -327,6 +334,7 @@ class TestValidationPanelData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA9",
@@ -336,8 +344,7 @@ class TestValidationPanelData:
         )
         data = mcp.tool_json("run_metrics", {})
         assert data["total_elements"] >= 1
-        # Server uses 'coverage_ratio' or 'coverage_pct'
-        assert "coverage_ratio" in data or "coverage_pct" in data
+        assert "coverage_ratio" in data
         assert "orphan_elements" in data or "orphan_count" in data
         assert "cross_aspect_relationships" in data or "cross_aspect_links" in data
 
@@ -345,6 +352,7 @@ class TestValidationPanelData:
         mcp.call_tool(
             "write_element",
             {
+                "intent": "create",
                 "aspect": "modules",
                 "element_type": "module",
                 "id": "MOD-QA10",

@@ -1,0 +1,286 @@
+{
+  "$defs": {
+    "CodeAvailability": {
+      "enum": [
+        "present",
+        "missing",
+        "unverified"
+      ],
+      "type": "string"
+    },
+    "CodeLocation": {
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/CodeAvailability"
+        },
+        "endLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inferred": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "startLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "origin",
+        "inferred",
+        "availability"
+      ],
+      "type": "object"
+    },
+    "Diagnostic": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "sourcePath",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ElementSummary": {
+      "properties": {
+        "aspect": {
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "elementType": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "aspect",
+        "elementType",
+        "title",
+        "status",
+        "children",
+        "tags",
+        "sourcePath"
+      ],
+      "type": "object"
+    },
+    "EmbeddingElement": {
+      "additionalProperties": false,
+      "properties": {
+        "codeLocations": {
+          "description": "Structured host evidence; an omitted list explicitly declares none loaded.",
+          "items": {
+            "$ref": "#/$defs/CodeLocation"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "projection": {
+          "$ref": "#/$defs/ProjectionInputs"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "HostPatch": {
+      "additionalProperties": false,
+      "description": "Atomic change set relative to WriteAcknowledgement.basedOnRevision. Lists\nreplace complete entries by stable id, never merge partial attribute objects.",
+      "properties": {
+        "addedRelationships": {
+          "items": {
+            "$ref": "#/$defs/Relationship"
+          },
+          "type": "array"
+        },
+        "diagnostics": {
+          "description": "Replaces the complete diagnostic list when affected by the transaction.",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "removedElementIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removedRelationshipIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "upsertedProjections": {
+          "items": {
+            "$ref": "#/$defs/EmbeddingElement"
+          },
+          "type": "array"
+        },
+        "upsertedSummaries": {
+          "items": {
+            "$ref": "#/$defs/ElementSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "sourcePath",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "ProjectionInputs": {
+      "additionalProperties": false,
+      "description": "Only inputs consumed by notation compilers. Complete source data is loaded\nseparately through loadElement; unknown attributes never cross this boundary.",
+      "properties": {
+        "change_request": true,
+        "data_type": true,
+        "foreignKey": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "operations": true,
+        "primaryKey": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "required": true,
+        "table_name": true,
+        "unique": true
+      },
+      "type": "object"
+    },
+    "Relationship": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "metadata": true,
+        "origin": {
+          "type": "string"
+        },
+        "relationshipType": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "sourceRef": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "unresolved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "relationshipType",
+        "origin"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://spec-editor.local/contracts/atlas/patch-v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "basedOnRevision": {
+      "type": "string"
+    },
+    "patch": {
+      "$ref": "#/$defs/HostPatch"
+    }
+  },
+  "required": [
+    "basedOnRevision",
+    "patch"
+  ],
+  "title": "WriteAcknowledgement",
+  "type": "object"
+}

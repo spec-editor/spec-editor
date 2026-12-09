@@ -22,12 +22,16 @@ from typing import Any
 import yaml
 
 from src.config.engine import resolve_project_path
+from src.tracing import implements_module
 from src.ui.adapters.base import (
     Disposable,
     GitCommit,
     IEditorAdapter,
     ProjectInfo,
 )
+
+implements_module("COM-1702")
+
 
 # =============================================================================
 # Marker file — used for project discovery in standalone mode.
@@ -41,6 +45,14 @@ _LOCAL_MARKER = "local.yaml"
 # =============================================================================
 # Standalone Adapter
 # =============================================================================
+
+
+# Version-control and dependency directories stay out of walk_directory; other
+# dot-folders (.github, ...) are walked so CI files are found.
+
+_EXCLUDED_DIRS = frozenset(
+    {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__"}
+)
 
 
 class StandaloneAdapter(IEditorAdapter):
@@ -193,8 +205,12 @@ class StandaloneAdapter(IEditorAdapter):
             return []
         result: list[Path] = []
         for entry in path.rglob("*"):
-            if entry.is_file() and not any(p.startswith(".") for p in entry.parts):
-                result.append(entry.relative_to(path))
+            if not entry.is_file():
+                continue
+            rel = entry.relative_to(path)
+            if rel.name.startswith(".") or any(p in _EXCLUDED_DIRS for p in rel.parts):
+                continue
+            result.append(rel)
         return sorted(result)
 
     def watch_directory(
@@ -421,7 +437,12 @@ class StandaloneAdapter(IEditorAdapter):
         current = path.resolve()
         if current.is_file():
             current = current.parent
+        from src.code_index.markers import resolve_code_repos
+
         for parent in [current, *current.parents]:
+            for repo in resolve_code_repos(parent):
+                if repo == current or repo in current.parents:
+                    return repo
             if (parent / ".git").is_dir():
                 return parent
         return current

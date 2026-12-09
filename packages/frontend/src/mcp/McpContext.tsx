@@ -29,3 +29,8 @@ export function useMcp(): McpClient {
   }
   return ctx;
 }
+
+/** The shared MCP client, or `null` outside <McpProvider>. */
+export function useOptionalMcp(): McpClient | null {
+  return useContext(McpContext);
+}

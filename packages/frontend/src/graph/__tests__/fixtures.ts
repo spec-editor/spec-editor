@@ -54,7 +54,7 @@ export function healthFixtureElements(): ElementSummary[] {
     el({
       id: "REQ-VIOLATED-FALLBACK",
       aspect: "modules",
-      status: "confirmed",
+      status: "draft",
       derived_from: ["SRC-BUG-002"],
     }),
     el({

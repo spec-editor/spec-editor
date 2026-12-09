@@ -5,6 +5,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from src.tracing import implements
+
 # ------------------------------------------------------------------
 # Message models
 # ------------------------------------------------------------------
@@ -34,6 +36,7 @@ class Message(BaseModel):
     """Message in a dialogue with an LLM."""
 
     role: MessageRole
+    response_items: list[dict] | None = Field(default=None, repr=False)
     content: str = ""
     tool_call_id: str | None = Field(
         default=None,
@@ -96,11 +99,30 @@ class LLMResponse(BaseModel):
         default=None,
         description="Text response (may be None when tool_calls are present)",
     )
+    response_items: list[dict] | None = Field(default=None, repr=False)
     tool_calls: list[ToolCall] | None = Field(
         default=None,
         description="Tool calls requested by the model",
     )
     usage: LLMUsage = Field(default_factory=LLMUsage)
+    tool_trace: list[dict] | None = Field(
+        default=None,
+        description=(
+            "The compressed sequence of tool calls the provider observed "
+            "while producing this response — one {name, purpose, result} "
+            "entry per call, result being 'ok'/'error' (COM-228). Filled by "
+            "a provider whose stream reports them (ClaudeCodeProvider in "
+            "stream-json mode, COM-229) and None for one that cannot tell; "
+            "src.llm.gateway puts it on the attempt's run-log line. Not the "
+            "same thing as tool_calls above: those are calls the model is "
+            "*asking the caller* to make, these are calls that already "
+            "happened inside the provider."
+        ),
+    )
+    transport_retry: int = Field(
+        default=0,
+        description="Immediate transport retries this call needed (COM-1391).",
+    )
     reasoning_content: str | None = Field(
         default=None, description="Thinking content (DeepSeek V4 Pro)"
     )
@@ -157,3 +179,42 @@ class LLMProvider(ABC):
     def supports_tools(self) -> bool:
         """Whether the provider supports function calling (tool use)."""
         ...
+
+    # ------------------------------------------------------------------
+    # Session continuation — the same shape as the coding providers'
+    # ``session_id``/``resume_session`` (COM-362): a caller that wants a
+    # follow-up turn in the SAME model conversation, instead of a fresh call
+    # carrying the whole history again, opens a session, reads the id the
+    # last call left and resumes it. A backend with no session of its own
+    # keeps these no-ops: ``open_session`` answers ``False``, ``session_id``
+    # stays ``""``, and the caller goes on sending full, fresh calls.
+
+    # ------------------------------------------------------------------
+
+    @implements("COM-533")
+    def open_session(self) -> bool:
+        """Keep the conversation of this provider's next calls resumable.
+
+        ``True`` when the backend can; ``False`` (the default) when it has
+        no session to keep.
+        """
+        return False
+
+    @property
+    def session_id(self) -> str:
+        """The session the last call of an open session left, ``""`` when
+        there is none to resume."""
+        return ""
+
+    def resume_session(self, session_id: str) -> None:
+        """Make the next call a new turn of ``session_id``: its messages are
+        only that turn, the conversation before it is the backend's.
+
+        No-op by default — a backend with no session never reports an id to
+        resume in the first place.
+        """
+        return None
+
+    def close_session(self) -> None:
+        """Stop keeping the session; later calls are stateless again."""
+        return None

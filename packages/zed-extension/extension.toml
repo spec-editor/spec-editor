@@ -1,14 +1,28 @@
 id = "spec-editor"
 name = "Spec Editor"
-version = "0.1.0"
+# @implements COM-613
+version = "2.0.0"
 schema_version = 1
 authors = ["Spec Editor Team"]
 description = "AI-powered requirements engineering with structured specs. Connects to spec-editor MCP server for spec browsing, diagram generation, and git history."
-repository = "https://github.com/zed-industries/spec-editor"
+repository = "https://github.com/spec-editor/spec-editor"
 
-[slash_commands]
-spec = "Browse and search specification elements"
-spec-diagram = "Generate Mermaid diagrams by aspect"
-spec-validate = "Validate specification integrity"
-spec-search = "Full-text search across elements and code"
-spec-context = "Load requirements context for a code file"
+[slash_commands.spec]
+description = "Browse and search specification elements"
+requires_argument = false
+
+[slash_commands.spec-diagram]
+description = "Generate Mermaid diagrams by aspect"
+requires_argument = false
+
+[slash_commands.spec-validate]
+description = "Validate specification integrity"
+requires_argument = false
+
+[slash_commands.spec-search]
+description = "Full-text search across elements and code"
+requires_argument = true
+
+[slash_commands.spec-context]
+description = "Load requirements context for a code file"
+requires_argument = false

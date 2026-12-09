@@ -1,0 +1,15 @@
+[package]
+name = "se-model-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+viz-source-spec-editor = { path = "../viz-source-spec-editor" }
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1.12"
+walkdir = "2"
+sha2 = "0.11"
+rmp-serde = "1.3.1"
+zstd = { version = "0.14.3", default-features = false }

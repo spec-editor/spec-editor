@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from src.config._data_path import data_path
-from src.journal.writer import JournalWriter
 from src.mcp.server import MCPHandler
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
@@ -64,6 +63,15 @@ def _call(handler: MCPHandler, name: str, arguments: dict) -> dict:
     return json.loads(result["content"][0]["text"])
 
 
+def _call_error(handler: MCPHandler, name: str, arguments: dict) -> dict:
+    """A refused call: an ``isError`` tool result carrying the error payload."""
+    result = handler.handle_request(
+        "tools/call", {"name": name, "arguments": arguments}
+    )
+    assert result.get("isError") is True, result
+    return json.loads(result["content"][0]["text"])
+
+
 # ======================================================================
 # Tool registration: RO + RW mode
 # ======================================================================
@@ -99,8 +107,11 @@ class TestChangesetGet:
     ) -> None:
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT,
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
             )
         )
         handler = MCPHandler(project_path=project, writable=False)
@@ -114,8 +125,11 @@ class TestChangesetGet:
             },
         )
         assert data["scope"] == {
-            "kind": "element", "id": "MOD-001",
-            "since_ts": None, "until_ts": None, "agent": None,
+            "kind": "element",
+            "id": "MOD-001",
+            "since_ts": None,
+            "until_ts": None,
+            "agent": None,
         }
         assert len(data["deltas"]) == 1
         assert data["deltas"][0]["action"] == "created"
@@ -125,7 +139,7 @@ class TestChangesetGet:
         self, project: Path, storage: FilesystemStorage
     ) -> None:
         handler = MCPHandler(project_path=project, writable=False)
-        data = _call(
+        data = _call_error(
             handler,
             "changeset_get",
             {"project_path": str(project), "scope_kind": "bogus"},
@@ -136,7 +150,7 @@ class TestChangesetGet:
         self, project: Path, storage: FilesystemStorage
     ) -> None:
         handler = MCPHandler(project_path=project, writable=False)
-        data = _call(
+        data = _call_error(
             handler,
             "changeset_get",
             {"project_path": str(project), "scope_kind": "element"},
@@ -148,14 +162,22 @@ class TestChangesetGet:
     ) -> None:
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT, content="line one",
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
+                content="line one",
             )
         )
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT, content="line two",
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
+                content="line two",
             )
         )
         handler = MCPHandler(project_path=project, writable=False)
@@ -175,8 +197,10 @@ class TestChangesetGet:
             handler,
             "changeset_get",
             {
-                "project_path": str(project), "scope_kind": "element",
-                "scope_id": "MOD-001", "include_content": True,
+                "project_path": str(project),
+                "scope_kind": "element",
+                "scope_id": "MOD-001",
+                "include_content": True,
             },
         )
         assert with_content["deltas"][0]["content_diff"] != []
@@ -190,8 +214,12 @@ class TestChangesetGetSnapshot:
     ) -> None:
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT, tags=["x"],
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
+                tags=["x"],
             )
         )
         handler = MCPHandler(project_path=project, writable=False)
@@ -207,22 +235,45 @@ class TestChangesetGetSnapshot:
 
         assert set(data.keys()) == {"scope", "deltas", "stats"}
         assert set(data["scope"].keys()) == {
-            "kind", "id", "since_ts", "until_ts", "agent",
+            "kind",
+            "id",
+            "since_ts",
+            "until_ts",
+            "agent",
         }
         assert set(data["stats"].keys()) == {
-            "created", "updated", "deleted", "merged", "agents", "runs",
+            "created",
+            "updated",
+            "deleted",
+            "merged",
+            "agents",
+            "runs",
             # Phase 7.4 code-delta counters (always present; zero when no
             # code deltas were unioned in):
-            "code_files", "code_added", "code_deleted", "code_truncated",
+            "code_files",
+            "code_added",
+            "code_deleted",
+            "code_truncated",
         }
         delta = data["deltas"][0]
         assert set(delta.keys()) == {
-            "kind", "id", "action", "aspect", "element_type", "title",
-            "fields_changed", "attributes_changed", "relationships_added",
-            "relationships_removed", "content_diff", "before_hash", "after_hash",
+            "kind",
+            "id",
+            "action",
+            "aspect",
+            "element_type",
+            "title",
+            "fields_changed",
+            "attributes_changed",
+            "relationships_added",
+            "relationships_removed",
+            "content_diff",
+            "before_hash",
+            "after_hash",
             # Phase 7.4: linked_elements/linked_files (empty here — no code
             # repo/journal events in this scope):
-            "linked_elements", "linked_files",
+            "linked_elements",
+            "linked_files",
         }
         assert delta["kind"] == "element"
         for field_change in delta["fields_changed"].values():
@@ -240,8 +291,11 @@ class TestElementVersions:
     ) -> None:
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT,
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
             )
         )
         handler = MCPHandler(project_path=project, writable=False)
@@ -277,8 +331,12 @@ class TestElementAt:
     ) -> None:
         storage.write_element(
             Element(
-                id="MOD-001", aspect="modules", element_type="module",
-                title="Foo", status=ElementStatus.DRAFT, content="body text",
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Foo",
+                status=ElementStatus.DRAFT,
+                content="body text",
             )
         )
         handler = MCPHandler(project_path=project, writable=False)
@@ -302,11 +360,9 @@ class TestElementAt:
         self, project: Path, storage: FilesystemStorage
     ) -> None:
         handler = MCPHandler(project_path=project, writable=False)
-        data = _call(
+        data = _call_error(
             handler,
             "element_at",
             {"project_path": str(project), "element_id": "MOD-001", "hash": "0" * 64},
         )
         assert "error" in data
-
-

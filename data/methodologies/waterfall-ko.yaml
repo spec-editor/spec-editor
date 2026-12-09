@@ -1,0 +1,1361 @@
+# Migration 1.3 -> 1.4: next_step cardinality changed from 1-to-many to many-to-many (steps may merge as well as branch;
+# the branch label is the relationship role). Existing models stay valid: every 1-to-many chain is a many-to-many chain.
+# Waterfall methodology — translation of waterfall.yaml (ko). Structure is identical; only titles and descriptions are translated.
+name: waterfall
+version: '1.4'
+description: '고전적인 폭포수 요구사항 개발 방법론입니다. 다섯 가지 관점을 포함합니다: 모듈, 시나리오, 인터페이스, 데이터, 비기능 요구사항. 두 가지 구조적 관계 유형:
+  consists_of (ER 구성)와 refines (정제/상세화).'
+domain: software
+tags:
+- software
+- requirements
+- waterfall
+- generic
+- ko
+common_attributes:
+- name: operations
+  type: list
+  title: '이 요소의 연산 — 각 항목: name (동사), inputs, outputs, errors, pre, post, trace'
+- name: operations_reason
+  type: string
+  title: '코드가 있는 요소가 빈 operations: [] 를 명시적으로 선언하는 이유 (COM-540)'
+- name: trace
+  type: string
+  title: 이 요소의 기본 trace 수준 (COM-537); 호스트 설정 레코드 (COM-569)가 이를 덮어씁니다 — MOD-005.get_trace 참조
+  values:
+  - error
+  - warn
+  - info
+  - debug
+  - trace
+- name: risk_level
+  type: string
+  title: '이 요구사항의 위험 수준(선택): low, medium, high, critical'
+  values:
+  - low
+  - medium
+  - high
+  - critical
+- name: verification_method
+  type: string
+  title: '이 요구사항의 검증 방법(선택): analysis, inspection, demonstration, test'
+  values:
+  - analysis
+  - inspection
+  - demonstration
+  - test
+aspects:
+- name: sources
+  title: 원천 요구사항
+  description: '외부 출처(문서, 채팅, PDF)에서 추출한 원본 요구사항입니다. 원천 요소는 추적성의 기준점 역할을 합니다: 모든 명세 요소는 derived_from으로
+    자신의 출처를 참조합니다. 원천은 불변이며 삭제할 수 없고 폐기만 가능합니다. 구조적 관계에는 참여하지 않습니다.'
+  element_types:
+  - name: source
+    title: 원천 요구사항
+    attributes:
+    # @implements COM-2331
+    - name: owner_rank
+      type: number
+      title: "기능에 대한 소유자 순위: 순위가 높을수록 먼저 배정됨, 없으면 순위 없음"
+    - name: owner_paused
+      type: boolean
+      title: "소유자가 기능을 일시 중지함; 작업은 대기열에 남지만 어떤 대기열도 가져가지 않음"
+    - name: analysis
+      type: object
+      title: "엔진이 작성한 분석 기록: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "보류된 작업 기록: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: source_file
+      type: string
+      title: 원본 소스 파일 이름
+    - name: priority
+      type: string
+      title: 우선순위 (high, medium, low)
+    - name: environment
+      type: string
+      title: 인시던트가 관찰된 환경 요소 id
+    - name: signature
+      type: string
+      title: (모듈, 수준, 정규화된 메시지)의 중복 제거 서명
+    - name: occurrences
+      type: number
+      title: 이 인시던트가 발생한 횟수
+    - name: window
+      type: object
+      title: '{first_seen, last_seen}'
+    - name: trace_ids
+      type: list
+      title: 이 인시던트와 연관된 trace ID
+    - name: detected_by
+      type: string
+      title: loki | file | health_check | acceptance_test | manual
+    - name: kind
+      type: string
+      title: '원천 종류: 레거시 버그는 비워 두고, 소유자가 캡처한 UI 브레이크포인트는 ''breakpoint'' (SRC-BP-*)'
+    - name: screen
+      type: string
+      title: 브레이크포인트가 캡처된 화면 경로 또는 제목
+    - name: widget
+      type: string
+      title: 캡처된 요소의 spec-id (data-spec-id), 제품이 표시한 경우
+    - name: element_path
+      type: string
+      title: 캡처된 요소까지의 DOM / 접근성 경로
+    - name: data_snapshot
+      type: string
+      title: 저장된 상태 스냅샷 blob의 sha256 (journal/blobs)
+    - name: screenshot
+      type: string
+      title: 저장된 스크린샷 자산의 sha256 (journal/assets), 스크린샷이 비활성화되면 비어 있음
+    - name: reporter
+      type: string
+      title: 이 브레이크포인트를 캡처한 소유자 이름 (hook 토큰에서 확인)
+    - name: captured_at
+      type: string
+      title: SDK가 보낸 캡처 ISO-8601 타임스탬프
+    - name: app
+      type: string
+      title: 캡처된 제품/앱 식별자
+    - name: app_version
+      type: string
+      title: 캡처된 앱 버전
+    - name: note
+      type: string
+      title: 보고자가 캡처 시 입력한 선택적 한 줄 메모
+    - name: session_id
+      type: string
+      title: 받은 편지함에서 한 브라우징 세션의 캡처를 묶음
+    - name: dialogue_status
+      type: string
+      title: 'dialogue_status: captured | described | formulated | closed'
+    - name: captures
+      type: list
+      title: 서명 기준으로 이 브레이크포인트에 병합된 개별 캡처의 기록
+    - name: binding_status
+      type: string
+      title: 'about-binding 상태 (8.2): exact | confirmed | pending'
+    - name: lifecycle_state
+      type: string
+      title: '브레이크포인트 lifecycle_state (FIE-022): active | obsolete | removed (필수, 캡처 시 기본값 active; `removed`는
+        최종 상태이며 보드에 표시되지 않음)'
+    - name: lifecycle
+      type: string
+      title: lifecycle_state의 이전 이름 — 읽기 전용, 다음 전환 때 삭제됨
+  relationship_types:
+  - name: violates
+    title: 인시던트가 요구사항을 위반함
+    source_aspects:
+    - sources
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+  - name: about
+    title: 브레이크포인트가 UI 요소 또는 데이터 엔티티에 관한 것임
+    source_aspects:
+    - sources
+    target_aspects:
+    - user_interface
+    - data_entities
+    cardinality: many-to-many
+  - name: depends_on
+    title: 원천 또는 요소가 다른 원천 또는 요소에 의존함 (COM-845, REQ-423, declare_source_dependency)
+    source_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+- name: modules
+  title: 소프트웨어 시스템 모듈
+  description: 시스템을 모듈과 컴포넌트로 아키텍처 분해합니다. 모듈은 컴포넌트로 구성됩니다 (consists_of). 모듈은 서로 의존할 수 있습니다 (depends_on).
+  element_types:
+  - name: module
+    title: 소프트웨어 모듈
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: responsibility
+      type: string
+      title: 모듈의 책임 영역
+    - name: technology
+      type: string
+      title: 기술 스택
+  - name: component
+    title: 모듈 컴포넌트
+    attributes:
+    - name: analysis
+      type: object
+      title: "엔진이 작성한 분석 기록: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "보류된 작업 기록: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: interface
+      type: string
+      title: 컴포넌트의 공개 인터페이스
+    - name: kind
+      type: string
+      title: "아키텍처 규칙 종류 (태그 architecture-rule): access_layer, no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)"
+    - name: protects
+      type: list
+      title: "아키텍처 규칙이 보호하는 컴포넌트, 예: COM-133, COM-194 (COM-2004)"
+    - name: check
+      type: string
+      title: "code_reviewer.CHECKS의 아키텍처 규칙 기계적 검사, 없으면 비어 있음 (COM-2004)"
+  relationship_types:
+  - name: consists_of
+    title: 모듈은 컴포넌트로 구성됨
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    cardinality: 1-to-many
+  - name: depends_on
+    title: 모듈 간 의존성
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    - implementation
+    cardinality: many-to-many
+  - name: operates_on
+    title: 모듈이 데이터 엔터티를 다룸 (COM-2318)
+    source_aspects:
+    - modules
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+  - name: builds
+    title: 모듈이 아티팩트를 빌드함
+    source_aspects:
+    - modules
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+- name: user_scenarios
+  visual:
+    graph:
+      nodes:
+      - step
+      flow: next_step
+      lanes: interacts_with
+      layout: flow
+  title: 사용자 시나리오
+  description: '시나리오 계층: 최상위에는 사용자 목표, 최하위에는 구체적인 단계(클릭, 데이터 입력)가 있는 상세 시나리오. 정제 체인: high_level_scenario
+    → refines → detailed_scenario → refines → step. 단계는 순차적으로 (next_step) 그리고 UI 요소와 (interacts_with)
+    연결됩니다.'
+  element_types:
+  - name: high_level_scenario
+    title: 상위 수준 시나리오 (사용자 목표)
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: 사용자 역할
+    - name: goal
+      type: string
+      title: 시나리오 목표
+    - name: preconditions
+      type: string
+      title: 사전 조건
+    - name: postconditions
+      type: string
+      title: 사후 조건
+  - name: detailed_scenario
+    title: 상세 시나리오
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "보류된 작업 기록: by, reason, until, release, plan_id (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: 사용자 역할
+    - name: media
+      type: object
+      title: 녹화된 데모 (비디오, 포스터, 챕터)
+  - name: step
+    title: 시나리오 단계
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: action
+      type: string
+      title: 사용자 동작
+    - name: expected_result
+      type: string
+      title: 기대 결과
+    - name: ui_action
+      type: string
+      title: 데모 녹화를 위한 UI 동작
+    - name: read_only
+      type: boolean
+      title: 데이터를 변경하지 않음 (프로덕션에서 실행)
+  relationship_types:
+  - name: refines
+    title: 시나리오 정제 (목표 → 상세 → 단계)
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: 1-to-many
+  - name: next_step
+    title: 다음 단계
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: many-to-many
+  - name: interacts_with
+    title: UI 요소와 상호작용
+    source_aspects:
+    - user_scenarios
+    - user_interface
+    target_aspects:
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+- name: user_interface
+  title: 사용자 인터페이스
+  description: '인터페이스 구성: 섹션은 화면으로, 화면은 위젯으로, 위젯은 컨트롤로 구성됩니다 (consists_of). 화면은 탐색 중에 서로를 참조할 수 있습니다 (navigates_to).'
+  element_types:
+  - name: section
+    title: 인터페이스 섹션
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: access_roles
+      type: string
+      title: 섹션에 접근할 수 있는 역할
+  - name: screen
+    title: 화면
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: route
+      type: string
+      title: 화면의 URL/경로
+  - name: widget
+    title: 위젯
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: data_source
+      type: string
+      title: 위젯 데이터 소스
+  - name: control
+    title: 컨트롤
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "보류된 작업 기록: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: control_type
+      type: string
+      title: 컨트롤 유형 (버튼, 입력, 드롭다운, ...)
+    - name: label
+      type: string
+      title: 요소 텍스트/레이블
+    - name: validation
+      type: string
+      title: 검증 규칙
+  relationship_types:
+  - name: consists_of
+    title: 인터페이스 구성 (섹션 → 화면 → 위젯 → 컨트롤)
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: 1-to-many
+  - name: navigates_to
+    title: 화면 간 탐색
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: many-to-many
+- name: data_entities
+  visual:
+    graph:
+      nodes:
+      - entity
+      embed:
+        child: field
+        rows:
+        - data_type
+        - required
+        - unique
+      edges:
+      - rel: references
+        label: cardinality
+      layout: er
+  title: 데이터 엔티티
+  description: '도메인 모델: 엔티티는 필드로 구성됩니다 (consists_of). 엔티티는 서로를 참조할 수 있습니다 (references).'
+  element_types:
+  - name: entity
+    title: 데이터 엔티티
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: table_name
+      type: string
+      title: 데이터베이스 테이블 이름
+  - name: field
+    title: 엔티티 필드
+    attributes:
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: data_type
+      type: string
+      title: 필드 데이터 타입
+    - name: required
+      type: boolean
+      title: 필수 필드
+    - name: unique
+      type: boolean
+      title: 고유 값
+  relationship_types:
+  - name: consists_of
+    title: 엔티티는 필드로 구성됨
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: 1-to-many
+  - name: references
+    title: 다른 엔티티에 대한 참조
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+- name: non_functional
+  title: 비기능 요구사항
+  description: applies_to 관계를 통해 모듈과 인터페이스 요소에 적용되는 비기능 요구사항 (성능, 보안, 확장성).
+  element_types:
+  - name: requirement
+    title: 비기능 요구사항
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "분석 초안 답변: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "보류된 작업 기록: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "분석 충돌 결정: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "분석 완료 기록: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "분석 적용 시 기록한 관찰: text, source, added_at (COM-2095)"
+    - name: category
+      type: string
+      title: 범주 (성능, 보안, 확장성, ...)
+    - name: metric
+      type: string
+      title: 측정 가능한 지표
+    - name: target_value
+      type: string
+      title: 목표 값
+  relationship_types:
+  - name: applies_to
+    title: 적용 대상
+    source_aspects:
+    - non_functional
+    target_aspects:
+    - modules
+    - user_interface
+    cardinality: many-to-many
+- name: implementation
+  title: 구현 (코드)
+  description: '요구사항에서 코드로의 추적성: 코드 아티팩트, API 엔드포인트, 테스트. 코드는 요구사항을 구현합니다 (implements). 테스트는 요구사항을 검증합니다
+    (tested_by).'
+  element_types:
+  - name: code_artifact
+    title: 코드 아티팩트 (클래스, 함수, 모듈)
+    parent: null
+    attributes:
+    - name: file_path
+      type: string
+      title: 파일 경로
+    - name: language
+      type: string
+      title: 프로그래밍 언어
+    - name: change_request
+      type: object
+      title: origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan
+  - name: api_endpoint
+    title: API 엔드포인트
+    parent: null
+    attributes:
+    - name: method
+      type: string
+      title: HTTP 메서드 (GET, POST, ...)
+    - name: route
+      type: string
+      title: 라우트 (/api/sites)
+  - name: test_case
+    title: 테스트 케이스
+    parent: null
+    attributes:
+    - name: test_type
+      type: string
+      title: 테스트 유형 (unit, integration, e2e)
+    - name: framework
+      type: string
+      title: 프레임워크 (pytest, jest, ...)
+    - name: kind
+      type: string
+      title: 'kind: deterministic | judge'
+    - name: command
+      type: string
+      title: 종료 코드 0으로 끝나야 하는 셸 명령 (pytest -k ..., npm test -- ...)
+    - name: judge_prompt
+      type: string
+      title: kind=judge일 때 LLM 심사자를 위한 지침
+    - name: expected
+      type: string
+      title: 기대되는 관찰 가능한 결과
+  - name: build_artifact
+    title: 빌드 아티팩트
+    parent: null
+    attributes:
+    - name: build_command
+      type: string
+      title: '빌드 방법 (예: make build-core, npm run package)'
+    - name: output
+      type: string
+      title: '생성되는 아티팩트 (예: *.whl, *.vsix, Docker 이미지)'
+    - name: tool
+      type: string
+      title: 빌드 도구 (docker, twine, vsce, npm, pip)
+    - name: inputs
+      type: string
+      title: '입력 파일/디렉터리 (예: src/, packages/vscode-extension/)'
+  - name: host
+    title: 호스트 (dev / test / prod 환경)
+    parent: null
+    attributes:
+    - name: kind
+      type: string
+      required: true
+      values:
+      - dev
+      - test
+      - prod
+      title: '종류: dev, test, prod'
+    - name: commit
+      type: string
+      title: 호스트에 배포된 현재 커밋
+    - name: deployed_at
+      type: string
+      title: 마지막 배포의 ISO 타임스탬프
+    - name: plan_id
+      type: string
+      title: 호스트가 서비스하는 전달 계획
+    - name: log_config
+      type: string
+      title: 이 호스트 노드의 로깅 설정
+    - name: log_channel
+      type: string
+      title: 이 호스트를 관찰하는 local.yaml의 로그 채널 이름
+    - name: base_url
+      type: string
+      title: 기본 URL
+    - name: deploy_command
+      type: string
+      title: devops가 이 호스트에 배포하기 위해 실행하는 선택적 셸 명령
+    - name: ui_port
+      type: number
+      title: 환경의 UI 포트
+    - name: mcp_port
+      type: number
+      title: 환경의 MCP 포트
+    - name: mcp_url
+      type: string
+      title: 환경의 MCP URL
+    - name: build_root
+      type: string
+      title: 환경이 빌드되는 디렉터리
+    - name: revisions_root
+      type: string
+      title: 환경의 보관된 리비전을 담는 디렉터리
+    - name: keep_revisions
+      type: number
+      title: 보관할 리비전 수
+    - name: current_revision
+      type: string
+      title: 환경이 현재 서비스 중인 리비전
+    - name: last_build_inputs
+      type: string
+      title: 마지막 빌드의 입력 해시
+    - name: owner_role
+      type: string
+      title: 환경의 포트를 바인딩할 수 있는 역할
+    - name: transport
+      type: string
+      values: [ssh, github-actions]
+      title: "호스트로의 전송 방식: ssh(기본값) 또는 github-actions"
+      when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
+    - name: repository
+      type: string
+      title: "github-actions 전송의 GitHub 저장소"
+    - name: runner_labels
+      type: list
+      title: "셀프 호스티드 러너의 레이블"
+    - name: workflow
+      type: string
+      title: "github-actions 전송의 워크플로 파일"
+    - name: routing_default
+      type: boolean
+      title: "실제 실행이 기록된 후 devops 및 tester 작업을 기본적으로 이 호스트로 라우팅"
+    - name: onboarding
+      type: string
+      title: "러너 호스트의 온보딩 결과(action=conclusion, 쉼표로 구분)"
+    - name: onboarding_queued_for
+      type: string
+      title: "온보딩 게이트 작업이 큐에 들어간 지문(저장소|레이블)"
+    - name: onboarded_for
+      type: string
+      title: "호스트 온보딩이 완료된 지문"
+    - name: onboarding_round
+      type: number
+      title: "Onboarding round (queue identity of the gate actions)"
+    - name: onboarding_error
+      type: string
+      title: "실패한 온보딩 단계의 오류 (단계: 결과)"
+    - name: onboarding_run
+      type: string
+      title: "Successful run to resume from (action:run_id:conclusion)"
+    - name: address
+      type: string
+      title: "원격 환경 주소(ssh user@host 또는 docker 컨텍스트)"
+      when_absent: "This machine (local host); no remote SSH address is needed"
+    - name: sync
+      type: string
+      values: [rsync, git]
+      title: "트리가 원격 환경에 도달하는 방식: rsync 또는 git"
+    - name: runner_roles
+      type: list
+      title: "이 호스트에서 실행할 수 있는 역할(devops, tester; coding 제외)"
+    - name: programs
+      type: list
+      title: "호스트에서 사용할 수 있는 프로그램, 기준 사전 점검이 읽음 (COM-2336, COM-2359)"
+    - name: stands
+      type: boolean
+      title: "Whether release stands are allowed on this host; set false to explicitly refuse stands (only narrows, never required as a permission, REQ-488, REQ-511)"
+      when_absent: "Derived from host facts: this machine can run release stands; a remote host can when it has address and checkout_path (never leaves a host out)"
+    - name: local_stand
+      type: boolean
+      title: "The host runs the local stand of a task that needs it (read by the placement, REQ-488)"
+      when_absent: "Derived from host facts: true for this machine (no remote address and not a CI transport), false for a remote host; absent local_stand never leaves a host out"
+    - name: os
+      type: string
+      title: "Operating system of the host, matched against the operating system a task needs (REQ-488)"
+      when_absent: "Derived from host facts: this machine's OS for a local host, or unnarrowed when unknown on a remote host; absent os never leaves a host out"
+    - name: browsers
+      type: list
+      title: "Browsers installed on the host, matched against the browser a task needs (REQ-488)"
+      when_absent: "Derived from host facts: unnarrowed when not stated on the host element; absent browsers never leaves a host out"
+    - name: slots
+      type: number
+      title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
+      when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
+    - name: secret_ref
+      type: string
+      title: "local.yaml 또는 키체인의 ssh 키 또는 토큰 항목 이름"
+    - name: checkout_path
+      type: string
+      title: "원격 환경에서 프로젝트의 체크아웃 경로"
+      when_absent: "Current workspace checkout on this machine; a remote host with address needs checkout_path to start a stand"
+    - name: capacity
+      type: string
+      title: "용량 힌트(cpu/메모리)"
+  relationship_types:
+  - name: implements
+    title: 요구사항을 구현함
+    source_aspects:
+    - implementation
+    - modules
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+  - name: tested_by
+    title: 테스트로 검증됨
+    source_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: deployed_to
+    title: 환경에 배포됨
+    source_aspects:
+    - implementation
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: resolves
+    title: 변경이 버그를 해결함 (IMP → SRC-BUG)
+    source_aspects:
+    - implementation
+    target_aspects:
+    - sources
+    cardinality: many-to-many
+- name: metrics
+  title: 비즈니스 지표 및 이벤트
+  description: 비즈니스 지표(카운터, 히스토그램), 구조화된 이벤트, Grafana 대시보드, 알림 규칙입니다. 게이지는 measures를 통해 요구사항과 엔티티를 참조합니다.
+    대시보드는 게이지를 포함합니다 (contains). 알림은 게이지에서 트리거됩니다 (triggers_on).
+  element_types:
+  - name: gauge
+    title: 게이지 (Prometheus 지표)
+    parent: null
+    attributes:
+    - name: metric_type
+      type: string
+      title: '유형: counter, gauge, histogram, summary'
+    - name: metric_name
+      type: string
+      title: 지표 이름 (genpanel_*)
+    - name: help
+      type: string
+      title: 지표 설명
+    - name: labels
+      type: string
+      title: 레이블 (쉼표로 구분)
+    - name: buckets
+      type: string
+      title: 히스토그램 버킷 (쉼표로 구분)
+    - name: target
+      type: string
+      title: '목표 값 (예: 가져온 SLO에서)'
+  - name: event
+    title: 비즈니스 이벤트
+    parent: gauge
+    attributes:
+    - name: fields
+      type: string
+      title: 이벤트 필드 (쉼표로 구분)
+    - name: level
+      type: string
+      title: '수준: info, warn, error'
+  - name: dashboard
+    title: Grafana 대시보드
+    parent: event
+    attributes:
+    - name: grafana_uid
+      type: string
+      title: Grafana의 대시보드 UID
+    - name: refresh
+      type: string
+      title: 새로 고침 간격 (30s, 1m, 5m)
+  - name: alert
+    title: 알림 규칙
+    parent: dashboard
+    attributes:
+    - name: severity
+      type: string
+      title: '심각도: critical, warning, info'
+    - name: condition
+      type: string
+      title: PromQL 조건
+    - name: for_duration
+      type: string
+      title: 트리거 지속 시간 (5m, 15m)
+    - name: channel
+      type: string
+      title: '채널: slack, jira, email'
+  - name: kpi
+    title: KPI (핵심 성과 지표)
+    parent: null
+    attributes:
+    - name: formula
+      type: string
+      title: journal 측정값 cost_usd(role?, kind?), stage_minutes(stage), count(kind, filter), ratio(a, b),
+        median(measure), p90(measure)에 대한 식과 윈도 접미사
+    - name: window
+      type: string
+      values:
+      - 1h
+      - 24h
+      - 7d
+      title: '윈도: 1h, 24h, 7d'
+    - name: unit
+      type: string
+      title: 값의 단위
+    - name: target
+      type: number
+      title: 목표 값
+    - name: direction
+      type: string
+      values:
+      - min
+      - max
+      - range
+      title: '방향: min, max, range'
+    - name: tolerance
+      type: number
+      title: 허용 오차, 퍼센트
+    - name: owner_role
+      type: string
+      title: KPI를 소유하는 역할
+    - name: active_when
+      type: string
+      title: Optional formula enabling breach checks while work is active
+    - name: review_every
+      type: string
+      title: 검토 주기
+    - name: template
+      type: string
+      title: KPI가 제안된 템플릿 (출처), 소유자가 작성한 KPI는 비어 있음
+  relationship_types:
+  - name: derived_from
+    title: 게이지 또는 이벤트에서 파생된 KPI
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+  - name: measures
+    title: 측정 (게이지/이벤트 → 요구사항/엔티티/모듈)
+    source_aspects:
+    - metrics
+    target_aspects:
+    - modules
+    - data_entities
+    - non_functional
+    - user_scenarios
+    cardinality: many-to-many
+  - name: contains
+    title: 대시보드가 게이지를 포함함
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: 1-to-many
+  - name: triggers_on
+    title: 알림이 게이지에서 트리거됨
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+skills:
+- system_analyst
+roles:
+- name: analyst
+  title: 분석가
+  description: 범용 요구사항 엔지니어 — 모든 관점에서 요소를 만듭니다.
+  skills:
+  - system_analyst
+  aspects:
+  - sources
+  - modules
+  - user_interface
+  - data_entities
+  - non_functional
+  analysis: true
+- name: scenario_designer
+  title: 시나리오 설계자
+  description: 상위 수준 시나리오를 단계로 분해하고 연결합니다.
+  skills:
+  - scenario_decomposer
+  aspects:
+  - user_scenarios
+  analysis: true
+- name: ui_designer
+  title: UI 설계자
+  description: UI 화면 간 탐색을 모델링합니다.
+  skills:
+  - ui_navigator
+  aspects:
+  - user_interface
+- name: metrics_engineer
+  title: 지표 엔지니어
+  description: 지표를 엔티티/모듈에, 대시보드를 지표에, 알림을 지표에 연결합니다.
+  skills:
+  - metrics_linker
+  aspects:
+  - metrics
+- name: traceability_auditor
+  title: 추적성 감사자
+  description: 모든 요소에 derived_from이 있고 고아 요소가 남지 않도록 보장합니다.
+  skills:
+  - traceability_checker
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: project_manager
+  title: 프로젝트 매니저
+  description: 피드백 루프를 조율합니다 — 수집, 분석, 인제스트, 갱신, 코딩.
+  skills:
+  - project_manager
+  - delegate
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: developer
+  title: 개발자
+  description: 요구사항을 구현하고 코드의 버그를 수정합니다.
+  skills:
+  - coding_agent
+  aspects:
+  - implementation
+- name: tester
+  title: 테스터
+  description: 요구사항에 대해 구현을 테스트합니다.
+  aspects:
+  - implementation
+  - user_scenarios
+- name: devops
+  title: DevOps
+  description: 아티팩트를 빌드하고 배포하며 빌드 오류를 진단합니다.
+  skills:
+  - devops
+  aspects:
+  - implementation
+  - non_functional
+- name: sre
+  title: SRE
+  description: 당직 중; 읽기 전용 도구로 인시던트 묶음을 분류합니다.
+  aspects:
+  - non_functional
+- name: reengineer
+  title: 리엔지니어
+  description: 기존 코드베이스를 역공학하여 명세 요소로 만듭니다.
+  skills:
+  - reengineer
+  aspects:
+  - modules
+  - implementation
+requirement_form:
+  thresholds:
+    max_acceptance_criteria: 6
+    max_content_length: 1200
+  levels:
+    acceptance_expected_empty: error
+    parent_type_not_allowed: error
+    requirement_without_acceptance: warning
+    acceptance_count_over_threshold: warning
+    content_length_over_threshold: warning
+    legacy_test_case_element: warning
+    missing_code_reference: warning
+    operation_reference_unresolved: error
+    operation_naming: warning
+    operation_coverage_missing: warning
+    operation_entry_form: warning
+    implements_coverage_mismatch: warning
+    planned_operation_without_plan: warning
+    derivation_ring: error
+  requirement_element_types:
+  - modules.module
+  - modules.component
+  - user_scenarios.high_level_scenario
+  - user_scenarios.detailed_scenario
+  - user_interface.section
+  - user_interface.screen
+  - user_interface.widget
+  - user_interface.control
+  - data_entities.entity
+  - data_entities.field
+  - non_functional.requirement
+  - metrics.gauge
+  - metrics.event
+  - metrics.dashboard
+  - metrics.alert
+  - metrics.kpi
+  allowed_parents:
+    sources.source: []
+    modules.module:
+    - modules.module
+    modules.component:
+    - modules.module
+    user_scenarios.high_level_scenario: []
+    user_scenarios.detailed_scenario:
+    - user_scenarios.high_level_scenario
+    user_scenarios.step:
+    - user_scenarios.detailed_scenario
+    user_interface.section: []
+    user_interface.screen:
+    - user_interface.section
+    user_interface.widget:
+    - user_interface.screen
+    user_interface.control:
+    - user_interface.widget
+    data_entities.entity: []
+    data_entities.field:
+    - data_entities.entity
+    non_functional.requirement:
+    - non_functional.requirement
+    metrics.gauge: []
+    metrics.event:
+    - metrics.gauge
+    metrics.dashboard:
+    - metrics.event
+    metrics.alert:
+    - metrics.dashboard
+    metrics.kpi: []
+    implementation.code_artifact:
+    - modules.module
+    - modules.component
+    implementation.api_endpoint:
+    - implementation.code_artifact
+    implementation.test_case:
+    - implementation.code_artifact
+    - implementation.api_endpoint
+    implementation.build_artifact: []
+    implementation.host: []
+kpi_templates:
+- id: sources-open-bugs
+  aspect: sources
+  title: 열린 인시던트 원천
+  formula: count(source, open) over 7d
+  window: 7d
+  unit: sources
+  target: 0
+  direction: max
+  tolerance: 10
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: implementation-cost
+  aspect: implementation
+  title: 일일 코딩 비용
+  formula: cost_usd(coder) over 24h
+  window: 24h
+  unit: USD
+  target: 20
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: modules-stage-time
+  aspect: modules
+  title: 단계 소요 시간 중앙값
+  formula: median(stage_minutes(coding)) over 7d
+  window: 7d
+  unit: min
+  target: 30
+  direction: max
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: non-functional-validation-errors
+  aspect: non_functional
+  title: 검증 오류 비율
+  formula: ratio(count(validation, error), count(validation, all)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.05
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-deploy-success-ratio
+  aspect: metrics
+  title: Deploy success ratio
+  formula: ratio(count(deploy, pass), count(deploy, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 0.9
+  direction: max
+  tolerance: 10
+  owner_role: devops
+  review_every: 7d
+- id: start-deploy-consecutive-failures
+  aspect: metrics
+  title: Consecutive deploy failures
+  formula: streak(deploy_failures) over 1h
+  window: 1h
+  unit: deploys
+  target: 2
+  direction: min
+  tolerance: 0
+  owner_role: devops
+  review_every: 7d
+- id: start-verify-pass-ratio
+  aspect: metrics
+  title: Verify pass ratio
+  formula: ratio(count(fix_stats, verify/pass), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.8
+  direction: max
+  tolerance: 10
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-unverifiable-share
+  aspect: metrics
+  title: Unverifiable share
+  formula: ratio(count(fix_stats, verify/unverifiable), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.1
+  direction: min
+  tolerance: 20
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-duplicates
+  aspect: metrics
+  title: Duplicate verifies
+  formula: count(verify_duplicates) over 24h
+  window: 24h
+  unit: verifies
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-queue-age
+  aspect: metrics
+  title: Verify queue age
+  formula: median(stage_minutes(verify_queue_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: tester
+  review_every: 7d
+- id: start-delivery-confirmations-per-hour
+  aspect: metrics
+  title: Confirmations per hour in flight
+  formula: count(task, confirmed) over 1h
+  active_when: count(work, in_flight) over 1h
+  window: 1h
+  unit: tasks
+  target: 1
+  direction: max
+  tolerance: 50
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-plans-without-next-step
+  aspect: metrics
+  title: Plans without a next step over 30 min
+  formula: count(plan, no_next_step_30m) over 1h
+  window: 1h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-parked-without-reason
+  aspect: metrics
+  title: Parked without reason
+  formula: count(plan, parked_no_reason) over 24h
+  window: 24h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-cost-per-confirmed-source
+  aspect: metrics
+  title: $ per confirmed source
+  formula: ratio(cost_usd(), count(source, confirmed)) over 7d
+  window: 7d
+  unit: USD
+  target: 5
+  direction: min
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-analysis-validator-passes-per-source
+  aspect: metrics
+  title: Validator passes per source
+  formula: ratio(count(validation_rounds, round), count(validation_rounds, source)) over 7d
+  window: 7d
+  unit: passes
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-revise-share
+  aspect: metrics
+  title: Revise share
+  formula: ratio(count(validation_rounds, round/revise), count(validation_rounds, round)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: min
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-fast-lane-share
+  aspect: metrics
+  title: Fast-lane share
+  formula: ratio(count(analysis, fast_lane), count(analysis, all)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: max
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-cost-per-source
+  aspect: metrics
+  title: Analysis cost per source
+  formula: ratio(cost_usd(analyst), count(source, analyzed)) over 7d
+  window: 7d
+  unit: USD
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-duty-sweep-age
+  aspect: metrics
+  title: Sweep age
+  formula: median(stage_minutes(sweep_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-loop-heartbeat-age
+  aspect: metrics
+  title: Loop heartbeat age
+  formula: median(stage_minutes(heartbeat_age)) over 1h
+  window: 1h
+  unit: min
+  target: 5
+  direction: min
+  tolerance: 20
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-role-liveness
+  aspect: metrics
+  title: In-server role liveness
+  formula: ratio(count(role, alive), count(role, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 1
+  direction: max
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-fault-to-detection
+  aspect: metrics
+  title: Fault-to-detection time
+  formula: median(stage_minutes(fault_to_detection)) over 24h
+  window: 24h
+  unit: min
+  target: 10
+  direction: min
+  tolerance: 50
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-repeated-proposals
+  aspect: metrics
+  title: Repeated identical proposals
+  formula: count(duty, repeated_proposal) over 24h
+  window: 24h
+  unit: proposals
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d

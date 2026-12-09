@@ -2,7 +2,7 @@
 
 /**
  * shell/diagramOverlays.tsx — mounts every registered `DiagramOverlay`
- * (Trace Map's Swarm/Changes and any other Pro-provided overlay) without
+ * (Trace Map's Swarm/Changes and any other plugin-provided overlay) without
  * the shell (or `views/TraceMapView.tsx`) knowing anything about what
  * they compute.
  *
@@ -37,7 +37,7 @@ function OverlayRunner({
 }
 
 export interface UseDiagramOverlaysResult {
-  /** Registered overlay descriptors, in registration order — Pro's own
+  /** Registered overlay descriptors, in registration order — a plugin's own
    * modules decide their toggle button's label/content via `toolbar`. */
   overlays: DiagramOverlay[];
   /** Invisible — render this once, anywhere, alongside the Trace Map's

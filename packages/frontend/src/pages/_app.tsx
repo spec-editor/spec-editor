@@ -5,8 +5,12 @@ import { McpProvider } from "@/mcp/McpContext";
 import { TooltipLayer } from "@/components/Tooltip";
 import { installShellGlobal } from "@/shell/shellGlobal";
 import { registerSpecSection } from "@/shell/specSection";
-import { startPluginLoad } from "@/shell/pluginLoader";
-import { addPluginLoadNotice, PluginLoadNotices } from "@/shell/PluginLoadNotice";
+import { registerOwnerInboxSection } from "@/shell/ownerInboxSection";
+import { registerRunLogSection } from "@/shell/runLogSection";
+import { registerWorkspaceSection } from "@/shell/workspaceSection";
+import { registerTimelineSection } from "@/shell/timelineSection";
+import { retryPluginLoad, startPluginLoad, type PluginLoadResult } from "@/shell/pluginLoader";
+import { addPluginLoadNotice, dismissPluginLoadNotice, PluginLoadNotices } from "@/shell/PluginLoadNotice";
 import "@/styles/globals.css";
 // Global stylesheet for the graph canvas (React Flow) — must be imported
 // here, not from a component: Next's Pages Router only allows global CSS
@@ -18,14 +22,18 @@ import "@xyflow/react/dist/style.css";
 // component (or anything else) has rendered even once, and therefore
 // unconditionally before `shell/pluginLoader.ts`'s `loadPlugins()` (always
 // async — it starts with a `fetch`) could possibly resolve and try to
-// `register()` a Pro bundle against `window.__specEditor`. Both calls are
+// `register()` a plugin bundle against `window.__specEditor`. Both calls are
 // idempotent, so React Fast Refresh re-running this module body in dev is
 // harmless. ─────────────────────────────────────────────────────────────
 const shell = installShellGlobal();
+registerOwnerInboxSection();
 registerSpecSection();
+registerRunLogSection();
+registerWorkspaceSection();
+registerTimelineSection();
 
 export default function App({ Component, pageProps }: AppProps) {
-  // Kick off Pro plugin discovery once per app session. Deliberately not
+  // Kick off plugin discovery once per app session. Deliberately not
   // awaited here — `loadPlugins` never throws (see its own doc comment);
   // a failure surfaces as a `PluginLoadNotices` entry instead of blocking
   // this component or the page it wraps. `startPluginLoad` also updates
@@ -34,16 +42,37 @@ export default function App({ Component, pageProps }: AppProps) {
   // suites both read that instead of guessing a fixed delay.
   useEffect(() => {
     let cancelled = false;
-    startPluginLoad(shell).then((results) => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let noticeIds: string[] = [];
+    const MAX_RECOVERY_RETRIES = 6;
+    const RECOVERY_RETRY_DELAY_MS = 5_000;
+
+    const clearNotices = () => {
+      for (const id of noticeIds) dismissPluginLoadNotice(id);
+      noticeIds = [];
+    };
+
+    const handleResults = (results: PluginLoadResult[], retriesLeft: number) => {
       if (cancelled) return;
-      for (const result of results) {
-        if (result.error) {
-          addPluginLoadNotice(`Pro UI failed to load: ${result.error}`);
-        }
+      const errors = results.filter((r) => r.error);
+      if (errors.length === 0) {
+        clearNotices();
+        return;
       }
-    });
+      if (noticeIds.length === 0) {
+        noticeIds = errors.map((result) => addPluginLoadNotice(`plugin UI failed to load: ${result.error}`));
+      }
+      if (retriesLeft > 0) {
+        retryTimer = setTimeout(() => {
+          retryPluginLoad(shell).then((next) => handleResults(next, retriesLeft - 1));
+        }, RECOVERY_RETRY_DELAY_MS);
+      }
+    };
+
+    startPluginLoad(shell).then((results) => handleResults(results, MAX_RECOVERY_RETRIES));
     return () => {
       cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
   }, []);
 

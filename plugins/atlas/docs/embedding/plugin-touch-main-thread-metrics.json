@@ -1,0 +1,38 @@
+{
+  "measuredAt": "2026-10-18T10:48:30.466Z",
+  "reactVersion": "19.2.7",
+  "xyflowVersion": "12.12.0",
+  "workerUrls": [
+    "blob:http://127.0.0.1:5401/a49a2b97-56a6-4006-883b-26b7bdfbf29c",
+    "blob:http://127.0.0.1:5401/09143c4f-f6b9-47d6-8cd5-6c07ce85bd86"
+  ],
+  "moduleLoadMs": 10.299999952316284,
+  "core": {
+    "wasmBytes": 842126,
+    "downloadMs": 12.600000143051147,
+    "initializationMs": 1.8999998569488525,
+    "executionMode": "main-thread",
+    "startupMs": 15.200000047683716,
+    "fallbackReason": "Harness disables workers",
+    "compilationMs": 120.29999995231628
+  },
+  "firstRenderMs": 928.5,
+  "maxMainThreadGapMs": 187.40000009536743,
+  "moduleBytes": 499613,
+  "cssBytes": 69377,
+  "wasmBytes": 842126,
+  "environment": "156.0.8078.4 Chromium · plugin-touch-main-thread",
+  "viewport": {
+    "width": 1180,
+    "height": 820
+  },
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M1 Max"
+  },
+  "measurement": "new browser context, two-port production bundle; view mount to first aspect DOM, including snapshot callback clone, core init/compile/transport and layout; excludes preloaded JSON fetch and plugin import; no other test suites running",
+  "elements": 3050,
+  "records": 15510,
+  "sourceRevision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560"
+}

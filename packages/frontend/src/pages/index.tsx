@@ -1,45 +1,85 @@
 "use client";
 
+import { loadDiagramCatalog } from "@/graph/diagramCatalog";
+import { hideTooltip } from "@/components/Tooltip";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Head from "next/head";
 import { useMcp } from "@/mcp/McpContext";
-import { useSseEvents } from "@/mcp/useSseEvents";
-import { formatMetrics, isMetricsEmpty, type MetricsResult } from "@/mcp/metrics";
+import { RunTextLog } from "@/views/element/RunTextLog";
+import { ElementRuntimeText } from "@/views/element/ElementRuntimeText";
+import { AspectDashboard } from "@/views/element/AspectDashboard";
+import { useSseEvents, type JournalSseEvent } from "@/mcp/useSseEvents";
+import { fetchElementTree, invalidateElementList, invalidateElementListAfterLoad } from "@/mcp/elementList";
+import { journalReloadChannel } from "@/mcp/journalReloadChannel";
+import { elementUpdateChannel } from "@/mcp/elementUpdateChannel";
+import { ViewCard } from "@/components/ViewCard";
+import { StandBanner } from "@/components/StandBanner";
 import { MermaidDiagram } from "@/components/MermaidDiagram";
 import { ElementDetail } from "@/components/ElementDetail";
-import { ValidationPanel } from "@/components/ValidationPanel";
-import { LoadingState, ErrorBanner } from "@/components/ui";
-import { EditToolbar } from "@/components/edit/EditToolbar";
+import { DynamicSidePanel } from "@/views/element/DynamicSidePanel";
+import { ElementViewQuietLine } from "@/views/element/ElementViewQuietLine";
+import { LineagePanel } from "@/views/element/LineagePanel";
+import { CriterionPanel } from "@/views/element/CriterionPanel";
+import { LineageDialog } from "@/components/LineageDialog";
+import { DetailReportRouter } from "@/components/reports/DetailReportRouter";
+import { DetailReportHeaderHost } from "@/components/reports/DetailReportShell";
 import {
-  SectionTabs,
-  SubViewTabs,
+  reportForMetricCard,
+  type DetailReportId,
+  type MetricCardId,
+} from "@/reports/metricReportRouting";
+import { pushReportHistoryEntry } from "@/reports/reportHistory";
+import { LoadingState, ErrorBanner } from "@/components/ui";
+import { uiText } from "@/config/uiPresentation";
+import { EditToolbar } from "@/components/edit/EditToolbar";
+import { PipelineIndicator } from "@/components/AppBar/PipelineIndicator";
+import { SidebarDrawerToggle } from "@/components/AppBar/SidebarDrawerToggle";
+import { PageContent } from "@/components/PageContent";
+import { ThemeSwitch } from "@/components/AppBar/ThemeSwitch";
+import { HeaderActions } from "@/components/AppBar/UpdateAvailable";
+import { ShellToolsMenu } from "@/components/AppBar/ShellToolsMenu";
+import {
+  allAxisViews,
+  axisOfView,
   defaultViewForSection,
-  lastOrDefaultViewForSection,
-  saveLastViewForSection,
-  saveViewMode,
   sectionOfView,
+  saveViewMode,
   loadViewMode,
-  type ViewSection,
+  type MediaAxis,
+  type TimeAxis,
+  type ViewMode,
 } from "@/components/ViewSwitcher";
 import { parseDeepLinkParams } from "@/routing/deeplink";
-import { viewHasOwnInspector } from "@/views/inspectorPolicy";
-import { Sidebar } from "@/components/sidebar/Sidebar";
 import {
-  loadSidebarTab,
-  loadSidebarVisible,
-  saveSidebarTab,
-  saveSidebarVisible,
-  sidebarTabForView,
-  type SidebarTab,
-} from "@/components/sidebar/model";
+  viewStateFromUrl,
+  resolveView,
+  resolveViewFromAxisParams,
+  viewStateToUrl,
+} from "@/views/element/elementViewUrl";
+import { readTreeFilterStateFromUrl } from "@/components/sidebar/treeFilterUrl";
+import { viewHasOwnInspector } from "@/views/inspectorPolicy";
+import { AxisMatrix } from "@/components/AxisMatrix";
+import { ViewQuestionLine } from "@/components/ViewQuestionLine";
+import { useOwnerInboxItems } from "@/shell/ownerInboxSelector";
+import { ProjectTicker } from "@/components/AppBar/ProjectTicker";
+import { Sidebar } from "@/components/sidebar/Sidebar";
 import { useResizable } from "@/layout/useResizable";
+import { RightDetailPanel, RightDetailPanelProvider } from "@/layout/RightDetailPanel";
 import { useSelection } from "@/shell/selection";
-import { useFindView, useHeaderActions, useRegisteredSections, useViewTools } from "@/shell/registry";
-import { usePluginsReady } from "@/shell/pluginLoader";
-import { addPluginLoadNotice } from "@/shell/PluginLoadNotice";
+// The sections' views render inside this page's SCR-006 root; `_app.tsx` calls
+// their register functions, these imports make that containment explicit.
+import "@/shell/specSection";
+import "@/shell/timelineSection";
+import "@/shell/ownerInboxSection";
+import { findView, replacementOfView, useFindView, useHeaderActions, useRegisteredSections, useViewTools } from "@/shell/registry";
+import { pluginsState, usePluginsReady } from "@/shell/pluginLoader";
 import type { ViewComponentProps } from "@/shell/types";
+import { PluginViewBoundary } from "@/shell/PluginViewBoundary";
 
 interface MethodologyResult {
+  name?: string;
+  project_name?: string;
+  project_logo?: string;
   aspects: Array<{ name: string; title: string; default_diagram?: string }>;
 }
 
@@ -72,27 +112,31 @@ function saveStoredDiagramAspect(aspect: string | null): void {
   }
 }
 
-// Detect VSCode WebView — hide the left panel to avoid duplicating
-// VSCode's built-in tree view.
-const isVscodeWebView =
-  typeof window !== "undefined" &&
-  (window.location.protocol === "vscode-webview:" ||
-    typeof (window as any).acquireVsCodeApi !== "undefined");
-
 export default function Home() {
   const mcp = useMcp();
+  const [ticker, setTicker] = useState<{ name: string; logo?: string } | null>(null);
   const [connected, setConnected] = useState(false);
+  // CON-020: the app shell's own "connecting" wait is finite too — the
+  // retry button of its `LoadingState` bumps this, re-running the
+  // initialization effect below in place instead of asking for a reload.
+  const [connectNonce, setConnectNonce] = useState(0);
+  const retryConnect = useCallback(() => setConnectNonce((n) => n + 1), []);
   const [diagramAspect, setDiagramAspect] = useState<string | null>(null);
   const [nodePath, setNodePath] = useState<string | null>(null);
   // Phase 11.3a: the selected element + current view live in the shared
-  // `shell/selection.ts` store — not local `useState` — so a Pro-
+  // `shell/selection.ts` store — not local `useState` — so a plugin-
   // registered header action/view tool/sidebar tree (none of which get a
   // bespoke callback prop from this component) can read/change them too.
   // See that module's doc comment.
   const { selectedId: selectedElementId, viewMode, selectElement: setSelectedElementId, setViewMode } =
     useSelection();
-  const [metrics, setMetrics] = useState<MetricsResult | null>(null);
-  const [metricsError, setMetricsError] = useState<string | null>(null);
+  // COM-510: the observation window of the selected element's run-time
+  // view, kept in the page address alongside `element`/`time`/`media` —
+  // see the URL-sync effect below and `views/element/elementViewUrl.ts`.
+  const [observationWindow, setObservationWindow] = useState<string>(
+    () => (typeof window === "undefined" ? "24h" : viewStateFromUrl(window).window),
+  );
+  const requestedAxisRef = useRef<{ viewMode: ViewMode; timeAxis: TimeAxis; mediaAxis: MediaAxis; applied: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [aspects, setAspects] = useState<string[]>([]);
   const [aspectDefaults, setAspectDefaults] = useState<Record<string, string>>(
@@ -102,15 +146,134 @@ export default function Home() {
   const [validTypes, setValidTypes] = useState<Set<string>>(new Set());
   const [dirty, setDirty] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  // Sidebar visibility: visible by default on the web, hidden by default
-  // in the VSCode webview (task 9.1) — persisted independently of that
-  // default so the toggle itself is remembered across reloads.
-  const [sidebarVisible, setSidebarVisible] = useState(() => loadSidebarVisible(!isVscodeWebView));
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => loadSidebarTab());
   const [showDetail, setShowDetail] = useState(false);
-  const [bottomTab, setBottomTab] = useState<"metrics" | "validation">(
-    "metrics",
+  const [sidebarVisible, setSidebarVisible] = useState(() =>
+    typeof window === "undefined" || !window.matchMedia("(max-width: 900px)").matches,
   );
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const closeSidebar = useCallback(() => {
+    setSidebarVisible(false);
+    requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+  }, []);
+  // CON-133: the drawer backdrop exists only while the sidebar is a drawer (<= 900px).
+  const [drawerMode, setDrawerMode] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 900px)");
+    const sync = () => setDrawerMode(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && window.matchMedia("(max-width: 900px)").matches && sidebarVisible) {
+        closeSidebar();
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [sidebarVisible, closeSidebar]);
+  const closeDetail = useCallback(() => setShowDetail(false), []);
+  // SCR-008 AC-3: the coverage heatmap's per-aspect cells push a one-shot
+  // filter request down into the Spec tree (`ElementTree`'s `filterRequest`
+  // prop, via `Sidebar`) — a new object on every click, so the same cell can
+  // be clicked twice in a row and still re-apply.
+  const [treeFilterRequest, setTreeFilterRequest] = useState<{
+    unlinkedOnly: boolean;
+    onlyThisAspect: boolean;
+  } | null>(null);
+  // WID-062: the element the Lineage Dialog is currently open for — opened
+  // from either entry point (`ElementTree`'s per-row action, `ElementDetail`'s
+  // own button) via `handleOpenLineage`. `key={lineageRootId}` on the dialog
+  // below means a new invocation (even for the same id, once closed) always
+  // starts a fresh session with an empty back stack.
+  const [lineageRootId, setLineageRootId] = useState<string | null>(null);
+  const handleOpenLineage = useCallback((id: string) => {
+    setLineageRootId(id);
+  }, []);
+
+  // ── CON-013/CON-014: metric card → detail report routing ────────────
+  // `activeReport` replaces the design × text dashboard (`AspectDashboard`,
+  // which carries the validation & metrics content) with the matching report (`reportForMetricCard`) while it's set; `null` shows
+  // the dashboard as usual. `openedReportCardId` remembers which card was
+  // activated purely so "Back" can restore keyboard focus to it (CON-014).
+  const [activeReport, setActiveReport] = useState<DetailReportId | null>(null);
+  const [reportHeaderHost, setReportHeaderHost] = useState<HTMLDivElement | null>(null);
+  const [openedReportCardId, setOpenedReportCardId] = useState<MetricCardId | null>(null);
+  // CON-014: the card whose focus still has to be restored once the
+  // dashboard is back on screen — handed to `AspectDashboard` as
+  // `focusCardId` and cleared again through `onCardFocusRestored`.
+  const [focusCardOnReturn, setFocusCardOnReturn] = useState<MetricCardId | null>(null);
+  // CON-013: the aspect chip filter active on SCR-006 at the moment the
+  // report was opened, handed to `DetailReportRouter` so every report's data
+  // query is scoped by it. Snapshotted (not read live off `diagramAspect`)
+  // for the same reason as `dashboardFilterBeforeReport` below — a
+  // drill-down navigation inside the open report must not rescope it.
+  const [reportAspectFilter, setReportAspectFilter] = useState<string | null>(null);
+  // CON-014: the aspect chip / diagram type the dashboard was showing right
+  // before a report was opened. A report row's own "navigate" action
+  // (`handleElementSelect`, below) drives the diagram to the clicked
+  // element's aspect while the report is open — snapshotting here means
+  // "Back" can undo that drift and land the user exactly where they left
+  // the dashboard, not wherever the last drill-down happened to take them.
+  const dashboardFilterBeforeReport = useRef<{ diagramAspect: string | null; activeDiagramType: string } | null>(null);
+
+  const handleOpenReport = useCallback((cardId: MetricCardId) => {
+    dashboardFilterBeforeReport.current = { diagramAspect, activeDiagramType };
+    setReportAspectFilter(diagramAspect);
+    setOpenedReportCardId(cardId);
+    const reportId = reportForMetricCard(cardId);
+    // CON-014: one history entry per drill-down, so the plain browser/webview
+    // back gesture has something to pop — the `popstate` effect below turns
+    // that pop into the same return the "Back" control performs.
+    pushReportHistoryEntry(reportId);
+    setActiveReport(reportId);
+  }, [diagramAspect, activeDiagramType]);
+
+  /**
+   * The single return path from a detail report to the Metrics Dashboard —
+   * both `BackToDashboard` and the plain browser/webview back gesture
+   * (`popstate`, below) land here, so the restore logic exists exactly once.
+   *
+   * @implements CON-014 — restores the dashboard as it was before the
+   * drill-down: metric cards shown (the dashboard always opens on them), the
+   * snapshotted aspect filter and diagram type, and keyboard focus back on
+   * the metric card that was activated (`focusCardOnReturn`).
+   */
+  const handleCloseReport = useCallback(() => {
+    setActiveReport(null);
+    const restore = dashboardFilterBeforeReport.current;
+    dashboardFilterBeforeReport.current = null;
+    if (restore) {
+      setDiagramAspect(restore.diagramAspect);
+      setActiveDiagramType(restore.activeDiagramType);
+    }
+    setOpenedReportCardId(null);
+    setReportAspectFilter(null);
+    // The card isn't back in the DOM until the dashboard remounts (and
+    // has its metrics), so the focus restore is only *requested* here and
+    // performed by the card itself once it renders.
+    setFocusCardOnReturn(openedReportCardId);
+  }, [openedReportCardId]);
+
+  // CON-014: keyboard focus goes back to the metric card that opened the
+  // report. The shell only names the card (`focusCardId`); the focusing
+  // itself happens in the dashboard, on that card's own ref, once the
+  // dashboard is restored and the card is actually rendered — so neither
+  // return path (the "Back" control or a `popstate`, whose React updates are
+  // not flushed by the time the handler returns) can focus too early, and a
+  // dashboard that mounts with no pending request never steals focus.
+  const handleCardFocusRestored = useCallback(() => setFocusCardOnReturn(null), []);
+
+  // CON-014: the browser/webview back gesture returns to the dashboard too.
+  // `BackToDashboard` routes through `history.back()` as well, so both
+  // gestures land here and the restore logic exists exactly once.
+  useEffect(() => {
+    if (!activeReport || typeof window === "undefined") return;
+    const onPopState = () => handleCloseReport();
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [activeReport, handleCloseReport]);
 
   // ── Owner decision (2026-09-20) #3: resizable side panels ───────────
   // `.panel-left` (the sidebar) and `.panel-right` (Element Detail) each
@@ -118,78 +281,100 @@ export default function Home() {
   // `min-width: 0` in `globals.css` so it's the one that actually shrinks.
   const panelLeft = useResizable({
     storageKey: "specEditor.panelLeftWidth",
-    defaultWidth: 260,
+    defaultWidth: 320,
     min: 180,
     max: 560,
     grow: "right",
   });
-  const panelRight = useResizable({
-    storageKey: "specEditor.panelRightWidth",
-    defaultWidth: 320,
-    min: 240,
-    max: 720,
-    grow: "left",
-  });
 
-  // Phase 11.3a: `viewMode` now starts as the shared store's default
-  // ("diagram") on every load, then restores the persisted value here —
-  // it used to be a lazy `useState(() => loadViewMode())` initializer,
-  // which isn't available for a module-level store shared with Pro
-  // components. Runs once; harmless if it fires after a deep link (below)
-  // already set a different view, since deep links always run in the
-  // SAME effect batch on first mount and React applies both before paint.
+
+  // @implements REQ-193 — the root always opens Inbox. Named views and
+  // axis addresses still restore their selected tab on reload.
   useEffect(() => {
-    setViewMode(loadViewMode());
+    const link = parseDeepLinkParams(window.location.search);
+    const axes = viewStateFromUrl(window);
+    setViewMode(link.viewMode || link.elementId || axes.timeAxis || axes.mediaAxis ? loadViewMode() : "inbox");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // @implements COM-1530 — a view open when a plugin replaces it (the core Trace on design × image
+  // once the atlas registers) moves to the view that replaced it instead of falling back elsewhere.
+  const registeredSections = useRegisteredSections();
   useEffect(() => {
+    const next = replacementOfView(viewMode);
+    if (next !== viewMode) setViewMode(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registeredSections, viewMode]);
+
+  // @implements COM-510 @implements REQ-178 — Back/Forward restores the view named by `?view=` (Traces ↔ Model).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPop = () => {
+      const view = new URLSearchParams(window.location.search).get("view");
+      if (view && view !== viewMode && findView(view)) setViewMode(view);
+      const axes = viewStateFromUrl(window);
+      if (!view && !axes.elementId && !axes.timeAxis && !axes.mediaAxis) {
+        requestedAxisRef.current = null;
+        setSelectedElementId(null);
+        setViewMode("inbox");
+        return;
+      }
+      // @implements COM-1837 — restore_from_history: element, axes and window come back from the URL.
+      if (axes.elementId !== selectedElementId) setSelectedElementId(axes.elementId);
+      setObservationWindow(axes.window);
+      if (!view) {
+        const next = resolveViewFromAxisParams(axes, viewMode);
+        if (next && next !== viewMode) setViewMode(next);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [viewMode, selectedElementId]);
+
+  // @implements WID-040 — the first pass still holds the store's default, not
+  // the persisted view: saving it would clobber the tab a reload must restore.
+  const viewModeRestoredRef = useRef(false);
+  useEffect(() => {
+    if (!viewModeRestoredRef.current) {
+      viewModeRestoredRef.current = true;
+      return;
+    }
     saveViewMode(viewMode);
-    // UX audit fix (2026-09-20): remember this view as the active
-    // section's own "last used" one, so re-clicking that section's tab
-    // (`SectionTabs`) lands back here instead of always its default view.
-    saveLastViewForSection(sectionOfView(viewMode), viewMode);
   }, [viewMode]);
+
+  // @implements COM-510 — the global Inbox is shown only while nothing is selected or when
+  // it was requested explicitly (the app-bar badge, `?view=inbox`); selecting
+  // an element otherwise opens that element's own default view.
+  const inboxExplicitRef = useRef(false);
+  // @implements REQ-193 — derive this from the active route. A separate
+  // flag missed the root route and could render Run log under an Inbox URL.
+  const inboxRequested = sectionOfView(viewMode) === "inbox";
+  // @implements CON-087 — while a `?view=` link is being resolved to its own
+  // time x media pair, no view is rendered: only the loading state shows.
+  const [linkPending, setLinkPending] = useState(true);
+  useEffect(() => {
+    if (!selectedElementId) return;
+    if (inboxExplicitRef.current) {
+      inboxExplicitRef.current = false;
+      return;
+    }
+    // The Inbox is its own inspector: a row picked there keeps the view.
+    if (sectionOfView(viewMode) === "inbox" && !viewHasOwnInspector(viewMode)) setViewMode(defaultViewForSection("spec"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedElementId]);
+
+  // @implements STE-025 — an Inbox question id (Q-…) is not an element of any
+  // element view: never carry it into Element detail.
+  useEffect(() => {
+    if (selectedElementId && /^Q-/.test(selectedElementId) && sectionOfView(viewMode) !== "inbox") {
+      setSelectedElementId(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedElementId, viewMode]);
 
   useEffect(() => {
     saveStoredDiagramAspect(diagramAspect);
   }, [diagramAspect]);
-
-  useEffect(() => {
-    saveSidebarVisible(sidebarVisible);
-  }, [sidebarVisible]);
-
-  useEffect(() => {
-    saveSidebarTab(sidebarTab);
-  }, [sidebarTab]);
-
-  // ── Task 9.1: the active sidebar tab and the active view's section
-  // stay in sync. Changing the view (from `SubViewTabs`, a diagram
-  // click, a deep link, ...) re-derives the tab from its section;
-  // `handleSectionChange` below does the other direction (choosing a
-  // section jumps to its last-used/default view, which then re-syncs
-  // here to the same tab — a converging no-op). `registeredSections` is
-  // read (reactively — `useRegisteredSections`) purely as an extra
-  // dependency: a requested view whose section isn't registered YET
-  // resolves to the first-registered section here (`sectionOfView`'s own
-  // fallback) until a matching Pro section registers, at which point this
-  // effect must re-run and correct the tab EVEN THOUGH `viewMode` itself
-  // didn't change — fix, 2026-09-20 acceptance (view-registration race).
-  const registeredSections = useRegisteredSections();
-  useEffect(() => {
-    const expected = sidebarTabForView(viewMode);
-    setSidebarTab((prev) => (prev === expected ? prev : expected));
-  }, [viewMode, registeredSections]);
-
-  // ── UX audit fix (2026-09-20): the app bar's `SectionTabs` (row 1,
-  // always the same three tabs in the same place) drive this — the old
-  // `.sidebar-tabs` strip inside the sidebar itself is gone. Clicking a
-  // section opens its last-used sub-view if there is one, else its
-  // default. `SidebarTab`/`ViewSection` share the same registry ids. ───
-  const handleSectionChange = useCallback((section: ViewSection) => {
-    setSidebarTab(section);
-    setViewMode(lastOrDefaultViewForSection(section));
-  }, [setViewMode]);
 
   // ── Deep link: `?element=<id>` (→ just select it) / `?view=<mode>`
   // (task 9.1, → switch view, independently of `?element=`). Applied once
@@ -197,36 +382,125 @@ export default function Home() {
   // see below. ───────────────────────────────────────────────────────────
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let cancelled = false;
+    // Parsed once: the URL-sync effect below rewrites the address while a
+    // pending cell waits for plugins, so a re-apply must not re-read it.
     const { viewMode: linkViewMode, elementId } = parseDeepLinkParams(window.location.search);
-    if (!elementId && !linkViewMode) return;
-    if (elementId) setSelectedElementId(elementId);
-    if (linkViewMode) {
+    // COM-510: `?time=&media=&window=` — independent of `?view=` above;
+    // when present, resolve them against the CURRENT view mode (the one
+    // `?view=` just set, if any, else whatever was already loaded) into a
+    // concrete view id.
+    const axisState = viewStateFromUrl(window);
+    setObservationWindow(axisState.window);
+    const apply = () => {
+    try {
+    // @implements COM-669 — a cell with no registered view is pending while
+    // plugins load: keep the requested pair in the address (no view id
+    // matches the empty one) and re-resolve once loading has finished.
+    // @implements COM-464 — `?time=run&media=dynamic` reaches the Timeline,
+    // whose loader batches the journal reads, instead of the run × text board.
+    const fromView = linkViewMode ?? (elementId || axisState.timeAxis || axisState.mediaAxis ? loadViewMode() : "inbox");
+    // @implements WID-012, CON-087 — a `?view=` registered on another time x media pair
+    // switches to that view's own pair: the stale `time`/`media` params of the
+    // address yield to it (and are rewritten by the URL-sync effect), while
+    // `element` and the other params stay.
+    const viewIsRegistered = !!linkViewMode && allAxisViews().some((v) => v.id === linkViewMode);
+    const effectiveAxis = viewIsRegistered ? { ...axisState, timeAxis: null, mediaAxis: null } : axisState;
+    // Until plugins settle, a `?view=` not yet registered may belong to another
+    // pair: stay pending rather than render the requested pair's own view.
+    const resolved =
+      linkViewMode && !viewIsRegistered && pluginsState.status !== "ready"
+        ? "pending"
+        : resolveView(effectiveAxis, fromView, pluginsState.status !== "ready");
+    if (resolved === "pending") {
+      const cur = axisOfView(allAxisViews(), fromView);
+      requestedAxisRef.current = {
+        viewMode: "",
+        timeAxis: axisState.timeAxis ?? cur.timeAxis,
+        mediaAxis: axisState.mediaAxis ?? cur.mediaAxis,
+        applied: false,
+      };
+      void pluginsState.ready.then(() => {
+        if (!cancelled) apply();
+      });
+      return;
+    }
+    requestedAxisRef.current = null;
+    const axisViewMode = resolved;
+    if (!elementId && !linkViewMode && !axisViewMode) {
+      setSelectedElementId(null);
+      setViewMode("inbox");
+      return;
+    }
+    if (elementId) {
+      const requestedView = axisViewMode ?? linkViewMode;
+      if (requestedView && sectionOfView(requestedView) === "inbox") inboxExplicitRef.current = true;
+      setSelectedElementId(elementId);
+      // @implements WID-116, CON-157 — Report links open the selected element's card beside the table.
+      if (requestedView === "report") setShowDetail(true);
+    }
+    if (axisViewMode) {
+      // An axis pair with no exact view resolves to the nearest one; keep the
+      // requested pair in the address until the view changes (COM-510).
+      const cur = axisOfView(allAxisViews(), axisViewMode);
+      requestedAxisRef.current = {
+        viewMode: axisViewMode,
+        timeAxis: axisState.timeAxis ?? cur.timeAxis,
+        mediaAxis: axisState.mediaAxis ?? cur.mediaAxis,
+        applied: false,
+      };
+      setViewMode(axisViewMode);
+    } else if (linkViewMode) {
       // Views with their own built-in inspector (any `?view=` target)
       // render it directly off `selectedId` — showing the generic outer
       // "Element Detail" panel too would just duplicate it side by side.
       setViewMode(linkViewMode);
-    } else if (elementId) {
+    }
+    if (!linkViewMode && !axisViewMode && elementId) {
       // `?element=` alone leaves the view mode untouched — most commonly
       // the default "diagram" view, whose only detail panel *is* this one.
       setShowDetail(true);
     }
+    } finally {
+      // A cell still waiting for plugins re-runs apply() and keeps the
+      // loading state until then.
+      if (requestedAxisRef.current?.applied !== false || requestedAxisRef.current.viewMode !== "") setLinkPending(false);
+    }
+    };
+    apply();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const diagramTypes = [
-    { name: "graph", label: "Graph", tip: "Show elements and their relationships as a node-and-arrow graph." },
-    { name: "flowchart", label: "Flowchart", tip: "Show elements as a top-down flowchart of their relationships." },
-    { name: "kanban", label: "Kanban Board", aspect: "sources", tip: "Show sources as columns on a Kanban board." },
-    { name: "sequence", label: "Sequence", tip: "Show elements as a sequence diagram of interactions over time." },
-    { name: "class", label: "Class", tip: "Show elements as classes with their attributes and relationships." },
-    { name: "er", label: "ER", tip: "Show elements as an entity-relationship diagram." },
-    { name: "state", label: "State", tip: "Show elements as states with the transitions between them." },
-    { name: "gantt", label: "Gantt", tip: "Show elements laid out on a Gantt chart timeline." },
-    { name: "pie", label: "Pie", tip: "Show elements as a pie chart proportioned by count." },
-    { name: "mindmap", label: "Mind Map", tip: "Show elements as a mind map radiating from the aspect." },
-    { name: "timeline", label: "Timeline", tip: "Show elements placed along a chronological timeline." },
-    { name: "sankey", label: "Sankey", tip: "Show relationships between elements as a Sankey flow diagram." },
-  ];
+  // COM-510: keep the page address in sync with the selected element, its
+  // view's time/media axis, and the observation window — a copied link
+  // reproduces the same view. `replaceState` (inside `viewStateToUrl`),
+  // not push: an axis/window/element change refines the current place.
+  useEffect(() => {
+    if (typeof window === "undefined" || linkPending) return;
+    const req = requestedAxisRef.current;
+    if (req && req.viewMode === viewMode) req.applied = true;
+    // The first pass still sees the pre-link view mode; only drop the
+    // requested pair once the resolved view was shown and then left.
+    else if (req?.applied) requestedAxisRef.current = null;
+    const axis = requestedAxisRef.current ?? undefined;
+    viewStateToUrl({ elementId: selectedElementId, viewMode, window: observationWindow, axis }, window);
+  }, [selectedElementId, viewMode, observationWindow, linkPending]);
+
+  // @implements COM-510 — render_view: an empty-state link opens another time x media
+  // combination of the selected element (resolved to a registered view).
+  const openAxisCombination = (time: "design-time" | "run-time", media: "text" | "image" | "dynamic") => {
+    const next = resolveViewFromAxisParams(
+      { elementId: selectedElementId, timeAxis: time === "run-time" ? "run" : "design", mediaAxis: media, window: observationWindow },
+      viewMode,
+    );
+    if (next) setViewMode(next);
+  };
+
+  // @implements STE-019
+  const diagramTypes: { name: string; label: string; tip: string; aspect?: string }[] = loadDiagramCatalog().map((t) => ({ name: t.id, label: t.label, tip: t.tip }));
 
   // Read initial element and filters from VSCode/JetBrains bridge
   const win = typeof window !== "undefined" ? (window as any) : null;
@@ -235,18 +509,47 @@ export default function Home() {
 
   // ── SSE real-time updates ──────────────────────────────────────
 
-  useSseEvents({
-    onElementUpdated: useCallback(() => {
+  // Twin of `onElementUpdated`'s `setDirty(true)` below, driven by the
+  // journal-tailed `element/*` events instead (src/mcp/sse_journal.py) —
+  // covers a not-yet-listed element (e.g. a new SRC-* a plugin just
+  // created) that direct `element_updated` calls might not reach.
+  // COM-395/COM-396: journal events are fed into the page's single
+  // coalesced reload channel instead of triggering a reload per event —
+  // this subscription only runs (debounced, one cycle at a time) when the
+  // channel decides an "elements"-dependent cycle is due.
+  useEffect(() => {
+    return journalReloadChannel.subscribe(["elements"], () => {
+      // @implements REQ-099 — a pipeline write during the load keeps the load's list.
+      invalidateElementListAfterLoad(mcp);
       setDirty(true);
-    }, []),
+    });
+  }, [mcp]);
+
+  // REQ-038: the shared element list (`mcp/elementList.ts`) is cached for
+  // the page load, so every handler that learns the model changed also
+  // drops that cache — otherwise the refreshes below would re-render from
+  // the pre-change list.
+  useSseEvents({
+    onElementUpdated: useCallback((data: { source?: string }) => {
+      if (data.source === "journal") invalidateElementListAfterLoad(mcp);
+      else invalidateElementList();
+      setDirty(true);
+    }, [mcp]),
     onProjectSwitched: useCallback(() => {
+      invalidateElementList();
       setRefreshKey((k) => k + 1);
+    }, []),
+    onJournalEvent: useCallback((data: JournalSseEvent) => {
+      journalReloadChannel.notify(data);
+      elementUpdateChannel.apply_journal_event(data);
     }, []),
   });
 
   // ── VSCode/JetBrains bridge: listen for selectElement messages ─
 
   useEffect(() => {
+  // @implements STE-030
+  // @implements STE-031
     if (typeof window === "undefined") return;
 
     function onMessage(e: MessageEvent) {
@@ -257,8 +560,7 @@ export default function Home() {
         const elId: string = m.elementId;
         if (elId.includes("-") && /^[A-Z]+-/.test(elId)) {
           // Element ID: find its aspect, set as selected
-          mcp
-            .callToolJson<{ elements: any[] }>("list_all_elements", {})
+          fetchElementTree<{ elements: any[] }>(mcp)
             .then((list) => {
               const found = (list.elements || []).find(
                 (e: any) => e.id === elId,
@@ -278,11 +580,14 @@ export default function Home() {
           setActiveDiagramType(aspectDefaults[elId] || "graph");
         }
       } else if (m.event === "elementsChanged") {
+        invalidateElementList();
         setDirty(true);
       } else if (m.event === "projectLoaded") {
+        invalidateElementList();
         setRefreshKey((k) => k + 1);
         setDirty(false);
       } else if (m.event === "refreshDiagram") {
+        invalidateElementList();
         setRefreshKey((k) => k + 1);
       }
     }
@@ -294,16 +599,26 @@ export default function Home() {
   // ── Initialization ─────────────────────────────────────────────
 
   useEffect(() => {
+  // @implements STE-015
+  // @implements STE-016
     (async () => {
       try {
         await mcp.initialize();
         setConnected(true);
         setError(null);
 
+        // The element list is needed for a deep-linked element id; start
+        // it alongside the methodology instead of after it.
+        const listPromise =
+          initElement && initElement.includes("-")
+            ? fetchElementTree<{ elements: any[] }>(mcp)
+            : null;
+        listPromise?.catch(() => {});
         const method = await mcp.callToolJson<MethodologyResult>(
           "get_methodology",
           {},
         );
+        setTicker({ name: method.project_name ?? "", logo: method.project_logo });
         const aspectNames = (method.aspects || []).map((a) => a.name);
         setAspects(aspectNames);
 
@@ -326,10 +641,7 @@ export default function Home() {
           initialType = defaults[initElement] || "graph";
         } else if (initElement && initElement.includes("-")) {
           try {
-            const list = await mcp.callToolJson<{ elements: any[] }>(
-              "list_all_elements",
-              {},
-            );
+            const list = await (listPromise ?? fetchElementTree<{ elements: any[] }>(mcp));
             const found = (list.elements || []).find(
               (e: any) => e.id === initElement,
             );
@@ -346,58 +658,39 @@ export default function Home() {
             initialType = defaults[aspectNames[0]] || "graph";
           }
         } else {
-          // No bridge-provided element — fall back to the persisted "last
-          // chosen aspect" (task: polish pass P6) when it's still valid for
-          // this methodology, else the methodology's first aspect (the
-          // pre-existing behavior).
+          // No bridge-provided element — WID-061: a URL-carried "only this
+          // aspect" filter (`?onlyAspect=<name>`, a deep link to the Spec
+          // tree's WID-061 filters — `components/sidebar/treeFilterUrl.ts`)
+          // takes priority over the persisted "last chosen aspect" (task:
+          // polish pass P6), so a fresh link (no prior session) lands on
+          // the aspect it names rather than whatever was last browsed
+          // here. Falls back to the persisted aspect when it's still valid
+          // for this methodology, else no aspect at all.
+          const urlAspect = typeof window !== "undefined" ? readTreeFilterStateFromUrl(window).aspect : null;
           const storedAspect = loadStoredDiagramAspect();
-          if (storedAspect && aspectNames.includes(storedAspect)) {
+          if (urlAspect && aspectNames.includes(urlAspect)) {
+            firstAspect = urlAspect;
+            initialType = defaults[urlAspect] || "graph";
+          } else if (storedAspect && aspectNames.includes(storedAspect)) {
             firstAspect = storedAspect;
             initialType = defaults[storedAspect] || "graph";
           } else {
-            firstAspect = aspectNames[0] || null;
-            initialType = firstAspect ? (defaults[firstAspect] || "graph") : "graph";
+            // @implements CON-033 — no aspect chosen yet means nothing is
+            // selected: design × text shows the whole-model dashboard.
+            firstAspect = null;
+            initialType = "graph";
           }
         }
 
         setDiagramAspect(firstAspect);
         setActiveDiagramType(initialType);
-
-        // run_metrics is fetched separately from the calls above: a
-        // metrics-only failure (or a transient empty result — see below)
-        // should not block the tree/diagram from loading.
-        try {
-          // The MCP server's project cache can still be warming up when
-          // run_metrics runs concurrently with another tool call that
-          // triggers the initial project load (e.g. ElementTree's
-          // list_all_elements, fired from its own mount effect around the
-          // same time). When that race loses, run_metrics returns a
-          // well-formed but all-zero result instead of an error. Retry a
-          // few times, with a growing delay, so the concurrent calls have
-          // time to settle before we give up and show "not loaded".
-          const retryDelaysMs = [400, 800];
-          let m = await mcp.callToolJson<MetricsResult>("run_metrics", {});
-          for (let i = 0; isMetricsEmpty(m) && i < retryDelaysMs.length; i++) {
-            await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[i]));
-            m = await mcp.callToolJson<MetricsResult>("run_metrics", {});
-          }
-          setMetrics(m);
-          setMetricsError(null);
-        } catch (err) {
-          setMetrics(null);
-          setMetricsError(
-            err instanceof Error ? err.message : "Failed to load metrics",
-          );
-        }
-      } catch {
-        setError(
-          "MCP server not available. Start: spec-editor mcp --transport http",
-        );
+      } catch (err) {
+        // @implements REQ-118 — detail carries the tried URL and HTTP status / network error
+        const detail = err instanceof Error ? err.message : String(err);
+        setError(`${uiText("appMcpUnavailable")} (${detail})`);
       }
     })();
-  }, [mcp, initElement]);
-
-  const fm = useMemo(() => formatMetrics(metrics), [metrics]);
+  }, [mcp, initElement, connectNonce]);
 
   // Task 9.1/9.3: a single click on a diagram node selects it and opens
   // the detail panel ONLY — it used to also drill down (`setNodePath`),
@@ -418,8 +711,7 @@ export default function Home() {
       setSelectedElementId(elementId);
       setShowDetail(true);
       // Also focus diagram on this element's aspect
-      mcp
-        .callToolJson<{ elements: any[] }>("list_all_elements", {})
+      fetchElementTree<{ elements: any[] }>(mcp)
         .then((list) => {
           const found = (list.elements || []).find(
             (e: any) => e.id === elementId,
@@ -433,6 +725,31 @@ export default function Home() {
     },
     [mcp, setSelectedElementId],
   );
+
+  // @implements COM-2322 — × on the chip, Esc and a second tree click all clear the selection the same way.
+  const clearElementSelection = useCallback(() => setSelectedElementId(null), [setSelectedElementId]);
+
+  // @implements COM-2323 — a second click on the selected tree item clears it.
+  const handleTreeSelect = useCallback(
+    (elementId: string) => {
+      if (elementId === selectedElementId) clearElementSelection();
+      else handleElementSelect(elementId);
+    },
+    [selectedElementId, clearElementSelection, handleElementSelect],
+  );
+
+  // @implements COM-2323 — Esc clears the selection (not while typing in a field).
+  useEffect(() => {
+    if (!selectedElementId) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const t = event.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      clearElementSelection();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedElementId, clearElementSelection]);
 
   const handleDetailNavigate = useCallback(
     (targetId: string) => {
@@ -464,23 +781,60 @@ export default function Home() {
     [],
   );
 
-  // ── Owner decision (2026-09-20) #1: selecting an aspect — from the
-  // header chip (sidebar collapsed) or the Spec tree's aspect header
-  // (sidebar open, `ElementTree`'s `onSelectAspect`) — does exactly what
-  // the chip always did: put it on the diagram, clear any drill-down,
-  // pick its methodology default diagram type, and force a diagram
-  // refresh. It additionally switches to Diagram view when some other
-  // view is active, since the tree header is reachable from any view
-  // (the chip itself only ever rendered while already in Diagram/Trace).
+  // Selecting an aspect (tree header / chip) changes what is shown, not how:
+  // it never touches viewMode, so time/media in the address stay as they are.
+  // @implements STE-018
   const handleSelectAspect = useCallback(
-    (a: string) => {
+    (a: string, forceDiagram = false) => {
+      // @implements STE-018 — keep the current time x media cell; only the
+      // Design x Text (Diagram) cell gets the default-diagram behaviour.
       setDiagramAspect(a);
+      // @implements WID-081 — in Design x Graph the aspect overview follows
+      // the tree: the aspect name becomes the trace view's selection.
+      // @implements COM-1508 — the page reads the view's capability flags, not its name.
+      const caps = findView(viewMode)?.view;
+      if (caps?.followsTreeAspect && !caps.resetsScopeOnAspect && !forceDiagram) {
+        setSelectedElementId(a);
+        setNodePath(null);
+        return;
+      }
+      // @implements COM-1301 — the Editor follows the tree aspect: the latest
+      // tree selection wins, ?scope= is dropped (the editor re-reads the
+      // address and clears its picked profile); ?type= and time/media stay.
+      if (caps?.followsTreeAspect && caps.resetsScopeOnAspect && !forceDiagram) {
+        setSelectedElementId(a);
+        setNodePath(null);
+        const url = new URL(window.location.href);
+        url.searchParams.delete("scope");
+        window.history.replaceState(window.history.state, "", url);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+        return;
+      }
+      if (viewMode !== "diagram" && !forceDiagram) return;
+      // WID-079: the aspect is now the selection, so design × text shows its
+      // diagram rather than the previously selected element's card.
+      setSelectedElementId(null);
       setNodePath(null);
       setActiveDiagramType(aspectDefaults[a] || "graph");
       setRefreshKey((k) => k + 1);
-      setViewMode("diagram");
     },
-    [aspectDefaults, setViewMode],
+    [aspectDefaults, viewMode],
+  );
+
+  // ── SCR-008 AC-3: coverage heatmap cell → Spec tree filter ──────────
+  // Scoped to one aspect (a heatmap cell) reuses `handleSelectAspect`'s own
+  // "put it on the diagram" behavior; unscoped just lands on Diagram. Either
+  // way this only ever touches local view state (section/aspect/tree filter)
+  // — never `useMetrics`'s shared cache — so it can't trigger a second
+  // `run_metrics` call. The metric cards themselves go through
+  // `handleOpenReport` instead (WID-032/CON-013).
+  const handleNavigateToUncovered = useCallback(
+    (aspect?: string) => {
+      setViewMode("diagram");
+      if (aspect) handleSelectAspect(aspect, true);
+      setTreeFilterRequest({ unlinkedOnly: true, onlyThisAspect: !!aspect });
+    },
+    [handleSelectAspect, setViewMode],
   );
 
   // ── Validate diagram types via bridge.js ───────────────────────
@@ -506,26 +860,37 @@ export default function Home() {
   // ── Phase 11.3a: everything but "diagram" now renders through the
   // registry — `findView`'s `component`/`tools` for the active view, plus
   // any cross-boundary `tools` a plugin attached to it via
-  // `registerViewTools` (Pro's "⟲ Reengineer from code…" on the shell's
+  // `registerViewTools` (the plugin's "⟲ Reengineer from code…" on the shell's
   // own Diagram/Trace, in particular). `viewProps` is the generic contract
   // every registered view/tools component receives — see
   // `shell/types.ts`'s `ViewComponentProps`. `useFindView` (unlike a plain
-  // `findView` call) subscribes to the registry, so the moment a Pro
+  // `findView` call) subscribes to the registry, so the moment a plugin
   // bundle registers a matching view id, `activeView` picks it up and this
   // component re-renders with it — no reload needed. ─────────────────────
   const activeView = useFindView(viewMode)?.view;
+  const [viewToolbarHost, setViewToolbarHost] = useState<HTMLDivElement | null>(null);
   const headerActions = useHeaderActions();
+  const { activeCount: inboxActiveCount } = useOwnerInboxItems(inboxRequested);
   const crossViewTools = useViewTools(viewMode);
   const viewProps: ViewComponentProps = useMemo(
-    () => ({ selectedId: selectedElementId, onSelect: setSelectedElementId, setViewMode }),
-    [selectedElementId, setSelectedElementId, setViewMode],
+    () => ({
+      viewMode,
+      selectedId: selectedElementId,
+      // @implements WID-110 — a ticker click opens the element in the right panel.
+      onSelect: (id: string | null) => { setSelectedElementId(id); if (id) setShowDetail(true); },
+      setViewMode,
+      window: observationWindow,
+      setWindow: setObservationWindow,
+      toolbarHost: viewToolbarHost,
+    }),
+    [viewMode, selectedElementId, setSelectedElementId, setViewMode, observationWindow, viewToolbarHost],
   );
   const ActiveViewComponent = viewMode !== "diagram" ? activeView?.component : undefined;
   const ActiveViewTools = activeView?.tools;
 
   // ── Fix (view-registration race, 2026-09-20 acceptance): a requested
   // view not registered YET (persisted `specEditor.viewMode` from a
-  // session with a Pro bundle, a `?view=` deep link, or the
+  // session with a plugin bundle, a `?view=` deep link, or the
   // VSCode/JetBrains bridge's "open pipeline" message — all of which can
   // arrive before `shell/pluginLoader.ts`'s async load has resolved) must
   // never be silently reset to "diagram". `viewMissing` below drives the
@@ -545,18 +910,26 @@ export default function Home() {
   // the hard-coded `viewMode === "diagram"` render branch below. ────────
   const pluginsReady = usePluginsReady();
   const viewMissing = viewMode !== "diagram" && !activeView;
-  const notifiedMissingViewRef = useRef<string | null>(null);
+  // @implements COM-880 — after the last retry a failed plugin load stays visible in the view
+  // instead of silently falling back to the default one.
+  const pluginLoadError = pluginsReady ? pluginsState.results.find((r) => r.error)?.error : undefined;
   useEffect(() => {
-    if (!viewMissing || !pluginsReady) return;
-    if (notifiedMissingViewRef.current === viewMode) return;
-    notifiedMissingViewRef.current = viewMode;
-    addPluginLoadNotice(`View "${viewMode}" is not available — the Pro plugin is not loaded.`);
+    if (!viewMissing || !pluginsReady || pluginLoadError) return;
+    // @implements COM-669 — loading is done and the view id is still not
+    // registered (e.g. a removed `?view=agents`): open the default view with
+    // no toast and no console error, and drop the dead id from the address.
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("view")) {
+      params.delete("view");
+      const search = params.toString();
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`);
+    }
     setViewMode(defaultViewForSection("spec"));
-  }, [viewMissing, pluginsReady, viewMode, setViewMode]);
+  }, [viewMissing, pluginsReady, pluginLoadError, viewMode]);
 
   // ── Render ─────────────────────────────────────────────────────
 
-  if (!connected && !error) {
+  if ((!connected && !error) || linkPending) {
     return (
       <>
         <Head>
@@ -564,11 +937,27 @@ export default function Home() {
           <style>{`@keyframes spin{to{transform:rotate(360deg)}}*,:before,:after{box-sizing:border-box;margin:0;padding:0}body{background:var(--bg);color:var(--text);font-family:var(--font)}`}</style>
         </Head>
         <main className="app">
-          <LoadingState message="Connecting to MCP server..." />
+          <LoadingState
+            message={uiText("appConnecting")}
+            source={uiText("appSourceMcpServer")}
+            onRetry={retryConnect}
+          />
         </main>
       </>
     );
   }
+
+  const drawerOpen = drawerMode && sidebarVisible;
+  const sidebarToggle = (
+    <SidebarDrawerToggle
+      ref={sidebarToggleRef}
+      open={sidebarVisible}
+      onToggle={() => {
+        setSidebarVisible(v => !v);
+        requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+      }}
+    />
+  );
 
   return (
     <>
@@ -579,215 +968,239 @@ export default function Home() {
       </Head>
 
       <main className="app app-layout" data-spec-id="SCR-006">
-        {error && (
-          <div className="error-banner">
-            <p>{error}</p>
-          </div>
-        )}
+        <StandBanner />
+        {/* CON-020: the failed connection is a finite state with a reason
+            and a retry that re-runs initialization, not a page reload. */}
+        {error && <ErrorBanner message={error} onRetry={retryConnect} />}
 
-        {/* ── Row 1: app bar — UX audit fix (2026-09-20): the sidebar
-            toggle + primary section navigation sit on the left, the centre
-            is deliberately empty, and the action buttons on the right are
-            ALWAYS rendered in this fixed order, at fixed pixel positions
-            across every view — never hidden, never reordered
-            (disable-with-tooltip instead, same as `EditToolbar`'s "＋ New
-            element" already does when `write_element` isn't available).
-            `EditToolbar` is the shell's own, fixed first; any Pro header
-            action (`registerHeaderAction` — a plugin-provided action
-            today) is appended after it, in registration order. ────────── */}
-        <div className="appbar">
-          <div className="appbar-left">
-            {!isVscodeWebView && (
-              <button
-                className={`toolbar-btn ${sidebarVisible ? "active" : ""}`}
-                onClick={() => setSidebarVisible(!sidebarVisible)}
-                data-tip="Toggle the left panel."
-              >
-                ☰ Sidebar
-              </button>
-            )}
-            <SectionTabs value={sidebarTab} onChange={handleSectionChange} />
-          </div>
-
-          <div className="appbar-center" />
-
-          <div className="appbar-actions">
-            {/* Task 9.6: create/validate/export from the web UI. */}
-            <div className="edit-toolbar-wrap" data-spec-id="WID-023">
-              <EditToolbar
-                defaultAspect={diagramAspect ?? undefined}
-                onCreated={handleElementCreated}
-                onValidate={() => setBottomTab("validation")}
-                onExport={() => {}}
-              />
-            </div>
-
-            {headerActions.map((HeaderAction, i) => (
-              <HeaderAction key={i} />
-            ))}
-          </div>
-        </div>
-
-        {/* ── Row 2: view bar — the active section's own sub-view tabs
-            (left, never another section's), that view's own tools (right
-            of a divider; Diagram's own aspect/diagram-type chips, plus any
-            registered `tools`/cross-view tools for the active view), and a
-            fixed-width status slot on the right for the "diagram outdated"
-            control so it never shifts anything else. Overflow inside the
-            tools slot scrolls horizontally instead of wrapping to a second
-            line — see globals.css's `.viewbar-tools`. */}
-        <div className="viewbar">
-          <div className="viewbar-left">
-            <SubViewTabs section={sidebarTab} value={viewMode} onChange={setViewMode} />
-          </div>
-
-          <div className="viewbar-divider" />
-
-          <div className="viewbar-tools">
-            {viewMode === "diagram" && (
-              <>
-                {/* Aspect chips — owner decision (2026-09-20) #1: with the
-                    sidebar open, the Spec tree's own aspect headers are
-                    the aspect selector instead (never duplicated); the
-                    chips only come back once the sidebar is collapsed,
-                    and appear before the diagram-type chips. */}
-                {!sidebarVisible && (
-                  <div className="aspect-chips" data-spec-id="WID-001">
-                    {aspects.map((a) => (
-                      <button
-                        key={a}
-                        className={`chip ${diagramAspect === a ? "active" : ""}`}
-                        onClick={() => handleSelectAspect(a)}
-                        data-tip="Show this aspect on the diagram."
-                      >
-                        {a.replace(/_/g, " ")}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Diagram type selector (Diagram mode only). */}
-                <div className="diagram-types" data-spec-id="WID-002">
-                  {diagramTypes
-                    .filter((dt) => {
-                      if (validTypes.size === 0) return !dt.aspect || dt.aspect === diagramAspect;
-                      return validTypes.has(dt.name) && (!dt.aspect || dt.aspect === diagramAspect);
-                    })
-                    .map((dt) => (
-                      <button
-                        key={dt.name}
-                        className={`chip chip-type ${activeDiagramType === dt.name ? "active" : ""}`}
-                        onClick={() => setActiveDiagramType(dt.name)}
-                        data-tip={dt.tip}
-                      >
-                        {dt.label}
-                      </button>
-                    ))}
-                </div>
-              </>
-            )}
-
-            {/* The active view's own static `tools` (registered alongside
-                its `component`) ... */}
-            {ActiveViewTools && <ActiveViewTools {...viewProps} />}
-            {/* ... plus anything a plugin cross-attached to THIS view id
-                via `registerViewTools` (Pro's "⟲ Reengineer from code…" on
-                Diagram/Trace, in particular — see `shell/types.ts`'s
-                `ViewToolsRegistration` doc comment). */}
-            {crossViewTools.map((Tool, i) => (
-              <Tool key={i} {...viewProps} />
-            ))}
-          </div>
-
-          <div className="viewbar-status">
-            {/* Dirty indicator — Diagram only (the thing it's telling you
-                is outdated is the diagram itself). */}
-            {viewMode === "diagram" && dirty && (
-              <button
-                className="toolbar-btn toolbar-btn-action"
-                onClick={() => {
-                  setRefreshKey((k) => k + 1);
-                  setDirty(false);
-                }}
-                data-tip="Diagram is outdated — click to refresh it with the latest elements."
-              >
-                🔄 Update
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* ── Main content: Sidebar | Diagram | Detail ─────── */}
+        {/* ── Row 1: app bar (WID-056) — the sidebar toggle + primary
+            section navigation sit on the left, the centre is deliberately
+            empty. `appbar-actions` on the right holds exactly the App
+            bar's GLOBAL actions, always in this fixed order, at fixed
+            pixel positions, across every section — never hidden, never
+            reordered: the Owner Inbox counter badge, then any plugin header
+            action (`registerHeaderAction` — the "Breakpoint" capture
+            button among them today) in registration order. Spec's own
+            authoring actions (create, `EditToolbar`) are NOT global —
+            WID-056 requires them to render only while the Spec section is
+            active, and to be hidden (not disabled) everywhere else, so
+            they never duplicate a section's own panel.
+            `EditToolbar` no longer carries an export control — WID-057
+            requires a control to be absent, not disabled, once its action
+            isn't backed by real data; see `EditToolbar.tsx`'s doc comment.
+            ─────────────────────────────────────────────────────────────── */}
+        {/* CON-075: the AxisMatrix sits in the top-left corner OUTSIDE the
+            app bar (own slot, own stacking context); header buttons live to its right. */}
+        {/* Two-column shell: the left column starts at y=0 (ticker, matrix,
+            tree); the main column holds the slim toolbar above the views. */}
         <div className="main-content">
-          {/* Left panel: Sidebar (Spec / Agents / Ops — task 9.1) */}
-          {sidebarVisible && (
-            <div className="panel-left" style={{ width: panelLeft.width }}>
+            {drawerOpen && <button className="sidebar-drawer-backdrop" aria-label={uiText("navClose")} onClick={closeSidebar} />}
+            <div id="element-navigation" className={`panel-left${sidebarVisible ? " sidebar-visible" : " sidebar-hidden"}`} style={{ width: panelLeft.width }}>
+              {drawerOpen && <div className="sidebar-drawer-header">{sidebarToggle}</div>}
+              {ticker?.name && <ProjectTicker name={ticker.name} logo={ticker.logo} />}
+              <div className="axis-matrix-corner">
+                <AxisMatrix
+                  value={viewMode}
+                  onChange={(mode) => {
+                    // CON-114: choosing a time/media view leaves the Inbox.
+                    hideTooltip(); // REQ-183: the clicked tile's tooltip closes
+                    setViewMode(mode);
+                  }}
+                  onOpenInbox={() => {
+                    // CON-114: the Inbox replaces the selection; nothing is remembered.
+                    inboxExplicitRef.current = false;
+                    setViewMode(defaultViewForSection("inbox"));
+                  }}
+                />
+              </div>
               <Sidebar
-                viewMode={viewMode}
                 selectedElementId={selectedElementId}
-                onSelectReqsElement={handleElementSelect}
+                onSelectReqsElement={handleTreeSelect}
                 focusAspect={diagramAspect}
                 aspectOrder={aspects}
                 onSelectAspect={handleSelectAspect}
-                onNavigate={(id, mode) => {
-                  setSelectedElementId(id);
-                  setViewMode(mode);
-                }}
+                filterRequest={treeFilterRequest}
+                onOpenLineage={handleOpenLineage}
               />
-              {/* Owner decision #3: drag to resize, double-click to reset. */}
+              {/* @implements WID-109 @implements CON-106 — drag to resize, double-click to reset. */}
               <div
                 className={`panel-resizer${panelLeft.isDragging ? " panel-resizer--active" : ""}`}
-                onPointerDown={panelLeft.handleProps.onPointerDown}
-                onDoubleClick={panelLeft.handleProps.onDoubleClick}
+                {...panelLeft.handleProps}
                 data-testid="panel-left-resizer"
-                data-tip="Drag to resize; double-click to reset."
+                data-tip="Drag to resize · double-click to reset"
               />
             </div>
-          )}
 
-          {/* Center: Diagram (Mermaid, special-cased — see
-              `shell/specSection.ts`'s doc comment for why) or the active
-              view's registered `component` (Trace map and every Pro
-              view alike). */}
-          <div className="panel-center">
-            {viewMode === "diagram" ? (
-              <div className="diagram-area" data-testid="view-diagram">
-                {activeDiagramType === "kanban" && diagramAspect ? (
-                  <iframe
-                    src="http://localhost:3001/boards/1812454409947317260"
-                    style={{ width: "100%", height: "100%", border: "none", borderRadius: "8px" }}
-                    title="Planka Kanban Board"
+          <div className="main-column">
+          {/* WID-056: the slim toolbar — top-right of the main column; every former
+              header control plus the current view's own tools, each rendered once. */}
+          <div className="slim-toolbar" data-spec-id="WID-056">
+            {!drawerOpen && sidebarToggle}
+            {/* @implements SRC-1256 — the screen title lives in this header row, so no screen spends a row of its own on it.
+                @implements REQ-101 — CON-149's one marker is ViewQuestionLine's root, not this host too. */}
+            {activeView?.label && (
+              <div ref={setReportHeaderHost} className="slim-toolbar-title" data-testid="screen-title">
+                {(viewMode === "diagram" && !selectedElementId && activeReport) || activeView.hostsToolbar ? null : (
+                  <ViewQuestionLine
+                    viewId={viewMode}
+                    mainNumber={sectionOfView(viewMode) === "inbox" ? { label: uiText("viewQuestionInboxNumber"), value: inboxActiveCount ?? 0 } : undefined}
                   />
-                ) : diagramAspect ? (
-                  // Task 9.1/9.3: single click selects + opens the detail
-                  // panel (`handleNodeClick`, no drill-down); double click
-                  // drills down via `onDrillDown`/`onDrillUp`, which move
-                  // `nodePath` the same way the aspect chips and
-                  // `handleElementSelect` (tree/deep-link selection)
-                  // already do. `selectedId` highlights the currently
-                  // selected element's node in the rendered SVG.
-                  <MermaidDiagram
-                    key={refreshKey}
-                    aspect={diagramAspect}
-                    diagramType={activeDiagramType}
-                    nodePath={nodePath}
-                    filterRelation={initFilterRelation}
-                    onNodeClick={handleNodeClick}
-                    onDrillDown={setNodePath}
-                    onDrillUp={() => setNodePath(null)}
-                    selectedId={selectedElementId}
-                  />
-                ) : (
-                  <div className="empty-state">
-                    <p>
-                      Select an aspect above to generate a diagram, or click an
-                      element in the tree.
-                    </p>
-                  </div>
                 )}
               </div>
+            )}
+            {selectedElementId && !selectedElementId.startsWith("Q-") && (
+              <span className="toolbar-chip" data-testid="selected-element-chip" data-spec-id="CON-189">
+                <span className="toolbar-chip-label">{selectedElementId}</span>
+                <button
+                  type="button"
+                  className="toolbar-chip-clear"
+                  data-testid="selected-element-chip-clear"
+                  aria-label={`Clear selection ${selectedElementId}`}
+                  onClick={clearElementSelection}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {activeView?.hostsToolbar && (
+              <div ref={setViewToolbarHost} className="slim-toolbar-view-tools" id="atlas-toolbar-host" />
+            )}
+            {/* REQ-176: a view hosting its controls in this row gets the rest behind one menu. */}
+            <ShellToolsMenu collapsed={!!activeView?.hostsToolbar}>
+            {(ActiveViewTools || crossViewTools.length > 0 || (viewMode === "diagram" && dirty)) && (
+              <div className="slim-toolbar-view-tools">
+                {ActiveViewTools && <ActiveViewTools {...viewProps} />}
+                {crossViewTools.map((Tool, i) => (
+                  <Tool key={i} {...viewProps} />
+                ))}
+                {/* @implements REQ-193 — the unprompted Update button says on hover what it will do. */}
+                {viewMode === "diagram" && dirty && (
+                  <>
+                  <span id="model-update-reason" className="toolbar-update-reason">
+                    Model changed since this view loaded.
+                  </span>
+                  <button
+                    className="toolbar-btn toolbar-btn-action"
+                    aria-describedby="model-update-reason"
+                    onClick={() => {
+                      setRefreshKey((k) => k + 1);
+                      setDirty(false);
+                    }}
+                    data-tip="Diagram is outdated — click to refresh it with the latest elements."
+                  >
+                    🔄 Update
+                  </button>
+                  </>
+                )}
+              </div>
+            )}
+            <PipelineIndicator />
+            {sectionOfView(viewMode) === "spec" && (
+              <div className="edit-toolbar-wrap" data-spec-id="WID-023">
+                <EditToolbar
+                  defaultAspect={diagramAspect ?? undefined}
+                  onCreated={handleElementCreated}
+                />
+              </div>
+            )}
+            <HeaderActions actions={headerActions} />
+            <ThemeSwitch />
+            </ShellToolsMenu>
+          </div>
+          <div className="main-body">
+          <RightDetailPanelProvider>
+          {/* Center: Diagram (Mermaid, special-cased — see
+              `shell/specSection.ts`'s doc comment for why) or the active
+              view's registered `component` (Trace map and every plugin
+              view alike).
+              @implements WID-079 — with an element selected, design × text
+              is the element card (`ElementDetail` below), never Mermaid. */}
+          <div className="panel-center" data-spec-id="WID-103" data-view-id={viewMode}>
+            <PageContent>
+            {viewMode === "diagram" && !selectedElementId ? (
+              <div className="diagram-area" data-testid="view-diagram" data-spec-id="SCR-009">
+                {/* WID-057: there used to be a "Kanban Board" diagram type
+                    here that always pointed an <iframe> at a board URL
+                    baked into this component. It's gone rather than hidden
+                    — there's no project/element config yet that supplies a
+                    real board URL, and a control whose external link isn't
+                    sourced from data doesn't render at all. Re-add it (as
+                    its own aspect-scoped diagram-type entry above) once
+                    such a config value exists, gated on that value being
+                    present. */}
+                {/* STE-018: no Mermaid diagram in Design × Text. */}
+                {/* COM-007/SCR-008: validation and metrics are rendered by the
+                    design × text dashboard itself, never by the page.
+                    CON-013: a card's report replaces the dashboard while
+                    `activeReport` is set; CON-014's Back restores it.
+                    WID-059: a resolvable issue id opens that element via
+                    `handleElementSelect`, which never touches `viewMode`. */}
+                {activeReport ? (
+                  <DetailReportHeaderHost.Provider value={reportHeaderHost}>
+                  <DetailReportRouter
+                    reportId={activeReport}
+                    aspectFilter={reportAspectFilter}
+                    onBack={handleCloseReport}
+                    onNavigate={handleElementSelect}
+                  />
+                  </DetailReportHeaderHost.Provider>
+                ) : (
+                  <AspectDashboard
+                    aspect={diagramAspect}
+                    onSelectElement={handleElementSelect}
+                    onNavigateToUncovered={handleNavigateToUncovered}
+                    onOpenReport={handleOpenReport}
+                    initialTab="metrics"
+                    focusCardId={focusCardOnReturn}
+                    onCardFocusRestored={handleCardFocusRestored}
+                  />
+                )}
+              </div>
+            ) : /* @implements COM-356 — the run × text column (the log or the
+                   element's own run-time text) never carries the duty
+                   summary; it lives only in the Inbox header, which an
+                   explicit Inbox request still reaches with nothing selected.
+                   @implements WID-084 — run × text shows no delivery board; the
+                   board is the design × dynamic tab «Delivery».
+                   @implements WID-034 — the Workspace view (SCR-020) sits in the
+                   run × text cell too but renders its own panels (the agents
+                   tab's Log), so it is never swapped for the log/text. */
+              viewMode !== "workspace" &&
+              !selectedElementId &&
+              !inboxRequested &&
+              axisOfView(allAxisViews(), viewMode).timeAxis === "run" &&
+              axisOfView(allAxisViews(), viewMode).mediaAxis === "text" ? (
+              <RunTextLog />
+            ) : viewMode !== "workspace" &&
+              selectedElementId &&
+              !inboxRequested &&
+              axisOfView(allAxisViews(), viewMode).timeAxis === "run" &&
+              axisOfView(allAxisViews(), viewMode).mediaAxis === "text" ? (
+              <ElementRuntimeText
+                key={selectedElementId}
+                elementId={selectedElementId}
+                window={observationWindow}
+                onSelectView={openAxisCombination}
+              />
+            ) : /* @implements WID-116 — selecting a report row keeps the table in the main column. */
+              viewMode !== "workspace" &&
+              viewMode !== "report" &&
+              selectedElementId &&
+              !inboxRequested &&
+              axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+              axisOfView(allAxisViews(), viewMode).mediaAxis === "text" ? (
+              <ElementDetail
+                key={selectedElementId}
+                elementId={selectedElementId}
+                window={observationWindow}
+                placement="main"
+                onChanged={handleElementChanged}
+                onOpenLineage={handleOpenLineage}
+              />
             ) : ActiveViewComponent ? (
-              <ActiveViewComponent {...viewProps} />
+              <PluginViewBoundary viewId={String(activeView?.id ?? "")}>
+                <ActiveViewComponent {...viewProps} />
+              </PluginViewBoundary>
             ) : (
               // Fix (view-registration race, 2026-09-20 acceptance): never
               // silently substitute Diagram here — this neutral, always-
@@ -795,26 +1208,106 @@ export default function Home() {
               // isn't registered yet, and disappears the instant it is
               // (`activeView` above is reactive) or once the "not
               // available, falling back" effect above redirects away.
-              <div className="empty-state" data-testid="view-pending">
-                <p>Loading view…</p>
-              </div>
+              // CON-020: bounded like every other wait — if the view never
+              // registers and the fallback effect above never redirects,
+              // this turns into a timeout error naming the registry rather
+              // than spinning forever.
+              // COM-224: once plugins settled and the view is still missing,
+              // say so explicitly and offer the default section.
+              (pluginLoadError ? (
+                <div className="empty-state" data-testid="plugin-load-error" role="alert">
+                  {`Plugin UI failed to load: ${pluginLoadError}`}
+                </div>
+              ) : (
+                <div className="empty-state" data-testid="view-pending">
+                  <LoadingState
+                    message={uiText("appViewPending")}
+                    source={uiText("appSourceViewRegistry")}
+                  />
+                </div>
+              ))
             )}
+            </PageContent>
           </div>
+
+          {/* COM-515: the selected element's view card — shown for every
+              view, since it carries the element's own aggregate; skipped
+              (WID-079) when the centre already is that element's text card.
+              A fixed width, not sized by the loading card, so the centre panel
+              (and the Interaction viewport fitted to it, CON-062) does not
+              resize while the card fills in. */}
+          {/* @implements REQ-181 — the Atlas docks its own inspector in its root, so the
+              host reserves no card column and the root reaches the viewport right edge. */}
+          {/* @implements SRC-BUG-1002 — Traces docks its own inspector too: no extra shell column, no "No image view" line. */}
+          {/* @implements REQ-214 — Agents owns its run inspector; selection does not reserve a card column. */}
+          {/* @implements CON-054 — under media=dynamic (design and run) the right column is the lineage panel or a scenario's steps. */}
+          {/* @implements WID-084 — the Delivery board keeps its full width; its element opens in the
+              Delivery inspector (the right panel, WID-115), so selection reserves no card column. */}
+          {selectedElementId && viewMode !== "report" && viewMode !== "atlas" && !viewHasOwnInspector(viewMode) && viewMode !== "overview" && viewMode !== "timeline" && viewMode !== "delivery" && !inboxRequested && (
+            <div data-spec-id="WID-156" className="view-card-slot" style={{ flex: "none", width: 320, overflow: "auto" }}>
+              {viewMode !== "workspace" &&
+                !inboxRequested &&
+                axisOfView(allAxisViews(), viewMode).mediaAxis === "dynamic" && (
+                  <DynamicSidePanel elementId={selectedElementId} onSelect={handleDetailNavigate} />
+                )}
+              {/* @implements CON-126 — Design × Graph shows its own inspector
+                  (GraphInspector) for the selected element; the unavailable-view
+                  placeholder is never its main content. */}
+              {(viewMode === "workspace" ||
+                (axisOfView(allAxisViews(), viewMode).mediaAxis !== "text" &&
+                  axisOfView(allAxisViews(), viewMode).mediaAxis !== "dynamic" &&
+                  !(
+                    axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+                    axisOfView(allAxisViews(), viewMode).mediaAxis === "image"
+                  ))) && (
+                <ViewCard
+                  key={`card-${selectedElementId}`}
+                  elementId={selectedElementId}
+                  time={axisOfView(allAxisViews(), viewMode).timeAxis === "run" ? "run-time" : "design-time"}
+                  media={axisOfView(allAxisViews(), viewMode).mediaAxis}
+                  window={observationWindow}
+                  onSelectView={openAxisCombination}
+                />
+              )}
+              {viewMode !== "workspace" &&
+                !inboxRequested &&
+                axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+                (axisOfView(allAxisViews(), viewMode).mediaAxis === "image" ||
+                  axisOfView(allAxisViews(), viewMode).mediaAxis === "dynamic") && (
+                  <ElementViewQuietLine
+                    key={`quiet-${selectedElementId}`}
+                    elementId={selectedElementId}
+                    media={axisOfView(allAxisViews(), viewMode).mediaAxis as "image" | "dynamic"}
+                  />
+                )}
+              {viewMode !== "workspace" &&
+                !inboxRequested &&
+                axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+                axisOfView(allAxisViews(), viewMode).mediaAxis === "text" && (
+                  <>
+                    <CriterionPanel elementId={selectedElementId} />
+                    <LineagePanel elementId={selectedElementId} onSelect={handleDetailNavigate} />
+                  </>
+                )}
+            </div>
+          )}
 
           {/* Right panel: Element Detail — only for views with no inspector
               of their own (see `viewHasOwnInspector`); `showDetail` itself
               stays untouched so this panel comes right back when the user
-              returns to Diagram or another OSS/Pro view that relies on it. */}
-          {showDetail && selectedElementId && !viewHasOwnInspector(viewMode) && (
-            <div className="panel-right" style={{ width: panelRight.width }}>
-              {/* Owner decision #3: drag to resize, double-click to reset. */}
-              <div
-                className={`panel-resizer${panelRight.isDragging ? " panel-resizer--active" : ""}`}
-                onPointerDown={panelRight.handleProps.onPointerDown}
-                onDoubleClick={panelRight.handleProps.onDoubleClick}
-                data-testid="panel-right-resizer"
-                data-tip="Drag to resize; double-click to reset."
-              />
+              returns to Diagram or another core/plugin view that relies on it. */}
+          {/* @implements CON-131 — one card per address: the right panel is not mounted
+              while the centre already is that element's design × text card. */}
+          {/* @implements WID-116, CON-157 — Report opens the selected element's card and source checklist on the right. */}
+          {showDetail && selectedElementId && !viewHasOwnInspector(viewMode) &&
+            !(
+              viewMode !== "workspace" &&
+              viewMode !== "report" &&
+              !inboxRequested &&
+              axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+              axisOfView(allAxisViews(), viewMode).mediaAxis === "text"
+            ) && (
+            <RightDetailPanel>
               <div className="panel-header">
                 <span className="panel-header-title">Element Detail</span>
                 <button
@@ -825,113 +1318,36 @@ export default function Home() {
                   ✕
                 </button>
               </div>
+              {/* @implements WID-115 — the same card as the main column; the
+                  Delivery tab's inspector opens it with Delivery expanded. */}
               <ElementDetail
                 key={selectedElementId}
                 elementId={selectedElementId}
+                window={observationWindow}
+                placement={viewMode === "delivery" ? "inspector" : "panel"}
                 onNavigate={handleDetailNavigate}
                 onChanged={handleElementChanged}
+                onOpenLineage={handleOpenLineage}
+                onClose={closeDetail}
               />
-            </div>
+            </RightDetailPanel>
           )}
-        </div>
-
-        {/* ── Bottom panel: Metrics / Validation ──────────── */}
-        <div className="bottom-panel">
-          <div className="bottom-tabs" data-spec-id="WID-003">
-            <button
-              className={`bottom-tab ${bottomTab === "metrics" ? "active" : ""}`}
-              onClick={() => setBottomTab("metrics")}
-              data-tip="Show project-wide metrics: element count, coverage, orphans, cross-links."
-            >
-              📊 Metrics
-            </button>
-            <button
-              className={`bottom-tab ${bottomTab === "validation" ? "active" : ""}`}
-              onClick={() => setBottomTab("validation")}
-              data-tip="Show the validation panel with the spec's errors and warnings."
-            >
-              ✅ Validation
-            </button>
-            <button
-              className="bottom-tab-toggle"
-              onClick={() => {
-                const panel = document.querySelector(".bottom-panel");
-                panel?.classList.toggle("collapsed");
-              }}
-              data-tip="Collapse or expand the bottom panel."
-            >
-              ▼
-            </button>
+          </RightDetailPanelProvider>
           </div>
-
-          <div className="bottom-panel-content">
-            {bottomTab === "metrics" && (
-              <div className="metrics-inline">
-                {metricsError && (
-                  <p className="metrics-error-note">
-                    ⚠️ Metrics unavailable: {metricsError}
-                  </p>
-                )}
-                {!metricsError && !fm.loaded && (
-                  <p className="metrics-error-note">
-                    Metrics not loaded yet.
-                  </p>
-                )}
-                <div className="metrics-grid">
-                  <div className="metric-card">
-                    <span className="metric-value">{fm.elements}</span>
-                    <span className="metric-label">Elements</span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-value">{fm.aspects}</span>
-                    <span className="metric-label">Aspects</span>
-                  </div>
-                  <div className="metric-card">
-                    <span
-                      className="metric-value"
-                      style={
-                        fm.loaded
-                          ? {
-                              color:
-                                fm.coveragePct >= 80
-                                  ? "var(--success)"
-                                  : "var(--warning)",
-                            }
-                          : undefined
-                      }
-                    >
-                      {fm.coverage}
-                    </span>
-                    <span className="metric-label">Coverage</span>
-                  </div>
-                  <div className="metric-card">
-                    <span
-                      className="metric-value"
-                      style={
-                        fm.loaded
-                          ? {
-                              color:
-                                fm.orphanCount === 0
-                                  ? "var(--success)"
-                                  : "var(--error)",
-                            }
-                          : undefined
-                      }
-                    >
-                      {fm.orphans}
-                    </span>
-                    <span className="metric-label">Orphans</span>
-                  </div>
-                  <div className="metric-card">
-                    <span className="metric-value">{fm.crossLinks}</span>
-                    <span className="metric-label">Cross-links</span>
-                  </div>
-                </div>
-              </div>
-            )}
-            {bottomTab === "validation" && <ValidationPanel />}
+          {/* @implements REQ-403 — the floating widgets (the breakpoint widget, WID-022)
+              dock in this bottom-right row, so they never cover a panel, label or control. */}
+          <div className="shell-widget-dock" id="shell-widget-dock" />
           </div>
         </div>
+
+        {lineageRootId && (
+          <LineageDialog
+            key={lineageRootId}
+            rootId={lineageRootId}
+            onNavigate={handleElementSelect}
+            onClose={() => setLineageRootId(null)}
+          />
+        )}
       </main>
     </>
   );

@@ -1,0 +1,256 @@
+import os
+import sys as _sys
+from pathlib import Path as _Path
+
+import pytest
+
+from src.tracing import implements, implements_module, verifies
+
+_HERE = str(_Path(__file__).resolve().parent)
+if _HERE not in _sys.path:
+    _sys.path.insert(0, _HERE)
+from _tracing_helpers import _touch_with, _write_operation_modules
+
+
+@verifies(
+    "COM-2565",
+    note="one list: code names once, the model keeps the rest, origin on each entry.",
+)
+def test_code_decorator_operation():
+    from src.mcp.operation_list import build_operation_list
+    from src.storage.models import Element
+
+    element = Element(
+        id="COM-9997",
+        aspect="modules",
+        element_type="component",
+        title="Runtime",
+        attributes={
+            "operations": [{"name": "run", "description": "Runs it."}, {"name": "stop"}]
+        },
+    )
+    listed = build_operation_list(
+        element, {"COM-9997.run", "COM-9997.start", "COM-1.other"}
+    )
+    assert [op["name"] for op in listed] == ["run", "start", "stop"]
+    by_name = {op["name"]: op for op in listed}
+    assert (
+        by_name["run"]["origin"] == "code"
+        and by_name["run"]["description"] == "Runs it."
+    )
+    assert by_name["start"]["origin"] == "code"
+    assert by_name["stop"]["origin"] == "planned"
+    assert build_operation_list(element, None)[0]["origin"] == "model"
+
+
+@verifies(
+    "COM-2565", note="inputs and output of a code operation come from the function."
+)
+def test_code_decorator_operation_signature(tmp_path):
+    from src.mcp.operation_list import build_operation_list, code_operation_addresses
+    from src.storage.models import Element
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "mod_x.py").write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.do_it')\n"
+        "def do_it(a, b: int) -> str:\n    return ''\n"
+    )
+    element = Element(
+        id="COM-9997", aspect="modules", element_type="component", title="X"
+    )
+    (op,) = build_operation_list(element, code_operation_addresses(tmp_path))
+    assert op["name"] == "do_it" and op["origin"] == "code"
+    assert op["inputs"] == ["a", "b"] and op["outputs"] == ["str"]
+
+
+@verifies("COM-2565", note="read_element shows each operation once with its origin.")
+def test_operation_origin_in_read_element(tmp_path):
+    import asyncio
+
+    from src.agents.tools import read_element
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "runtime.py").write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.run')\n"
+        "def run():\n    pass\n"
+    )
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="COM-9997",
+            aspect="modules",
+            element_type="component",
+            title="Runtime",
+            attributes={"operations": [{"name": "stop"}]},
+        )
+    )
+    operations = asyncio.run(read_element(storage, "COM-9997"))["attributes"][
+        "operations"
+    ]
+    assert [(op["name"], op["origin"]) for op in operations] == [
+        ("run", "code"),
+        ("stop", "planned"),
+    ]
+
+
+@verifies("COM-2565", note="addresses come from the held index, no time-based cache.")
+def test_code_addresses_follow_changed_files(tmp_path):
+    import os
+
+    from src.code_index.bindings import refresh_held_index
+    from src.mcp import operation_list
+    from src.mcp.operation_list import code_operation_addresses
+
+    assert not hasattr(operation_list, "_ADDRESS_CACHE")
+    (tmp_path / "src").mkdir()
+    module = tmp_path / "src" / "runtime.py"
+    module.write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.run')\n"
+        "def run():\n    pass\n"
+    )
+    assert set(code_operation_addresses(tmp_path)) == {"COM-9997.run"}
+    module.write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.stop')\n"
+        "def stop():\n    pass\n"
+    )
+    stat = module.stat()
+    os.utime(module, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    refresh_held_index(tmp_path)  # the change notification (COM-2590)
+    assert set(code_operation_addresses(tmp_path)) == {"COM-9997.stop"}
+
+
+@verifies("COM-2565", note="a KPI target may name an operation only code has.")
+def test_kpi_target_code_only_operation(tmp_path):
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "runtime.py").write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.run')\n"
+        "def run():\n    pass\n"
+    )
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="COM-9997", aspect="modules", element_type="component", title="Runtime"
+        ),
+        actor="test",
+        intent="create",
+    )
+    kpi = Element(
+        id="KPI-9997",
+        aspect="quality",
+        element_type="kpi",
+        title="Threshold",
+        attributes={"target": {"operation": "COM-9997.run", "minimum": 1}},
+    )
+    storage.write_element(kpi, actor="test", intent="create")
+    kpi.attributes["target"]["operation"] = "COM-9997.missing"
+    with pytest.raises(ValueError, match="unknown operation address"):
+        storage.write_element(kpi, actor="test", intent="update")
+
+
+@verifies(
+    "COM-2565", note="a second call after one changed file re-parses only that file."
+)
+def test_operation_list_incremental_reparse(tmp_path, monkeypatch):
+    """A1: build_operation_list over the held index re-parses only the changed file."""
+    from src.code_index import bindings
+    from src.mcp.operation_list import build_operation_list, code_operation_addresses
+    from src.storage.models import Element
+
+    # Only the notification below refreshes: no background walk races it.
+    monkeypatch.setattr(bindings, "_REFRESH_MIN_S", float("inf"))
+    modules = _write_operation_modules(tmp_path, 5)
+    element = Element(
+        id="COM-9997", aspect="modules", element_type="component", title="Runtime"
+    )
+    parsed: list[str] = []
+    original = bindings._file_bindings
+
+    def spy(path, base):
+        parsed.append(path.name)
+        return original(path, base)
+
+    monkeypatch.setattr(bindings, "_file_bindings", spy)
+    first = build_operation_list(element, code_operation_addresses(tmp_path))
+    assert [op["name"] for op in first] == [f"op{i}" for i in range(5)]
+    assert sorted(p for p in parsed if p.endswith(".py")) == sorted(
+        m.name for m in modules
+    )
+
+    parsed.clear()
+    _touch_with(
+        modules[2],
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.renamed')\n"
+        "def renamed():\n    pass\n",
+    )
+    bindings.refresh_held_index(tmp_path)  # the change notification (COM-2590)
+    second = build_operation_list(element, code_operation_addresses(tmp_path))
+    assert parsed == ["op2.py"]
+    assert {op["name"] for op in second} == {"op0", "op1", "renamed", "op3", "op4"}
+    assert all(op["origin"] == "code" for op in second)
+
+
+@verifies("COM-2565", note="read_element never ast.parses an unchanged file.")
+def test_read_element_no_ast_parse_unchanged(tmp_path, monkeypatch):
+    """A2: read_element over a large code tree parses no unchanged file again."""
+    import ast
+    import asyncio
+
+    from src.agents.tools import read_element
+    from src.code_index import bindings
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element
+
+    # Only the notification below refreshes: no background walk races it.
+    monkeypatch.setattr(bindings, "_REFRESH_MIN_S", float("inf"))
+    modules = _write_operation_modules(tmp_path, 200)
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="COM-9997",
+            aspect="modules",
+            element_type="component",
+            title="Runtime",
+            attributes={"operations": [{"name": "planned_op"}]},
+        )
+    )
+    asyncio.run(read_element(storage, "COM-9997"))
+
+    parsed_sources: list[str] = []
+    original_parse = ast.parse
+
+    def spy(source, *args, **kwargs):
+        parsed_sources.append(source if isinstance(source, str) else "")
+        return original_parse(source, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", spy)
+    operations = asyncio.run(read_element(storage, "COM-9997"))["attributes"][
+        "operations"
+    ]
+    assert parsed_sources == []
+    assert len(operations) == 201
+    assert operations[-1] == {"name": "planned_op", "origin": "planned"}
+
+    changed = (
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.fresh')\n"
+        "def fresh():\n    pass\n"
+    )
+    _touch_with(modules[7], changed)
+    bindings.refresh_held_index(tmp_path)  # the change notification (COM-2590)
+    operations = asyncio.run(read_element(storage, "COM-9997"))["attributes"][
+        "operations"
+    ]
+    assert parsed_sources == [changed]
+    assert "fresh" in {op["name"] for op in operations}
+    assert "op7" not in {op["name"] for op in operations}

@@ -1,26 +1,17 @@
 """CLI commands for spec-editor."""
 
-import shutil
-from importlib import resources
+from collections.abc import Mapping
 from pathlib import Path
 
 import click
-import yaml
 from rich.console import Console
-from rich.table import Table
 
 from src.config import get_logger
 from src.config._data_path import data_path
-from src.config.methodology import load_methodology
-from src.config.settings import (
-    AgentConfig,
-    AgentsConfig,
-    create_provider,
-)
-from src.mcp.metrics import MetricsReport, compute_metrics
-from src.mcp.validator import ValidationReport, validate
-from src.storage.filesystem import FilesystemStorage
-from src.tracing import implements
+from src.tracing import implements, implements_module
+
+implements_module("COM-1452")
+
 
 logger = get_logger(__name__)
 console = Console()
@@ -76,6 +67,7 @@ def _get_version() -> str:
     """Get the installed spec-editor version from package metadata."""
     try:
         from importlib.metadata import version
+
         return version("spec-editor")
     except Exception:
         return "unknown"
@@ -95,6 +87,8 @@ def _quiet_logging() -> None:
 
     import structlog
 
+    from src.utils.log_signature import stamp_signature
+
     for handler in logging.root.handlers[:]:
         logging.root.removeHandler(handler)
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
@@ -102,6 +96,7 @@ def _quiet_logging() -> None:
     structlog.configure(
         processors=[
             structlog.stdlib.add_log_level,
+            stamp_signature,  # COM-956
             structlog.dev.ConsoleRenderer(colors=False),
         ],
         wrapper_class=structlog.stdlib.BoundLogger,
@@ -109,18 +104,312 @@ def _quiet_logging() -> None:
     )
 
 
-@click.group()
+def _is_initialized_project(candidate: Path) -> bool:
+    """True when ``candidate`` is already an initialized spec-editor project."""
+    from src.config.engine import resolve_project_path
+
+    return (
+        resolve_project_path(candidate) is not None
+        or (candidate / "local.yaml").is_file()
+        or (candidate / "project.yaml").is_file()
+        or (candidate / "journal").is_dir()
+    )
+
+
+@implements("COM-600", note="the dispatcher takes the project from FOLDER or -p.")
+def _named_project(
+    ctx: click.Context, commands: Mapping[str, click.Command], args: list[str]
+) -> Path | None:
+    """The project directory the command line names, before dispatch.
+
+    Walks from the top-level command down to the verb, parsing each level
+    without running callbacks. The innermost -p/--path (or ``init FOLDER``)
+    wins; a command with a path option but no value means the current
+    directory. None when no command on the way takes a project. Only already
+    registered commands are looked up, so no plugin is loaded from here.
+    """
+    takes_project = False
+    named = None
+    while args:
+        command = commands.get(args[0])
+        if command is None:
+            head = args[: args.index("--")] if "--" in args else args
+            if "--dry-run" in head:
+                ctx.meta["dry_run"] = True
+            break
+        sub = command.context_class(
+            command,
+            info_name=args[0],
+            parent=ctx,
+            **{**command.context_settings, "resilient_parsing": True},
+        )
+        values, args, _ = command.make_parser(sub).parse_args(list(args[1:]))
+        if values.get("dry_run"):
+            # Dry-run commands must not bind the target path or create runtime/op_events.db.
+            ctx.meta["dry_run"] = True
+            if command.name == "init":
+                ctx.meta["init_dry_run"] = True
+        params = [
+            param
+            for param in command.params
+            # demo's -p is its "output" directory, deleted and rebuilt by the
+            # command, so nothing may be bound there.
+            if ("--path" in param.opts and param.name != "output")
+            or (command.name == "init" and param.name == "folder")
+        ]
+        takes_project = takes_project or bool(params)
+        # FOLDER is declared before -p, so it wins when both are given: the
+        # command then rejects the pair and the -p directory stays untouched.
+        for param in params:
+            value = values.get(param.name)
+            # A path the command itself will reject must not be bound.
+            if isinstance(value, str) and not (
+                getattr(param.type, "exists", False) and not Path(value).exists()
+            ):
+                named = value
+                break
+        if not isinstance(command, click.Group):
+            break
+        commands, ctx = command.commands, sub
+    return Path(named or ".").resolve() if takes_project else None
+
+
+@implements("COM-637", "COM-638", "COM-639")
+class _PluginCommandsGroup(click.Group):
+    """Root group that registers plugin-owned commands on first lookup.
+
+
+    Plugin discovery runs when the CLI resolves a command, never when the
+    module is imported: importing the core (``src.main``) must not load
+    the plugin package; without a plugin the group simply has no extra
+    commands.
+    """
+
+    _plugins_registered = False
+    #: The project of the subcommand that ran; empty until one is dispatched.
+    _ran_in: tuple[Path | None, ...] = ()
+
+    @implements("COM-2875")
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except Exception as exc:
+            report_provider_unavailable(exc, self)
+            raise
+
+    @implements("COM-2852", "COM-2926")
+    def main(self, args=None, *rest, **kwargs):
+        """Run the command line, then the update notice after all its output."""
+        import sys
+
+        argv = list(sys.argv[1:] if args is None else args)
+        self._ran_in = ()
+        try:
+            return super().main(args, *rest, **kwargs)
+        finally:
+            try:
+                # The bare menu runs each command in its own process, which notifies.
+                if self._ran_in:
+                    from src.cli.update_notice import print_update_notice
+
+                    print_update_notice(argv, self._ran_in[0])
+            finally:
+                flush_cli_op_events()
+
+    def _register_plugin_commands(self) -> None:
+        if self._plugins_registered:
+            return
+        self._plugins_registered = True
+        # Plugin-owned CLI commands — discovered via hooks; see docs/PLUGINS.md.
+        from src.hooks import get_plugins
+
+        for plugin in get_plugins():
+            try:
+                plugin.register_cli_commands(self)
+            except Exception:
+                logger.warning("plugin_cli_commands_failed", exc_info=True)
+
+    @implements("COM-1052", note="the plugin's `stats push` / `stats pull`")
+    def add_command(self, cmd, name=None):
+        """A group registered under an existing group's name joins it.
+
+
+        join core's `stats` group instead of replacing `stats tools`.
+        """
+        from src.cli.registry import COMMANDS, OPERATOR, CommandClass
+
+        command_name = name or cmd.name
+        COMMANDS.setdefault(command_name, CommandClass(OPERATOR))
+        existing = self.commands.get(command_name)
+        if (
+            isinstance(existing, click.Group)
+            and isinstance(cmd, click.Group)
+            and existing is not cmd
+        ):
+            for sub in cmd.commands.values():
+                existing.add_command(sub)
+            return
+        super().add_command(cmd, name)
+
+    def format_commands(
+        self, ctx: click.Context, formatter: click.HelpFormatter
+    ) -> None:
+        """Help reads the classification registry (COM-1776).
+
+        Public commands appear in the menu's named groups with an example;
+        operator and redundant ones only under --all-commands.
+        """
+        from src.cli.registry import COMMANDS, GROUPS, OPERATOR, PUBLIC, REDUNDANT
+
+        show_all = ctx.meta.get("all_commands", False)
+        sections: dict[str, list[tuple[str, str]]] = {}
+        for name in self.list_commands(ctx):
+            cmd = self.get_command(ctx, name)
+            if cmd is None or (cmd.hidden and not show_all):
+                continue
+            spec = COMMANDS.get(name)
+            assert spec is not None
+            short = cmd.get_short_help_str(limit=formatter.width)
+            if spec.kind == PUBLIC:
+                title = spec.group
+                short = f"{short}  e.g. {spec.example}"
+            elif not show_all:
+                continue
+            elif spec.kind == OPERATOR:
+                title = "Operator commands"
+            else:
+                assert spec.kind == REDUNDANT
+                title = "Deprecated commands"
+                short = f"{short}  Deprecated: use {spec.replacement}"
+            sections.setdefault(title, []).append((name, short))
+        order = [*GROUPS, "Operator commands", "Deprecated commands"]
+        with formatter.section("Commands"):
+            for title in order:
+                if title in sections:
+                    formatter.write_text(f"{title}:")
+                    with formatter.indentation():
+                        formatter.write_dl(sections[title])
+
+    def list_commands(self, ctx):
+        self._register_plugin_commands()
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx, cmd_name):
+        self._register_plugin_commands()
+        return super().get_command(ctx, cmd_name)
+
+    def resolve_command(self, ctx, args):
+        # Plugin discovery itself may trace. Parse a built-in command's
+        # project option before get_command() can load a plugin from cwd.
+        head = args[: args.index("--")] if "--" in args else args
+        if "--json" in head:
+            ctx.meta["json_output"] = True
+        candidate = _named_project(ctx, self.commands, args)
+        if candidate is not None:
+            import os
+
+            from src.config.engine import resolve_project_path
+            from src.tracing import bind_from_args_or_env
+
+            resolved = resolve_project_path(candidate)
+            project = resolved or candidate
+            ctx.meta["explicit_project"] = project
+            sub_name = next((a for a in head if not a.startswith("-")), "")
+            if not ctx.meta.get("dry_run") and (
+                sub_name not in {"init", "reengineer"}
+                or _is_initialized_project(project)
+            ):
+                bind_from_args_or_env(project, os.environ)
+        name, command, remaining = super().resolve_command(ctx, args)
+        from src.cli.registry import REDUNDANT, classify
+
+        spec = classify(name or "")
+        if spec is not None and spec.kind == REDUNDANT:
+            click.echo(
+                f"'{name}' is deprecated; use `{spec.replacement}` instead.", err=True
+            )
+        return name, command, remaining
+
+
+@implements("COM-2875")
+def format_provider_unavailable(exc: BaseException) -> str | None:
+    """One-line message for an unavailable provider/pool error, else ``None``."""
+    from src.providers.factory import NoPoolAccountError
+
+    limited = getattr(exc, "limited", None)
+    if isinstance(exc, NoPoolAccountError) and isinstance(exc, click.ClickException):
+        message = exc.format_message()  # the preflight's own line (COM-2730)
+    elif isinstance(exc, NoPoolAccountError):
+        message = (
+            "No account is usable; add one with "
+            "spec-editor account setup ALIAS --provider claude-code"
+        )
+    elif limited is not None:
+        message = (
+            f"Account {limited.account_id}: {limited.reason}; "
+            f"resets at {limited.reset_at.isoformat()}"
+        )
+    else:
+        return None
+    return " ".join(message.split())
+
+
+@implements("COM-2875")
+def report_provider_unavailable(exc: Exception, root: _PluginCommandsGroup) -> None:
+    message = format_provider_unavailable(exc)
+    if message is None:
+        return
+    root._ran_in = ()
+    raise click.ClickException(message) from None
+
+
+@implements("COM-2926", "COM-2926.flush_cli_op_events", silent=True)
+def flush_cli_op_events() -> None:
+    """Flush queued operation events and stop the writer before shutdown."""
+    from src.tracing import stop_event_writer
+
+    stop_event_writer()
+
+
+def _print_all_commands(ctx, value: bool) -> None:
+    """--all-commands: print the help with operator and deprecated commands."""
+    if not value or ctx.resilient_parsing:
+        return
+    ctx.meta["all_commands"] = True
+    click.echo(ctx.get_help())
+    ctx.exit(0)
+
+
+@click.group(cls=_PluginCommandsGroup, invoke_without_command=True)
 @click.version_option(version=_get_version(), prog_name="spec-editor")
+@click.option(
+    "--no-menu", is_flag=True, help="Print the usage text instead of opening the menu"
+)
+@click.option(
+    "--all-commands",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=lambda ctx, param, value: _print_all_commands(ctx, value),
+    help="List every command, including operator and deprecated ones",
+)
 @click.pass_context
-@implements("SRC-008")
-@implements("MOD-005")
-def cli(ctx):
+@implements(
+    "MOD-005",
+    "COM-1371",
+    "COM-1537",
+    note="bind the process project before any subcommand's",
+)
+@implements("REQ-157")
+@implements("COM-1776")
+def cli(ctx, no_menu):
     """Spec Editor — AI agents for requirements development.
 
+    \f
     Prints a "Project: <path>" (or "No project detected") preamble line
     before every subcommand runs — suppressed when ``--json`` appears
     anywhere in the invoked command line (so ``--json`` output stays
-    parseable without slicing) or when the ``SPEC_EDITOR_QUIET``
+    parseable without slicing), for the ``mcp`` command (COM-2812) or when the ``SPEC_EDITOR_QUIET``
     environment variable is set to ``"1"``. In that same quiet mode, log
     output (structlog has no explicit configuration on this path, so it
     defaults to printing every call straight to stdout) is redirected to
@@ -130,11 +419,38 @@ def cli(ctx):
     """
     import os
     import sys
-    from pathlib import Path
 
     from rich.console import Console
 
     from src.config.engine import resolve_project_path
+
+    if ctx.invoked_subcommand is None:
+        # REQ-157: bare `spec-editor` opens the menu in a TTY, else the usage text.
+        from src.cli import menu
+
+        if no_menu or not menu.is_interactive():
+            click.echo(ctx.get_help())
+            ctx.exit(0)
+        for candidate in [Path.cwd(), Path.cwd().parent, Path.cwd().parent.parent]:
+            found = resolve_project_path(candidate)
+            if found is not None or (candidate / "local.yaml").exists():
+                menu.run_menu(
+                    ctx.command, str(found if found is not None else candidate)
+                )
+                ctx.exit(0)
+        menu.run_menu(ctx.command, None)
+        ctx.exit(0)
+
+    # COM-2812: the stdio MCP command's stdout carries only JSON-RPC, so ``mcp``
+    # gets no preamble and its log output goes to stderr from the start.
+    quiet = (
+        ctx.invoked_subcommand == "mcp"
+        or "--json" in sys.argv
+        or bool(ctx.meta.get("json_output"))
+        or os.environ.get("SPEC_EDITOR_QUIET") == "1"
+    )
+    if quiet:
+        _quiet_logging()
 
     cwd = Path.cwd()
     project = None
@@ -146,12 +462,45 @@ def cli(ctx):
             project = resolved if resolved is not None else candidate
             break
 
+    if "explicit_project" in ctx.meta:
+        project = ctx.meta["explicit_project"]
+
     ctx.ensure_object(dict)
     ctx.obj["project_path"] = str(project) if project else None
+    if isinstance(ctx.command, _PluginCommandsGroup):
+        ctx.command._ran_in = (project,)
 
-    quiet = "--json" in sys.argv or os.environ.get("SPEC_EDITOR_QUIET") == "1"
+    # first traced call.
+    from src.tracing import PROCESS_PROJECT_ENV, bind_from_args_or_env
+
+    bind_to = project
+    env_project = (
+        Path(os.environ[PROCESS_PROJECT_ENV]).resolve()
+        if bind_to is None and os.environ.get(PROCESS_PROJECT_ENV)
+        else None
+    )
+    target_to_bind = bind_to if bind_to is not None else env_project
+    if (
+        not ctx.meta.get("dry_run")
+        and not ctx.meta.get("init_dry_run")
+        and target_to_bind is not None
+        and (
+            ctx.invoked_subcommand not in {"init", "reengineer"}
+            or _is_initialized_project(target_to_bind)
+        )
+    ):
+        bound = bind_from_args_or_env(bind_to, os.environ)
+        # Init enables the journal after writing the scaffold. Resolving
+        # the runtime core here would write before --dry-run is handled.
+        if ctx.invoked_subcommand != "init":
+            from src.tracing import resolve_native_core
+
+            try:
+                resolve_native_core(bound)
+            except ValueError as exc:
+                raise click.UsageError(str(exc)) from exc
+
     if quiet:
-        _quiet_logging()
         return
 
     c = Console()
@@ -166,17 +515,24 @@ def cli(ctx):
 # SpecEditorPlugin.register_cli_commands below instead of here; see
 # docs/PLUGINS.md).
 from src.cli import (
+    commands_agents,  # noqa: E402, F401
+    commands_archive,  # noqa: E402, F401
+    commands_build,  # noqa: E402, F401
     commands_core,  # noqa: E402, F401
     commands_diff,  # noqa: E402, F401
+    commands_dispatcher,  # noqa: E402, F401
     commands_edit,  # noqa: E402, F401
     commands_export,  # noqa: E402, F401
     commands_export_helpers,  # noqa: E402, F401
+    commands_gate,  # noqa: E402, F401
     commands_ingest,  # noqa: E402, F401
     commands_init,  # noqa: E402, F401
     commands_license,  # noqa: E402, F401
     commands_methodology,  # noqa: E402, F401
     commands_migrate,  # noqa: E402, F401
-    commands_shutdown,  # noqa: E402, F401
+    commands_profile,  # noqa: E402, F401
+    commands_ui,  # noqa: E402, F401
+    commands_update,  # noqa: E402, F401
     commands_view,  # noqa: E402, F401
 )
 
@@ -185,14 +541,46 @@ from src.cli.commands_license import license_group
 
 cli.add_command(license_group)
 
-# Plugin-owned CLI commands — discovered via hooks; see docs/PLUGINS.md.
-try:
-    from src.hooks import get_plugins
+from src.cli.commands_vscode import vscode_group  # noqa: E402
 
-    for _plugin in get_plugins():
-        try:
-            _plugin.register_cli_commands(cli)
-        except Exception:
-            pass
-except ImportError:
-    pass
+cli.add_command(vscode_group)
+
+# Project settings menu with the Hosts section (REQ-123)
+from src.cli.commands_config import config_group  # noqa: E402
+
+cli.add_command(config_group)
+
+# The owner's write_approval queue for role MEMORY entries (COM-053)
+from src.cli.commands_memory import memory_group  # noqa: E402
+
+cli.add_command(memory_group)
+
+from src.cli.commands_stats import stats_group  # noqa: E402
+
+cli.add_command(stats_group)
+
+# The owner's trace-level command (COM-857)
+from src.cli.commands_trace import log_cmd, trace_group  # noqa: E402
+
+cli.add_command(trace_group)
+
+
+cli.add_command(log_cmd)
+
+# Audit trail for a role's adaptive SOUL/skill changes (COM-104, COM-106)
+from src.cli.commands_adaptation import adaptation_group  # noqa: E402
+
+cli.add_command(adaptation_group)
+
+# Plugin inventory and alternative-implementation choice (COM-1022, COM-1023)
+from src.cli.commands_plugins import plugins_group  # noqa: E402
+
+cli.add_command(plugins_group)
+
+from src.cli.commands_chatgpt import account_group  # noqa: E402
+
+cli.add_command(account_group)
+
+from src.cli.commands_profile import profile_group  # noqa: E402
+
+cli.add_command(profile_group)

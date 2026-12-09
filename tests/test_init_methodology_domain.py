@@ -75,6 +75,9 @@ class _FakeGenerator:
 @pytest.fixture
 def fake_generator(monkeypatch):
     monkeypatch.setattr(commands_init, "MethodologyGenerator", _FakeGenerator)
+    monkeypatch.setattr(
+        commands_init, "_provider_for_generation", lambda *a, **kw: object()
+    )
 
 
 # ======================================================================
@@ -83,13 +86,19 @@ def fake_generator(monkeypatch):
 
 
 class TestNonInteractiveDomainSelection:
-    def test_domain_text_matching_waterfall_picks_it(self, runner: CliRunner, tmp_path: Path):
+    def test_domain_text_matching_waterfall_picks_it(
+        self, runner: CliRunner, tmp_path: Path
+    ):
         proj = tmp_path / "proj"
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--domain", "software requirements waterfall project",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--domain",
+                "software requirements waterfall project",
             ],
         )
         assert result.exit_code == 0, result.output
@@ -105,8 +114,12 @@ class TestNonInteractiveDomainSelection:
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--domain", "quantum biology greenhouse logistics",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--domain",
+                "quantum biology greenhouse logistics",
             ],
         )
         assert result.exit_code == 0, result.output
@@ -117,7 +130,7 @@ class TestNonInteractiveDomainSelection:
         self, runner: CliRunner, tmp_path: Path
     ):
         proj = tmp_path / "proj"
-        result = runner.invoke(cli, ["init", str(proj), "--non-interactive"])
+        result = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
         assert data["name"] == "waterfall"
@@ -130,15 +143,25 @@ class TestNonInteractiveDomainSelection:
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--methodology", "waterfall-ru", "--domain", "irrelevant",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--methodology",
+                "waterfall-ru",
+                "--domain",
+                "irrelevant",
             ],
         )
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
         assert "waterfall-ru" not in str(proj)  # sanity: not checking the path
         # waterfall-ru.yaml's own description is Russian.
-        assert "каскадная" in data["description"] or "waterfall" in data["name"]
+        assert (
+            "\u043a\u0430\u0441\u043a\u0430\u0434\u043d\u0430\u044f"
+            in data["description"]
+            or "waterfall" in data["name"]
+        )
 
 
 # ======================================================================
@@ -154,9 +177,14 @@ class TestNonInteractiveGeneration:
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--domain", "mobile banking",
-                "--generate-methodology", "--yes",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--domain",
+                "mobile banking",
+                "--generate-methodology",
+                "--yes",
             ],
         )
         assert result.exit_code == 0, result.output
@@ -182,8 +210,13 @@ class TestNonInteractiveGeneration:
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--domain", "mobile banking", "--generate-methodology",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--domain",
+                "mobile banking",
+                "--generate-methodology",
             ],
         )
         assert result.exit_code != 0
@@ -196,8 +229,12 @@ class TestNonInteractiveGeneration:
         result = runner.invoke(
             cli,
             [
-                "init", str(proj), "--non-interactive",
-                "--generate-methodology", "--yes",
+                "init",
+                "-p",
+                str(proj),
+                "--non-interactive",
+                "--generate-methodology",
+                "--yes",
             ],
         )
         assert result.exit_code != 0

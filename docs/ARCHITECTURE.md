@@ -1,16 +1,19 @@
 # Architecture
 
+<!-- @implements COM-613 -->
+<!-- @implements REQ-010 -->
+
 Spec Editor turns requirements documents into structured specifications
 using multiple AI agents in debate.
 
 ## Pipeline
 
 ```
-sources_raw/*    →  [ingestion]  →  source/*.md   →  [spec-editor run]  →  aspects/*.md
+sources_raw/*    →  [ingestion]  →  source/*.md   →  [spec-editor agents start]  →  aspects/*.md
 (PDF, chat logs)     (auto)          (cleaned)          (agents debate)      (structured spec)
 ```
 
-Ingestion runs automatically on `spec-editor run`:
+Ingestion runs automatically on `spec-editor agents start`:
 1. Scans `sources_raw/` for new files (PDF, TXT, Telegram messages)
 2. Classifies requirement vs spam (LLM batch)
 3. Extracts structured facts → `source/filtered_*.md`
@@ -31,6 +34,17 @@ Each skill has a focused prompt and toolset defined in `skills.yaml`.
 
 Agents use **blind voting** (4 strategies: consensus, majority, weighted, debate)
 to resolve disagreements without anchoring bias.
+
+### LLM Providers and the Coding Backend
+
+<!-- @implements COM-1461 -->
+Every LLM call is built from one provider factory decision (COM-194). For a
+coder run, the routing rung is the only source of the coding backend: the
+rung in `delivery/routing.yaml` names an `llm.models` record in
+`config/llm.models.yaml`, and that record's provider (claude-code, ChatGPT or
+another known backend) is the backend of the attempt. There is no
+`coding.backend` setting in `local.yaml` or anywhere else. The chosen
+backend is recorded as `provider` in the run's `run/start` journal entry.
 
 ### Language Support
 
@@ -65,17 +79,16 @@ keys — never as a nested `attributes:` block — under `Element.attributes` in
 memory. Which keys are valid for which `(aspect, element_type)` is declared per
 methodology (`methodology.yaml`), not hardcoded in the model. On read, the
 parser classifies each unrecognised frontmatter key using that methodology
-schema: a declared attribute name becomes an `attributes` entry, a declared
-relationship type name becomes a relationship, and anything else falls back to
-the legacy shorthand rule (string / list-of-string → relationship, everything
-else → attribute) so older files without a methodology never fail to parse.
+schema: a declared attribute name becomes an `attributes` entry and a declared
+relationship type name becomes a relationship. Unclassified strings and lists
+of strings are treated as relationships; other values become attributes.
 `write_element`'s `attributes` parameter is validated against the methodology
 and coerced to the declared type; `run_validate` reports undeclared attributes
 or type mismatches as warnings (`attribute_undeclared`, `attribute_type`), not
 errors — invalid or unknown attributes are stored losslessly rather than
 rejected.
 
-**External channel sync (inbound).** `spec-editor analyze --channel
+**External channel sync (inbound).** `spec-editor source add --channel
 <type[:name]>` (`src/cli/commands_ingest.py`) pulls one configured `chat`/
 `tracker` channel (`local.yaml: channels:`) on demand, mirrors its items into
 `sources_raw/` in the same Markdown shape
@@ -98,12 +111,10 @@ version that was never stored. Disabled together with the journal
 
 `element/changed` events carry `before_hash`/`after_hash`/`path` (created:
 `before_hash=null`; deleted: `after_hash=null`; a merged write carries
-both) — optional fields, so older events on disk without them still read
-back fine. The `element_versions` projection
+both). The `element_versions` projection
 (`src/journal/projections/element_versions.py`) folds these into, per
 element, a version list (`{seq, ts, run_id, agent, action, before_hash,
-after_hash}`) and a `current_hash`; a version whose event predates these
-fields folds in as `unknown` rather than erroring.
+after_hash}`) and a `current_hash`.
 
 `src/diff/` computes two things from a pair of stored versions, using the
 same methodology-aware parser (`ParseSchema`) the storage layer itself
@@ -152,7 +163,7 @@ Supported languages: Python, TypeScript, JavaScript, Go, Java, Kotlin, Rust.
 
 ### MCP Server
 
-40+ tools exposed via Model Context Protocol. External AI agents (Claude Code, Zed, Cursor)
+90 tools exposed via Model Context Protocol. External AI agents (Claude Code, Zed, Cursor)
 can read your specification:
 
 ```bash
@@ -204,13 +215,13 @@ memory:             MemoryProvider ABC              file, none
 
 Each subsystem has a factory function (`create_*`) that reads `local.yaml`,
 dispatches on `backend:` key, and falls back to a sensible local-first default.
-A plugin can register further subsystems this way — e.g. the Pro plugin adds
+A plugin can register further subsystems this way — e.g. the plugin adds
 `templates:`/`enforcement:` for its architectural code-generation feature.
 
 ### Plugins (`src/hooks.py`, `plugins/`)
 
 The OSS core works only with the requirements model; anything beyond that
-belongs to a plugin (today: a private Pro plugin, gitignored).
+belongs to a plugin (today: a private plugin, gitignored).
 Plugins extend the core through `SpecEditorPlugin` — MCP tools/schemas, CLI
 commands, agent roles, an `on_run` hook, HTTP routes, journal projections
 and event kinds, background services, `spec_editor_system` subcommands, a
@@ -252,7 +263,7 @@ room rather than growing the layer without bound.
 | persona | the agent's existing skill/role prompt | — | human |
 | customer / product (shared) | `<project>/memory/CUSTOMER.md` | 1500 chars | any agent with policy `customer: write` |
 | personal long-term | `<project>/memory/agents/<agent_key>/MEMORY.md` | 2200 chars | the agent itself |
-| episodic | FTS5 (or LIKE-scan fallback) over the journal, `<project>/journal/fts.sqlite` | on demand | automatic |
+| episodic | Bounded FTS5 recall over useful journal kinds, `<project>/runtime/events.db` search tables | on demand | automatic |
 | task context | the caller-supplied brief/elements for the current task | per task | caller |
 
 `persona + customer + personal` is the *stable prefix*: each provider
@@ -280,7 +291,29 @@ memory:
   customer_limit: 1500
   personal_limit: 2200
   episodic: true
+  episodic_limits:
+    payload_max_chars: 2000
+    retention_days: 30
+    max_bytes: 134217728
+    daily_growth_bytes: 40000000
 ```
+
+Episodic recall uses one indexer per project, a cross-process lock, WAL,
+and one short-lived connection at a time. Agent initialization does not
+index events. The primary-key high-water mark commits with each batch;
+database errors skip the pass without resetting it. Only useful event
+kinds are retained; payload text is truncated before FTS indexing, old
+rows expire, and SQLite page limits bound file size and daily growth.
+FTS5 is required. `RoleMemoryProvider` supplies episodic recall once per
+turn; journal element queries use the journal's separate subject index.
+
+Set `memory.episodic: false` to stop recall and opening the episodic
+database. To replace an existing index, keep that setting false and run
+`spec-editor memory rebuild-episodic --path .`. This explicit maintenance
+operation builds a new database from the journal, enforces unique event
+sequences and `(element, seq)` pairs, and publishes it atomically. It leaves
+memory off; set `episodic: true` after a successful rebuild. An index with
+the old schema is refused until rebuilt.
 
 Disable memory entirely for a project with `memory: {backend: none}`,
 or globally with the `SPEC_EDITOR_MEMORY=0` environment variable — both
@@ -311,7 +344,7 @@ Once a route's suspension elapses, exactly **one recovery attempt** is
 admitted: success resumes it (failure window cleared), failure re-suspends
 it immediately (bypassing the normal `failures` threshold). If every route
 in the chain is currently suspended, `complete()` raises
-`AllRoutesSuspended` rather than trying a suspended route as a last
+`AllRoutesSuspendedError` rather than trying a suspended route as a last
 resort — a profile that needs an always-available fallback should set
 `suspension.enabled: false` on itself instead.
 
@@ -334,9 +367,7 @@ same-named role: methodology `roles:` → `agents.yaml: roles:`.
 `AgentRegistry.instantiate_role(role, key?, overrides?)` composes a fresh
 `AgentSpec` from a role template. `spec-editor init` writes a v2
 `agents.yaml` instantiated from the methodology's roles when it declares
-any; the analysis supervisor's `_resolve_agent_keys` picks agents whose
-role has `analysis: true` ahead of the legacy hardcoded agent pair, when
-no configured team has analytic members.
+any. Analysis roles are marked with `analysis: true`.
 
 A plugin can extend this with its own delegation and team-composition
 model — see the "Plugins" section above.
@@ -346,17 +377,90 @@ model — see the "Plugins" section above.
 | Command | What it does |
 |---------|-------------|
 | `spec-editor init` | Create new project |
-| `spec-editor run` | Launch agent dialogue |
-| `spec-editor run -r N` | Run exactly N rounds |
+| `spec-editor agents start` | Start the agent workers |
 | `spec-editor demo` | Quick demo (no LLM needed) |
 | `spec-editor view` | Interactive Mermaid graph |
 | `spec-editor status` | Element and metric summary |
 | `spec-editor validate` | Check reference integrity |
 | `spec-editor export` | Export to SRS/TRLC/OpenAPI/Jira |
-| `spec-editor analyze` | Analyze new requirements for duplicates |
+| `spec-editor source add` | Add a requirement source (`--analyse-now` analyses it at once) |
 | `spec-editor mcp` | Start MCP server |
-| `spec-editor decisions` | View architecture decisions |
 | `spec-editor diff --run\|--change\|--element\|--since` | Show a ChangeSet: what changed, in exactly one scope |
 
 A commercial plugin can add further commands on top of these — see the
 "Plugins" section above.
+
+
+## Settings: three places
+
+`src.config.layered_settings.load_settings` is the single entry to settings.
+Layers, later over earlier: package defaults, the installation host element
+(`HOST-*` with `installation: true` in the home project; machine facts),
+the project's `local.yaml` (policy only), `~/.spec-editor/user.yaml`
+(accounts by alias, licence key, secrets, UI preferences, never a token),
+environment (`SPEC_EDITOR__<KEY>`). `validate` reports misplaced keys
+(`check_misplaced_settings`); `spec-editor migrate settings` moves them and
+journals the move.
+
+## Old trace map (TraceMapView)
+
+Under REQ-178 and REQ-180, Design × Graph offers Traces (`view=trace`) and
+Model (`view=atlas`), both opening the embedded Atlas. The old `TraceMapView`
+stays registered only for Run × image until Atlas run views exist. Its
+[`lifecycle` registry entry](../packages/frontend/src/shell/timelineSection.ts)
+mounts `RunImageView`, which renders `TraceMapView`, at
+`?time=run&media=image&view=lifecycle`.
+
+The old trace map is not reachable from Design × Graph, including when an older
+Atlas bundle shows the traces availability notice. The old graph editor is not
+restored.
+
+Both tiles register the same host-chrome component. Its host root is marked with
+`data-spec-id="REQ-178"` and `view-trace` or `view-atlas` for the active tile;
+`view-trace` in Design × Graph identifies embedded Atlas. The host passes a mount-time
+`initialView`; Traces requests `representation: 'traces'` and, when the optional
+`atlas.loadPrepared` catalogue supplies one, the prepared view's ID. Atlas starts
+with the default view. Once a prepared view is open, tile switches control its
+`representation` without remounting it. Opening a different prepared view or
+project creates a new mount keyed by project and view. `onViewChange` keeps the
+selected tile and `view=trace` / `view=atlas` in step, including browser history.
+Both matrix tiles carry `data-spec-id="REQ-178"`. The acceptance scenario enters
+Design × Graph from Run × image, clicks Traces and Model, then checks that Back
+restores each tile before returning to the previous Run section:
+
+```sh
+packages/e2e/run.sh --no-report --grep @design-graph-two-views --reporter=list
+```
+
+Atlas bundle version 0.2.0 introduces these navigation options. Earlier bundles
+show the dismissible traces notice in the host toolbar. With a current bundle,
+an unavailable representation resolves to map and Atlas provides its dismissible
+view report; the host follows the resolved representation. Without a prepared
+catalogue containing traces, requesting Traces therefore opens map with that
+report. The host does not manufacture a prepared view or use a tile ID as a
+prepared view ID.
+
+Journal consolidation (COM-2136, COM-2137; analysis SRC-1282): events,
+projection checkpoints and the bounded FTS5 search index share
+`runtime/events.db` with WAL. Search retains only allowed kinds and truncated
+searchable fields, not whole event payloads. All journal consumers use
+`src/journal/reader.py`; cold history is the single `runtime/journal_archive.db`
+attachment. Operation events retain their separate store (COM-1058).
+
+With the engine stopped, run `spec-editor migrate journal-store -p . --yes`.
+This snapshots the old SQLite databases using SQLite backup (including WAL),
+merges and verifies event history, rebuilds projections/search and retires the
+JSONL, JSON projection and separate FTS artifacts. Failures restore the snapshot.
+`runtime/migrations/journal-store-report.json` records before/after disk bytes,
+store/FTS bytes, and measured milliseconds for `load_card`, `list_all_elements`
+and `delivery_board`, with the sampled element ID. A missing element ID denotes
+an empty model. Sizes exclude the offline rollback snapshot, whose bytes are
+reported separately. Read times are one fresh-cache sample per operation, not
+performance guarantees. The migration is explicit and journaled (REQ-010).
+
+To reverse before resuming writes, run
+`spec-editor migrate journal-store-rollback -p . --yes`. It restores the offline
+`runtime/migrations/journal-store-rollback.zip`; this backup is never a reader
+source. An interrupted migration leaves this snapshot for explicit rollback
+before retry. Rollback restores the pre-migration state, so perform it before
+new writes. Preview either command with `--dry-run`.

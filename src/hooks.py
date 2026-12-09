@@ -17,8 +17,41 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from src.tracing import implements
+
 if TYPE_CHECKING:
     from src.journal.projections.base import Projection
+
+
+class ToolNameShadowedError(RuntimeError):
+    """A plugin tried to register an MCP tool name core already holds."""
+
+
+@implements("COM-2027", note="no first-wins/override registration.")
+def merge_plugin_tools(
+    handlers: dict[str, Callable[..., Any]],
+    extra: Mapping[str, Callable[..., Any]] | None,
+    plugin: object,
+) -> None:
+    """Add ``extra`` to ``handlers``; a name core already holds stays core's.
+
+
+    Operator 31.10: a duplicate is logged and the plugin's version skipped, never
+    raised at startup (build bbcb08c6 could not start the server); a test keeps
+    the registry free of duplicates.
+    """
+    for name, fn in (extra or {}).items():
+        if name in handlers:
+            import logging
+
+            logging.getLogger(__name__).error(
+                "plugin %s registers tool %r, which is already registered by core; "
+                "the plugin's version is skipped",
+                type(plugin).__name__,
+                name,
+            )
+            continue
+        handlers[name] = fn
 
 
 # ── HTTP route extension point (phase 11.1) ──
@@ -190,12 +223,10 @@ class SpecEditorPlugin(ABC):
         agent directly — see ``docs/PLUGINS.md`` for which tools a given
         plugin uses this for and why.
 
-        A handler registered here under a name the core server already
-        wired in ``_inject_project_tools`` (e.g. ``changeset_get``) WINS —
-        it is applied after core's own wiring — which is how a plugin can
-        override core's own version of a tool under the same name (see
-        ``docs/PLUGINS.md``). For every other name this is an ordinary
-        addition.
+        A name core already holds is refused: the merge raises
+        :class:`ToolNameShadowedError` naming the tool (see
+        :func:`merge_plugin_tools`). A plugin extends a core tool through
+        an extension point, never by redefining it.
 
         The server itself drops any returned name whose latency class
         (see :meth:`mcp_server_tool_classes`) is ``"write"`` — including
@@ -225,12 +256,61 @@ class SpecEditorPlugin(ABC):
         """
         return {}
 
+    @implements("COM-534", note="extension point of a core tool name (COM-2028).")
+    def analysis_doc_checker(
+        self, storage, project_path: str
+    ) -> Callable[..., dict] | None:
+        """The plugin's own implementation of core's ``check_analysis_doc``
+        tool, called with the tool's arguments; ``None`` keeps the open-core
+        check (``src/agents/open_core_analysis.py``).
+
+
+        """
+        return None
+
+    def analysis_doc_check_schema(self) -> dict | None:
+        """The ``check_analysis_doc`` schema (description, inputSchema) that
+        goes with :meth:`analysis_doc_checker`; ``None`` keeps core's."""
+        return None
+
+    @implements("COM-2028", note="extension point of a core tool name.")
+    def changeset_builder(
+        self, storage, project_path: str
+    ) -> Callable[..., dict] | None:
+        """The plugin's own implementation of core's ``changeset_get`` tool
+        (further scope kinds, code deltas), called with the tool's arguments;
+        ``None`` keeps the spec-only core one (``src/mcp/diff_tools.py``).
+
+
+        """
+        return None
+
+    async def sync_all_channels(
+        self, storage, project_path: str, direction: str = "both"
+    ) -> dict | None:
+        """Extension point of the ``sync_channel`` tool: sync every enabled
+        channel (``direction`` is ``both``, ``in`` or ``out``).
+
+        Return the result dict, or ``None`` when this plugin does not sync
+        channels. ``sync_channel`` called without a ``channel_type`` uses the
+        first plugin that answers.
+        """
+        return None
+
     def register_cli_commands(self, cli_group) -> None:
         """Register additional Click commands on the spec-editor CLI group.
 
         Called from cli/commands.py after core commands are loaded.
         """
         pass
+
+    def register_cli_menu_entries(self) -> list[dict]:
+        """Return interactive-menu entries (REQ-158) for this plugin's commands.
+
+        Each dict: {label, argv, takes_terminal?, print_only?}; ``argv`` must
+        name a command registered by :meth:`register_cli_commands`.
+        """
+        return []
 
     def register_agent_roles(self) -> list[dict]:
         """Return additional agent role definitions.
@@ -252,7 +332,7 @@ class SpecEditorPlugin(ABC):
         """Handle a run request.
 
         Called on every ``spec-editor run``.  The default ``mode`` is
-        ``"spec"`` (analytics team).  Pro plugins can return an
+        ``"spec"`` (analytics team).  plugins can return an
         ``asyncio.Task`` to run the coding team in parallel.
 
         Returns:
@@ -276,7 +356,7 @@ class SpecEditorPlugin(ABC):
         """
         return []
 
-    def register_projections(self) -> dict[str, "Projection"]:
+    def register_projections(self) -> dict[str, Projection]:
         """Return additional read-model projections, keyed like
         ``src/journal/projections/__init__.py``'s ``PROJECTIONS``.
 
@@ -315,6 +395,21 @@ class SpecEditorPlugin(ABC):
         """
         return {}
 
+    @implements("COM-2111")
+    def session_task_provider(self) -> Any:
+        """Plan tasks and their done check for interactive agent sessions.
+
+        Return an object with ``plan_tasks(project_path) -> list[dict]``,
+        ``task_claimed(project_path, row) -> None`` (called before a session
+        starts work on a task) and
+        ``done_gate(project_path, row, report, files_changed) -> str``
+        (``""`` when the task passes), or ``None`` when the plugin keeps no
+        plans. Used by ``src/mcp/session_tasks.py``.
+
+
+        """
+        return None
+
     def on_init_project(self, project_path: str) -> None:
         """Called once from ``spec-editor init`` after the core project
         scaffold (methodology.yaml, aspects/, ...) is written, so a
@@ -330,11 +425,11 @@ class SpecEditorPlugin(ABC):
     def build_reengineer_tools(
         self, project_path: str, code_dir: str
     ) -> dict[str, Callable[..., Any]] | None:
-        """Return tool-name -> handler overrides for ``spec-editor run
-        --reengineer`` (reverse-engineering an existing codebase into spec
+        """Return tool-name -> handler overrides for ``spec-editor agents
+        reengineer`` (reverse-engineering an existing codebase into spec
         elements), or ``None`` if this plugin doesn't support it.
 
-        ``src/main.py``'s ``run`` command calls this (via
+        The reengineer worker calls this (via
         :func:`get_plugins`, never a direct import — reengineering reads
         an arbitrary code tree, squarely a plugin-owned code-index/
         implementation territory) instead of building a plugin's own
@@ -342,7 +437,7 @@ class SpecEditorPlugin(ABC):
         plugin module. Typical keys:
         ``get_file_tree``, ``search_code``, ``read_file``,
         ``search_symbol``, ``search_semantic`` — bound to ``code_dir``,
-        not the project's own ``source/`` directory. ``run --reengineer``
+        not the project's own ``source/`` directory. A reengineer run
         raises a clear error when every installed plugin returns
         ``None`` (or none is installed) instead of silently degrading.
         """
@@ -395,9 +490,9 @@ class SpecEditorPlugin(ABC):
 #
 # A profile answers one question — which plugins does this process run —
 # as data, instead of leaving the answer to whatever discovery happens to
-# find on the filesystem. That is what turns the OSS/Pro boundary from a
+# find on the filesystem. That is what turns the core/plugin boundary from a
 # statement in ``docs/PLUGINS.md`` into something CI can execute: run the
-# suite under ``SPEC_EDITOR_PROFILE=oss`` and no Pro plugin is loaded — or
+# suite under ``SPEC_EDITOR_PROFILE=oss`` and no plugin is loaded — or
 # even imported (see ``_discover``: the profile gate runs *before* every
 # import, so a disabled plugin never reaches ``sys.modules``).
 #
@@ -411,7 +506,7 @@ PROFILE_ENV_VAR = "SPEC_EDITOR_PROFILE"
 #: The discovery sources a profile can set a policy for, and the values
 #: :attr:`PluginOrigin.source` takes. ``builtin`` means the plugin ships
 #: inside ``src/`` as part of spec-editor-core; the other two mean it was
-#: installed or dropped in alongside. That distinction is the OSS/Pro
+#: installed or dropped in alongside. That distinction is the core/plugin
 #: boundary, which is why a profile can speak in these terms directly.
 KNOWN_PLUGIN_SOURCES = frozenset({"builtin", "entry_point", "directory"})
 
@@ -426,7 +521,7 @@ class PluginProfileError(RuntimeError):
     """A profile was named but could not be loaded or parsed.
 
     Raised rather than falling back to "enable everything": a process that
-    asked for the ``oss`` profile and silently got the Pro plugin anyway is
+    asked for the ``oss`` profile and silently got the plugin anyway is
     the precise failure this mechanism exists to prevent, and it is one
     nobody would notice until a release shipped.
     """
@@ -439,7 +534,7 @@ class PluginProfile:
     Three levels decide, most specific first: a per-id entry under
     ``plugins:``, then a per-source entry under ``defaults:``, then the
     single ``default:``. The middle level is the one that matches how the
-    OSS/Pro boundary is actually drawn — by *where a plugin comes from*,
+    core/plugin boundary is actually drawn — by *where a plugin comes from*,
     not by its name. A built-in ships inside ``src/`` and is therefore core;
     an entry point or a ``plugins/`` directory is something installed
     alongside. Saying that once, by source, keeps a profile correct when a
@@ -501,7 +596,7 @@ def _coerce_enabled(plugin_id: str, value: Any, source: Path) -> tuple[bool, dic
     Accepts the two spellings a profile author would reach for: a plain
     boolean (YAML's ``on``/``off``/``true``/``false``) or a mapping with
     ``enabled`` and/or ``config``. Anything else is an error rather than a
-    guess — a typo that silently enabled the Pro plugin would defeat the
+    guess — a typo that silently enabled the plugin would defeat the
     point of the file.
     """
     if isinstance(value, bool):
@@ -688,6 +783,101 @@ def discover_plugins() -> list[SpecEditorPlugin]:
     return [instance for _origin, instance in _discover()]
 
 
+@implements("COM-1694")
+def _journal_load_failure(plugin: str, exc: BaseException) -> None:
+    """
+
+    Journal ``plugins/load-failed {plugin, error}`` at warning level so the
+    Ops tick can open an incident. Best-effort: ``emit`` never raises.
+    """
+    from src.tracing import emit_op_event
+
+    try:
+        emit_op_event(
+            "plugins/load-failed",
+            "warn",
+            "plugins/load-failed",
+            {
+                "plugin": plugin,
+                "error": f"{type(exc).__name__}: {exc}",
+                "level": "warning",
+            },
+            element_id="COM-1694",
+            operation="journal_load_failure",
+            delivery=True,
+            outcome="refused",
+            duration_ms=0.0,
+        )
+    except RuntimeError:
+        # No project is bound (``spec-editor --help``): nowhere to journal to.
+        pass
+
+
+@implements("COM-1694")
+def report_plugin_load_failure(project_path: str | Path) -> list[str]:
+    """
+
+    At server start compare the plugins now loaded with the ``plugins/loaded``
+    of the previous start; journal ``plugins/load-failed {plugin, error}`` at
+    warning level for each plugin that is missing. A plugin whose load raised
+    is journaled where the exception is caught (:func:`_journal_load_failure`).
+    Returns the ids reported missing.
+    """
+    from src.journal.reader import JournalReader
+
+    previous: list[str] = []
+    for event in JournalReader(project_path).iter_events(kinds=["plugins/loaded"]):
+        previous = [p.get("id", "") for p in event.payload.get("plugins", [])]
+    current = {origin.plugin_id for origin in get_plugin_origins()}
+    missing = [pid for pid in previous if pid and pid not in current]
+    for pid in missing:
+        _journal_load_failure(
+            pid, ImportError(f"plugin {pid} missing from plugins/loaded")
+        )
+    return missing
+
+
+#: How often, and how many times, :func:`_import_package_first` tries again.
+_IMPORT_RETRY_S = 0.05
+_IMPORT_RETRIES = 100
+
+
+@implements("COM-2878")
+def _import_package_first(module_path: str) -> None:
+    """Import the package of a plugin module before the module itself.
+
+    A plugin package imports its plugin module eagerly. Importing the module
+    directly holds the module's import lock while waiting for the package's,
+    the reverse of a thread that imports the package: a deadlock. Waiting for
+    the package first holds nothing that thread needs.
+
+    When this thread starts the package first, another thread may already hold
+    a submodule and wait for the package. The import fails here then, which
+    lets the other thread finish; the next try finds the package imported.
+    """
+    import importlib
+    import importlib._bootstrap as _importlib_bootstrap
+    import time
+
+    class _NoDeadlockError(Exception):
+        pass
+
+    deadlock_error: type[BaseException] = getattr(
+        _importlib_bootstrap, "_DeadlockError", _NoDeadlockError
+    )
+
+    package = module_path.rpartition(".")[0]
+    if not package:
+        return
+    for _ in range(_IMPORT_RETRIES):
+        try:
+            importlib.import_module(package)
+            return
+        except deadlock_error:
+            time.sleep(_IMPORT_RETRY_S)
+    importlib.import_module(package)
+
+
 def _discover() -> list[tuple[PluginOrigin, SpecEditorPlugin]]:
     """The real discovery, paired with each plugin's :class:`PluginOrigin`.
 
@@ -708,14 +898,16 @@ def _discover() -> list[tuple[PluginOrigin, SpecEditorPlugin]]:
         try:
             import importlib
 
+            _import_package_first(module_path)
             mod = importlib.import_module(module_path)
             plugin_cls = getattr(mod, class_name)
             found.append(
                 (PluginOrigin(plugin_id, "builtin", module_path), plugin_cls())
             )
-        except Exception:
+        except Exception as exc:
             import logging
 
+            _journal_load_failure(plugin_id, exc)
             logging.getLogger(__name__).warning(
                 "Failed to load built-in plugin: %s.%s",
                 module_path,
@@ -731,13 +923,13 @@ def _discover() -> list[tuple[PluginOrigin, SpecEditorPlugin]]:
             if not profile.allows(ep.name, "entry_point"):
                 continue
             try:
+                _import_package_first(ep.value.partition(":")[0])
                 plugin = ep.load()()
-                found.append(
-                    (PluginOrigin(ep.name, "entry_point", ep.value), plugin)
-                )
-            except Exception:
+                found.append((PluginOrigin(ep.name, "entry_point", ep.value), plugin))
+            except Exception as exc:
                 import logging
 
+                _journal_load_failure(ep.name, exc)
                 logging.getLogger(__name__).warning(
                     "Failed to load plugin: %s", ep.name, exc_info=True
                 )
@@ -750,42 +942,31 @@ def _discover() -> list[tuple[PluginOrigin, SpecEditorPlugin]]:
     return found
 
 
+@implements("COM-772")
 def _discover_dev_plugins(
     found: list[tuple[PluginOrigin, SpecEditorPlugin]],
     profile: PluginProfile,
 ) -> None:
-    """Discover plugins from local plugins/ directories (dev mode + user projects).
+    """Discover directory plugins.
 
-    Searches (in order):
-    1. Package root ``plugins/`` — monorepo dev (e.g., spec-editor2/plugins/)
-    2. Current working directory ``plugins/`` — user project with local plugin
-    3. Parent/grandparent of CWD — typical project nesting
+
+
+    Unset ``SPEC_EDITOR_PLUGINS_PATH``: the served project's ``plugins/``
+    first, then the package root's. A non-empty value replaces those
+    defaults; an empty value means no directory plugins at all.
     """
     import os
 
-    # One plugin directory reached through two roots (a project nested under
-    # the package root matches more than one entry below) used to be imported
-    # twice and deduplicated afterwards, by class, in ``get_plugins()``. Dedup
-    # on the resolved path instead, before the import, so the second sighting
-    # costs nothing.
     seen_dirs: set[Path] = set()
     search_roots: list[Path] = []
 
-    # 1. Package root (for monorepo dev: spec-editor2/plugins/)
-    pkg_root = Path(__file__).resolve().parent.parent
-    search_roots.append(pkg_root / "plugins")
-
-    # 2. Current working directory + ancestors (user project context)
-    cwd = Path.cwd()
-    for candidate in [cwd, cwd.parent, cwd.parent.parent]:
-        pd = candidate / "plugins"
-        if pd not in search_roots:
-            search_roots.append(pd)
-
-    # 3. SPEC_EDITOR_PLUGINS_PATH env var (explicit override)
-    env_path = os.environ.get("SPEC_EDITOR_PLUGINS_PATH", "")
-    if env_path:
-        search_roots.insert(0, Path(env_path))
+    env_path = os.environ.get("SPEC_EDITOR_PLUGINS_PATH")
+    if env_path is None:
+        project = os.environ.get("SPEC_EDITOR_PROJECT") or str(Path.cwd())
+        search_roots.append(Path(project) / "plugins")
+        search_roots.append(Path(__file__).resolve().parent.parent / "plugins")
+    elif env_path:
+        search_roots.append(Path(env_path))
 
     for plugins_dir in search_roots:
         if not plugins_dir.is_dir():
@@ -840,7 +1021,7 @@ def _scan_plugins_dir(
         else:
             # Also try plugin.py directly
             plugin_py = plugin_dir / "plugin.py"
-            module_path = "plugin"
+            module_path = None
         if not plugin_py.is_file():
             continue
 
@@ -851,7 +1032,22 @@ def _scan_plugins_dir(
             sys.path.insert(0, str(plugin_src))
 
         try:
-            mod = importlib.import_module(module_path)
+            if module_path is None:
+                # A root-level plugin.py is loaded by path under a per-plugin
+                # module name, so two such plugins never share ``plugin``.
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location(
+                    f"_spec_editor_plugin_{plugin_id}", plugin_py
+                )
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"cannot load plugin module from {plugin_py}")
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod
+                spec.loader.exec_module(mod)
+            else:
+                _import_package_first(module_path)
+                mod = importlib.import_module(module_path)
             # Find the first SpecEditorPlugin subclass
             for attr_name in dir(mod):
                 attr = getattr(mod, attr_name)
@@ -867,9 +1063,10 @@ def _scan_plugins_dir(
                         )
                     )
                     break
-        except Exception:
+        except Exception as exc:
             import logging
 
+            _journal_load_failure(plugin_dir.name, exc)
             logging.getLogger(__name__).warning(
                 "Failed to load dev plugin from: %s", plugin_dir, exc_info=True
             )

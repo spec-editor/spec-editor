@@ -4,7 +4,7 @@ A profile says which plugins a process runs. The property that matters, and
 that several tests below pin from different angles, is that a disabled
 plugin is never *imported*: the gate runs before ``import_module``/
 ``EntryPoint.load()``, so ``SPEC_EDITOR_PROFILE=oss`` is a real boundary and
-not a filter applied after the Pro code already ran its module bodies.
+not a filter applied after the plugin code already ran its module bodies.
 
 The subprocess tests exist for exactly that reason. Asserting "not in
 ``sys.modules``" inside this process would be worthless — by then pytest has
@@ -267,7 +267,7 @@ class TestShippedProfiles:
         assert not profile.allows("some-future-plugin", "entry_point")
 
     def test_pro_profile_enables_everything(self):
-        profile = load_profile("pro")
+        profile = load_profile("full")
         for source in ("builtin", "entry_point", "directory"):
             assert profile.allows("reviews", source)
             assert profile.allows("channels", source)
@@ -360,9 +360,7 @@ def _directory_plugins_present() -> list[str]:
     for child in sorted(root.iterdir()):
         if not child.is_dir():
             continue
-        if (child / "plugin.py").is_file() or any(
-            (child / "src").glob("*/plugin.py")
-        ):
+        if (child / "plugin.py").is_file() or any((child / "src").glob("*/plugin.py")):
             found.append(child.name)
     return found
 
@@ -417,9 +415,9 @@ class TestProfileGatesImports:
 
     def test_pro_profile_matches_the_default_profile(self):
         default = _run_in_subprocess(None, self.CODE)
-        pro = _run_in_subprocess("pro", self.CODE)
-        assert pro["plugins"] == default["plugins"]
-        assert pro["origins"] == default["origins"]
+        full = _run_in_subprocess("full", self.CODE)
+        assert full["plugins"] == default["plugins"]
+        assert full["origins"] == default["origins"]
 
 
 # ── Discovery bookkeeping ──

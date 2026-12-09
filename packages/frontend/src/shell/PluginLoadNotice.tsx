@@ -2,7 +2,7 @@
 
 /**
  * shell/PluginLoadNotice.tsx — the small, dismissible, non-blocking notice
- * a failed plugin load surfaces ("Pro UI failed to load: …"), per phase
+ * a failed plugin load surfaces ("plugin UI failed to load: …"), per phase
  * 11.3a's brief. Mounted once from `pages/_app.tsx`, alongside every page.
  */
 import { useSyncExternalStore } from "react";
@@ -20,9 +20,15 @@ function emit(): void {
   for (const l of listeners) l();
 }
 
-export function addPluginLoadNotice(message: string): void {
-  notices = [...notices, { id: String(++nextId), message }];
+export function addPluginLoadNotice(message: string): string {
+  const id = String(++nextId);
+  notices = [...notices, { id, message }];
   emit();
+  return id;
+}
+
+export function dismissPluginLoadNotice(id: string): void {
+  dismiss(id);
 }
 
 function dismiss(id: string): void {

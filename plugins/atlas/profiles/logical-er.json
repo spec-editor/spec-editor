@@ -1,0 +1,27 @@
+{
+  "id": "spec-editor-logical-er-v1",
+  "aspect": "data_entities",
+  "defaultDiagram": "er",
+  "defaultNotation": "crowFoot",
+  "alternativeNotation": "uml",
+  "umlStandard": "UML 2.5.1, sections 9.2.4 and 11.5.4",
+  "entity": {"elementType":"entity","umlMetaclass":"Class","stereotype":"entity","description":"A local data-model stereotype, not an assertion of a database table."},
+  "field": {"elementType":"field","umlMetaclass":"Property","ownership":"Declared parent or unique child/consists_of ownership from the canonical UML compiler"},
+  "relationships": {
+    "references": "Association between distinct entity classifiers, including explicitly source-mapped field references. No inferred foreign key or domain multiplicity.",
+    "entity_field_membership": "Attribute compartment, not a composition lifetime assertion.",
+    "own_field_reference": "Knowledge reference retained in Connections; no inferred recursive association.",
+    "other": "Typed knowledge dependency unless er.kind explicitly supplies supported classifier semantics."
+  },
+  "relationshipMetadata": {
+    "er.kind": "association | aggregation | composition | generalization | dependency",
+    "er.sourceMultiplicity": "UML interval at the source entity end, e.g. 1, 0..1, 0..*, 1..*, 2..5",
+    "er.targetMultiplicity": "UML interval at the target entity end",
+    "er.sourceRole": "Optional source-end role name, independent of the canonical record's role",
+    "er.targetRole": "Optional target-end role name",
+    "er.sourceNavigable": "Optional boolean; applies only to UML association terminals",
+    "er.targetNavigable": "Optional boolean; applies only to UML association terminals"
+  },
+  "unknowns": "Missing field types, key/required/unique flags, multiplicities, roles and navigability remain unspecified. Methodology link cardinality is never substituted for instance multiplicity.",
+  "classifierOrientation": "Source is the whole for aggregation/composition. Target is the general classifier for generalization."
+}

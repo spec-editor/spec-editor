@@ -1,0 +1,56 @@
+{
+  "name": "spec-editor-viz",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others -n rust,web 'npm:dev:host' 'npm:dev:web'",
+    "dev:host": "node tools/run-standalone.mjs",
+    "dev:web": "vite --config ../../standalone/vite.config.ts --host 0.0.0.0 --strictPort",
+    "types": "cargo run -p viz-core --example export_types",
+    "speech:setup": "node tools/setup-speech.mjs",
+    "test:speech": "node tools/check-local-speech.mjs",
+    "test:speech:service": "node tools/check-speech-service.mjs",
+    "test:speech:browser": "node tools/check-browser-speech.mjs",
+    "build": "npm run types && tsc --noEmit && npm run build:wasm && vite build --config vite.plugin.config.ts",
+    "test": "vitest run",
+    "test:rust": "cargo test --workspace",
+    "licenses": "node tools/check-licenses.mjs",
+    "test:e2e": "playwright test --config ../../standalone/playwright.config.ts",
+    "check": "npm run check:public && npm run test:tools && npm run check:receiving && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && npm run build && npm test",
+    "build:wasm": "node tools/build-wasm.mjs",
+    "schema": "cargo run -q -p viz-core --example export_schema > docs/embedding/snapshot.schema.json && cargo run -q -p viz-core --example export_schema -- --patch > docs/embedding/patch.schema.json",
+    "test:wasm": "node tools/check-wasm.mjs",
+    "build:browser-speech": "node tools/build-browser-speech.mjs",
+    "build:plugin": "npm run build",
+    "build:harness": "vite build --config vite.harness.config.ts",
+    "dev:harness": "node tools/serve-harness.mjs",
+    "test:plugin": "playwright test --config playwright.plugin.config.ts",
+    "check:public": "python3 tools/check-public-tree.py",
+    "test:tools": "node --test tools/tests/*.test.mjs && python3 -m unittest discover -s tools/tests -p 'test_*.py'",
+    "build:standalone": "npm run types && tsc --noEmit --project ../../standalone/tsconfig.json && vite build --config ../../standalone/vite.config.ts",
+    "check:receiving": "python3 tools/check-receiving-layout.py"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "3.1.1",
+    "@xyflow/react": "12.12.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "webcola": "3.4.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "26.6.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react-swc": "4.3.3",
+    "concurrently": "10.0.6",
+    "typescript": "7.0.2",
+    "vite": "7.3.7",
+    "vitest": "5.0.5"
+  }
+}

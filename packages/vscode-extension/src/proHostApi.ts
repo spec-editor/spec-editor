@@ -11,7 +11,7 @@
  * Phase 11.3b: the OSS extension ships only the Spec (Reqs) tree, the
  * analysis-team half of the Agents tree, and element-version history/
  * diffing. Everything else — the Ops tab, blobs, `reengineer`, and
- * implementation-team task pause, plus a range of other Pro-only
+ * implementation-team task pause, plus a range of other plugin-only
  * capabilities — loads at runtime from the plugin's VS Code bundle, once
  * the MCP server's `/capabilities` reports `plugins[].vscode.entry_path`.
  */
@@ -61,7 +61,7 @@ export interface ProHostApi {
   };
   runControl: {
     isActive(): boolean;
-    begin(shellCommand: string, opts: { name: string; statusText: string; tooltip: string }): void;
+    begin(shellCommand: string, opts: { name: string; statusText: string; tooltip: string; cwd?: string }): void;
     end(): void;
   };
   blob: {
@@ -78,7 +78,7 @@ export interface ProContribution {
   dispose?(): void;
 }
 
-/** The shape `proLoader.ts` expects a Pro entry module (the `require()`d
+/** The shape `proLoader.ts` expects a plugin entry module (the `require()`d
  * `.js` file) to export. */
 export interface ProModule {
   activate(api: ProHostApi): ProContribution | void;

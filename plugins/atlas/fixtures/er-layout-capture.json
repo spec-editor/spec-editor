@@ -1,0 +1,1215 @@
+{
+  "profileId": "spec-editor-logical-er-v1",
+  "sourceRevision": "d9a7c62ed3f69059f1a7c73539d30828f9bb7a06ca3c29dcc5a0c67628d910a2",
+  "entities": [
+    {
+      "id": "ENT-001",
+      "name": "Element",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-001",
+          "name": "id",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-002",
+          "name": "aspect",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-003",
+          "name": "element_type",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-004",
+          "name": "title",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-005",
+          "name": "content",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-006",
+          "name": "status",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-007",
+          "name": "parent",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-008",
+          "name": "derived_from",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-009",
+          "name": "relationships",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-034",
+          "name": "Acceptance criterion carries a needs-vision flag",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-002",
+      "name": "Relationship",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-010",
+          "name": "source_id",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "deprecated"
+        },
+        {
+          "id": "FIE-011",
+          "name": "rel_type",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-012",
+          "name": "target",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-013",
+          "name": "role",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-027",
+          "name": "Relationship.suspect – suspicious link state",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-033",
+          "name": "Relationship – initialization of side version snapshots",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-003",
+      "name": "Methodology",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-014",
+          "name": "aspects",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-015",
+          "name": "element_types",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-016",
+          "name": "relationship_types",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-017",
+          "name": "skills",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-004",
+      "name": "Checkpoint",
+      "tableName": null,
+      "status": "deprecated",
+      "fields": [
+        {
+          "id": "FIE-018",
+          "name": "messages",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "deprecated"
+        },
+        {
+          "id": "FIE-019",
+          "name": "total_calls",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "deprecated"
+        },
+        {
+          "id": "FIE-020",
+          "name": "total_writes",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "deprecated"
+        },
+        {
+          "id": "FIE-021",
+          "name": "round_num",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "deprecated"
+        }
+      ]
+    },
+    {
+      "id": "ENT-005",
+      "name": "Breakpoint",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-022",
+          "name": "Breakpoint.lifecycle_state",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-006",
+      "name": "Estimate – requirement evaluation in AnalysisDoc/RequirementChange",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-023",
+          "name": "estimate.size – S or M only, aligned with criterion count",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-024",
+          "name": "estimate.modules – module list matches aspect links",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-025",
+          "name": "estimate.novelty – edit or new",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-026",
+          "name": "estimate.risk – low or high",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-007",
+      "name": "RoleSpec – specification of a composed role in agents.composed.yaml",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": []
+    },
+    {
+      "id": "ENT-008",
+      "name": "ModelRegistryEntry – model registry record in llm.models",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-028",
+          "name": "ModelRegistryEntry: pool account (credentials, priority)",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-029",
+          "name": "ModelRegistryEntry: subscription tier determines rate limit ordering",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-035",
+          "name": "ModelRegistryEntry: vision support flag",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-036",
+          "name": "ModelRegistryEntry: cache prices are optional and derived from model prices",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-009",
+      "name": "TaskRecord – record of task execution attempt in delivery_state",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-030",
+          "name": "TaskRecord.failure_class – failure attempt class",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    },
+    {
+      "id": "ENT-010",
+      "name": "CoderReplayRun – record of candidate code replay run",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": []
+    },
+    {
+      "id": "ENT-011",
+      "name": "StatsAggregate – anonymized task attempt aggregate for reporting",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": []
+    },
+    {
+      "id": "ENT-012",
+      "name": "AgentSessionState – agent session state",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": []
+    },
+    {
+      "id": "ENT-013",
+      "name": "GateDecision – gate decision journal",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": []
+    },
+    {
+      "id": "ENT-014",
+      "name": "QueueEntry — role task queue entry",
+      "tableName": null,
+      "status": "confirmed",
+      "fields": [
+        {
+          "id": "FIE-031",
+          "name": "QueueEntry.claim — executor and task claim time",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        },
+        {
+          "id": "FIE-032",
+          "name": "QueueEntry.priority — numeric priority of a queue entry",
+          "dataType": null,
+          "required": null,
+          "unique": null,
+          "primaryKey": null,
+          "foreignKey": null,
+          "status": "confirmed"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-009.md#/relationships/references/2@d9a7c62ed3f6",
+      "source": "ENT-001",
+      "target": "ENT-002",
+      "sourceEndpointId": "FIE-009",
+      "targetEndpointId": "ENT-002",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/0@d9a7c62ed3f6",
+      "source": "ENT-001",
+      "target": "ENT-002",
+      "sourceEndpointId": "ENT-001",
+      "targetEndpointId": "ENT-002",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/1@d9a7c62ed3f6",
+      "source": "ENT-001",
+      "target": "ENT-003",
+      "sourceEndpointId": "ENT-001",
+      "targetEndpointId": "ENT-003",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/2@d9a7c62ed3f6",
+      "source": "ENT-001",
+      "target": "ENT-004",
+      "sourceEndpointId": "ENT-001",
+      "targetEndpointId": "ENT-004",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/0@d9a7c62ed3f6",
+      "source": "ENT-002",
+      "target": "ENT-001",
+      "sourceEndpointId": "ENT-002",
+      "targetEndpointId": "ENT-001",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/1@d9a7c62ed3f6",
+      "source": "ENT-002",
+      "target": "ENT-003",
+      "sourceEndpointId": "ENT-002",
+      "targetEndpointId": "ENT-003",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/2@d9a7c62ed3f6",
+      "source": "ENT-002",
+      "target": "ENT-004",
+      "sourceEndpointId": "ENT-002",
+      "targetEndpointId": "ENT-004",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/0@d9a7c62ed3f6",
+      "source": "ENT-003",
+      "target": "ENT-001",
+      "sourceEndpointId": "ENT-003",
+      "targetEndpointId": "ENT-001",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/1@d9a7c62ed3f6",
+      "source": "ENT-003",
+      "target": "ENT-002",
+      "sourceEndpointId": "ENT-003",
+      "targetEndpointId": "ENT-002",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/2@d9a7c62ed3f6",
+      "source": "ENT-003",
+      "target": "ENT-004",
+      "sourceEndpointId": "ENT-003",
+      "targetEndpointId": "ENT-004",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/0@d9a7c62ed3f6",
+      "source": "ENT-004",
+      "target": "ENT-001",
+      "sourceEndpointId": "ENT-004",
+      "targetEndpointId": "ENT-001",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/1@d9a7c62ed3f6",
+      "source": "ENT-004",
+      "target": "ENT-002",
+      "sourceEndpointId": "ENT-004",
+      "targetEndpointId": "ENT-002",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/2@d9a7c62ed3f6",
+      "source": "ENT-004",
+      "target": "ENT-003",
+      "sourceEndpointId": "ENT-004",
+      "targetEndpointId": "ENT-003",
+      "relationshipType": "references",
+      "role": "relates_to",
+      "kind": "association",
+      "sourceMultiplicity": null,
+      "targetMultiplicity": null,
+      "sourceRole": null,
+      "targetRole": null,
+      "sourceNavigable": null,
+      "targetNavigable": null,
+      "methodologyCardinality": "many-to-many"
+    }
+  ],
+  "omittedRecords": [
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-001.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-002.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-003.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-004.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-005.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-006.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-007.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-008.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-009.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001/FIE-034.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/4@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/5@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/6@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/7@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/8@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/consists_of/9@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/8@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/9@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/10@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/11@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/12@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/13@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/14@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/15@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/relationships/references/16@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/4@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/5@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/6@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/7@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/8@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-001.md#/children/9@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-010.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-011.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-012.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-013.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-027.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002/FIE-033.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/4@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/consists_of/5@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/8@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/9@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/10@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/relationships/references/11@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/4@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-002.md#/children/5@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003/FIE-014.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003/FIE-015.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003/FIE-016.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003/FIE-017.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/8@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/9@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/10@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/relationships/references/11@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-003.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004/FIE-018.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004/FIE-019.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004/FIE-020.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004/FIE-021.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/8@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/9@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/10@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/relationships/references/11@d9a7c62ed3f6",
+      "reason": "Reference to an entity's own field is a knowledge link, not an inferred recursive data association"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-004.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-005/FIE-022.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-005.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-005.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006/FIE-023.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006/FIE-024.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006/FIE-025.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006/FIE-026.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-006.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008/FIE-028.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008/FIE-029.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008/FIE-035.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008/FIE-036.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/relationships/consists_of/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/relationships/consists_of/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/children/2@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-008.md#/children/3@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-009/FIE-030.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-009.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-009.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014/FIE-031.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014/FIE-032.md#/parent@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014.md#/relationships/consists_of/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014.md#/relationships/consists_of/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014.md#/children/0@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    },
+    {
+      "sourceRecordId": "aspects/data_entities/ENT-014.md#/children/1@d9a7c62ed3f6",
+      "reason": "Entity/field membership is shown by the attribute compartment"
+    }
+  ],
+  "diagnostics": []
+}

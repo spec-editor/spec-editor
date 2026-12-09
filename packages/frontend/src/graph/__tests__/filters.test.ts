@@ -58,12 +58,6 @@ describe("applyFilters", () => {
     expect(result.edges.map((e) => e.id)).toEqual(["e2"]);
   });
 
-  it("onlyHoles keeps only hole nodes", () => {
-    const result = applyFilters(makeModel(), { onlyHoles: true });
-    expect(result.nodes.map((n) => n.id)).toEqual(["C"]);
-    expect(result.edges).toHaveLength(0);
-  });
-
   it("neighborhoodOf expands from the full edge set regardless of relTypes", () => {
     const result = applyFilters(makeModel(), {
       neighborhoodOf: { id: "C", depth: 1 },

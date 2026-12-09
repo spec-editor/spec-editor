@@ -32,9 +32,36 @@ fi
 # ── Step 2: Build Python package ──
 echo ""
 echo "[1/5] Building Python package..."
-.venv/bin/python -m build
+# @implements COM-1341 -- the wheel must carry the frontend export.
+npm ci --prefix packages/frontend
+npm run export --prefix packages/frontend
+rm -rf src/ui/frontend_dist
+mkdir -p src/ui/frontend_dist
+cp -R packages/frontend/out/. src/ui/frontend_dist/
+# @implements COM-2055 -- the wheel bundles the current VS Code extension .vsix.
+npm ci --prefix packages/vscode-extension
+npm run build --prefix packages/vscode-extension
+(cd packages/vscode-extension && npx --yes @vscode/vsce package --no-dependencies)
+if command -v uv >/dev/null 2>&1; then
+    uv build --no-build-isolation --python .venv/bin/python
+else
+    .venv/bin/python -I -m build
+fi
+.venv/bin/python scripts/check_wheel_frontend.py "dist/spec_editor-$VERSION-py3-none-any.whl" || {
+    echo "Wheel rejected: no frontend inside. Aborting before upload."
+    exit 1
+}
 echo "  -> dist/spec_editor-$VERSION-py3-none-any.whl"
 echo "  -> dist/spec_editor-$VERSION.tar.gz"
+
+# ── Directory plugins: each one builds and checks its own wheel ──
+for hook in plugins/*/scripts/publish_wheel.sh; do
+    [ -f "$hook" ] || continue
+    bash "$hook" || {
+        echo "  $hook rejected its wheel; nothing was published."
+        exit 1
+    }
+done
 
 # ── Step 3: Publish to PyPI ──
 echo ""

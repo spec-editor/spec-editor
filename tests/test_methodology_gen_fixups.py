@@ -75,7 +75,10 @@ def test_core_field_collision_is_renamed_and_noted() -> None:
     )
     assert error is None and methodology is not None
     order = next(
-        et for a in methodology.aspects if a.name == "order_management" for et in a.element_types
+        et
+        for a in methodology.aspects
+        if a.name == "order_management"
+        for et in a.element_types
     )
     names = [attr.name for attr in order.attributes]
     assert "status" not in names
@@ -85,7 +88,9 @@ def test_core_field_collision_is_renamed_and_noted() -> None:
 
 def test_missing_roles_is_retried_then_falls_back() -> None:
     notes: list[str] = []
-    methodology, error = _parse_and_validate(_NO_ROLES_WITH_COLLISION, load_kernel(), notes)
+    methodology, error = _parse_and_validate(
+        _NO_ROLES_WITH_COLLISION, load_kernel(), notes
+    )
     assert methodology is None and error is not None and "roles" in error
 
     methodology, error = _parse_and_validate(

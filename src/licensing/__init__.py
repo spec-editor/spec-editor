@@ -15,16 +15,16 @@ Usage::
     from src.licensing import create_license_provider
 
     provider = create_license_provider(project_path, settings)
-    status = await provider.validate_key("XXXX-XXXX-XXXX-XXXX", product="pro")
+    status = await provider.validate_key("XXXX-XXXX-XXXX-XXXX", product="paid")
     if not status.valid:
-        raise SystemExit("Pro license required")
+        raise SystemExit("paid license required")
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from src.licensing.models import LicenseInfo, LicenseStatus, ProductTier
 
@@ -40,13 +40,13 @@ class LicenseProvider(ABC):
     async def validate_key(
         self,
         license_key: str,
-        product: str = "pro",
+        product: str = "paid",
     ) -> LicenseStatus:
         """Validate a license key for a specific product.
 
         Args:
             license_key: The license key string (e.g., GumRoad XXXX-XXXX-XXXX-XXXX)
-            product: Which product to check (``pro`` or ``cloud``)
+            product: Which product to check (``paid`` or ``cloud``)
 
         Returns:
             LicenseStatus with validity and tier information.
@@ -87,12 +87,12 @@ class NoopLicenseProvider(LicenseProvider):
     async def validate_key(
         self,
         license_key: str,
-        product: str = "pro",
+        product: str = "paid",
     ) -> LicenseStatus:
         return LicenseStatus(
             valid=True,
             tier=ProductTier.FREE,
-            message="No license required (OSS version). Pro features are not available.",
+            message="No license required (OSS version). Plugin features are not available.",
         )
 
 
@@ -121,11 +121,9 @@ def create_license_provider(
     if not local_yaml.exists():
         return NoopLicenseProvider()
 
-    try:
-        with open(local_yaml, encoding="utf-8") as f:
-            config = yaml.safe_load(f)
-    except (yaml.YAMLError, OSError):
-        return NoopLicenseProvider()
+    from src.config.layered_settings import read_project_settings
+
+    config = read_project_settings(project_path)
 
     license_cfg = config.get("license", {}) if config else {}
     backend = license_cfg.get("backend", "noop")
@@ -141,7 +139,7 @@ def create_license_provider(
 def _create_gumroad_provider(cfg: dict) -> LicenseProvider:
     """Create a GumRoad-backed license provider.
 
-    Requires the Pro plugin (spec-editor-pro) to be installed.
+    Requires the plugin (spec-editor-plugin) to be installed.
     Falls back to noop if the gumroad module is not available.
     """
     try:
@@ -149,8 +147,9 @@ def _create_gumroad_provider(cfg: dict) -> LicenseProvider:
         from src.licensing.gumroad import GumRoadLicenseProvider
     except ImportError:
         import logging
+
         logging.getLogger(__name__).warning(
-            "GumRoad license backend requires spec-editor-pro. "
+            "GumRoad license backend requires spec-editor-plugin. "
             "Falling back to Free tier."
         )
         return NoopLicenseProvider()
@@ -161,11 +160,13 @@ def _create_gumroad_provider(cfg: dict) -> LicenseProvider:
 
     cache = LicenseCache(cache_path, default_ttl_days=cache_ttl)
 
-    return GumRoadLicenseProvider(
+    provider = GumRoadLicenseProvider(
         product_id=cfg.get("product_id", ""),
         cache=cache if not offline_validation else None,
         cache_ttl_days=cache_ttl,
     )
+    # Duck-typed backend: implements validate_key/close without subclassing.
+    return cast(LicenseProvider, provider)
 
 
 def _create_file_provider(cfg: dict, project_path: Path) -> LicenseProvider:
@@ -175,7 +176,9 @@ def _create_file_provider(cfg: dict, project_path: Path) -> LicenseProvider:
     license_file = cfg.get("file_path", str(project_path / ".license"))
     public_key = cfg.get("public_key", "")
 
-    return FileLicenseProvider(
+    provider = FileLicenseProvider(
         license_file=Path(license_file),
         public_key=public_key,
     )
+    # Duck-typed backend: implements validate_key/close without subclassing.
+    return cast(LicenseProvider, provider)

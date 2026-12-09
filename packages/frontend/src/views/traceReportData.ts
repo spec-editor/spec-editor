@@ -1,0 +1,242 @@
+/**
+ * Pure model of the Trace report: methodology-ordered aspect / parent / element
+ * hierarchy, per-element lifecycle and relation columns, group roll-ups, sort
+ * and filters. The window parameter only marks changed elements, it never
+ * filters. No React, no MCP calls.
+ *
+ * @implements CON-118, CON-162, REQ-192
+ */
+import type { ElementSummary } from "@/graph/types";
+import { selectOpenDefects } from "@/graph/openDefects";
+
+export interface TraceFacts {
+  /** `[passed, total]` acceptance criteria per element id. */
+  criteria: Record<string, [number, number]>;
+  lastVerify: Record<string, string>;
+  /** element id -> dead implementation paths. */
+  deadPaths: Record<string, string[]>;
+  implementedBy: Record<string, number>;
+  /** element id -> ISO time of last change (for age sort and the window mark). */
+  changedAt: Record<string, string>;
+}
+
+export interface TraceRow {
+  kind: "element";
+  id: string;
+  status: string;
+  delivery: string;
+  openDefects: string[];
+  implementedBy: number;
+  criteriaPassed: number;
+  criteriaTotal: number;
+  lastVerify: string | null;
+  suspectLinks: number;
+  stalePaths: string[];
+  changedAt: string | null;
+  changed: boolean;
+  relTypes: string[];
+}
+export interface TraceGroup {
+  kind: "group";
+  key: string;
+  count: number;
+  releasedPct: number;
+  openDefects: number;
+  children: Array<TraceGroup | TraceRow>;
+}
+
+export interface TraceFilters {
+  status?: string;
+  delivery?: string;
+  relType?: string;
+  onlyOpenDefects?: boolean;
+  onlyUncovered?: boolean;
+  onlyUnobservedTested?: boolean;
+}
+
+export const OBSERVED_SHARE_KIND = "delivery/observed-share-per-day";
+
+export interface ObservedShareSummary {
+  value: number;
+  observed: number;
+  observable?: number;
+  tested: number;
+  ts?: string;
+}
+
+const finiteNum = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+
+/** Parse the latest journaled `delivery/observed-share-per-day` payload. */
+// @implements CON-162
+export function parseObservedShare(
+  events: ReadonlyArray<{ ts?: string; payload?: Record<string, unknown> }> | undefined,
+): ObservedShareSummary | null {
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const sorted = [...events].sort((a, b) => (b.ts ?? "").localeCompare(a.ts ?? ""));
+  for (const ev of sorted) {
+    const p = ev?.payload;
+    if (!p || typeof p !== "object") continue;
+    const observed = finiteNum(p.observed);
+    const tested = finiteNum(p.tested);
+    const observable = finiteNum(p.observable);
+    if (observed === undefined || (tested === undefined && observable === undefined)) continue;
+    const denom = observable ?? tested ?? 0;
+    const value = finiteNum(p.value) ?? (denom > 0 ? observed / denom : 0);
+    return {
+      value,
+      observed,
+      ...(observable !== undefined ? { observable } : {}),
+      tested: tested ?? denom,
+      ...(typeof ev.ts === "string" ? { ts: ev.ts } : {}),
+    };
+  }
+  return null;
+}
+
+/** Format the live-signal observed share together with the counts it is computed from. */
+// @implements CON-162
+export function formatObservedShare(share: ObservedShareSummary): string {
+  const pct = Math.round(share.value * 100);
+  if (share.observable !== undefined && share.observable !== share.tested) {
+    return `${pct}% observed live (${share.observed}/${share.observable} observable, ${share.tested} tested)`;
+  }
+  const total = share.observable ?? share.tested;
+  return `${pct}% observed live (${share.observed}/${total} tested)`;
+}
+export type SortKey = keyof Omit<TraceRow, "kind" | "relTypes" | "changed"> | "age";
+export interface TraceOptions {
+  methodologyOrder: string[];
+  filters?: TraceFilters;
+  sort?: { key: SortKey; dir: "asc" | "desc" };
+  /** ISO time: elements changed at or after it are marked, none are hidden. */
+  window?: string;
+}
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Confirmed is the completed lifecycle state. */
+export function isReleased(row: TraceRow): boolean {
+  return row.delivery === "released" || row.status === "confirmed";
+}
+
+export function reportAge(timestamp: string, now = Date.now()): string {
+  const at = Date.parse(timestamp);
+  if (!Number.isFinite(at)) return "Invalid change timestamp";
+  if (at > now) return "Change timestamp is in the future";
+  const seconds = Math.floor((now - at) / 1000);
+  if (seconds < 60) return "<1m";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
+function rowOf(e: ElementSummary, f: TraceFacts, win?: string): TraceRow {
+  const [passed, total] = f.criteria[e.id] ?? [0, 0];
+  const rels = Object.values(e.relationships ?? {}).flat();
+  const changedAt = f.changedAt[e.id] ?? null;
+  return {
+    kind: "element",
+    id: e.id,
+    status: e.status,
+    delivery: String(e.attributes?.delivery_state ?? e.status),
+    openDefects: [],
+    implementedBy: f.implementedBy[e.id] ?? 0,
+    criteriaPassed: passed,
+    criteriaTotal: total,
+    lastVerify: f.lastVerify[e.id] ?? null,
+    suspectLinks: rels.filter((r) => (r as { suspected?: boolean }).suspected).length,
+    stalePaths: f.deadPaths[e.id] ?? [],
+    changedAt,
+    changed: !!win && !!changedAt && changedAt >= win,
+    relTypes: Object.keys(e.relationships ?? {}),
+  };
+}
+
+export function buildTraceReport(elements: ElementSummary[], facts: TraceFacts, opts: TraceOptions): Array<TraceGroup> {
+  const open = selectOpenDefects(
+    elements,
+    elements.flatMap((e) => (e.derived_from ?? []).map((s) => [e.id, s] as [string, string])),
+  );
+  // Open defects of an element: open bug sources that violate it.
+  const defectsOf = new Map<string, string[]>();
+  for (const e of elements) {
+    if (!open.has(e.id)) continue;
+    for (const r of e.relationships?.violates ?? []) {
+      defectsOf.set(r.target, [...(defectsOf.get(r.target) ?? []), e.id]);
+    }
+  }
+  const f = opts.filters ?? {};
+  const rows = elements
+    .map((e) => ({ e, r: { ...rowOf(e, facts, opts.window), openDefects: defectsOf.get(e.id) ?? [] } }))
+    .filter(({ r }) => {
+      if (f.status && r.status !== f.status) return false;
+      if (f.delivery && r.delivery !== f.delivery) return false;
+      if (f.relType && !r.relTypes.includes(f.relType)) return false;
+      // @implements CON-121 -- only with open defects: exactly the in-delivery bugs.
+      if (f.onlyOpenDefects && !open.has(r.id)) return false;
+      if (f.onlyUncovered && r.criteriaTotal > 0) return false;
+      // @implements CON-162 -- tested elements whose live signal has not been observed yet.
+      if (f.onlyUnobservedTested && r.status !== "tested") return false;
+      return true;
+    });
+
+  const sorter = (a: TraceRow, b: TraceRow): number => {
+    if (!opts.sort) return cmp(a.id, b.id);
+    const { key, dir } = opts.sort;
+    const k = key === "age" ? "changedAt" : key;
+    const av = a[k as keyof TraceRow];
+    const bv = b[k as keyof TraceRow];
+    const n = (v: unknown) => (Array.isArray(v) ? v.length : v ?? "");
+    const x = n(av);
+    const y = n(bv);
+    const c = typeof x === "number" && typeof y === "number" ? x - y : cmp(String(x), String(y));
+    return (dir === "desc" ? -c : c) || cmp(a.id, b.id);
+  };
+
+  const byId = new Map(rows.map(({ e, r }) => [e.id, { e, r }]));
+  const children = new Map<string, string[]>();
+  for (const { e } of rows) {
+    if (e.parent && byId.get(e.parent)?.e.aspect === e.aspect) {
+      children.set(e.parent, [...(children.get(e.parent) ?? []), e.id]);
+    }
+  }
+  const seen = new Set<string>();
+  const node = (id: string): TraceGroup | TraceRow => {
+    seen.add(id);
+    const { e, r } = byId.get(id)!;
+    const kids = (children.get(e.id) ?? []).filter((c) => !seen.has(c));
+    if (kids.length === 0) return r;
+    return group(`${e.id}`, [r, ...orderKids(kids.map(node))]);
+  };
+  const leaves = (n: TraceGroup | TraceRow): TraceRow[] =>
+    n.kind === "element" ? [n] : n.children.flatMap(leaves);
+  function group(key: string, children: Array<TraceGroup | TraceRow>): TraceGroup {
+    const all = children.flatMap(leaves);
+    const released = all.filter(isReleased).length;
+    return {
+      kind: "group",
+      key,
+      count: all.length,
+      releasedPct: all.length ? Math.round((released / all.length) * 100) : 0,
+      openDefects: new Set(all.flatMap((r) => r.openDefects)).size,
+      children,
+    };
+  }
+  const roots = rows.filter(({ e }) => !e.parent || byId.get(e.parent)?.e.aspect !== e.aspect).map(({ e }) => e);
+  const aspects = [...new Set(rows.map(({ e }) => e.aspect))].sort(
+    (a, b) => {
+      const ia = opts.methodologyOrder.indexOf(a);
+      const ib = opts.methodologyOrder.indexOf(b);
+      return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib) || cmp(a, b);
+    },
+  );
+  const orderKids = (kids: Array<TraceGroup | TraceRow>) =>
+    kids.sort((a, b) => sorter(a.kind === "element" ? a : (a.children[0] as TraceRow), b.kind === "element" ? b : (b.children[0] as TraceRow)));
+  return aspects.map((a) => {
+    const nodes = roots.filter((e) => e.aspect === a).map((e) => node(e.id));
+    // Malformed cycles still contribute each row once to the aspect total.
+    for (const { e } of rows) if (e.aspect === a && !seen.has(e.id)) nodes.push(node(e.id));
+    return group(a, orderKids(nodes));
+  });
+}

@@ -1,23 +1,26 @@
 """Event Bus — Redis pub/sub for inter-agent communication.
 
-Extracted from task_queue.py to keep core independent of persistent
+Kept apart from the queue module to keep core independent of persistent
 agent infrastructure. Used by storage layer to notify plugins of changes.
 
-Channels (auto-prefixed with project_slug):
+Channels (auto-prefixed with the project's queue_key_prefix, COM-530):
     elements:changed   — any element created/updated/deleted (storage layer)
-    spec:created       — new requirement created by analyst-manager
+    spec:created       — new requirement created by analysis-coordinator
     spec:refine        — vague requirement needs detailing
-    spec:updated       — requirement refined by analyst-manager
-    cycle:bug          — new SRC-BUG-* found by project-manager
+    spec:updated       — requirement refined by analysis-coordinator
+    cycle:bug          — new SRC-BUG-* found by delivery-coordinator
 """
 
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
+from typing import cast
+
+from src.tracing import implements
 
 
+@implements("DSC-013")
 class EventBus:
     """Redis pub/sub for inter-manager communication."""
 
@@ -55,71 +58,92 @@ class EventBus:
         self._redis.close()
 
 
+@implements("COM-530")
 def get_event_bus(project_path: str | Path) -> EventBus:
     """Create an EventBus from project local.yaml config.
 
     Delegates to the pluggable ``src.events`` factory for backend selection
-    (Redis, memory, NATS).  Falls back to the legacy RedisEventBus for
-    backward compatibility if the new factory is unavailable.
+    (Redis, memory, NATS), which prefixes channel/queue keys using the same
+    :func:`queue_key_prefix` rule as every other reader/writer (COM-530).
+
+
     """
-    try:
-        from src.events import create_event_bus as _create_bus
+    from src.events import create_event_bus as _create_bus
 
-        bus = _create_bus(project_path)
-        # Wrap in legacy EventBus-compatible interface
-        if hasattr(bus, "publish") and hasattr(bus, "subscribe"):
-            # The new AbstractEventBus has the same interface,
-            # but legacy code calls EventBus() directly. We wrap it.
-            import types
+    bus = _create_bus(project_path)
+    # Wrap in legacy EventBus-compatible interface
+    import types
 
-            wrapper = types.SimpleNamespace()
-            wrapper._bus = bus
-            wrapper.publish = bus.publish
-            wrapper.subscribe = bus.subscribe
-            wrapper.close = bus.close
-            return wrapper  # duck-typed — has publish/subscribe/close
-    except Exception:
-        pass
+    wrapper = types.SimpleNamespace()
+    wrapper._bus = bus
+    wrapper.publish = bus.publish
+    wrapper.subscribe = bus.subscribe
+    wrapper.close = bus.close
+    return cast(EventBus, wrapper)  # duck-typed — has publish/subscribe/close
 
-    # Legacy fallback
+
+#: Projects whose missing-queue_url warning was already shown in this process,
+#: so a command that waits and polls the queue warns once, not on every poll.
+_warned_missing_queue_url: set[str] = set()
+
+
+@implements(
+    "COM-529", "COM-2287", note="the missing-queue_url warning is shown once per"
+)
+def get_queue_url(
+    project_path: str | Path, *, explicit_queue_url: str | None = None
+) -> str:
+    """Read queue URL from local.yaml or env. Adds project_slug prefix for Redis.
+
+
+
+    A server started with ``E2E_*`` env (the e2e fixture project, see
+    ``packages/e2e/global-setup.ts``) defaults to the file-based queue and
+    never falls back to a shared queue address inherited from the process
+    environment (``SPEC_EDITOR_QUEUE_URL``): that address is only honored
+    when the caller passes it explicitly via ``explicit_queue_url``. If it
+    is present only in the environment, this raises instead of silently
+    connecting to whatever shared queue happens to be configured in the
+    parent shell.
+
+
+    project per process, not on every call while a command waits.
+    """
+    is_fixture = any(key.startswith("E2E_") for key in os.environ)
     proj = Path(project_path)
-    local_yaml = proj / "local.yaml"
-    url = "redis://localhost:6379"
-    slug = proj.name.replace(" ", "-").replace(".", "-")
-    if local_yaml.exists():
-        import yaml
 
-        data = yaml.safe_load(local_yaml.read_text()) or {}
-        url = data.get("queue_url", url)
-        slug = data.get("project_slug", slug)
-    if "?" in url:
-        url = url.split("?")[0]
-    return EventBus(url, slug)
+    if is_fixture and explicit_queue_url is None:
+        inherited = os.environ.get("SPEC_EDITOR_QUEUE_URL", "")
+        if inherited:
+            raise RuntimeError(
+                f"fixture project refuses to connect to queue address {inherited!r} "
+                "inherited from the environment; pass explicit_queue_url to use it"
+            )
+        return f"file://{proj / 'tasks'}"
 
-
-def get_queue_url(project_path: str | Path) -> str:
-    """Read queue URL from local.yaml or env. Adds project_slug prefix for Redis."""
-    url = os.environ.get("SPEC_EDITOR_QUEUE_URL", "")
-    proj = Path(project_path)
+    url = explicit_queue_url or os.environ.get("SPEC_EDITOR_QUEUE_URL", "")
 
     if not url:
         local_yaml = proj / "local.yaml"
         if local_yaml.exists():
-            import yaml
+            from src.config.layered_settings import read_project_settings
 
-            data = yaml.safe_load(local_yaml.read_text()) or {}
+            data = read_project_settings(local_yaml.parent)
             url = data.get("queue_url", "")
 
     if not url:
         import sys
 
-        print(
-            "[yellow]WARNING:[/yellow] No queue_url in local.yaml. "
-            "Using file-based queue at tasks/. "
-            "Run `spec-editor init` to recreate with Redis, or add "
-            "'queue_url: redis://localhost:6379' to local.yaml.",
-            file=sys.stderr,
-        )
+        key = str(proj.resolve())
+        if key not in _warned_missing_queue_url:
+            _warned_missing_queue_url.add(key)
+            print(
+                "WARNING: No queue_url in local.yaml. "
+                "Using file-based queue at tasks/. "
+                "Run `spec-editor init` to recreate with Redis, or add "
+                "'queue_url: redis://localhost:6379' to local.yaml.",
+                file=sys.stderr,
+            )
         return f"file://{proj / 'tasks'}"
 
     # Resolve relative file:// paths
@@ -127,24 +151,28 @@ def get_queue_url(project_path: str | Path) -> str:
         rel = url[7:]  # strip file://
         url = f"file://{proj / rel}"
 
-    # For Redis, add project prefix
+    # For Redis, add the project's queue-key prefix (COM-530)
     if "redis" in url:
-        slug = _get_project_slug(proj)
-        if slug and "?" in url:
-            url += f"&prefix={slug}"
-        elif slug:
-            url += f"?prefix={slug}"
+        prefix = queue_key_prefix(proj)
+        if "?" in url:
+            url += f"&prefix={prefix}"
+        else:
+            url += f"?prefix={prefix}"
     return url
 
 
-def _get_project_slug(project_path: Path) -> str:
-    """Read project_slug from local.yaml or derive from directory name."""
-    local_yaml = project_path / "local.yaml"
-    if local_yaml.exists():
-        import yaml
+@implements("COM-530")
+def queue_key_prefix(project_path: str | Path) -> str:
+    """The one rule every reader/writer of task-queue keys uses to prefix
+    them: the project key from ``project.yaml`` (never a path hash).
 
-        data = yaml.safe_load(local_yaml.read_text()) or {}
-        slug = data.get("project_slug", "")
-        if slug:
-            return slug
-    return project_path.name.replace(" ", "-").replace(".", "-")
+    Two projects on one shared queue address never share a role's task
+    stream, consumer group or ``claim_at`` marks because project keys are
+    unique per installation. The prefix does not depend on the path, so a
+    moved project keeps its keys and no record ever has to move.
+
+
+    """
+    from src.config.project_identity import load_project_identity
+
+    return load_project_identity(project_path, store_id=False).key

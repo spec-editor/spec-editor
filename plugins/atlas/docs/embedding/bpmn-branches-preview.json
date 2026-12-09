@@ -1,0 +1,39 @@
+{
+  "fixture": "crates/viz-core/fixtures/bpmn-branches.snapshot.json",
+  "routingFailures": 0,
+  "flowRecordIds": [
+    "join-alt",
+    "finish",
+    "join-main",
+    "main-parallel",
+    "branch-alt",
+    "branch-parallel",
+    "main-start"
+  ],
+  "frame": {
+    "x": 1047.2146064814815,
+    "y": 72,
+    "width": 36.47953703703703,
+    "height": 47.65875
+  },
+  "environment": {
+    "reactVersion": "19.2.7",
+    "xyflowVersion": "12.12.0",
+    "workerUrls": [
+      "blob:http://127.0.0.1:5401/61cc889e-a188-4a1e-8951-82d6747ad71f",
+      "blob:http://127.0.0.1:5401/456d0873-eb7f-48ee-abe1-e84c1e6a493c",
+      "blob:http://127.0.0.1:5401/18e2f690-8ffe-4715-a5fc-f5299128248a"
+    ],
+    "moduleLoadMs": 8,
+    "core": {
+      "wasmBytes": 842126,
+      "downloadMs": 2.299999952316284,
+      "initializationMs": 1.2000000476837158,
+      "executionMode": "worker",
+      "startupMs": 8.399999856948853,
+      "compilationMs": 129.90000009536743
+    },
+    "firstRenderMs": 1079.8999998569489,
+    "maxMainThreadGapMs": 64.40000009536743
+  }
+}

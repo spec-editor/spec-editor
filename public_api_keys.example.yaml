@@ -1,0 +1,10 @@
+# ============================================================================
+# Spec Editor — Public REST API keys (TEMPLATE)
+# ============================================================================
+# Copy this file to public_api_keys.yaml (gitignored) and fill in real keys.
+# Each key is provisioned to exactly one project and only ever sees that
+# project's elements — see COM-563.
+# ============================================================================
+
+keys: {}
+  # <api-key>: /absolute/path/to/project

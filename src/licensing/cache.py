@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import json
 import os
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from src.licensing.models import LicenseStatus
@@ -51,7 +50,7 @@ class LicenseCache:
         ttl_days = entry.get("ttl_days", self._default_ttl)
         expires_at = cached_at + timedelta(days=ttl_days)
 
-        if datetime.now(timezone.utc) > expires_at:
+        if datetime.now(UTC) > expires_at:
             # Expired — remove stale entry
             del data[license_key]
             self._write(data)
@@ -69,7 +68,7 @@ class LicenseCache:
         data = self._read()
         data[license_key] = {
             "status": status.model_dump(),
-            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "cached_at": datetime.now(UTC).isoformat(),
             "ttl_days": ttl_days or self._default_ttl,
         }
         self._write(data)
@@ -87,7 +86,7 @@ class LicenseCache:
         if entry is None:
             return None
         cached_at = datetime.fromisoformat(entry["cached_at"])
-        return (datetime.now(timezone.utc) - cached_at).total_seconds()
+        return (datetime.now(UTC) - cached_at).total_seconds()
 
     # ------------------------------------------------------------------
     # Internal

@@ -75,3 +75,11 @@ describe("applyHealth", () => {
     }
   });
 });
+
+describe("computeHealth with @implements bindings", () => {
+  it("never flags a bound requirement leaf as a hole", () => {
+    const model = buildGraph(healthFixtureElements());
+    expect(computeHealth(model).get("REQ-HOLE")).toBe("hole");
+    expect(computeHealth(model, new Set(["REQ-HOLE"])).get("REQ-HOLE")).not.toBe("hole");
+  });
+});

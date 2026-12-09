@@ -1,0 +1,45 @@
+{
+  "reactVersion": "19.2.7",
+  "xyflowVersion": "12.12.0",
+  "workerUrls": [
+    "blob:http://127.0.0.1:5401/0927fb98-d9d9-4be1-9ac7-7d7b3e70ec0d",
+    "blob:http://127.0.0.1:5401/67c50144-f658-42d0-b3df-6cae017e9ffa",
+    "blob:http://127.0.0.1:5401/42d3c4a8-c617-4770-b5de-ac537c100e1b"
+  ],
+  "moduleLoadMs": 17.799999952316284,
+  "core": {
+    "wasmBytes": 1140517,
+    "downloadMs": 5.199999988079071,
+    "initializationMs": 7,
+    "executionMode": "worker",
+    "startupMs": 42.19999998807907,
+    "compilationMs": 234.4000000357628
+  },
+  "diagnostics": {
+    "revision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+    "captureMs": 506.466583,
+    "captureWorkers": 10,
+    "layoutMs": 754.3999999761581,
+    "elements": 3050,
+    "relationships": 15510,
+    "visibleElements": 27,
+    "eligibleElements": 3050,
+    "visibleLinkBundles": 7,
+    "linkBundles": 7,
+    "unresolvedTargets": 83,
+    "diagnostics": 2,
+    "consistency": "metadata-checked working-tree capture; not an atomic storage transaction",
+    "layoutError": null
+  },
+  "diagnosticCalls": 17,
+  "firstRenderMs": 1253.3999999761581,
+  "maxMainThreadGapMs": 57.09999996423721,
+  "moduleBytes": 531857,
+  "cssBytes": 101363,
+  "wasmBytes": 1140517,
+  "environment": "Chromium · plugin-desktop",
+  "viewport": {
+    "width": 1500,
+    "height": 1000
+  }
+}

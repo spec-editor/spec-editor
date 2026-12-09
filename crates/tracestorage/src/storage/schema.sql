@@ -1,0 +1,85 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS strings(id INTEGER PRIMARY KEY,value TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS kinds(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,class INTEGER NOT NULL,family INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hosts(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS elements(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS operations(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS agents(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,parent_id INTEGER REFERENCES runs);
+CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,alias TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS envs(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS copies(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS timestamps(id INTEGER PRIMARY KEY,epoch_ms INTEGER NOT NULL,exact TEXT NOT NULL UNIQUE);
+CREATE INDEX IF NOT EXISTS timestamp_epoch ON timestamps(epoch_ms,id);
+CREATE TABLE IF NOT EXISTS element_versions(id INTEGER PRIMARY KEY,element INTEGER REFERENCES elements,hash BLOB NOT NULL,metadata BLOB,UNIQUE(element,hash));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,seq INTEGER NOT NULL,stream INTEGER NOT NULL,origin INTEGER REFERENCES sources,ts_ms INTEGER NOT NULL,ts_id INTEGER NOT NULL REFERENCES timestamps,kind INTEGER NOT NULL REFERENCES kinds,host INTEGER REFERENCES hosts,element INTEGER REFERENCES elements,operation INTEGER REFERENCES operations,run_id BLOB,parent_run BLOB,agent INTEGER REFERENCES agents,env INTEGER REFERENCES envs,copy INTEGER REFERENCES copies,project INTEGER REFERENCES projects,actor_user INTEGER REFERENCES accounts,level INTEGER NOT NULL,trace_id BLOB,span_id BLOB,parent_span BLOB,duration_ns INTEGER,outcome INTEGER,delivery INTEGER NOT NULL,archived INTEGER NOT NULL,envelope INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS journal_sequence ON events(seq) WHERE stream=0;
+CREATE INDEX IF NOT EXISTS journal_key_headers ON events(id,seq,kind) WHERE stream=0;
+CREATE INDEX IF NOT EXISTS journal_exception_seq ON events(seq) WHERE stream=0 AND ts_id<>34362884097;
+CREATE UNIQUE INDEX IF NOT EXISTS imported_row ON events(origin,stream,seq) WHERE stream=0;
+CREATE INDEX IF NOT EXISTS event_kind_seq ON events(kind,stream,seq);
+CREATE INDEX IF NOT EXISTS event_window ON events(stream,ts_ms,seq) WHERE stream=0;
+CREATE INDEX IF NOT EXISTS event_element_host_ts ON events(element,host,ts_ms,id);
+CREATE INDEX IF NOT EXISTS event_trace ON events(trace_id,ts_ms,id) WHERE trace_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_run ON events(run_id,stream,seq);
+CREATE INDEX IF NOT EXISTS event_agent ON events(agent,stream,seq) WHERE agent IS NOT NULL;
+CREATE INDEX IF NOT EXISTS event_operation_outcome ON events(operation,outcome,ts_ms);
+CREATE TABLE IF NOT EXISTS subjects(event INTEGER NOT NULL REFERENCES events ON DELETE CASCADE,ordinal INTEGER NOT NULL,element INTEGER NOT NULL REFERENCES elements,PRIMARY KEY(event,ordinal)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS subject_element ON subjects(element,event);
+CREATE TABLE IF NOT EXISTS payloads(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,family INTEGER NOT NULL,inline BLOB,blob BLOB,extra BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS element_changes(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,element INTEGER REFERENCES elements,before_version INTEGER REFERENCES element_versions,after_version INTEGER REFERENCES element_versions,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS task_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,task INTEGER,plan INTEGER,role INTEGER,attempt INTEGER,fields BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS task_identity ON task_events(task,event);
+CREATE TABLE IF NOT EXISTS run_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,run_id BLOB,parent BLOB,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS llm_calls(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,run_id BLOB,agent INTEGER REFERENCES agents,account INTEGER REFERENCES accounts,prompt_tokens INTEGER,completion_tokens INTEGER,cost REAL,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS code_changes(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,commit_hash BLOB,blob_hash BLOB,path INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS plan_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,plan INTEGER,revision INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS gate_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,request INTEGER,gate INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS heartbeat_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,role INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS permit_events(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,role INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS tool_calls(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,tool INTEGER,duration_ns INTEGER,fields BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS sweep_profiles(event INTEGER NOT NULL REFERENCES events ON DELETE CASCADE,ordinal INTEGER NOT NULL,rule INTEGER,wall_ns INTEGER,cpu_ns INTEGER,fields BLOB NOT NULL,PRIMARY KEY(event,ordinal)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS aggregates(element INTEGER NOT NULL,host INTEGER NOT NULL,window_s INTEGER NOT NULL,bucket_ms INTEGER NOT NULL,level INTEGER NOT NULL,calls INTEGER NOT NULL,errors INTEGER NOT NULL,duration_ns INTEGER NOT NULL,last_ms INTEGER NOT NULL,last_event INTEGER NOT NULL,PRIMARY KEY(element,host,window_s,bucket_ms,level)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS observation_config(element INTEGER NOT NULL REFERENCES elements,host INTEGER NOT NULL REFERENCES hosts,level INTEGER NOT NULL,flag INTEGER NOT NULL,expires_ms INTEGER,PRIMARY KEY(element,host)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hierarchy(parent INTEGER NOT NULL REFERENCES elements,child INTEGER NOT NULL REFERENCES elements,PRIMARY KEY(parent,child)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS hierarchy_child ON hierarchy(child,parent);
+CREATE TABLE IF NOT EXISTS migration_progress(source TEXT PRIMARY KEY,last_row INTEGER NOT NULL,rows INTEGER NOT NULL,complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS domain_fts USING fts5(kind,agent,elements,payload_text,content='',contentless_delete=1);
+CREATE TABLE IF NOT EXISTS legacy_rows(origin INTEGER NOT NULL,stream INTEGER NOT NULL,seq INTEGER NOT NULL,event INTEGER NOT NULL REFERENCES events,PRIMARY KEY(origin,stream,seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sweep_meta(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE);
+
+CREATE INDEX IF NOT EXISTS event_partition ON events(stream,archived,seq) WHERE stream=0;
+INSERT OR IGNORE INTO store_meta VALUES('journal_actual_count','0');
+CREATE TRIGGER IF NOT EXISTS journal_insert_count AFTER INSERT ON events WHEN NEW.stream=0 BEGIN
+ UPDATE store_meta SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='journal_actual_count';
+END;
+CREATE TRIGGER IF NOT EXISTS journal_delete_count AFTER DELETE ON events WHEN OLD.stream=0 BEGIN
+ UPDATE store_meta SET value=CAST(CAST(value AS INTEGER)-1 AS TEXT) WHERE key='journal_actual_count';
+END;
+CREATE INDEX IF NOT EXISTS event_partition_time ON events(stream,archived,ts_ms,seq) WHERE stream=0;
+-- Cover the live timestamp-format groups used by exact boundary metadata.
+CREATE INDEX IF NOT EXISTS journal_live_timestamp ON events(ts_id,ts_ms) WHERE stream=0 AND archived=0;
+CREATE TABLE IF NOT EXISTS runtime_views(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,seq INTEGER NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS observation_fields(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,name INTEGER REFERENCES strings,channel INTEGER REFERENCES sources,signature INTEGER REFERENCES strings);
+CREATE INDEX IF NOT EXISTS observation_signature ON observation_fields(signature,event);
+CREATE TABLE IF NOT EXISTS runtime_moments(element INTEGER NOT NULL,host INTEGER NOT NULL,run_id BLOB NOT NULL,outcome INTEGER NOT NULL,level INTEGER NOT NULL,ts_ms INTEGER NOT NULL,ts_id INTEGER NOT NULL,calls INTEGER NOT NULL,errors INTEGER NOT NULL,duration_ns INTEGER NOT NULL,PRIMARY KEY(element,host,run_id,outcome,level,ts_ms,ts_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS runtime_moment_time ON runtime_moments(ts_ms,element,run_id);
+CREATE INDEX IF NOT EXISTS runtime_moment_run ON runtime_moments(run_id,ts_ms);
+-- Search-only remnants have no fabricated observation owner, trace or envelope.
+CREATE TABLE IF NOT EXISTS legacy_search_records(seq INTEGER PRIMARY KEY CHECK(seq>0),ts_ms INTEGER NOT NULL,ts_id INTEGER NOT NULL REFERENCES timestamps,kind INTEGER NOT NULL REFERENCES kinds,agent INTEGER REFERENCES agents,inline BLOB,blob BLOB,hash BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS legacy_search_subjects(seq INTEGER NOT NULL REFERENCES legacy_search_records ON DELETE CASCADE,ordinal INTEGER NOT NULL,element INTEGER NOT NULL REFERENCES elements,PRIMARY KEY(seq,ordinal)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS legacy_search_element ON legacy_search_subjects(element,seq);
+CREATE TABLE IF NOT EXISTS runtime_owner_alias(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,element INTEGER NOT NULL REFERENCES elements);
+CREATE INDEX IF NOT EXISTS runtime_owner_element ON runtime_owner_alias(element,event);
+CREATE TABLE IF NOT EXISTS model_elements(element INTEGER PRIMARY KEY REFERENCES elements,leaf INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS element_derivations(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,version INTEGER NOT NULL REFERENCES element_versions,fields INTEGER NOT NULL);
+
+CREATE INDEX IF NOT EXISTS retention_severity_time ON events(level,ts_ms) WHERE delivery=0;
+CREATE INDEX IF NOT EXISTS delivery_archive_time ON events(ts_ms) WHERE delivery=1 AND archived=0;
+CREATE TABLE IF NOT EXISTS allocators(name TEXT PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS runtime_levels(event INTEGER PRIMARY KEY REFERENCES events ON DELETE CASCADE,level_name INTEGER NOT NULL REFERENCES strings);
+
+CREATE TABLE IF NOT EXISTS kind_producers(kind TEXT PRIMARY KEY,element INTEGER REFERENCES elements) WITHOUT ROWID;

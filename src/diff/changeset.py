@@ -27,13 +27,13 @@ deltas, overriding this core, spec-only one when installed.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from src.diff.compute import diff_versions
 from src.diff.models import ChangeScope, ChangeSet, ChangeSetStats, ElementDelta
-from src.journal.projections import get_projection
-from src.storage.blobs import BlobStore
-from src.storage.filesystem import FilesystemStorage
+from src.journal.projections.element_versions import read_element_versions
+from src.storage.content_store import ContentStore
+from src.storage.filesystem import shared_storage
 
 VALID_SCOPE_KINDS: frozenset[str] = frozenset({"element", "run", "window"})
 
@@ -57,8 +57,8 @@ def build_changeset(
     plus ``agent=...`` narrows to one agent's versions within that run).
     They are the *only* selector for ``scope_kind="window"``.
 
-    ``include_code`` is accepted for signature compatibility with the Pro
-    plugin's extended ``build_changeset`` (see the module docstring) but
+    ``include_code`` is accepted for signature compatibility with the plugin's
+    extended ``build_changeset`` (see the module docstring) but
     is a no-op here: this core, spec-only implementation never computes
     code deltas, regardless of its value.
     """
@@ -71,13 +71,19 @@ def build_changeset(
 
     project_path = Path(project_path)
     scope = ChangeScope(
-        kind=scope_kind, id=scope_id, since_ts=since_ts, until_ts=until_ts, agent=agent
+        kind=scope_kind,  # type: ignore[arg-type]
+        id=scope_id,
+        since_ts=since_ts,
+        until_ts=until_ts,
+        agent=agent,
     )
 
-    ev_state = get_projection(project_path, "element_versions")
+    ev_state = read_element_versions(
+        project_path, element_id=scope_id if scope_kind == "element" else None
+    )
     elements_state: dict[str, Any] = ev_state.get("elements", {})
 
-    storage = storage or FilesystemStorage(project_path)
+    storage = storage or shared_storage(project_path)
 
     # Validates scope_id up front (raises ValueError if required and
     # missing) even when elements_state is empty — an empty journal must
@@ -85,7 +91,7 @@ def build_changeset(
     element_filters = _resolve_scope(ev_state, scope_kind, scope_id)
 
     schema = getattr(storage, "schema", None)
-    blobs = BlobStore(project_path)
+    blobs = ContentStore(project_path, subdir="blobs")
 
     deltas: list[ElementDelta] = []
     agents_seen: set[str] = set()
@@ -110,8 +116,11 @@ def build_changeset(
         after_hash = last_version.get("after_hash")
         net_action = _net_action(versions, before_hash, after_hash)
 
-        before_text = blobs.get(before_hash) if before_hash else None
-        after_text = blobs.get(after_hash) if after_hash else None
+        # Text mode (the default) reads str, never bytes.
+        before_text = (
+            cast("str | None", blobs.get(before_hash)) if before_hash else None
+        )
+        after_text = cast("str | None", blobs.get(after_hash)) if after_hash else None
 
         delta = diff_versions(
             before_text,

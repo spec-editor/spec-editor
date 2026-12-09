@@ -1,7 +1,7 @@
 """Tests for element/changed's before_hash/after_hash/path payload (Phase 6.1b).
 
 See ``src/storage/filesystem.py`` (write_element/delete_element) and
-``src/storage/blobs.py``.
+``src/storage/content_store.py``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import pytest
 
 from src.config._data_path import data_path
 from src.journal.reader import JournalReader
-from src.storage.blobs import BlobStore
+from src.storage.content_store import ContentStore
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 
@@ -58,10 +58,10 @@ class TestCreate:
         assert payload["after_hash"] is not None
         assert payload["path"] == "modules/MOD-001.md"
 
-        blobs = BlobStore(project)
+        blobs = ContentStore(project, subdir="blobs")
         after_text = blobs.get(payload["after_hash"])
         assert after_text is not None
-        assert 'id: MOD-001' in after_text
+        assert "id: MOD-001" in after_text
 
 
 class TestUpdate:
@@ -84,7 +84,8 @@ class TestUpdate:
                 element_type="module",
                 title="Foo",
                 status=ElementStatus.REVIEWED,
-            )
+            ),
+            actor="test",
         )
         events = _changed_events(project)
         assert len(events) == 2
@@ -144,7 +145,7 @@ class TestDelete:
         assert deleted["before_hash"] == created["after_hash"]
         assert deleted["path"] == "modules/MOD-001.md"
 
-        blobs = BlobStore(project)
+        blobs = ContentStore(project, subdir="blobs")
         assert blobs.get(deleted["before_hash"]) is not None  # blob survives delete
 
 
@@ -185,15 +186,13 @@ class TestMerge:
         assert merged["after_hash"] is not None
         assert merged["after_hash"] != merged["before_hash"]
 
-        blobs = BlobStore(project)
+        blobs = ContentStore(project, subdir="blobs")
         after_text = blobs.get(merged["after_hash"])
         assert "extra body text" in after_text
 
 
 class TestBackwardCompatibility:
-    def test_old_style_payload_without_hashes_still_parses(
-        self, project: Path
-    ) -> None:
+    def test_old_style_payload_without_hashes_still_parses(self, project: Path) -> None:
         """An element/changed event written before Phase 6.1b (no hash keys
         at all) must still validate as a JournalEvent — the new fields are
         optional, never required."""

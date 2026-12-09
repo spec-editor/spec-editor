@@ -19,6 +19,14 @@ from pathlib import Path
 import pytest
 
 from src.mcp.server import MCPHandler, _MCPHTTPHandler
+from src.tracing import implements_module, verifies
+
+implements_module(
+    "REQ-223", note="these tests exercise the process-wide MCP handler and SSE hub."
+)
+
+
+pytestmark = [pytest.mark.serial, pytest.mark.usefixtures("loopback_listener")]
 
 # =============================================================================
 # Helpers
@@ -46,7 +54,7 @@ class _McpServerFixture:
     def __init__(
         self,
         tmp_path: Path,
-        port: int = 15238,
+        port: int = 0,
         read_only: bool = False,
         suffix: str = "",
     ):
@@ -61,6 +69,7 @@ class _McpServerFixture:
         from http.server import ThreadingHTTPServer
 
         self._server = ThreadingHTTPServer(("127.0.0.1", self.port), _MCPHTTPHandler)
+        self.port = self._server.server_port
         self._server.timeout = 1
 
         def _serve():
@@ -125,7 +134,7 @@ class TestMcpServerE2E:
     """E2E: MCP server starts, responds, and shuts down."""
 
     def test_server_initialize(self, tmp_path: Path):
-        srv = _McpServerFixture(tmp_path, port=16238)
+        srv = _McpServerFixture(tmp_path, port=0)
         srv.start()
         try:
             result = srv.request("initialize")
@@ -138,7 +147,7 @@ class TestMcpServerE2E:
             srv.stop()
 
     def test_server_lists_all_tools(self, tmp_path: Path):
-        srv = _McpServerFixture(tmp_path, port=16239)
+        srv = _McpServerFixture(tmp_path, port=0)
         srv.start()
         try:
             result = srv.request("tools/list")
@@ -152,7 +161,7 @@ class TestMcpServerE2E:
             srv.stop()
 
     def test_read_only_blocks_write(self, tmp_path: Path):
-        srv = _McpServerFixture(tmp_path, port=16240, read_only=True)
+        srv = _McpServerFixture(tmp_path, port=0, read_only=True)
         srv.start()
         try:
             result = srv.call_tool(
@@ -178,7 +187,7 @@ class TestMcpToolsE2E:
     """E2E: Write, read, switch, list, diagram — full round-trips."""
 
     def test_write_and_read_element(self, tmp_path: Path):
-        srv = _McpServerFixture(tmp_path, port=16241)
+        srv = _McpServerFixture(tmp_path, port=0)
         srv.start()
         try:
             # Write
@@ -188,6 +197,7 @@ class TestMcpToolsE2E:
                     "aspect": "modules",
                     "element_type": "module",
                     "id": "MOD-E2E-001",
+                    "intent": "create",
                     "title": "E2E Auth Module",
                     "content": "Handles authentication",
                 },
@@ -203,21 +213,24 @@ class TestMcpToolsE2E:
         finally:
             srv.stop()
 
+    @verifies("COM-2879", "COM-2817")
     def test_write_and_delete_element(self, tmp_path: Path):
-        srv = _McpServerFixture(tmp_path, port=16242)
+        srv = _McpServerFixture(tmp_path, port=0)
         srv.start()
         try:
             # Write
-            srv.call_tool(
+            write_result = srv.call_tool(
                 "write_element",
                 {
                     "aspect": "modules",
                     "element_type": "module",
                     "id": "MOD-DEL-001",
+                    "intent": "create",
                     "title": "To Delete",
                     "content": "",
                 },
             )
+            assert not write_result["result"].get("isError")
 
             # Delete
             result = srv.call_tool("delete_element", {"element_id": "MOD-DEL-001"})
@@ -230,7 +243,7 @@ class TestMcpToolsE2E:
         finally:
             srv.stop()
 
-    
+
 class TestSseE2E:
     """E2E: SSE hub integration with MCP server."""
 
@@ -238,7 +251,7 @@ class TestSseE2E:
         """SSE hub subscribed to MCP receives events from tool calls."""
         from src.mcp.sse import SseConnection
 
-        srv = _McpServerFixture(tmp_path, port=16251, suffix="-ssehub")
+        srv = _McpServerFixture(tmp_path, port=0, suffix="-ssehub")
         srv.start()
         try:
             # Subscribe directly to hub (bypass HTTP for test reliability)
@@ -252,6 +265,7 @@ class TestSseE2E:
                     "aspect": "modules",
                     "element_type": "module",
                     "id": "MOD-SSE-E2E",
+                    "intent": "create",
                     "title": "SSE E2E Test",
                     "content": "",
                 },
@@ -263,5 +277,3 @@ class TestSseE2E:
             assert b"MOD-SSE-E2E" in result
         finally:
             srv.stop()
-
-    

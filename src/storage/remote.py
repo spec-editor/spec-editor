@@ -1,0 +1,438 @@
+"""One writer for the model: other processes reach the server's storage over MCP.
+
+SRC-BUG-1792 (owner decision 23.11.2026: all model access through one layer, over MCP). The control
+server is the only process that holds the model storage. Every other process of
+the project (the agent loop, the CLI while a server runs) gets a
+:class:`RemoteStorage` from :func:`src.storage.filesystem.shared_storage`: the
+same :class:`StorageAdapter` interface, each operation executed by the server's
+own storage through the internal ``spec_editor_system`` command
+``storage_call``. The semantics of a write (dedupe, intent, actor, run id) are
+the server storage's own, unchanged.
+
+The call is internal, not an agent tool: it carries a per-project token that
+the owning server writes to ``runtime/storage-call.token`` (mode 0600) and
+only the listed adapter operations are accepted.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hmac
+import http.client
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Literal
+
+from src.storage.adapter import StorageAdapter
+from src.storage.models import Element, ElementSummary, WriteResult
+
+TOKEN_FILE = Path("runtime") / "storage-call.token"
+
+#: Adapter operations the server executes for a remote caller, with the kind of
+#: value each returns: "element", "summaries", "summary_map", "write" or "plain".
+OPERATIONS: dict[str, str] = {
+    "read_element": "element",
+    "write_element": "write",
+    "delete_element": "plain",
+    "allocate_id": "plain",
+    "list_aspect": "summaries",
+    "list_all": "summaries",
+    "find_related": "summaries",
+    "search": "summaries",
+    "list_by_type": "summaries",
+    "get_summaries": "summary_map",
+    "get_element_path": "plain",
+    "get_element_paths": "plain",
+    "count_all": "plain",
+    "count_aspect": "plain",
+    "exists": "plain",
+    "current_revision": "plain",
+    "duplicate_ids": "plain",
+}
+
+
+class RemoteStorageError(RuntimeError):
+    """The server could not be reached or refused the call."""
+
+
+# ── server side ──────────────────────────────────────────────────────────
+
+
+def token_path(project_path: str | Path) -> Path:
+    return Path(project_path) / TOKEN_FILE
+
+
+def ensure_token(project_path: str | Path) -> str:
+    """The project's storage-call token; the owning server creates it once."""
+    path = token_path(project_path)
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = secrets.token_hex(32)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(value, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    return value
+
+
+def _encode(kind: str, value: Any) -> Any:
+    if kind == "element":
+        return value.model_dump(mode="json")
+    if kind == "write":
+        return value.model_dump(mode="json")
+    if kind == "summaries":
+        return [s.model_dump(mode="json") for s in value]
+    if kind == "summary_map":
+        return {k: s.model_dump(mode="json") for k, s in value.items()}
+    if isinstance(value, set):
+        return sorted(value)
+    return value
+
+
+def _error_payload(exc: BaseException) -> dict[str, Any]:
+    attrs: dict[str, Any] = {}
+    for key, item in vars(exc).items():
+        try:
+            json.dumps(item)
+        except (TypeError, ValueError):
+            continue
+        attrs[key] = item
+    return {
+        "type": type(exc).__name__,
+        "module": type(exc).__module__,
+        "message": str(exc),
+        "attrs": attrs,
+    }
+
+
+def handle_storage_call(
+    project_path: str | Path, arguments: dict[str, Any], storage: Any = None
+) -> dict[str, Any]:
+    """Execute one adapter operation on this server's storage for a remote caller."""
+    from src.storage.filesystem import is_storage_owner, shared_storage
+
+    if not is_storage_owner(project_path):
+        return {
+            "status": "error",
+            "error": {
+                "type": "RemoteStorageError",
+                "module": __name__,
+                "message": "this process does not own the model storage",
+                "attrs": {},
+            },
+        }
+    expected = ensure_token(project_path)
+    if not hmac.compare_digest(str(arguments.get("token") or ""), expected):
+        return {
+            "status": "error",
+            "error": {
+                "type": "RemoteStorageError",
+                "module": __name__,
+                "message": "storage_call refused: bad token",
+                "attrs": {},
+            },
+        }
+    op = str(arguments.get("op") or "")
+    kind = OPERATIONS.get(op)
+    if kind is None:
+        return {
+            "status": "error",
+            "error": {
+                "type": "RemoteStorageError",
+                "module": __name__,
+                "message": f"storage_call refused: unknown operation {op!r}",
+                "attrs": {},
+            },
+        }
+    args = dict(arguments.get("args") or {})
+    store = storage if storage is not None else shared_storage(project_path)
+    try:
+        if op == "write_element":
+            element = Element.model_validate(args.pop("element"))
+            value = store.write_element(element, **args)
+        elif op == "get_summaries":
+            value = store.get_summaries(args.get("element_ids") or [])
+        else:
+            value = getattr(store, op)(**args)
+        return {"status": "ok", "value": _encode(kind, value)}
+    except Exception as exc:  # the caller re-raises the same class
+        return {"status": "error", "error": _error_payload(exc)}
+
+
+# ── client side ──────────────────────────────────────────────────────────
+
+
+def _reraise(error: dict[str, Any]) -> None:
+    import builtins
+    import importlib
+
+    name, module = error.get("type", ""), error.get("module", "")
+    cls: Any = None
+    if module in ("builtins", ""):
+        cls = getattr(builtins, name, None)
+    elif module.startswith("src.") or module.startswith("spec_editor_"):
+        with contextlib.suppress(Exception):
+            cls = getattr(importlib.import_module(module), name, None)
+    message = error.get("message", "")
+    if not (isinstance(cls, type) and issubclass(cls, BaseException)):
+        raise RemoteStorageError(f"{name}: {message}")
+    exc = cls.__new__(cls)
+    BaseException.__init__(exc, message)
+    with contextlib.suppress(Exception):
+        exc.__dict__.update(error.get("attrs") or {})
+    raise exc
+
+
+def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request(
+            "POST",
+            "/mcp",
+            body,
+            {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        response = conn.getresponse()
+        raw = response.read().decode("utf-8")
+        if response.status != 200:
+            raise RemoteStorageError(f"HTTP {response.status}")
+    finally:
+        conn.close()
+    return reply_from_body(raw)
+
+
+def reply_from_body(raw: str) -> dict[str, Any]:
+    """The storage_call reply from an MCP HTTP body (JSON or the last SSE ``data:``)."""
+    if "\ndata:" in "\n" + raw:
+        raw = [
+            line[5:].strip() for line in raw.splitlines() if line.startswith("data:")
+        ][-1]
+    message = json.loads(raw)
+    result = message.get("result") or {}
+    if "error" in message:
+        raise RemoteStorageError(f"tool error: {str(message['error'])[:300]}")
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        return structured
+    try:
+        reply = json.loads(result["content"][0]["text"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        reply = None
+    # A storage error comes back as {"status": "error", ...}, which the server marks
+    # isError: hand it to the caller so it re-raises the storage's own exception.
+    if isinstance(reply, dict) and "status" in reply:
+        return reply
+    raise RemoteStorageError(f"tool error: {str(result)[:300]}")
+
+
+class RemoteStorage(StorageAdapter):
+    """:class:`StorageAdapter` whose every operation runs in the owning server.
+
+    Reads are always fresh, so ``refresh_if_changed`` is a no-op. The element
+    files stay on this host while the .md backend is the source of truth, so
+    ``_aspects_path`` still points at them for the readers that SRC-BUG-1792
+    lists in its shrinking baseline; no write ever happens here.
+    """
+
+    def __init__(self, project_path: str | Path, port: int, retry_s: float) -> None:
+        self._project_path = Path(project_path)
+        self._aspects_path = self._project_path / "aspects"
+        self._native_model = None
+        self._port = port
+        self._retry_s = retry_s
+        self._token = token_path(project_path).read_text(encoding="utf-8").strip()
+
+    @property
+    def project_path(self) -> Path:
+        return self._project_path
+
+    def _call(self, op: str, **args: Any) -> Any:
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": "storage_call",
+                        "project_path": str(self._project_path),
+                        "op": op,
+                        "args": args,
+                        "token": self._token,
+                    },
+                },
+            },
+            default=str,
+        ).encode("utf-8")
+        deadline = time.monotonic() + self._retry_s
+        while True:
+            try:
+                reply = _post(self._port, body, timeout=max(30.0, self._retry_s))
+                break
+            except (OSError, http.client.HTTPException) as exc:
+                # The server restarts during a promotion: wait for it, never write locally.
+                if time.monotonic() >= deadline:
+                    raise RemoteStorageError(
+                        f"model server unreachable: {exc}"
+                    ) from exc
+                time.sleep(1.0)
+                self._port = server_port(self._project_path) or self._port
+        if reply.get("status") != "ok":
+            _reraise(reply.get("error") or {})
+        return reply.get("value")
+
+    # StorageAdapter
+    def read_element(self, element_id: str) -> Element:
+        return Element.model_validate(self._call("read_element", element_id=element_id))
+
+    def write_element(
+        self,
+        element: Element,
+        dedupe_by_title: bool = True,
+        id_prefix: str | None = None,
+        intent: Literal["create", "update"] | None = None,
+        actor: str | None = None,
+        run_id: str | None = None,
+    ) -> WriteResult:
+        value = self._call(
+            "write_element",
+            element=element.model_dump(mode="json"),
+            dedupe_by_title=dedupe_by_title,
+            id_prefix=id_prefix,
+            intent=intent,
+            actor=actor,
+            run_id=run_id,
+        )
+        return WriteResult.model_validate(value)
+
+    def delete_element(self, element_id: str) -> None:
+        self._call("delete_element", element_id=element_id)
+
+    def allocate_id(self, prefix: str) -> str:
+        return str(self._call("allocate_id", prefix=prefix))
+
+    def list_aspect(
+        self, aspect_name: str, offset: int = 0, limit: int = 0
+    ) -> list[ElementSummary]:
+        return [
+            ElementSummary.model_validate(s)
+            for s in self._call(
+                "list_aspect", aspect_name=aspect_name, offset=offset, limit=limit
+            )
+        ]
+
+    def list_all(self, offset: int = 0, limit: int = 0) -> list[ElementSummary]:
+        return [
+            ElementSummary.model_validate(s)
+            for s in self._call("list_all", offset=offset, limit=limit)
+        ]
+
+    def find_related(self, element_id: str) -> list[ElementSummary]:
+        return [
+            ElementSummary.model_validate(s)
+            for s in self._call("find_related", element_id=element_id)
+        ]
+
+    def search(
+        self, query: str, offset: int = 0, limit: int = 0
+    ) -> list[ElementSummary]:
+        return [
+            ElementSummary.model_validate(s)
+            for s in self._call("search", query=query, offset=offset, limit=limit)
+        ]
+
+    def get_element_path(self, element_id: str) -> str | None:
+        return self._call("get_element_path", element_id=element_id)
+
+    def get_element_paths(self) -> dict[str, str]:
+        return dict(self._call("get_element_paths"))
+
+    def count_all(self) -> int:
+        return int(self._call("count_all"))
+
+    def count_aspect(self, aspect_name: str) -> int:
+        return int(self._call("count_aspect", aspect_name=aspect_name))
+
+    def exists(self, element_id: str) -> bool:
+        return bool(self._call("exists", element_id=element_id))
+
+    def refresh_if_changed(self) -> bool:
+        return False
+
+    def refresh_in_background(self) -> None:
+        """Nothing to start: the owning server holds and refreshes the index."""
+
+    def held_revision(self) -> str:
+        return self.current_revision()
+
+    # Members of FilesystemStorage that callers outside the layer still use
+    # (SRC-BUG-1792 E3 removes these calls; until then they run in the server).
+    def current_revision(self) -> str:
+        return str(self._call("current_revision"))
+
+    def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
+        return [
+            ElementSummary.model_validate(s)
+            for s in self._call(
+                "list_by_type", aspect_name=aspect_name, element_type=element_type
+            )
+        ]
+
+    def get_summaries(self, element_ids: Any) -> dict[str, ElementSummary]:
+        value = self._call("get_summaries", element_ids=list(element_ids))
+        return {k: ElementSummary.model_validate(s) for k, s in value.items()}
+
+    def duplicate_ids(self) -> set[str]:
+        return set(self._call("duplicate_ids"))
+
+    def reload_schema(self) -> None:
+        """The server's storage owns the methodology schema."""
+
+
+def server_port(project_path: str | Path) -> int | None:
+    """The port of the server owning the project, when something listens on it.
+
+    A listening socket is enough: a busy server may miss a liveness probe, and a
+    caller must not fall back to its own storage while the owner runs.
+    """
+    import socket
+
+    candidates: list[int] = []
+    if os.environ.get("SPEC_EDITOR_CONTROL_PORT"):
+        candidates.append(int(os.environ["SPEC_EDITOR_CONTROL_PORT"]))
+    with contextlib.suppress(Exception):
+        from src.config.project_registry import project_ports
+
+        candidates.append(int(project_ports(Path(project_path))["mcp"]))
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        record = json.loads(
+            (Path(project_path) / "runtime" / "mcp-http.json").read_text()
+        )
+        candidates.append(int(record["port"]))
+    for port in dict.fromkeys(candidates):
+        with (
+            contextlib.suppress(OSError),
+            socket.create_connection(("127.0.0.1", port), timeout=1.0),
+        ):
+            return port
+    return None
+
+
+def connect_remote(project_path: str | Path, retry_s: float) -> RemoteStorage | None:
+    """A :class:`RemoteStorage` when a server owning this project runs, else None."""
+    if not token_path(project_path).is_file():
+        return None
+    port = server_port(project_path)
+    if port is None:
+        return None
+    return RemoteStorage(project_path, port, retry_s)

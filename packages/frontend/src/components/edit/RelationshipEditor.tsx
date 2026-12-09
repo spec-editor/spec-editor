@@ -22,6 +22,12 @@
  * `editable` hides the "×"/"Add relationship" controls (but never the
  * read-only list itself) when the server has no `write_element` tool —
  * `ElementDetail` passes this through from its own `listTools()` check.
+ *
+ * ── WID-063 (suspect-link chip) ─────────────────────────────────────────
+ * Each entry's `suspect`/`changed_side`/`changed_at` (FIE-027, computed
+ * server-side — never recomputed here) colour the relationship chip with
+ * the attention token and a hover hint naming the changed side and date.
+ * There are no confirm controls: re-verification is the analyst's task.
  */
 import { useEffect, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
@@ -29,6 +35,21 @@ import { ConfirmDialog } from "@/components/edit/ConfirmDialog";
 import { SearchPicker } from "@/components/edit/SearchPicker";
 import { relationshipTypesFor } from "@/edit/model";
 import type { MethodologyResult, RelationshipsByType, WriteToolResult } from "@/edit/types";
+import { formatWhen } from "@/views/board/DeliveryColumns";
+
+/** @implements WID-063 — the one place the "changed side + date" tooltip
+ * wording is built, so every consumer (this editor's own rows, and
+ * `LineageDialog`'s nodes — WID-062) reads identically. */
+export function suspectTip(entry: { changed_side?: string | null; changed_at?: string | null }): string {
+  const side =
+    entry.changed_side === "both"
+      ? "both sides"
+      : entry.changed_side === "source"
+        ? "the source"
+        : "the target";
+  const when = entry.changed_at ? ` on ${formatWhen(entry.changed_at)}` : "";
+  return `Suspect link: ${side} changed since this link was confirmed${when}.`;
+}
 
 export interface RelationshipEditorProps {
   elementId: string;
@@ -78,7 +99,13 @@ export function RelationshipEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relTypes.map((rt) => rt.name).join(",")]);
 
-  const groups = Object.entries(relationships).sort(([a], [b]) => a.localeCompare(b));
+  // @implements REQ-217 -- every recorded link is listed, none filtered out.
+  const groups = Object.entries(relationships)
+    .map(([relType, entries]) => [relType, entries] as const)
+    .filter(([, entries]) => entries.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+
+  const isSuspect = (entry: RelationshipsByType[string][number]) => !!entry.suspect;
 
   function resetAddForm() {
     setAdding(false);
@@ -145,33 +172,41 @@ export function RelationshipEditor({
           <div className="edit-rel-group-title">
             {relType} <span className="edit-rel-group-count">({entries.length})</span>
           </div>
-          {entries.map((entry, i) => (
-            <div key={`${relType}-${entry.target}-${i}`} className="edit-rel-row" data-testid="edit-rel-row">
-              <button
-                type="button"
-                className="detail-link edit-rel-target"
-                onClick={() => onNavigate?.(entry.target)}
-                title={titleFor(entry.target) || entry.target}
-              >
-                <span className="rel-role">{entry.role}</span>
-                <span className="rel-arrow"> → </span>
-                <span className="rel-target-id">{entry.target}</span>
-                <span className="rel-target-title">{titleFor(entry.target) || entry.target}</span>
-              </button>
-              {editable && (
+          {entries.map((entry, i) => {
+            const suspect = isSuspect(entry);
+            return (
+              <div key={`${relType}-${entry.target}-${i}`} className="edit-rel-row" data-testid="edit-rel-row">
                 <button
                   type="button"
-                  className="edit-rel-remove"
-                  aria-label={`Remove relationship ${relType} -> ${entry.target}`}
-                  data-testid="edit-rel-remove-btn"
-                  data-tip="Detach this relationship, after confirming."
-                  onClick={() => setPendingRemove({ relType, target: entry.target })}
+                  className={`detail-link edit-rel-target${suspect ? " edit-rel-target--attention" : ""}`}
+                  data-spec-id={suspect ? "WID-063" : undefined}
+                  data-testid={suspect ? "edit-rel-suspect-chip" : undefined}
+                  onClick={() => onNavigate?.(entry.target)}
+                  title={suspect ? suspectTip(entry) : titleFor(entry.target) || entry.target}
                 >
-                  ×
+                  <span className="rel-role">{entry.role}</span>
+                  <span className="rel-arrow"> → </span>
+                  <span className="rel-target-id">{entry.target}</span>
+                  <span className="rel-target-title">{titleFor(entry.target) || entry.target}</span>
+                  {entry.state === "fix_verified" && (
+                    <span className="rel-resolved" data-testid="edit-rel-resolved-mark"> (fix verified)</span>
+                  )}
                 </button>
-              )}
-            </div>
-          ))}
+                {editable && (
+                  <button
+                    type="button"
+                    className="edit-rel-remove"
+                    aria-label={`Remove relationship ${relType} -> ${entry.target}`}
+                    data-testid="edit-rel-remove-btn"
+                    data-tip="Detach this relationship, after confirming."
+                    onClick={() => setPendingRemove({ relType, target: entry.target })}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       ))}
 
@@ -261,6 +296,7 @@ export function RelationshipEditor({
           onConfirm={handleConfirmRemove}
         />
       )}
+
     </div>
   );
 }

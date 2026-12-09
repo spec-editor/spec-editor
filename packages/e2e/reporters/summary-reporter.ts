@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { FullResult, Reporter, TestCase, TestResult } from "@playwright/test/reporter";
+import type { FullConfig, FullResult, Reporter, Suite, TestCase, TestResult } from "@playwright/test/reporter";
 
 /**
  * Writes `<runDir>/summary.md` — one row per test: scenario, project
@@ -19,17 +19,26 @@ import type { FullResult, Reporter, TestCase, TestResult } from "@playwright/tes
  */
 export default class SummaryReporter implements Reporter {
   private runDir: string;
-  private rows: Array<{
+  private total = 0;
+  private rows = new Map<string, {
+    file: string;
     scenario: string;
     project: string;
     status: string;
     video: string | null;
     poster: string | null;
     seconds: string | null;
-  }> = [];
+  }>();
 
-  constructor(options: { runDir: string }) {
-    this.runDir = options.runDir;
+  /** @implements REQ-239 -- CLI-added reporters use the runner's own output folder. */
+  constructor(options: { runDir?: string } = {}) {
+    const runDir = options.runDir ?? process.env.E2E_RUN_DIR;
+    if (!runDir) throw new Error("The e2e summary requires a run folder");
+    this.runDir = runDir;
+  }
+
+  onBegin(_config: FullConfig, suite: Suite): void {
+    this.total = suite.allTests().length;
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
@@ -45,7 +54,8 @@ export default class SummaryReporter implements Reporter {
     const posterPath = path.join(this.runDir, `${id}.jpg`);
     const secondsAttachment = result.attachments.find((a) => a.name === "demo-seconds");
 
-    this.rows.push({
+    this.rows.set(test.id, {
+      file: `${path.basename(test.location.file)}:${test.location.line}`,
       scenario: test.title,
       project: test.parent.project()?.name ?? "?",
       status: result.status,
@@ -55,17 +65,44 @@ export default class SummaryReporter implements Reporter {
     });
   }
 
-  onEnd(_result: FullResult): void {
+  onEnd(result: FullResult): void {
     const lines: string[] = [];
     lines.push("# e2e run summary");
     lines.push("");
     lines.push(`Run folder: \`${this.runDir}\``);
     lines.push("");
-    lines.push("| Scenario | Project | Status | Video | Poster | Seconds |");
-    lines.push("|---|---|---|---|---|---|");
-    for (const row of this.rows) {
+    // @implements REQ-239 -- skipped and unrun tests remain in the denominator;
+    // a setup failure with no results never claims a passing percentage.
+    const rows = [...this.rows.values()];
+    const passed = rows.filter((row) => row.status === "passed").length;
+    const failed = rows.filter((row) => row.status === "failed" || row.status === "timedOut").length;
+    const skipped = rows.filter((row) => row.status === "skipped").length;
+    const interrupted = rows.filter((row) => row.status === "interrupted").length;
+    lines.push(`Run status: ${result.status}`);
+    if (this.total > 0) {
+      lines.push(`Passed: ${passed}/${this.total} (${(100 * passed / this.total).toFixed(2)}%); failed: ${failed}; skipped: ${skipped}; interrupted: ${interrupted}; unrun: ${Math.max(0, this.total - rows.length)}.`);
+    } else {
+      lines.push("No tests executed; pass rate unavailable.");
+    }
+    lines.push("");
+    // @implements COM-1558 -- record_tested_build: which frontend build the run
+    // tested and that build's frontend_hash, as written by global-setup.
+    let tested = "unknown (no tested-build.json)";
+    try {
+      const b = JSON.parse(
+        fs.readFileSync(path.join(this.runDir, "tested-build.json"), "utf8"),
+      );
+      tested = `${b.mode} (${b.build_dir}), frontend_hash ${b.frontend_hash ?? "unavailable"}`;
+    } catch {
+      // setup failed before the build was recorded
+    }
+    lines.push(`Tested build: ${tested}`);
+    lines.push("");
+    lines.push("| Spec | Scenario | Project | Status | Video | Poster | Seconds |");
+    lines.push("|---|---|---|---|---|---|---|");
+    for (const row of rows) {
       lines.push(
-        `| ${row.scenario} | ${row.project} | ${row.status} | ${row.video ?? "—"} | ${
+        `| ${row.file} | ${row.scenario} | ${row.project} | ${row.status} | ${row.video ?? "—"} | ${
           row.poster ?? "—"
         } | ${row.seconds ?? "—"} |`,
       );

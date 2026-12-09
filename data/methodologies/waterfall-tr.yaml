@@ -1,0 +1,1372 @@
+# Migration 1.3 -> 1.4: next_step cardinality changed from 1-to-many to many-to-many (steps may merge as well as branch;
+# the branch label is the relationship role). Existing models stay valid: every 1-to-many chain is a many-to-many chain.
+# Waterfall methodology — translation of waterfall.yaml (tr). Structure is identical; only titles and descriptions are translated.
+name: waterfall
+version: '1.4'
+description: 'Klasik şelale (waterfall) gereksinim geliştirme metodolojisi. Beş aspect içerir: modüller,
+  senaryolar, arayüz, veri ve işlevsel olmayan gereksinimler. İki tür yapısal ilişki vardır: consists_of
+  (ER bileşimi) ve refines (rafine etme/detaylandırma).'
+domain: software
+tags:
+- software
+- requirements
+- waterfall
+- generic
+- tr
+common_attributes:
+- name: operations
+  type: list
+  title: 'Bu öğenin operasyonları — her madde: name (fiil), inputs, outputs, errors, pre, post, trace'
+- name: operations_reason
+  type: string
+  title: 'Kod içeren bir öğenin neden açıkça boş operations: [] bildirdiği (COM-540)'
+- name: trace
+  type: string
+  title: Bu öğenin varsayılan trace düzeyi (COM-537); bir host yapılandırma kaydı (COM-569) bunu geçersiz
+    kılar — bkz. MOD-005.get_trace
+  values:
+  - error
+  - warn
+  - info
+  - debug
+  - trace
+- name: risk_level
+  type: string
+  title: 'Bu gereksinimin risk düzeyi (isteğe bağlı): low, medium, high, critical'
+  values:
+  - low
+  - medium
+  - high
+  - critical
+- name: verification_method
+  type: string
+  title: 'Bu gereksinimin nasıl doğrulandığı (isteğe bağlı): analysis, inspection, demonstration, test'
+  values:
+  - analysis
+  - inspection
+  - demonstration
+  - test
+aspects:
+- name: sources
+  title: Kaynak gereksinimler
+  description: 'Harici kaynaklardan (belgeler, sohbetler, PDF''ler) çıkarılan özgün gereksinimler. Kaynak
+    öğeleri izlenebilirlik çapası işlevi görür: her spesifikasyon öğesi kökenine derived_from ile başvurur.
+    Kaynaklar değiştirilemez — silinemez, yalnızca kullanımdan kaldırılabilir. Yapısal ilişkilere katılmazlar.'
+  element_types:
+  - name: source
+    title: Kaynak gereksinim
+    attributes:
+    # @implements COM-2331
+    - name: owner_rank
+      type: number
+      title: "Özellik için sahip sırası: daha yüksek sıra önce dağıtılır; sıra yoksa = sırasız"
+    - name: owner_paused
+      type: boolean
+      title: "Sahip özelliği duraklattı; görevleri kuyrukta kalır, ancak hiçbir kuyruk onları almaz"
+    - name: analysis
+      type: object
+      title: "Motorun yazdığı analiz kaydı: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Ertelenen iş kaydı: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: source_file
+      type: string
+      title: Özgün kaynak dosya adı
+    - name: priority
+      type: string
+      title: Öncelik (high, medium, low)
+    - name: environment
+      type: string
+      title: Olayın gözlemlendiği ortam öğesinin kimliği
+    - name: signature
+      type: string
+      title: (modül, düzey, normalleştirilmiş mesaj) için tekilleştirme imzası
+    - name: occurrences
+      type: number
+      title: Bu olayın kaç kez meydana geldiği
+    - name: window
+      type: object
+      title: '{first_seen, last_seen}'
+    - name: trace_ids
+      type: list
+      title: Bu olayla ilişkili trace kimlikleri
+    - name: detected_by
+      type: string
+      title: loki | file | health_check | acceptance_test | manual
+    - name: kind
+      type: string
+      title: 'Kaynak türü: eski hatalar için boş, sahibin yakaladığı UI breakpoint''leri için ''breakpoint''
+        (SRC-BP-*)'
+    - name: screen
+      type: string
+      title: Breakpoint'in yakalandığı ekran rotası veya başlığı
+    - name: widget
+      type: string
+      title: Yakalanan öğenin spec-id'si (data-spec-id), ürün işaretlediğinde
+    - name: element_path
+      type: string
+      title: Yakalanan öğeye giden DOM / erişilebilirlik yolu
+    - name: data_snapshot
+      type: string
+      title: Saklanan durum anlık görüntüsü blob'unun sha256'sı (journal/blobs)
+    - name: screenshot
+      type: string
+      title: Saklanan ekran görüntüsü varlığının sha256'sı (journal/assets), ekran görüntüleri kapalıysa
+        boş
+    - name: reporter
+      type: string
+      title: Bu breakpoint'i yakalayan sahibin adı (hook belirtecinden çözülür)
+    - name: captured_at
+      type: string
+      title: SDK tarafından gönderilen yakalama ISO-8601 zaman damgası
+    - name: app
+      type: string
+      title: Yakalanan ürün/uygulama tanımlayıcısı
+    - name: app_version
+      type: string
+      title: Yakalanan uygulama sürümü
+    - name: note
+      type: string
+      title: Bildirenin yakalama sırasında yazdığı isteğe bağlı tek satırlık not
+    - name: session_id
+      type: string
+      title: Gelen kutusunda aynı gezinme oturumundan gelen yakalamaları gruplar
+    - name: dialogue_status
+      type: string
+      title: 'dialogue_status: captured | described | formulated | closed'
+    - name: captures
+      type: list
+      title: İmzaya göre bu breakpoint'e birleştirilen tekil yakalamaların geçmişi
+    - name: binding_status
+      type: string
+      title: 'about-binding durumu (8.2): exact | confirmed | pending'
+    - name: lifecycle_state
+      type: string
+      title: 'Breakpoint lifecycle_state (FIE-022): active | obsolete | removed (zorunlu, yakalamada varsayılan
+        active; `removed` son durumdur ve panoda asla listelenmez)'
+    - name: lifecycle
+      type: string
+      title: lifecycle_state'in eski adı — salt okunur, bir sonraki geçişte temizlenir
+  relationship_types:
+  - name: violates
+    title: Olay gereksinimi ihlal ediyor
+    source_aspects:
+    - sources
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+  - name: about
+    title: Breakpoint bir UI öğesi veya veri varlığı hakkında
+    source_aspects:
+    - sources
+    target_aspects:
+    - user_interface
+    - data_entities
+    cardinality: many-to-many
+  - name: depends_on
+    title: Kaynak veya öğe başka bir kaynağa veya öğeye bağlı (COM-845, REQ-423, declare_source_dependency)
+    source_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+- name: modules
+  title: Yazılım sistemi modülleri
+  description: Sistemin modüllere ve bileşenlere mimari ayrıştırılması. Bir modül bileşenlerden oluşur
+    (consists_of). Modüller birbirine bağlı olabilir (depends_on).
+  element_types:
+  - name: module
+    title: Yazılım modülü
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: responsibility
+      type: string
+      title: Modülün sorumluluk alanı
+    - name: technology
+      type: string
+      title: Teknoloji yığını
+  - name: component
+    title: Modül bileşeni
+    attributes:
+    - name: analysis
+      type: object
+      title: "Motorun yazdığı analiz kaydı: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Ertelenen iş kaydı: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: interface
+      type: string
+      title: Bileşenin genel arayüzü
+    - name: kind
+      type: string
+      title: "Mimari kuralın türü (architecture-rule etiketi): access_layer, no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)"
+    - name: protects
+      type: list
+      title: "Bir mimari kuralın koruduğu bileşenler, örn. COM-133, COM-194 (COM-2004)"
+    - name: check
+      type: string
+      title: "Mimari kuralın code_reviewer.CHECKS içindeki mekanik denetimi, yoksa boş (COM-2004)"
+  relationship_types:
+  - name: consists_of
+    title: Modül bileşenlerden oluşur
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    cardinality: 1-to-many
+  - name: depends_on
+    title: Modüller arası bağımlılık
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    - implementation
+    cardinality: many-to-many
+  - name: operates_on
+    title: Modül bir veri varlığı üzerinde çalışır (COM-2318)
+    source_aspects:
+    - modules
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+  - name: builds
+    title: Modül yapı çıktısı üretir
+    source_aspects:
+    - modules
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+- name: user_scenarios
+  visual:
+    graph:
+      nodes:
+      - step
+      flow: next_step
+      lanes: interacts_with
+      layout: flow
+  title: Kullanıcı senaryoları
+  description: 'Senaryo hiyerarşisi: üst düzeyde kullanıcı hedefleri/amaçları, alt düzeyde belirli adımlara
+    (tıklamalar, veri girişi) sahip ayrıntılı senaryolar. Rafine etme zinciri: high_level_scenario → refines
+    → detailed_scenario → refines → step. Adımlar sıralı (next_step) ve UI öğeleriyle (interacts_with)
+    bağlanır.'
+  element_types:
+  - name: high_level_scenario
+    title: Üst düzey senaryo (kullanıcı hedefi)
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: Kullanıcı rolü
+    - name: goal
+      type: string
+      title: Senaryo hedefi
+    - name: preconditions
+      type: string
+      title: Ön koşullar
+    - name: postconditions
+      type: string
+      title: Son koşullar
+  - name: detailed_scenario
+    title: Ayrıntılı senaryo
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Ertelenen iş kaydı: by, reason, until, release, plan_id (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: Kullanıcı rolü
+    - name: media
+      type: object
+      title: Kaydedilmiş demo (video, poster, bölümler)
+  - name: step
+    title: Senaryo adımı
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: action
+      type: string
+      title: Kullanıcı eylemi
+    - name: expected_result
+      type: string
+      title: Beklenen sonuç
+    - name: ui_action
+      type: string
+      title: Demo kaydı için UI eylemi
+    - name: read_only
+      type: boolean
+      title: Hiçbir veriyi değiştirmez (üretimde çalışır)
+  relationship_types:
+  - name: refines
+    title: Senaryo rafine etme (hedef → ayrıntılı → adım)
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: 1-to-many
+  - name: next_step
+    title: Sonraki adım
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: many-to-many
+  - name: interacts_with
+    title: UI öğesiyle etkileşir
+    source_aspects:
+    - user_scenarios
+    - user_interface
+    target_aspects:
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+- name: user_interface
+  title: Kullanıcı arayüzü
+  description: 'Arayüz kompozisyonu: bölüm ekranlardan, ekran widget''lardan, widget kontrollerden oluşur
+    (consists_of). Ekranlar gezinme sırasında birbirine başvurabilir (navigates_to).'
+  element_types:
+  - name: section
+    title: Arayüz bölümü
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: access_roles
+      type: string
+      title: Bölüme erişimi olan roller
+  - name: screen
+    title: Ekran
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: route
+      type: string
+      title: Ekranın URL'si/yolu
+  - name: widget
+    title: Widget
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: data_source
+      type: string
+      title: Widget veri kaynağı
+  - name: control
+    title: Kontrol
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Ertelenen iş kaydı: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: control_type
+      type: string
+      title: Kontrol türü (düğme, girdi, açılır liste, ...)
+    - name: label
+      type: string
+      title: Öğe metni/etiketi
+    - name: validation
+      type: string
+      title: Doğrulama kuralları
+  relationship_types:
+  - name: consists_of
+    title: Arayüz kompozisyonu (bölüm → ekran → widget → kontrol)
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: 1-to-many
+  - name: navigates_to
+    title: Ekranlar arası gezinme
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: many-to-many
+- name: data_entities
+  visual:
+    graph:
+      nodes:
+      - entity
+      embed:
+        child: field
+        rows:
+        - data_type
+        - required
+        - unique
+      edges:
+      - rel: references
+        label: cardinality
+      layout: er
+  title: Veri varlıkları
+  description: 'Alan modeli: bir varlık alanlardan oluşur (consists_of). Varlıklar birbirine başvurabilir
+    (references).'
+  element_types:
+  - name: entity
+    title: Veri varlığı
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: table_name
+      type: string
+      title: Veritabanı tablo adı
+  - name: field
+    title: Varlık alanı
+    attributes:
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: data_type
+      type: string
+      title: Alan veri türü
+    - name: required
+      type: boolean
+      title: Zorunlu alan
+    - name: unique
+      type: boolean
+      title: Benzersiz değer
+  relationship_types:
+  - name: consists_of
+    title: Varlık alanlardan oluşur
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: 1-to-many
+  - name: references
+    title: Başka bir varlığa başvuru
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+- name: non_functional
+  title: İşlevsel olmayan gereksinimler
+  description: applies_to ilişkisiyle modüllere ve arayüz öğelerine uygulanan işlevsel olmayan gereksinimler
+    (performans, güvenlik, ölçeklenebilirlik).
+  element_types:
+  - name: requirement
+    title: İşlevsel olmayan gereksinim
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Analiz taslağı yanıtı: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Ertelenen iş kaydı: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Analiz çakışması kararları: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Analiz tamamlama kaydı: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Analiz uygulanırken kaydedilen gözlem: text, source, added_at (COM-2095)"
+    - name: category
+      type: string
+      title: Kategori (performans, güvenlik, ölçeklenebilirlik, ...)
+    - name: metric
+      type: string
+      title: Ölçülebilir metrik
+    - name: target_value
+      type: string
+      title: Hedef değer
+  relationship_types:
+  - name: applies_to
+    title: Şuna uygulanır
+    source_aspects:
+    - non_functional
+    target_aspects:
+    - modules
+    - user_interface
+    cardinality: many-to-many
+- name: implementation
+  title: Uygulama (kod)
+  description: 'Gereksinimlerden koda izlenebilirlik: kod yapıtları, API uç noktaları, testler. Kod gereksinimleri
+    uygular (implements). Testler gereksinimleri doğrular (tested_by).'
+  element_types:
+  - name: code_artifact
+    title: Kod yapıtı (sınıf, fonksiyon, modül)
+    parent: null
+    attributes:
+    - name: file_path
+      type: string
+      title: Dosya yolu
+    - name: language
+      type: string
+      title: Programlama dili
+    - name: change_request
+      type: object
+      title: origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan
+  - name: api_endpoint
+    title: API uç noktası
+    parent: null
+    attributes:
+    - name: method
+      type: string
+      title: HTTP yöntemi (GET, POST, ...)
+    - name: route
+      type: string
+      title: Rota (/api/sites)
+  - name: test_case
+    title: Test senaryosu
+    parent: null
+    attributes:
+    - name: test_type
+      type: string
+      title: Test türü (unit, integration, e2e)
+    - name: framework
+      type: string
+      title: Framework (pytest, jest, ...)
+    - name: kind
+      type: string
+      title: 'kind: deterministic | judge'
+    - name: command
+      type: string
+      title: 0 koduyla çıkması gereken kabuk komutu (pytest -k ..., npm test -- ...)
+    - name: judge_prompt
+      type: string
+      title: kind=judge olduğunda LLM hakemi için talimat
+    - name: expected
+      type: string
+      title: Beklenen gözlemlenebilir sonuç
+  - name: build_artifact
+    title: Derleme yapıtı
+    parent: null
+    attributes:
+    - name: build_command
+      type: string
+      title: Nasıl derlenir (ör. make build-core, npm run package)
+    - name: output
+      type: string
+      title: Üretilen yapıt (ör. *.whl, *.vsix, Docker imajı)
+    - name: tool
+      type: string
+      title: Derleme aracı (docker, twine, vsce, npm, pip)
+    - name: inputs
+      type: string
+      title: Girdi dosyaları/dizinleri (ör. src/, packages/vscode-extension/)
+  - name: host
+    title: Host (dev / test / prod ortamı)
+    parent: null
+    attributes:
+    - name: kind
+      type: string
+      required: true
+      values:
+      - dev
+      - test
+      - prod
+      title: 'Tür: dev, test, prod'
+    - name: commit
+      type: string
+      title: Host'ta dağıtılmış güncel commit
+    - name: deployed_at
+      type: string
+      title: Son dağıtımın ISO zaman damgası
+    - name: plan_id
+      type: string
+      title: Host'un sunduğu teslimat planı
+    - name: log_config
+      type: string
+      title: Bu host'taki düğümlerin günlükleme ayarları
+    - name: log_channel
+      type: string
+      title: Bu host'u gözlemleyen local.yaml'daki günlük kanalının adı
+    - name: base_url
+      type: string
+      title: Temel URL
+    - name: deploy_command
+      type: string
+      title: devops'un bu host'a dağıtmak için çalıştırdığı isteğe bağlı kabuk komutu
+    - name: ui_port
+      type: number
+      title: Ortamın UI portu
+    - name: mcp_port
+      type: number
+      title: Ortamın MCP portu
+    - name: mcp_url
+      type: string
+      title: Ortamın MCP URL'si
+    - name: build_root
+      type: string
+      title: Ortamın derlendiği dizin
+    - name: revisions_root
+      type: string
+      title: Ortamın saklanan revizyonlarını tutan dizin
+    - name: keep_revisions
+      type: number
+      title: Kaç revizyon saklanacağı
+    - name: current_revision
+      type: string
+      title: Ortamın şu anda sunduğu revizyon
+    - name: last_build_inputs
+      type: string
+      title: Son derlemenin girdi özeti (hash)
+    - name: owner_role
+      type: string
+      title: Ortamın portlarını bağlayabilen rol
+    - name: transport
+      type: string
+      values: [ssh, github-actions]
+      title: "Ana makineye aktarım: ssh (varsayılan) veya github-actions"
+      when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
+    - name: repository
+      type: string
+      title: "github-actions aktarımının GitHub deposu"
+    - name: runner_labels
+      type: list
+      title: "Kendi barındırdığımız runner'ın etiketleri"
+    - name: workflow
+      type: string
+      title: "github-actions aktarımının workflow dosyası"
+    - name: routing_default
+      type: boolean
+      title: "Gerçek bir çalıştırma günlüğe işlendikten sonra devops ve tester görevlerini varsayılan olarak bu ana makineye yönlendir"
+    - name: onboarding
+      type: string
+      title: "Runner ana makinesinin onboarding sonuçları (eylem=sonuç, virgülle ayrılmış)"
+    - name: onboarding_queued_for
+      type: string
+      title: "Onboarding eylemlerinin kuyruğa alındığı parmak izi (depo|etiketler)"
+    - name: onboarded_for
+      type: string
+      title: "Ana makinenin onboard edildiği parmak izi"
+    - name: onboarding_round
+      type: number
+      title: "Onboarding round (queue identity of the gate actions)"
+    - name: onboarding_error
+      type: string
+      title: "Başarısız onboarding adımının hatası (adım: sonuç)"
+    - name: onboarding_run
+      type: string
+      title: "Successful run to resume from (action:run_id:conclusion)"
+    - name: address
+      type: string
+      title: "Uzak ortamın adresi (ssh user@host veya docker bağlamı)"
+      when_absent: "This machine (local host); no remote SSH address is needed"
+    - name: sync
+      type: string
+      values: [rsync, git]
+      title: "Ağacın uzak ortama ulaşma yolu: rsync veya git"
+    - name: runner_roles
+      type: list
+      title: "Bu ana makinede çalışabilecek roller (devops, tester; asla coding)"
+    - name: programs
+      type: list
+      title: "Ana makinede kullanılabilen programlar, ölçüt ön denetimi tarafından okunur (COM-2336, COM-2359)"
+    - name: stands
+      type: boolean
+      title: "Whether release stands are allowed on this host; set false to explicitly refuse stands (only narrows, never required as a permission, REQ-488, REQ-511)"
+      when_absent: "Derived from host facts: this machine can run release stands; a remote host can when it has address and checkout_path (never leaves a host out)"
+    - name: local_stand
+      type: boolean
+      title: "The host runs the local stand of a task that needs it (read by the placement, REQ-488)"
+      when_absent: "Derived from host facts: true for this machine (no remote address and not a CI transport), false for a remote host; absent local_stand never leaves a host out"
+    - name: os
+      type: string
+      title: "Operating system of the host, matched against the operating system a task needs (REQ-488)"
+      when_absent: "Derived from host facts: this machine's OS for a local host, or unnarrowed when unknown on a remote host; absent os never leaves a host out"
+    - name: browsers
+      type: list
+      title: "Browsers installed on the host, matched against the browser a task needs (REQ-488)"
+      when_absent: "Derived from host facts: unnarrowed when not stated on the host element; absent browsers never leaves a host out"
+    - name: slots
+      type: number
+      title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
+      when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
+    - name: secret_ref
+      type: string
+      title: "local.yaml veya anahtar zincirindeki ssh anahtarı ya da belirteç girdisinin adı"
+    - name: checkout_path
+      type: string
+      title: "Projenin uzak ortamdaki checkout yolu"
+      when_absent: "Current workspace checkout on this machine; a remote host with address needs checkout_path to start a stand"
+    - name: capacity
+      type: string
+      title: "Kapasite ipucu (cpu/bellek)"
+  relationship_types:
+  - name: implements
+    title: Gereksinimi uygular
+    source_aspects:
+    - implementation
+    - modules
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+  - name: tested_by
+    title: Test tarafından doğrulanır
+    source_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: deployed_to
+    title: Ortama dağıtılır
+    source_aspects:
+    - implementation
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: resolves
+    title: Değişiklik hatayı çözer (IMP → SRC-BUG)
+    source_aspects:
+    - implementation
+    target_aspects:
+    - sources
+    cardinality: many-to-many
+- name: metrics
+  title: İş metrikleri ve olayları
+  description: İş metrikleri (sayaçlar, histogramlar), yapılandırılmış olaylar, Grafana panoları ve uyarı
+    kuralları. Gauge'lar gereksinimlere ve varlıklara measures ile başvurur. Panolar gauge'ları içerir
+    (contains). Uyarılar gauge'lar üzerinde tetiklenir (triggers_on).
+  element_types:
+  - name: gauge
+    title: Gauge (Prometheus metriği)
+    parent: null
+    attributes:
+    - name: metric_type
+      type: string
+      title: 'Tür: counter, gauge, histogram, summary'
+    - name: metric_name
+      type: string
+      title: Metrik adı (genpanel_*)
+    - name: help
+      type: string
+      title: Metrik açıklaması
+    - name: labels
+      type: string
+      title: Etiketler (virgülle ayrılmış)
+    - name: buckets
+      type: string
+      title: Histogram için kovalar (virgülle ayrılmış)
+    - name: target
+      type: string
+      title: Hedef değer (ör. içe aktarılan bir SLO'dan)
+  - name: event
+    title: İş olayı
+    parent: gauge
+    attributes:
+    - name: fields
+      type: string
+      title: Olay alanları (virgülle ayrılmış)
+    - name: level
+      type: string
+      title: 'Düzey: info, warn, error'
+  - name: dashboard
+    title: Grafana panosu
+    parent: event
+    attributes:
+    - name: grafana_uid
+      type: string
+      title: Grafana'daki pano UID'si
+    - name: refresh
+      type: string
+      title: Yenileme aralığı (30s, 1m, 5m)
+  - name: alert
+    title: Uyarı kuralı
+    parent: dashboard
+    attributes:
+    - name: severity
+      type: string
+      title: 'Önem derecesi: critical, warning, info'
+    - name: condition
+      type: string
+      title: PromQL koşulu
+    - name: for_duration
+      type: string
+      title: Tetikleme süresi (5m, 15m)
+    - name: channel
+      type: string
+      title: 'Kanal: slack, jira, email'
+  - name: kpi
+    title: KPI (temel performans göstergesi)
+    parent: null
+    attributes:
+    - name: formula
+      type: string
+      title: 'Journal ölçümleri üzerinde ifade: cost_usd(role?, kind?), stage_minutes(stage), count(kind,
+        filter), ratio(a, b), median(measure), p90(measure) ve bir pencere soneki'
+    - name: window
+      type: string
+      values:
+      - 1h
+      - 24h
+      - 7d
+      title: 'Pencere: 1h, 24h, 7d'
+    - name: unit
+      type: string
+      title: Değerin birimi
+    - name: target
+      type: number
+      title: Hedef değer
+    - name: direction
+      type: string
+      values:
+      - min
+      - max
+      - range
+      title: 'Yön: min, max, range'
+    - name: tolerance
+      type: number
+      title: Tolerans, yüzde
+    - name: owner_role
+      type: string
+      title: KPI'nin sahibi olan rol
+    - name: active_when
+      type: string
+      title: Optional formula enabling breach checks while work is active
+    - name: review_every
+      type: string
+      title: İnceleme dönemi
+    - name: template
+      type: string
+      title: KPI'nin önerildiği şablon (köken), sahibin yazdığı KPI'lar için boş
+  relationship_types:
+  - name: derived_from
+    title: Gauge veya olaydan türetilen KPI
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+  - name: measures
+    title: Ölçer (gauge/olay → gereksinim/varlık/modül)
+    source_aspects:
+    - metrics
+    target_aspects:
+    - modules
+    - data_entities
+    - non_functional
+    - user_scenarios
+    cardinality: many-to-many
+  - name: contains
+    title: Pano gauge içerir
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: 1-to-many
+  - name: triggers_on
+    title: Uyarı gauge üzerinde tetiklenir
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+skills:
+- system_analyst
+roles:
+- name: analyst
+  title: Analist
+  description: Genel gereksinim mühendisi — tüm aspect'lerde öğe oluşturur.
+  skills:
+  - system_analyst
+  aspects:
+  - sources
+  - modules
+  - user_interface
+  - data_entities
+  - non_functional
+  analysis: true
+- name: scenario_designer
+  title: Senaryo tasarımcısı
+  description: Üst düzey senaryoları adımlara ayırır ve bağlar.
+  skills:
+  - scenario_decomposer
+  aspects:
+  - user_scenarios
+  analysis: true
+- name: ui_designer
+  title: UI tasarımcısı
+  description: UI ekranları arasındaki gezinmeyi modeller.
+  skills:
+  - ui_navigator
+  aspects:
+  - user_interface
+- name: metrics_engineer
+  title: Metrik mühendisi
+  description: Metrikleri varlıklara/modüllere, panoları metriklere, uyarıları metriklere bağlar.
+  skills:
+  - metrics_linker
+  aspects:
+  - metrics
+- name: traceability_auditor
+  title: İzlenebilirlik denetçisi
+  description: Her öğenin derived_from içermesini ve yetim öğe kalmamasını sağlar.
+  skills:
+  - traceability_checker
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: project_manager
+  title: Proje yöneticisi
+  description: Geri bildirim döngüsünü koordine eder — topla, analiz et, al, güncelle, kodla.
+  skills:
+  - project_manager
+  - delegate
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: developer
+  title: Geliştirici
+  description: Gereksinimleri uygular ve koddaki hataları düzeltir.
+  skills:
+  - coding_agent
+  aspects:
+  - implementation
+- name: tester
+  title: Test uzmanı
+  description: Uygulamayı gereksinimlere göre test eder.
+  aspects:
+  - implementation
+  - user_scenarios
+- name: devops
+  title: DevOps
+  description: Yapıtları derler ve dağıtır; derleme hatalarını teşhis eder.
+  skills:
+  - devops
+  aspects:
+  - implementation
+  - non_functional
+- name: sre
+  title: SRE
+  description: Nöbette; olay gruplarını salt okunur araçlarla önceliklendirir.
+  aspects:
+  - non_functional
+- name: reengineer
+  title: Yeniden mühendis
+  description: Mevcut bir kod tabanını tersine mühendislikle spesifikasyon öğelerine dönüştürür.
+  skills:
+  - reengineer
+  aspects:
+  - modules
+  - implementation
+requirement_form:
+  thresholds:
+    max_acceptance_criteria: 6
+    max_content_length: 1200
+  levels:
+    acceptance_expected_empty: error
+    parent_type_not_allowed: error
+    requirement_without_acceptance: warning
+    acceptance_count_over_threshold: warning
+    content_length_over_threshold: warning
+    legacy_test_case_element: warning
+    missing_code_reference: warning
+    operation_reference_unresolved: error
+    operation_naming: warning
+    operation_coverage_missing: warning
+    operation_entry_form: warning
+    implements_coverage_mismatch: warning
+    planned_operation_without_plan: warning
+    derivation_ring: error
+  requirement_element_types:
+  - modules.module
+  - modules.component
+  - user_scenarios.high_level_scenario
+  - user_scenarios.detailed_scenario
+  - user_interface.section
+  - user_interface.screen
+  - user_interface.widget
+  - user_interface.control
+  - data_entities.entity
+  - data_entities.field
+  - non_functional.requirement
+  - metrics.gauge
+  - metrics.event
+  - metrics.dashboard
+  - metrics.alert
+  - metrics.kpi
+  allowed_parents:
+    sources.source: []
+    modules.module:
+    - modules.module
+    modules.component:
+    - modules.module
+    user_scenarios.high_level_scenario: []
+    user_scenarios.detailed_scenario:
+    - user_scenarios.high_level_scenario
+    user_scenarios.step:
+    - user_scenarios.detailed_scenario
+    user_interface.section: []
+    user_interface.screen:
+    - user_interface.section
+    user_interface.widget:
+    - user_interface.screen
+    user_interface.control:
+    - user_interface.widget
+    data_entities.entity: []
+    data_entities.field:
+    - data_entities.entity
+    non_functional.requirement:
+    - non_functional.requirement
+    metrics.gauge: []
+    metrics.event:
+    - metrics.gauge
+    metrics.dashboard:
+    - metrics.event
+    metrics.alert:
+    - metrics.dashboard
+    metrics.kpi: []
+    implementation.code_artifact:
+    - modules.module
+    - modules.component
+    implementation.api_endpoint:
+    - implementation.code_artifact
+    implementation.test_case:
+    - implementation.code_artifact
+    - implementation.api_endpoint
+    implementation.build_artifact: []
+    implementation.host: []
+kpi_templates:
+- id: sources-open-bugs
+  aspect: sources
+  title: Açık olay kaynakları
+  formula: count(source, open) over 7d
+  window: 7d
+  unit: sources
+  target: 0
+  direction: max
+  tolerance: 10
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: implementation-cost
+  aspect: implementation
+  title: Günlük kodlama maliyeti
+  formula: cost_usd(coder) over 24h
+  window: 24h
+  unit: USD
+  target: 20
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: modules-stage-time
+  aspect: modules
+  title: Ortanca aşama süresi
+  formula: median(stage_minutes(coding)) over 7d
+  window: 7d
+  unit: min
+  target: 30
+  direction: max
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: non-functional-validation-errors
+  aspect: non_functional
+  title: Doğrulama hata oranı
+  formula: ratio(count(validation, error), count(validation, all)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.05
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-deploy-success-ratio
+  aspect: metrics
+  title: Deploy success ratio
+  formula: ratio(count(deploy, pass), count(deploy, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 0.9
+  direction: max
+  tolerance: 10
+  owner_role: devops
+  review_every: 7d
+- id: start-deploy-consecutive-failures
+  aspect: metrics
+  title: Consecutive deploy failures
+  formula: streak(deploy_failures) over 1h
+  window: 1h
+  unit: deploys
+  target: 2
+  direction: min
+  tolerance: 0
+  owner_role: devops
+  review_every: 7d
+- id: start-verify-pass-ratio
+  aspect: metrics
+  title: Verify pass ratio
+  formula: ratio(count(fix_stats, verify/pass), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.8
+  direction: max
+  tolerance: 10
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-unverifiable-share
+  aspect: metrics
+  title: Unverifiable share
+  formula: ratio(count(fix_stats, verify/unverifiable), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.1
+  direction: min
+  tolerance: 20
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-duplicates
+  aspect: metrics
+  title: Duplicate verifies
+  formula: count(verify_duplicates) over 24h
+  window: 24h
+  unit: verifies
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-queue-age
+  aspect: metrics
+  title: Verify queue age
+  formula: median(stage_minutes(verify_queue_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: tester
+  review_every: 7d
+- id: start-delivery-confirmations-per-hour
+  aspect: metrics
+  title: Confirmations per hour in flight
+  formula: count(task, confirmed) over 1h
+  active_when: count(work, in_flight) over 1h
+  window: 1h
+  unit: tasks
+  target: 1
+  direction: max
+  tolerance: 50
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-plans-without-next-step
+  aspect: metrics
+  title: Plans without a next step over 30 min
+  formula: count(plan, no_next_step_30m) over 1h
+  window: 1h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-parked-without-reason
+  aspect: metrics
+  title: Parked without reason
+  formula: count(plan, parked_no_reason) over 24h
+  window: 24h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-cost-per-confirmed-source
+  aspect: metrics
+  title: $ per confirmed source
+  formula: ratio(cost_usd(), count(source, confirmed)) over 7d
+  window: 7d
+  unit: USD
+  target: 5
+  direction: min
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-analysis-validator-passes-per-source
+  aspect: metrics
+  title: Validator passes per source
+  formula: ratio(count(validation_rounds, round), count(validation_rounds, source)) over 7d
+  window: 7d
+  unit: passes
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-revise-share
+  aspect: metrics
+  title: Revise share
+  formula: ratio(count(validation_rounds, round/revise), count(validation_rounds, round)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: min
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-fast-lane-share
+  aspect: metrics
+  title: Fast-lane share
+  formula: ratio(count(analysis, fast_lane), count(analysis, all)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: max
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-cost-per-source
+  aspect: metrics
+  title: Analysis cost per source
+  formula: ratio(cost_usd(analyst), count(source, analyzed)) over 7d
+  window: 7d
+  unit: USD
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-duty-sweep-age
+  aspect: metrics
+  title: Sweep age
+  formula: median(stage_minutes(sweep_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-loop-heartbeat-age
+  aspect: metrics
+  title: Loop heartbeat age
+  formula: median(stage_minutes(heartbeat_age)) over 1h
+  window: 1h
+  unit: min
+  target: 5
+  direction: min
+  tolerance: 20
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-role-liveness
+  aspect: metrics
+  title: In-server role liveness
+  formula: ratio(count(role, alive), count(role, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 1
+  direction: max
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-fault-to-detection
+  aspect: metrics
+  title: Fault-to-detection time
+  formula: median(stage_minutes(fault_to_detection)) over 24h
+  window: 24h
+  unit: min
+  target: 10
+  direction: min
+  tolerance: 50
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-repeated-proposals
+  aspect: metrics
+  title: Repeated identical proposals
+  formula: count(duty, repeated_proposal) over 24h
+  window: 24h
+  unit: proposals
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d

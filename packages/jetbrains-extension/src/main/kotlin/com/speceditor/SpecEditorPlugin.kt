@@ -30,7 +30,7 @@ import java.io.File
 // Constants
 // =============================================================================
 
-private val LOG = Logger.getInstance(SpecEditorPlugin::class.java)
+private val LOG = Logger.getInstance(McpServerManager::class.java)
 private const val MCP_PORT = 8088  // synced with src/mcp/server.py:_DEFAULT_MCP_PORT
 private const val TOOL_WINDOW_ID = "Spec Editor"
 private const val MAX_RESTARTS = 3
@@ -68,10 +68,10 @@ class SpecEditorSettings : PersistentStateComponent<SpecEditorSettings.State> {
         var restrictSourceDeletion: Boolean = true
     )
 
-    var state = State()
+    private var current = State()
 
-    override fun getState(): State = state
-    override fun loadState(s: State) { state = s }
+    override fun getState(): State = current
+    override fun loadState(s: State) { current = s }
 
     companion object {
         fun getInstance(): SpecEditorSettings =
@@ -115,18 +115,6 @@ object PythonDetector {
 
         candidates.add("$home/.local/bin/python3")
         candidates.add("$home/.local/bin/python")
-
-        val devPaths = listOf(
-            "$home/Documents/Droid/spec-editor2/.venv/bin/python",
-            "$home/Documents/Droid/spec-editor2/.venv/bin/python3",
-            "$home/spec-editor2/.venv/bin/python",
-            "$home/spec-editor2/.venv/bin/python3"
-        )
-        for (dp in devPaths) {
-            if (File(dp).exists() && dp !in candidates) {
-                candidates.add(dp)
-            }
-        }
 
         if (configPythonPath.isBlank()) {
             candidates.add("python3")
@@ -179,7 +167,7 @@ class McpServerManager(private val projectPath: String) {
         var moduleFound = false
 
         val srcInit = File(projectPath, "src/__init__.py")
-        val cwd = if (srcInit.exists()) {
+        moduleFound = if (srcInit.exists()) {
             try {
                 val proc = ProcessBuilder(python, "-c", importCode)
                     .directory(File(projectPath))

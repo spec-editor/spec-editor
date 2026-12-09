@@ -10,7 +10,8 @@ from src.mcp.server import _planka_token
 def test_env_wins(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("SPEC_EDITOR_PLANKA_TOKEN", "env-token")
     (tmp_path / "local.yaml").write_text(
-        "channels:\n  - type: plankanban\n    config:\n      token: file-token\n", encoding="utf-8"
+        "channels:\n  - type: plankanban\n    config:\n      token: file-token\n",
+        encoding="utf-8",
     )
     assert _planka_token(tmp_path) == "env-token"
 

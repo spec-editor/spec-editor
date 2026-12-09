@@ -2,13 +2,13 @@
 
 /**
  * shell/specSection.ts — registers the shell's own Spec section (order
- * 10): Diagram + Trace map. Called once, at module scope, from
+ * 10): Spec (Design × Text, the element card); the Traces tile comes with the Atlas plugin (REQ-178). Called once, at module scope, from
  * `pages/_app.tsx` — same timing guarantee as `installShellGlobal()` (see
- * that module's doc comment): registered before any Pro bundle's
+ * that module's doc comment): registered before any plugin bundle's
  * `register(shell)` could possibly run, so Spec always sorts first
  * regardless of load timing.
  *
- * "Diagram" is deliberately NOT wired through the generic
+ * "Spec" (view id `diagram`, kept as the deep-link key) is deliberately NOT wired through the generic
  * `SectionView.component` mechanism: it's `pages/index.tsx`'s oldest,
  * most stateful view (aspect/diagram-type persistence, the VSCode/
  * JetBrains bridge's `postMessage` protocol, the dirty/"🔄 Update" flow,
@@ -23,9 +23,21 @@
  * generic Element Detail panel is Diagram's only inspector, same as
  * before). Its `component` is therefore a placeholder that render path
  * never actually mounts.
+ *
+ * @implements CON-099 — the one Design × Text tile (the element card) is labelled
+ * "Spec"; no tile of that cell is labelled Diagram.
+ *
+ * @implements REQ-055 — the section/view captions and tips this registers
+ * are what `SectionTabs`/`SubViewTabs` paint into the app's two navigation
+ * rows, so they are read from `config/ui-presentation.json` in the one
+ * declared interface language instead of being hard-coded here. Section ids
+ * (`"spec"`, `"trace"`, …) stay as they are: they are persisted/deep-link
+ * keys, not captions.
  */
 import { registerSection } from "./registry";
-import { TraceMapView } from "@/views/TraceMapView";
+import { TextReportView } from "@/views/TextReportView";
+import { InteractionView } from "@/views/interaction/InteractionView";
+import { uiText } from "@/config/uiPresentation";
 import type { ViewComponentProps } from "./types";
 
 function DiagramPlaceholder(_props: ViewComponentProps) {
@@ -39,23 +51,36 @@ export function registerSpecSection(): void {
   registered = true;
   registerSection({
     id: "spec",
-    label: "Spec",
+    label: uiText("navSpec"),
     order: 10,
-    caption: "Spec — elements",
+    caption: uiText("navSpecCaption"),
     views: [
       {
         id: "diagram",
-        label: "Diagram",
-        tip: "Render the current aspect as a Mermaid diagram you can drill into.",
+        label: uiText("navSpecView"),
+        tip: uiText("navSpecViewTip"),
         component: DiagramPlaceholder,
         ownInspector: false,
+        timeAxis: "design",
+        mediaAxis: "text",
       },
       {
-        id: "trace",
-        label: "Trace map",
-        tip: "A health-colored graph tracing requirements to implementations, tests, and deployments.",
-        component: TraceMapView,
-        ownInspector: true,
+        id: "report",
+        label: "Report",
+        tip: "Text report: a collapsible table of aspects, parents and elements with status, delivery, defects and coverage.",
+        component: TextReportView,
+        ownInspector: false,
+        timeAxis: "design",
+        mediaAxis: "text",
+      },
+      {
+        id: "interaction",
+        label: uiText("navInteraction"),
+        tip: uiText("navInteractionTip"),
+        component: InteractionView,
+        ownInspector: false,
+        timeAxis: "design",
+        mediaAxis: "dynamic",
       },
     ],
   });

@@ -6,6 +6,15 @@ import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from src.config.layered_settings import (  # noqa: F401
+    load_settings,
+    load_user_settings,
+)
+from src.tracing import implements, implements_module
+
+implements_module("COM-1279")
+
+
 # ------------------------------------------------------------------
 # Agent configuration
 # ------------------------------------------------------------------
@@ -27,38 +36,6 @@ class AgentConfig(BaseModel):
     )
 
 
-def _is_v2_agents_yaml(data: dict) -> bool:
-    """Same detection rule as ``src.agents.registry._is_v2`` (kept local to
-    avoid importing the registry from the settings module)."""
-    if not isinstance(data, dict):
-        return False
-    if data.get("version") == 2 or isinstance(data.get("teams"), list):
-        return True
-    agents = data.get("agents")
-    return isinstance(agents, dict) and any(
-        isinstance(v, dict) and v.get("role") for v in agents.values()
-    )
-
-
-def _legacy_agents_from_v2(data: dict) -> dict:
-    """Map v2 ``llm_profiles`` onto the legacy ``agent_1``/``agent_2``/
-    ``orchestrator`` mapping: ``reasoning`` → agent_1 (fallback: the first
-    profile), ``chat`` → agent_2 (fallback: agent_1), orchestrator = agent_1.
-    Each value is the first route of the profile's ``chain``."""
-    profiles = data.get("llm_profiles") or {}
-
-    def _first_route(name: str | None) -> dict | None:
-        if not name or not isinstance(profiles.get(name), dict):
-            return None
-        chain = profiles[name].get("chain") or []
-        return dict(chain[0]) if chain and isinstance(chain[0], dict) else None
-
-    first_name = next(iter(profiles), None) if isinstance(profiles, dict) else None
-    reasoning = _first_route("reasoning") or _first_route(first_name) or {}
-    chat = _first_route("chat") or reasoning
-    return {"agent_1": reasoning, "agent_2": chat, "orchestrator": reasoning}
-
-
 class AgentsConfig(BaseModel):
     """Configuration for all agents and dialogue parameters."""
 
@@ -77,14 +54,11 @@ class AgentsConfig(BaseModel):
         with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
 
-        agents_data = data.get("agents", data)
-        if _is_v2_agents_yaml(data):
-            # A v2 ``agents.yaml`` (as written by ``spec-editor init`` for a
-            # methodology that declares ``roles:``) has no agent_1/agent_2/
-            # orchestrator keys. Derive the legacy pair from the named LLM
-            # profiles so ``run``/``analyze`` keep the chosen provider/model
-            # instead of silently falling back to the hardcoded defaults.
-            agents_data = _legacy_agents_from_v2(data)
+        from src.config.unknown_fields import skip_unknown_fields
+
+        agents_data, _ = skip_unknown_fields(
+            AgentsConfig, data.get("agents", data), file=path
+        )
 
         def _agent_from_data(key: str, prefix: str) -> AgentConfig:
             raw = agents_data.get(key, {})
@@ -145,14 +119,6 @@ class LicenseSettings(BaseModel):
         default="",
         description="GumRoad product permalink ID for /v2/licenses/verify",
     )
-    cloud_token_key: str = Field(
-        default="",
-        description="Separate key for cloud token proxy access",
-    )
-    cloud_proxy_url: str = Field(
-        default="",
-        description="Cloud token proxy base URL (e.g., https://proxy.example.com)",
-    )
     cache_path: str = Field(
         default="~/.spec-editor/license.cache",
         description="Path to local license validation cache file",
@@ -175,11 +141,37 @@ class LicenseSettings(BaseModel):
     )
 
 
+@implements("COM-124")
+class OpenAIApiSettings(BaseModel):
+    """
+
+    Config for the optional OpenAI-compatible ``/v1/chat/completions``
+    and ``/v1/models`` endpoints.
+
+    Off by default: when ``enabled`` is ``False`` those endpoints answer
+    404. ``agents`` is the registry of agent ids exposed as OpenAI
+    "models"; ``spec-editor`` must always be present.
+
+    Configured via ``local.yaml`` → ``openai_api:`` section or environment
+    variables with the ``SPEC_EDITOR__OPENAI_API__`` prefix.
+    """
+
+    enabled: bool = Field(
+        default=False,
+        description="Serve the OpenAI-compatible chat completions endpoint",
+    )
+    agents: list[str] = Field(
+        default_factory=lambda: ["spec-editor"],
+        description="Agent ids exposed as OpenAI 'models'",
+    )
+
+
 # ------------------------------------------------------------------
 # Global settings
 # ------------------------------------------------------------------
 
 
+@implements("COM-859")
 class Settings(BaseSettings):
     """Global settings for Spec Editor.
 
@@ -199,13 +191,11 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     log_file: Path | None = Field(default=None)
     log_json: bool = Field(default=False)
-    trace_scenarios: str = Field(
-        default="",
-        description=(
-            "Comma-separated scenario IDs to trace "
-            "(e.g. SCN-002,SCN-003). Use * for all."
-        ),
-    )
+    # logging.retention (COM-1006): rotate a log file at this size, keep N rotated files
+    log_retention_max_file_mb: int = Field(default=50, ge=1)
+    log_retention_backups: int = Field(default=3, ge=0)
+    # logging.max_field_bytes (REQ-007): per-field cap of an LLM run-log record
+    log_max_field_bytes: int = Field(default=256 * 1024, ge=0)
 
     # Project paths
     project_path: Path | None = Field(default=None)
@@ -213,15 +203,22 @@ class Settings(BaseSettings):
     agents_config_path: Path | None = Field(default=None)
 
     # Agent limits
-    agent_implementation: str = Field(
-        default="langgraph",
-        description="Agent engine: 'langgraph' (default) or 'loop' (legacy)",
-    )
     max_llm_calls: int = Field(default=30, description="Max LLM calls per run()")
     token_budget: int = Field(
         default=50000, description="Token budget before auto-compaction"
     )
     max_agents: int = Field(default=8, description="Max concurrent agents")
+
+    # How long a coder run's MCP access check retries a server that does not
+    # answer during a restart (COM-2829); at least the 20 s outage it must ride out.
+    mcp_retry_bound_s: float = Field(default=60.0, ge=20)
+
+    # Graph index buffer pool (COM-2446): MB overriding the size computed from the
+    # model and host memory; unset keeps the computed value.
+    graph_buffer_pool_mb: int | None = Field(default=None, ge=1)
+
+    # Error points (COM-2611): records written per signature and code fingerprint
+    error_record_budget: int = Field(default=3, ge=1)
 
     # SRS template
     srs_template: Path = Field(
@@ -259,10 +256,29 @@ class Settings(BaseSettings):
         description="Language for agent prompts (en, ru, es, fr, de)",
     )
 
+    # Language of model content (titles, descriptions, criteria, notes) --
+    content_language: str = Field(
+        default="en",
+        description="Language code the model's content is written in (MOD-005)",
+    )
+
     # License
     license: LicenseSettings = Field(
         default_factory=LicenseSettings,
-        description="License configuration for Pro/Cloud tiers",
+        description="License configuration for paid/Cloud tiers",
+    )
+
+    # OpenAI-compatible API (COM-124)
+    openai_api: OpenAIApiSettings = Field(
+        default_factory=OpenAIApiSettings,
+        description="Optional OpenAI-compatible chat completions endpoint",
+    )
+
+    # COM-677: how many added source files a coder task may carry unnamed
+    max_unnamed_added_files: int = Field(
+        default=5,
+        ge=0,
+        description="Unnamed added source files a task may carry before it is refused",
     )
 
 
@@ -271,13 +287,6 @@ class Settings(BaseSettings):
 # ------------------------------------------------------------------
 
 
-#: Accepted spellings for the Claude Code CLI provider — see
-#: ``src.providers.claude_code_provider.ClaudeCodeProvider``. ``"claude-code"``
-#: is the canonical name (``src.agents.constants.ALL_PROVIDERS``); the other
-#: two are accepted so a hand-written ``agents.yaml``/``local.yaml`` doesn't
-#: fail on a plausible-looking underscore/no-separator variant.
-_CLAUDE_CODE_PROVIDER_NAMES = frozenset({"claude-code", "claude_code", "claudecode"})
-
 #: ``src.providers.fake_provider.FakeEchoProvider`` — e2e/demo only (see
 #: that module's docstring). Deliberately not added to
 #: ``src.agents.constants.ALL_PROVIDERS`` (the ``spec-editor init`` wizard's
@@ -285,8 +294,25 @@ _CLAUDE_CODE_PROVIDER_NAMES = frozenset({"claude-code", "claude_code", "claudeco
 _FAKE_PROVIDER_NAMES = frozenset({"fake"})
 
 
-def create_provider(config: AgentConfig, settings: "Settings | None" = None):
+class ProviderNotConfiguredError(RuntimeError):
+    """A provider the project's ``local.yaml`` does not configure was asked for."""
+
+
+@implements("COM-2730", note="every CLI provider consumer shares the pool preflight.")
+def create_provider(
+    config: AgentConfig,
+    settings: "Settings | None" = None,
+    *,
+    project_path: str | Path | None = None,
+):
     """Create an LLM provider from agent configuration.
+
+    ``project_path`` is the project this provider works in; it defaults to
+    the process's working directory. It is handed to
+    :class:`~src.providers.claude_code_provider.ClaudeCodeProvider`, which
+    cannot resolve MCP access for an agent role without it (COM-162) —
+    every caller that knows its project must pass it rather than rely on
+    the cwd fallback.
 
     ``config.provider == "fake"`` dispatches to
     :class:`~src.providers.fake_provider.FakeEchoProvider` — no network, no
@@ -301,7 +327,14 @@ def create_provider(config: AgentConfig, settings: "Settings | None" = None):
     (never raised) so a :class:`~src.providers.profiles.ProfileProvider`
     chain with ``claude-code`` as one of several routes can still fail over
     to the next route at call time instead of blowing up at construction
-    time when the CLI happens to be missing.
+    time when the CLI happens to be missing. Construction itself goes
+    through :func:`~src.providers.factory.build_claude_code_provider`
+    (COM-183): the call runs as the account the pool's cost policy chose
+    (COM-121/COM-123), or not at all —
+    :class:`~src.providers.factory.NoPoolAccountError` when the pool has
+    nothing available and
+    :class:`~provider_pipeline.model_registry.PoolConfigError` when the project
+    declares no pool to choose from (FIE-029).
 
     For every other provider: uses the Secrets Provider for API key
     resolution, falling back to environment variables if no secrets backend
@@ -310,41 +343,45 @@ def create_provider(config: AgentConfig, settings: "Settings | None" = None):
     metered usage.
     """
     if config.provider in _FAKE_PROVIDER_NAMES:
-        from src.providers.fake_provider import FakeEchoProvider
+        from src.providers.clients import build_fake_provider
 
-        return FakeEchoProvider(model=config.model or "echo")
+        return build_fake_provider(config.model or "echo")
 
-    if config.provider in _CLAUDE_CODE_PROVIDER_NAMES:
-        from src.providers.claude_code_provider import (
-            ClaudeCodeProvider,
-            claude_code_available,
+    import click
+
+    if click.get_current_context(silent=True) is not None:
+        from src.cli.commands_agents import require_usable_model_pool
+
+        require_usable_model_pool(str(project_path or Path.cwd()))
+
+    from src.providers.subscriptions import get_subscription_adapter
+
+    adapter = get_subscription_adapter(config.provider)
+    if adapter is not None:
+        return adapter.build_provider(
+            config.model,
+            account_id=adapter.configured_account(project_path),
+            project_path=project_path,
+            role=config.role,
         )
 
-        available, detail = claude_code_available()
-        if not available:
-            from src.config import get_logger
-
-            get_logger(__name__).warning("claude_code_unavailable", detail=detail)
-        return ClaudeCodeProvider(model=config.model or "sonnet")
-
-    from src.providers.litellm_provider import LiteLLMProvider
+    from src.providers.clients import build_litellm_provider
+    from src.providers.role_llm import provider_configured_in_local
     from src.secrets import create_secret_provider
+
+    root = Path(project_path) if project_path else Path.cwd()
+    if not provider_configured_in_local(root, config.provider):
+        raise ProviderNotConfiguredError(
+            f"provider {config.provider!r} is not configured in local.yaml "
+            "(llm.models); an API key in the environment does not make it usable"
+        )
 
     # Resolve API key via secrets backend
     secrets = create_secret_provider(Path.cwd())
     provider_upper = config.provider.upper()
     api_key = secrets.get_secret(f"{provider_upper}_API_KEY")
 
-    # Cloud proxy configuration (for metered access)
-    cloud_proxy_url = ""
-    cloud_token = ""
-    if settings is not None:
-        cloud_proxy_url = settings.license.cloud_proxy_url
-        cloud_token = settings.license.cloud_token_key or settings.license.key
-
-    return LiteLLMProvider(
-        model=config.model,
+    return build_litellm_provider(
+        config.model,
         api_key=api_key,
-        cloud_proxy_url=cloud_proxy_url,
-        cloud_token=cloud_token,
     )

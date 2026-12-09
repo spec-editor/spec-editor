@@ -1,5 +1,7 @@
 # Spec Editor MCP Server
+# @implements DEP-002
 # =============================================================================
+# @implements CA-022
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="Spec Editor MCP Server"

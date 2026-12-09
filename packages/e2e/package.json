@@ -6,10 +6,21 @@
     "test": "./run.sh",
     "test:ci": "./run.sh --no-report",
     "demo": "./run.sh --demo",
+    "test:main-screen": "./run.sh --no-report --grep @main-screen",
+    "test:axes": "./run.sh --no-report --grep @element-view-axes",
+    "test:element-view": "./run.sh --no-report --grep @element-view",
+    "test:interaction-scenario": "./run.sh --no-report --grep @interaction-scenario-choice",
+    "test:interaction-scenario-auto": "./run.sh --no-report --grep @interaction-scenario-auto",
+    "test:axis-matrix": "./run.sh --no-report --grep @axis-matrix",
+    "test:bug937": "node bug937-coverage.mjs",
+    "test:bug937-coverage": "vitest run bug937-coverage.test.ts",
     "report": "playwright show-report runs/latest/report"
   },
   "devDependencies": {
-    "@playwright/test": "^1.63.0"
+    "@axe-core/playwright": "^4.13.0",
+    "@playwright/test": "^1.63.0",
+    "qrcode-generator": "2.0.4",
+    "vitest": "^5.0.5"
   },
   "dependencies": {
     "@spec-editor/e2e-kit": "file:../e2e-kit"

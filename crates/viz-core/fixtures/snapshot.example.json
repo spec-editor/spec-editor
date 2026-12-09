@@ -1,0 +1,2368 @@
+{
+  "schemaVersion": 2,
+  "snapshot": {
+    "schemaVersion": 1,
+    "projectName": "spec-editor2 · contract excerpt",
+    "sourcePath": "/Users/dmitry/Documents/Droid/spec-editor2",
+    "revision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+    "methodologyName": "waterfall",
+    "methodology": {
+      "aspects": [
+        {
+          "default_diagram": "timeline",
+          "description": "Original requirements extracted from external sources (documents, chats, PDFs). Source elements serve as traceability anchors: every specification element references its origin via derived_from. Sources are immutable — they cannot be deleted, only deprecated. They do not participate in structural relationships.\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "source_file",
+                  "title": "Original source file name",
+                  "type": "string"
+                },
+                {
+                  "name": "priority",
+                  "title": "Priority (high, medium, low)",
+                  "type": "string"
+                },
+                {
+                  "name": "environment",
+                  "title": "Environment element id where the incident was observed",
+                  "type": "string"
+                },
+                {
+                  "name": "signature",
+                  "title": "Dedup signature of (module, level, normalized message)",
+                  "type": "string"
+                },
+                {
+                  "name": "occurrences",
+                  "title": "Number of times this incident has occurred",
+                  "type": "number"
+                },
+                {
+                  "name": "window",
+                  "title": "{first_seen, last_seen}",
+                  "type": "object"
+                },
+                {
+                  "name": "trace_ids",
+                  "title": "Trace IDs associated with this incident",
+                  "type": "list"
+                },
+                {
+                  "name": "detected_by",
+                  "title": "loki | file | health_check | acceptance_test | manual",
+                  "type": "string"
+                },
+                {
+                  "name": "kind",
+                  "title": "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)",
+                  "type": "string"
+                },
+                {
+                  "name": "screen",
+                  "title": "Screen route or title where the breakpoint was captured",
+                  "type": "string"
+                },
+                {
+                  "name": "widget",
+                  "title": "Captured element's spec-id (data-spec-id), when the product marks it up",
+                  "type": "string"
+                },
+                {
+                  "name": "element_path",
+                  "title": "DOM / accessibility path to the captured element",
+                  "type": "string"
+                },
+                {
+                  "name": "data_snapshot",
+                  "title": "sha256 of the stored state snapshot blob (journal/blobs)",
+                  "type": "string"
+                },
+                {
+                  "name": "screenshot",
+                  "title": "sha256 of the stored screenshot asset (journal/assets), empty if screenshots are disabled",
+                  "type": "string"
+                },
+                {
+                  "name": "reporter",
+                  "title": "Owner name who captured this breakpoint (resolved from the hook token)",
+                  "type": "string"
+                },
+                {
+                  "name": "captured_at",
+                  "title": "ISO-8601 timestamp of capture, as sent by the SDK",
+                  "type": "string"
+                },
+                {
+                  "name": "app",
+                  "title": "Captured product/app identifier",
+                  "type": "string"
+                },
+                {
+                  "name": "app_version",
+                  "title": "Captured app version",
+                  "type": "string"
+                },
+                {
+                  "name": "note",
+                  "title": "Optional one-line note the reporter typed at capture time",
+                  "type": "string"
+                },
+                {
+                  "name": "session_id",
+                  "title": "Groups captures from one browsing session in the inbox",
+                  "type": "string"
+                },
+                {
+                  "name": "dialogue_status",
+                  "title": "dialogue_status: captured | described | formulated | closed",
+                  "type": "string"
+                },
+                {
+                  "name": "captures",
+                  "title": "History of individual captures merged into this breakpoint by signature",
+                  "type": "list"
+                },
+                {
+                  "name": "binding_status",
+                  "title": "about-binding status (8.2): exact | confirmed | pending",
+                  "type": "string"
+                },
+                {
+                  "name": "lifecycle_state",
+                  "title": "Breakpoint lifecycle_state: active | obsolete (default active; `removed` shares the slot as the detach marker)",
+                  "type": "string"
+                },
+                {
+                  "name": "lifecycle",
+                  "title": "Legacy name of lifecycle_state — read-only, cleared by the next transition",
+                  "type": "string"
+                },
+                {
+                  "name": "owner_approved",
+                  "title": "The owner ordered this work (set by human provenance at creation)",
+                  "type": "boolean"
+                },
+                {
+                  "name": "approved_by",
+                  "title": "{actor, time, note} of the human provenance that approved the source",
+                  "type": "object"
+                }
+              ],
+              "name": "source",
+              "title": "Source Requirement"
+            }
+          ],
+          "name": "sources",
+          "relationship_types": [
+            {
+              "cardinality": "many-to-many",
+              "name": "violates",
+              "source_aspects": [
+                "sources"
+              ],
+              "target_aspects": [
+                "modules",
+                "user_scenarios",
+                "user_interface",
+                "data_entities",
+                "non_functional"
+              ],
+              "title": "Incident violates requirement"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "about",
+              "source_aspects": [
+                "sources"
+              ],
+              "target_aspects": [
+                "user_interface",
+                "data_entities"
+              ],
+              "title": "Breakpoint is about a UI element or data entity"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "depends_on",
+              "source_aspects": [
+                "sources"
+              ],
+              "target_aspects": [
+                "sources"
+              ],
+              "title": "Source depends on other sources (COM-845, declare_source_dependency)"
+            }
+          ],
+          "title": "Source Requirements"
+        },
+        {
+          "default_diagram": "graph",
+          "description": "Architectural decomposition of the system into modules and components. A module consists of components (consists_of). Modules can depend on each other (depends_on).\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "responsibility",
+                  "title": "Module responsibility area",
+                  "type": "string"
+                },
+                {
+                  "name": "technology",
+                  "title": "Technology stack",
+                  "type": "string"
+                }
+              ],
+              "name": "module",
+              "title": "Software Module"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "interface",
+                  "title": "Component public interface",
+                  "type": "string"
+                }
+              ],
+              "name": "component",
+              "title": "Module Component"
+            }
+          ],
+          "name": "modules",
+          "relationship_types": [
+            {
+              "cardinality": "1-to-many",
+              "name": "consists_of",
+              "source_aspects": [
+                "modules"
+              ],
+              "target_aspects": [
+                "modules"
+              ],
+              "title": "Module consists of components"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "depends_on",
+              "source_aspects": [
+                "modules"
+              ],
+              "target_aspects": [
+                "modules"
+              ],
+              "title": "Dependency between modules"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "builds",
+              "source_aspects": [
+                "modules"
+              ],
+              "target_aspects": [
+                "implementation"
+              ],
+              "title": "Module builds artifact"
+            }
+          ],
+          "title": "Software System Modules"
+        },
+        {
+          "default_diagram": "flowchart",
+          "description": "Scenario hierarchy: user goals/objectives at the top level, detailed scenarios with specific steps (clicks, data input) at the bottom. Refinement chain: high_level_scenario → refines → detailed_scenario → refines → step. Steps are linked sequentially (next_step) and with UI elements (interacts_with).\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "actor",
+                  "title": "User role",
+                  "type": "string"
+                },
+                {
+                  "name": "goal",
+                  "title": "Scenario goal",
+                  "type": "string"
+                },
+                {
+                  "name": "preconditions",
+                  "title": "Preconditions",
+                  "type": "string"
+                },
+                {
+                  "name": "postconditions",
+                  "title": "Postconditions",
+                  "type": "string"
+                }
+              ],
+              "name": "high_level_scenario",
+              "title": "High-Level Scenario (User Goal)"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "actor",
+                  "title": "User role",
+                  "type": "string"
+                }
+              ],
+              "name": "detailed_scenario",
+              "title": "Detailed Scenario"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "action",
+                  "title": "User action",
+                  "type": "string"
+                },
+                {
+                  "name": "expected_result",
+                  "title": "Expected result",
+                  "type": "string"
+                }
+              ],
+              "name": "step",
+              "title": "Scenario Step"
+            }
+          ],
+          "name": "user_scenarios",
+          "relationship_types": [
+            {
+              "cardinality": "1-to-many",
+              "name": "refines",
+              "source_aspects": [
+                "user_scenarios"
+              ],
+              "target_aspects": [
+                "user_scenarios"
+              ],
+              "title": "Scenario refinement (goal → detailed → step)"
+            },
+            {
+              "cardinality": "1-to-1",
+              "name": "next_step",
+              "source_aspects": [
+                "user_scenarios"
+              ],
+              "target_aspects": [
+                "user_scenarios"
+              ],
+              "title": "Next step"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "interacts_with",
+              "source_aspects": [
+                "user_scenarios"
+              ],
+              "target_aspects": [
+                "user_interface"
+              ],
+              "title": "Interacts with UI element"
+            }
+          ],
+          "title": "User Scenarios"
+        },
+        {
+          "default_diagram": "graph",
+          "description": "Interface composition: Section consists of screens, screen consists of widgets, widget consists of controls (consists_of). Screens can reference each other during navigation (navigates_to).\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "access_roles",
+                  "title": "Roles with access to the section",
+                  "type": "string"
+                }
+              ],
+              "name": "section",
+              "title": "Interface Section"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "route",
+                  "title": "URL/path to screen",
+                  "type": "string"
+                }
+              ],
+              "name": "screen",
+              "title": "Screen"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "data_source",
+                  "title": "Widget data source",
+                  "type": "string"
+                }
+              ],
+              "name": "widget",
+              "title": "Widget"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "control_type",
+                  "title": "Control type (button, input, dropdown, ...)",
+                  "type": "string"
+                },
+                {
+                  "name": "label",
+                  "title": "Element text/label",
+                  "type": "string"
+                },
+                {
+                  "name": "validation",
+                  "title": "Validation rules",
+                  "type": "string"
+                }
+              ],
+              "name": "control",
+              "title": "Control"
+            }
+          ],
+          "name": "user_interface",
+          "relationship_types": [
+            {
+              "cardinality": "1-to-many",
+              "name": "consists_of",
+              "source_aspects": [
+                "user_interface"
+              ],
+              "target_aspects": [
+                "user_interface"
+              ],
+              "title": "Interface composition (section → screen → widget → control)"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "navigates_to",
+              "source_aspects": [
+                "user_interface"
+              ],
+              "target_aspects": [
+                "user_interface"
+              ],
+              "title": "Navigation between screens"
+            }
+          ],
+          "title": "User Interface"
+        },
+        {
+          "default_diagram": "er",
+          "description": "Domain model: an entity consists of fields (consists_of). Entities can reference each other (references).\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "table_name",
+                  "title": "Database table name",
+                  "type": "string"
+                }
+              ],
+              "name": "entity",
+              "title": "Data Entity"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "data_type",
+                  "title": "Field data type",
+                  "type": "string"
+                },
+                {
+                  "name": "required",
+                  "title": "Required field",
+                  "type": "boolean"
+                },
+                {
+                  "name": "unique",
+                  "title": "Unique value",
+                  "type": "boolean"
+                }
+              ],
+              "name": "field",
+              "title": "Entity Field"
+            }
+          ],
+          "name": "data_entities",
+          "relationship_types": [
+            {
+              "cardinality": "1-to-many",
+              "name": "consists_of",
+              "source_aspects": [
+                "data_entities"
+              ],
+              "target_aspects": [
+                "data_entities"
+              ],
+              "title": "Entity consists of fields"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "references",
+              "source_aspects": [
+                "data_entities"
+              ],
+              "target_aspects": [
+                "data_entities"
+              ],
+              "title": "Reference to another entity"
+            }
+          ],
+          "title": "Data Entities"
+        },
+        {
+          "default_diagram": "graph",
+          "description": "Non-functional requirements (performance, security, scalability) applied to modules and interface elements via the applies_to relationship.\n",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "category",
+                  "title": "Category (performance, security, scalability, ...)",
+                  "type": "string"
+                },
+                {
+                  "name": "metric",
+                  "title": "Measurable metric",
+                  "type": "string"
+                },
+                {
+                  "name": "target_value",
+                  "title": "Target value",
+                  "type": "string"
+                }
+              ],
+              "name": "requirement",
+              "title": "Non-Functional Requirement"
+            }
+          ],
+          "name": "non_functional",
+          "relationship_types": [
+            {
+              "cardinality": "many-to-many",
+              "name": "applies_to",
+              "source_aspects": [
+                "non_functional"
+              ],
+              "target_aspects": [
+                "modules",
+                "user_interface"
+              ],
+              "title": "Applies to"
+            }
+          ],
+          "title": "Non-Functional Requirements"
+        },
+        {
+          "default_diagram": "class",
+          "description": "Requirements-to-code traceability: code artifacts, API endpoints, tests. Code implements requirements (implements). Tests verify requirements (tested_by).",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "file_path",
+                  "title": "File path",
+                  "type": "string"
+                },
+                {
+                  "name": "language",
+                  "title": "Programming language",
+                  "type": "string"
+                },
+                {
+                  "name": "change_request",
+                  "title": "origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan",
+                  "type": "object"
+                }
+              ],
+              "name": "code_artifact",
+              "parent": null,
+              "title": "Code Artifact (class, function, module)"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "method",
+                  "title": "HTTP method (GET, POST, ...)",
+                  "type": "string"
+                },
+                {
+                  "name": "route",
+                  "title": "Route (/api/sites)",
+                  "type": "string"
+                }
+              ],
+              "name": "api_endpoint",
+              "parent": null,
+              "title": "API Endpoint"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "test_type",
+                  "title": "Test type (unit, integration, e2e)",
+                  "type": "string"
+                },
+                {
+                  "name": "framework",
+                  "title": "Framework (pytest, jest, ...)",
+                  "type": "string"
+                },
+                {
+                  "name": "kind",
+                  "title": "kind: deterministic | judge",
+                  "type": "string"
+                },
+                {
+                  "name": "command",
+                  "title": "Shell command that must exit 0 (pytest -k ..., npm test -- ...)",
+                  "type": "string"
+                },
+                {
+                  "name": "judge_prompt",
+                  "title": "Instruction for the LLM judge when kind=judge",
+                  "type": "string"
+                },
+                {
+                  "name": "expected",
+                  "title": "Expected observable outcome",
+                  "type": "string"
+                }
+              ],
+              "name": "test_case",
+              "parent": null,
+              "title": "Test Case"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "build_command",
+                  "title": "How to build (e.g. make build-core, npm run package)",
+                  "type": "string"
+                },
+                {
+                  "name": "output",
+                  "title": "Produced artifact (e.g. *.whl, *.vsix, Docker image)",
+                  "type": "string"
+                },
+                {
+                  "name": "tool",
+                  "title": "Build tool (docker, twine, vsce, npm, pip)",
+                  "type": "string"
+                },
+                {
+                  "name": "inputs",
+                  "title": "Input files/dirs (e.g. src/, packages/vscode-extension/)",
+                  "type": "string"
+                }
+              ],
+              "name": "build_artifact",
+              "parent": null,
+              "title": "Build Artifact"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "kind",
+                  "required": true,
+                  "title": "Kind: dev, test, prod",
+                  "type": "string",
+                  "values": [
+                    "dev",
+                    "test",
+                    "prod"
+                  ]
+                },
+                {
+                  "name": "commit",
+                  "title": "Current commit deployed on the host",
+                  "type": "string"
+                },
+                {
+                  "name": "deployed_at",
+                  "title": "ISO timestamp of the last deploy",
+                  "type": "string"
+                },
+                {
+                  "name": "plan_id",
+                  "title": "Delivery plan the host serves",
+                  "type": "string"
+                },
+                {
+                  "name": "log_config",
+                  "title": "Logging settings of the nodes on this host",
+                  "type": "string"
+                },
+                {
+                  "name": "log_channel",
+                  "title": "Name of the log channel in local.yaml that observes this host",
+                  "type": "string"
+                },
+                {
+                  "name": "base_url",
+                  "title": "Base URL",
+                  "type": "string"
+                },
+                {
+                  "name": "deploy_command",
+                  "title": "Optional shell command devops runs to deploy to this host",
+                  "type": "string"
+                },
+                {
+                  "name": "ui_port",
+                  "title": "UI port of the stand",
+                  "type": "number"
+                },
+                {
+                  "name": "mcp_port",
+                  "title": "MCP port of the stand",
+                  "type": "number"
+                },
+                {
+                  "name": "mcp_url",
+                  "title": "MCP URL of the stand",
+                  "type": "string"
+                },
+                {
+                  "name": "build_root",
+                  "title": "Directory the stand is built in",
+                  "type": "string"
+                },
+                {
+                  "name": "revisions_root",
+                  "title": "Directory holding the stand's kept revisions",
+                  "type": "string"
+                },
+                {
+                  "name": "keep_revisions",
+                  "title": "How many revisions to keep",
+                  "type": "number"
+                },
+                {
+                  "name": "current_revision",
+                  "title": "Revision currently served by the stand",
+                  "type": "string"
+                },
+                {
+                  "name": "last_build_inputs",
+                  "title": "Inputs hash of the last build",
+                  "type": "string"
+                },
+                {
+                  "name": "owner_role",
+                  "title": "Role that may bind the stand's ports",
+                  "type": "string"
+                },
+                {
+                  "name": "deployed_commit",
+                  "title": "Currently deployed VCS commit (current state; overwritten on each deploy)",
+                  "type": "string"
+                },
+                {
+                  "name": "deployed_plan_id",
+                  "title": "Delivery plan id of the current deployment (current state; overwritten on each deploy)",
+                  "type": "string"
+                },
+                {
+                  "name": "bundle_hash",
+                  "title": "Hash of the deployed plugin bundle (current state; overwritten on each deploy)",
+                  "type": "string"
+                },
+                {
+                  "name": "built_at",
+                  "title": "Build timestamp of the deployed artifact (current state; overwritten on each deploy)",
+                  "type": "string"
+                },
+                {
+                  "name": "deployed_snapshot_revision_id",
+                  "title": "Content hash of the snapshot this deploy was built from (current state; overwritten on each deploy)",
+                  "type": "string"
+                },
+                {
+                  "name": "deploy_failed",
+                  "title": "The last deploy of the host failed (cleared by the next success)",
+                  "type": "boolean"
+                },
+                {
+                  "name": "deploy_failed_count",
+                  "title": "Consecutive failed deploys of the host",
+                  "type": "number"
+                },
+                {
+                  "name": "deploy_failed_at",
+                  "title": "ISO timestamp of the last failed deploy",
+                  "type": "string"
+                },
+                {
+                  "name": "deploy_failed_incident",
+                  "title": "The Ops tick raised the incident for 3 consecutive failed deploys of the host (COM-1075)",
+                  "type": "boolean"
+                },
+                {
+                  "name": "address",
+                  "title": "Remote stand address (ssh user@host or docker context)",
+                  "type": "string"
+                },
+                {
+                  "name": "checkout_path",
+                  "title": "Checkout path of the project on the remote stand",
+                  "type": "string"
+                },
+                {
+                  "name": "sync",
+                  "title": "How the tree reaches the remote stand: rsync or git",
+                  "type": "string",
+                  "values": [
+                    "rsync",
+                    "git"
+                  ]
+                },
+                {
+                  "name": "runner_roles",
+                  "title": "Roles that may execute on this host (devops, tester; never coding)",
+                  "type": "list"
+                },
+                {
+                  "name": "capacity",
+                  "title": "Capacity hint (cpu/mem)",
+                  "type": "string"
+                },
+                {
+                  "name": "installation",
+                  "title": "This host carries the machine settings of the installation (home project)",
+                  "type": "boolean"
+                },
+                {
+                  "name": "queue_url",
+                  "title": "Task queue URL of this installation",
+                  "type": "string"
+                },
+                {
+                  "name": "server",
+                  "title": "Server host/port of this installation",
+                  "type": "object"
+                },
+                {
+                  "name": "mcp",
+                  "title": "MCP server settings of this installation",
+                  "type": "object"
+                },
+                {
+                  "name": "log_file",
+                  "title": "Log file path on this machine",
+                  "type": "string"
+                },
+                {
+                  "name": "port_range",
+                  "title": "Port range of the installation, [first, last]",
+                  "type": "list"
+                },
+                {
+                  "name": "stand_ports",
+                  "title": "Ports of the stands of this installation, by stand",
+                  "type": "object"
+                },
+                {
+                  "name": "state_dir",
+                  "title": "Path of the state directory of this installation",
+                  "type": "string"
+                },
+                {
+                  "name": "build_store",
+                  "title": "Path of the build store of this installation",
+                  "type": "string"
+                },
+                {
+                  "name": "memory_limit",
+                  "title": "Memory limit of this installation (e.g. 8G)",
+                  "type": "string"
+                },
+                {
+                  "name": "engine_revision",
+                  "title": "Current engine revision of this installation",
+                  "type": "string"
+                },
+                {
+                  "name": "secret_ref",
+                  "title": "Name of the ssh key or token entry in local.yaml or the keychain (never the secret)",
+                  "type": "string"
+                }
+              ],
+              "name": "host",
+              "parent": null,
+              "title": "Host (dev / test / prod stand)"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "build_artifact",
+                  "title": "Deployed build artifact element id",
+                  "type": "string"
+                },
+                {
+                  "name": "environment",
+                  "title": "Target environment element id",
+                  "type": "string"
+                },
+                {
+                  "name": "version",
+                  "title": "Version tag",
+                  "type": "string"
+                },
+                {
+                  "name": "commit",
+                  "title": "VCS commit",
+                  "type": "string"
+                },
+                {
+                  "name": "deployed_at",
+                  "title": "ISO timestamp",
+                  "type": "string"
+                },
+                {
+                  "name": "deploy_status",
+                  "title": "Deploy status: deploying, live, failed, rolled_back",
+                  "type": "string"
+                },
+                {
+                  "name": "change_id",
+                  "title": "Change request (IMP-*) this deployment delivers",
+                  "type": "string"
+                },
+                {
+                  "name": "plan_id",
+                  "title": "Delivery plan this deployment is for",
+                  "type": "string"
+                },
+                {
+                  "name": "tree_sha",
+                  "title": "Git tree hash of `commit` (commit^{tree}) — Phase 7.3",
+                  "type": "string"
+                }
+              ],
+              "name": "deployment",
+              "parent": null,
+              "title": "Deployment (build × environment)"
+            }
+          ],
+          "name": "implementation",
+          "relationship_types": [
+            {
+              "cardinality": "many-to-many",
+              "name": "implements",
+              "source_aspects": [
+                "implementation"
+              ],
+              "target_aspects": [
+                "modules",
+                "user_scenarios",
+                "user_interface",
+                "data_entities",
+                "non_functional",
+                "metrics"
+              ],
+              "title": "Implements requirement"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "implemented_by",
+              "source_aspects": [
+                "modules",
+                "user_scenarios",
+                "user_interface",
+                "data_entities",
+                "non_functional",
+                "metrics"
+              ],
+              "target_aspects": [
+                "implementation"
+              ],
+              "title": "Implemented by code artifact"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "tested_by",
+              "source_aspects": [
+                "modules",
+                "user_scenarios",
+                "user_interface",
+                "data_entities",
+                "non_functional"
+              ],
+              "target_aspects": [
+                "implementation"
+              ],
+              "title": "Verified by test"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "deployed_to",
+              "source_aspects": [
+                "implementation"
+              ],
+              "target_aspects": [
+                "implementation"
+              ],
+              "title": "Deployed to environment"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "resolves",
+              "source_aspects": [
+                "implementation"
+              ],
+              "target_aspects": [
+                "sources"
+              ],
+              "title": "Change resolves bug (IMP → SRC-BUG)"
+            }
+          ],
+          "title": "Implementation (Code)"
+        },
+        {
+          "default_diagram": "pie",
+          "description": "Business metrics (counters, histograms), structured events, Grafana dashboards, and alerting rules. Gauges reference requirements and entities via measures. Dashboards contain gauges (contains). Alerts trigger on gauges (triggers_on).",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "metric_type",
+                  "title": "Type: counter, gauge, histogram, summary",
+                  "type": "string"
+                },
+                {
+                  "name": "metric_name",
+                  "title": "Metric name (genpanel_*)",
+                  "type": "string"
+                },
+                {
+                  "name": "help",
+                  "title": "Metric description",
+                  "type": "string"
+                },
+                {
+                  "name": "labels",
+                  "title": "Labels (comma-separated)",
+                  "type": "string"
+                },
+                {
+                  "name": "buckets",
+                  "title": "Buckets for histogram (comma-separated)",
+                  "type": "string"
+                }
+              ],
+              "name": "gauge",
+              "title": "Gauge (Prometheus Metric)"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "fields",
+                  "title": "Event fields (comma-separated)",
+                  "type": "string"
+                },
+                {
+                  "name": "level",
+                  "title": "Level: info, warn, error",
+                  "type": "string"
+                }
+              ],
+              "name": "event",
+              "title": "Business Event"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "grafana_uid",
+                  "title": "Dashboard UID in Grafana",
+                  "type": "string"
+                },
+                {
+                  "name": "refresh",
+                  "title": "Refresh interval (30s, 1m, 5m)",
+                  "type": "string"
+                }
+              ],
+              "name": "dashboard",
+              "title": "Grafana Dashboard"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "severity",
+                  "title": "Severity: critical, warning, info",
+                  "type": "string"
+                },
+                {
+                  "name": "condition",
+                  "title": "PromQL condition",
+                  "type": "string"
+                },
+                {
+                  "name": "for_duration",
+                  "title": "Trigger duration (5m, 15m)",
+                  "type": "string"
+                },
+                {
+                  "name": "channel",
+                  "title": "Channel: slack, jira, email",
+                  "type": "string"
+                }
+              ],
+              "name": "alert",
+              "title": "Alerting Rule"
+            },
+            {
+              "attributes": [
+                {
+                  "name": "formula",
+                  "title": "Expression over journal measures cost_usd(role?, kind?), stage_minutes(stage), count(kind, filter), ratio(a, b), median(measure), p90(measure) with a window suffix",
+                  "type": "string"
+                },
+                {
+                  "name": "window",
+                  "title": "Window: 1h, 24h, 7d",
+                  "type": "string",
+                  "values": [
+                    "1h",
+                    "24h",
+                    "7d"
+                  ]
+                },
+                {
+                  "name": "unit",
+                  "title": "Unit of the value",
+                  "type": "string"
+                },
+                {
+                  "name": "target",
+                  "title": "Target value",
+                  "type": "number"
+                },
+                {
+                  "name": "direction",
+                  "title": "Direction: min, max, range",
+                  "type": "string",
+                  "values": [
+                    "min",
+                    "max",
+                    "range"
+                  ]
+                },
+                {
+                  "name": "tolerance",
+                  "title": "Tolerance, percent",
+                  "type": "number"
+                },
+                {
+                  "name": "owner_role",
+                  "title": "Role that owns the KPI",
+                  "type": "string"
+                },
+                {
+                  "name": "review_every",
+                  "title": "Review period",
+                  "type": "string"
+                },
+                {
+                  "name": "template",
+                  "title": "Template the KPI was proposed from (provenance), empty for owner-written KPIs",
+                  "type": "string"
+                }
+              ],
+              "name": "kpi",
+              "title": "KPI (key performance indicator)"
+            }
+          ],
+          "name": "metrics",
+          "relationship_types": [
+            {
+              "cardinality": "many-to-many",
+              "name": "measures",
+              "source_aspects": [
+                "metrics"
+              ],
+              "target_aspects": [
+                "modules",
+                "data_entities",
+                "non_functional",
+                "user_scenarios"
+              ],
+              "title": "Measures (gauge/event → requirement/entity/module)"
+            },
+            {
+              "cardinality": "1-to-many",
+              "name": "contains",
+              "source_aspects": [
+                "metrics"
+              ],
+              "target_aspects": [
+                "metrics"
+              ],
+              "title": "Dashboard contains gauge"
+            },
+            {
+              "cardinality": "many-to-many",
+              "name": "triggers_on",
+              "source_aspects": [
+                "metrics"
+              ],
+              "target_aspects": [
+                "metrics"
+              ],
+              "title": "Alert triggers on gauge"
+            }
+          ],
+          "title": "Business Metrics and Events"
+        },
+        {
+          "description": "Owner decisions (ADR): context, the decision in the owner's words, consequences. Read by `spec-editor decision list|show`.",
+          "element_types": [
+            {
+              "attributes": [
+                {
+                  "name": "context",
+                  "title": "The question as asked",
+                  "type": "string"
+                },
+                {
+                  "name": "decision",
+                  "title": "The decision in the owner's words",
+                  "type": "string"
+                },
+                {
+                  "name": "consequences",
+                  "title": "What the decision changes (plan sections, documents)",
+                  "type": "string"
+                },
+                {
+                  "name": "date",
+                  "title": "Date of the decision",
+                  "type": "string"
+                },
+                {
+                  "name": "decided_by",
+                  "title": "Who decided (owner)",
+                  "type": "string"
+                }
+              ],
+              "name": "decision",
+              "title": "Decision record (id prefix DEC)"
+            }
+          ],
+          "name": "decisions",
+          "relationship_types": [],
+          "title": "Decision Records"
+        }
+      ],
+      "channels": {
+        "description": "External integration channels for bidirectional data flow. Channels are categorised into three kinds: chat (unstructured natural-language messages), tracker (structured cards/issues with status lifecycle), and log (streaming machine-generated events). Channel configuration is data-driven — type declarations live here, per-project instances in local.yaml. Channels are a Plus-tier feature.",
+        "kinds": [
+          {
+            "analysis_strategy": [
+              {
+                "description": "Classify message intent: requirement, bug_report, question, chitchat.",
+                "name": "nl_parse"
+              },
+              {
+                "description": "Extract element references (SRC-*, MOD-*), assignees, priorities.",
+                "name": "entity_extract"
+              },
+              {
+                "description": "Group messages by chat_id + thread_id before analysis.",
+                "name": "thread_group"
+              }
+            ],
+            "default_response_mode": "summary",
+            "description": "Unstructured natural-language message channels. Inbound: NL parsing, intent detection, entity extraction. Outbound: conversational replies, batched summaries.",
+            "examples": [
+              "telegram",
+              "slack",
+              "discord",
+              "vscode_chat"
+            ],
+            "item_type": "ChatItem",
+            "name": "chat",
+            "title": "Chat Channels"
+          },
+          {
+            "analysis_strategy": [
+              {
+                "description": "Map external status ↔ ElementStatus (draft, reviewed, dispatched, confirmed, deprecated).",
+                "name": "status_map"
+              },
+              {
+                "description": "Only sync items with configured labels (e.g. 'spec-editor').",
+                "name": "label_filter"
+              },
+              {
+                "description": "Timestamp-based: most recent change wins. Human wins within 5s window.",
+                "name": "conflict_resolve"
+              }
+            ],
+            "description": "Structured card/issue tracking channels. Bidirectional status sync with ElementStatus lifecycle. Inbound: status→status mapping, label→tag mapping. Outbound: silent status sync, optional comments on significant events.",
+            "examples": [
+              "jira",
+              "plankanban",
+              "trello",
+              "linear",
+              "github_issues"
+            ],
+            "item_type": "TrackerItem",
+            "name": "tracker",
+            "title": "Tracker Channels"
+          },
+          {
+            "analysis_strategy": [
+              {
+                "description": "Hash (module, level, message[:200]) to collapse identical errors.",
+                "name": "dedup_hash"
+              },
+              {
+                "description": "Count occurrences in a time window. Configurable per severity level.",
+                "name": "threshold_gate"
+              },
+              {
+                "description": "Group log lines by trace_id for distributed trace analysis.",
+                "name": "trace_correlate"
+              }
+            ],
+            "description": "Streaming machine-generated event channels. Inbound: pattern matching, threshold gating, dedup by content hash. Outbound: create/update SRC-BUG-* elements, optionally create external alerts (PagerDuty).",
+            "examples": [
+              "grafana_loki",
+              "elasticsearch",
+              "datadog",
+              "sentry",
+              "cloudwatch"
+            ],
+            "item_type": "LogItem",
+            "name": "log",
+            "title": "Log Channels"
+          }
+        ]
+      },
+      "common_attributes": [
+        {
+          "name": "decision",
+          "title": "ADR id (aspects/decisions) whose architect decision supplemented this element (COM-706)",
+          "type": "string"
+        },
+        {
+          "name": "operations",
+          "title": "Operations of this element — each item: name (verb, unique in the element), description (what it does), inputs (what it accepts), outputs, errors, pre, post, trace",
+          "type": "list"
+        },
+        {
+          "name": "operations_reason",
+          "title": "Reason an element with code declares an explicit empty operations: [] (COM-540)",
+          "type": "string"
+        },
+        {
+          "name": "trace",
+          "title": "Default trace level of this element (COM-537); a host config record (COM-569) overrides it — see MOD-005.get_trace",
+          "type": "string",
+          "values": [
+            "error",
+            "warn",
+            "info",
+            "debug",
+            "trace"
+          ]
+        },
+        {
+          "name": "risk_level",
+          "title": "Risk level of this requirement (optional): low, medium, high, critical",
+          "type": "string",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        {
+          "name": "verification_method",
+          "title": "How this requirement is verified (optional): analysis, inspection, demonstration, test",
+          "type": "string",
+          "values": [
+            "analysis",
+            "inspection",
+            "demonstration",
+            "test"
+          ]
+        }
+      ],
+      "description": "Classical waterfall requirements development methodology. Includes five aspects: modules, scenarios, interface, data, and non-functional requirements. Two types of structural relationships: consists_of (ER composition) and refines (refinement/detailing).\n",
+      "domain": "software",
+      "implementation": {
+        "hexagonal": {
+          "adapters_dir": "src/adapters/",
+          "domain_dir": "src/domain/",
+          "ports_dir": "src/ports/",
+          "rule": "domain must not import adapters or frameworks"
+        },
+        "language": "python",
+        "pattern": "hexagonal"
+      },
+      "name": "waterfall",
+      "requirement_form": {
+        "allowed_parents": {
+          "data_entities.entity": [],
+          "data_entities.field": [
+            "data_entities.entity"
+          ],
+          "implementation.api_endpoint": [
+            "implementation.code_artifact"
+          ],
+          "implementation.build_artifact": [],
+          "implementation.code_artifact": [
+            "modules.module",
+            "modules.component"
+          ],
+          "implementation.deployment": [],
+          "implementation.host": [],
+          "implementation.test_case": [
+            "implementation.code_artifact",
+            "implementation.api_endpoint"
+          ],
+          "metrics.alert": [
+            "metrics.dashboard"
+          ],
+          "metrics.dashboard": [
+            "metrics.event"
+          ],
+          "metrics.event": [
+            "metrics.gauge"
+          ],
+          "metrics.gauge": [],
+          "modules.component": [
+            "modules.module"
+          ],
+          "modules.module": [
+            "modules.module"
+          ],
+          "non_functional.requirement": [
+            "non_functional.requirement"
+          ],
+          "sources.source": [],
+          "user_interface.control": [
+            "user_interface.widget"
+          ],
+          "user_interface.screen": [
+            "user_interface.section"
+          ],
+          "user_interface.section": [],
+          "user_interface.widget": [
+            "user_interface.screen"
+          ],
+          "user_scenarios.detailed_scenario": [
+            "user_scenarios.high_level_scenario"
+          ],
+          "user_scenarios.high_level_scenario": [],
+          "user_scenarios.step": [
+            "user_scenarios.detailed_scenario"
+          ]
+        },
+        "levels": {
+          "acceptance_count_over_threshold": "warning",
+          "acceptance_expected_empty": "error",
+          "content_length_over_threshold": "warning",
+          "legacy_test_case_element": "warning",
+          "parent_type_not_allowed": "error",
+          "requirement_without_acceptance": "warning"
+        },
+        "requirement_element_types": [
+          "modules.module",
+          "modules.component",
+          "user_scenarios.high_level_scenario",
+          "user_scenarios.detailed_scenario",
+          "user_interface.section",
+          "user_interface.screen",
+          "user_interface.widget",
+          "user_interface.control",
+          "data_entities.entity",
+          "data_entities.field",
+          "non_functional.requirement",
+          "metrics.gauge",
+          "metrics.event",
+          "metrics.dashboard",
+          "metrics.alert"
+        ],
+        "thresholds": {
+          "max_acceptance_criteria": 6,
+          "max_content_length": 1200
+        }
+      },
+      "roles": [
+        {
+          "analysis": true,
+          "aspects": [
+            "sources",
+            "modules",
+            "user_interface",
+            "data_entities",
+            "non_functional"
+          ],
+          "description": "General requirements engineer — creates elements across all aspects.",
+          "name": "analyst",
+          "skills": [
+            "system_analyst"
+          ],
+          "title": "Analyst"
+        },
+        {
+          "analysis": true,
+          "aspects": [
+            "user_scenarios"
+          ],
+          "description": "Decomposes high-level scenarios into steps and links them.",
+          "name": "scenario_designer",
+          "skills": [
+            "scenario_decomposer"
+          ],
+          "title": "Scenario Designer"
+        },
+        {
+          "aspects": [
+            "user_interface"
+          ],
+          "description": "Models navigation between UI screens.",
+          "name": "ui_designer",
+          "skills": [
+            "ui_navigator"
+          ],
+          "title": "UI Designer"
+        },
+        {
+          "aspects": [
+            "metrics"
+          ],
+          "description": "Links metrics to entities/modules, dashboards to metrics, alerts to metrics.",
+          "name": "metrics_engineer",
+          "skills": [
+            "metrics_linker"
+          ],
+          "title": "Metrics Engineer"
+        },
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+            "implementation",
+            "metrics"
+          ],
+          "description": "Ensures every element has derived_from and no orphan elements remain.",
+          "name": "traceability_auditor",
+          "skills": [
+            "traceability_checker"
+          ],
+          "title": "Traceability Auditor"
+        },
+        {
+          "aspects": [
+            "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
+            "implementation",
+            "metrics"
+          ],
+          "description": "Coordinates the feedback loop — collect, analyse, ingest, update, code.",
+          "name": "project_manager",
+          "skills": [
+            "project_manager"
+          ],
+          "title": "Project Manager"
+        },
+        {
+          "aspects": [
+            "implementation"
+          ],
+          "description": "Implements requirements and fixes bugs in code.",
+          "name": "developer",
+          "skills": [
+            "coding_agent"
+          ],
+          "title": "Developer"
+        },
+        {
+          "aspects": [
+            "implementation",
+            "user_scenarios"
+          ],
+          "description": "Tests the implementation against requirements.",
+          "name": "tester",
+          "title": "Tester"
+        },
+        {
+          "aspects": [
+            "implementation",
+            "non_functional"
+          ],
+          "description": "Builds and deploys artifacts; diagnoses build errors.",
+          "name": "devops",
+          "skills": [
+            "devops"
+          ],
+          "title": "DevOps"
+        },
+        {
+          "aspects": [
+            "modules",
+            "implementation"
+          ],
+          "description": "Reverse-engineers an existing codebase into specification elements.",
+          "name": "reengineer",
+          "skills": [
+            "reengineer"
+          ],
+          "title": "Reengineer"
+        }
+      ],
+      "skills": [
+        "system_analyst",
+        "reengineer"
+      ],
+      "tags": [
+        "software",
+        "requirements",
+        "waterfall",
+        "generic"
+      ],
+      "version": "1.2"
+    },
+    "aspects": [
+      {
+        "id": "sources",
+        "title": "Source Requirements",
+        "defaultDiagram": "timeline",
+        "elementTypes": [
+          "source"
+        ],
+        "elementCount": 0,
+        "kernelAdded": false
+      },
+      {
+        "id": "modules",
+        "title": "Software System Modules",
+        "defaultDiagram": "graph",
+        "elementTypes": [
+          "module",
+          "component"
+        ],
+        "elementCount": 0,
+        "kernelAdded": false
+      },
+      {
+        "id": "user_scenarios",
+        "title": "User Scenarios",
+        "defaultDiagram": "flowchart",
+        "elementTypes": [
+          "high_level_scenario",
+          "detailed_scenario",
+          "step"
+        ],
+        "elementCount": 3,
+        "kernelAdded": false
+      },
+      {
+        "id": "user_interface",
+        "title": "User Interface",
+        "defaultDiagram": "graph",
+        "elementTypes": [
+          "section",
+          "screen",
+          "widget",
+          "control"
+        ],
+        "elementCount": 0,
+        "kernelAdded": false
+      },
+      {
+        "id": "data_entities",
+        "title": "Data Entities",
+        "defaultDiagram": "er",
+        "elementTypes": [
+          "entity",
+          "field"
+        ],
+        "elementCount": 4,
+        "kernelAdded": false
+      },
+      {
+        "id": "non_functional",
+        "title": "Non-Functional Requirements",
+        "defaultDiagram": "graph",
+        "elementTypes": [
+          "requirement"
+        ],
+        "elementCount": 1,
+        "kernelAdded": false
+      },
+      {
+        "id": "implementation",
+        "title": "Implementation (Code)",
+        "defaultDiagram": "class",
+        "elementTypes": [
+          "code_artifact",
+          "api_endpoint",
+          "test_case",
+          "build_artifact",
+          "host",
+          "deployment"
+        ],
+        "elementCount": 2,
+        "kernelAdded": false
+      },
+      {
+        "id": "metrics",
+        "title": "Business Metrics and Events",
+        "defaultDiagram": "pie",
+        "elementTypes": [
+          "gauge",
+          "event",
+          "dashboard",
+          "alert",
+          "kpi"
+        ],
+        "elementCount": 0,
+        "kernelAdded": false
+      },
+      {
+        "id": "decisions",
+        "title": "Decision Records",
+        "defaultDiagram": null,
+        "elementTypes": [
+          "decision"
+        ],
+        "elementCount": 0,
+        "kernelAdded": true
+      }
+    ],
+    "elements": [
+      {
+        "id": "CA-030",
+        "aspect": "implementation",
+        "elementType": "code_artifact",
+        "title": "ExamplePlugin Class",
+        "status": "confirmed",
+        "parent": "MOD-011",
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/implementation/CA-030.md"
+      },
+      {
+        "id": "DSC-029",
+        "aspect": "user_scenarios",
+        "elementType": "detailed_scenario",
+        "title": "Feedback Loop Full Cycle Flow",
+        "status": "confirmed",
+        "parent": "HLS-006",
+        "children": [
+          "STE-057",
+          "STE-058"
+        ],
+        "tags": [],
+        "sourcePath": "aspects/user_scenarios/DSC-029.md"
+      },
+      {
+        "id": "ENT-001",
+        "aspect": "data_entities",
+        "elementType": "entity",
+        "title": "Element",
+        "status": "confirmed",
+        "parent": null,
+        "children": [
+          "FIE-001",
+          "FIE-002",
+          "FIE-003",
+          "FIE-004",
+          "FIE-005",
+          "FIE-006",
+          "FIE-007",
+          "FIE-008",
+          "FIE-009",
+          "FIE-034"
+        ],
+        "tags": [],
+        "sourcePath": "aspects/data_entities/ENT-001.md"
+      },
+      {
+        "id": "ENT-002",
+        "aspect": "data_entities",
+        "elementType": "entity",
+        "title": "Relationship",
+        "status": "confirmed",
+        "parent": null,
+        "children": [
+          "FIE-010",
+          "FIE-011",
+          "FIE-012",
+          "FIE-013",
+          "FIE-027",
+          "FIE-033"
+        ],
+        "tags": [],
+        "sourcePath": "aspects/data_entities/ENT-002.md"
+      },
+      {
+        "id": "FIE-009",
+        "aspect": "data_entities",
+        "elementType": "field",
+        "title": "relationships",
+        "status": "confirmed",
+        "parent": "ENT-001",
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/data_entities/ENT-001/FIE-009.md"
+      },
+      {
+        "id": "FIE-010",
+        "aspect": "data_entities",
+        "elementType": "field",
+        "title": "source_id",
+        "status": "deprecated",
+        "parent": "ENT-002",
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/data_entities/ENT-002/FIE-010.md"
+      },
+      {
+        "id": "IMP-server",
+        "aspect": "implementation",
+        "elementType": "code_artifact",
+        "title": "server.py (python)",
+        "status": "deprecated",
+        "parent": null,
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/implementation/IMP-server.md"
+      },
+      {
+        "id": "REQ-002",
+        "aspect": "non_functional",
+        "elementType": "requirement",
+        "title": "Localhost Binding Security",
+        "status": "confirmed",
+        "parent": null,
+        "children": [],
+        "tags": [
+          "verified:HOST-local"
+        ],
+        "sourcePath": "aspects/non_functional/REQ-002.md"
+      },
+      {
+        "id": "STE-040",
+        "aspect": "user_scenarios",
+        "elementType": "step",
+        "title": "LogCollector copies new log entries",
+        "status": "confirmed",
+        "parent": "DSC-029",
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/user_scenarios/DSC-029/STE-040.md"
+      },
+      {
+        "id": "STE-041",
+        "aspect": "user_scenarios",
+        "elementType": "step",
+        "title": "LogAnalyzer detects bugs from logs",
+        "status": "confirmed",
+        "parent": "DSC-029",
+        "children": [],
+        "tags": [],
+        "sourcePath": "aspects/user_scenarios/DSC-029/STE-041.md"
+      }
+    ],
+    "relationships": [
+      {
+        "id": "aspects/data_entities/ENT-001/FIE-009.md#/relationships/references/2@05df7da2c098",
+        "source": "FIE-009",
+        "target": "ENT-002",
+        "relationshipType": "references",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-001/FIE-009.md#/relationships/references/2",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T10:05:53.740033+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-001/FIE-009.md#/parent@05df7da2c098",
+        "source": "FIE-009",
+        "target": "ENT-001",
+        "relationshipType": "parent",
+        "role": "parent",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/data_entities/ENT-001/FIE-009.md#/parent"
+      },
+      {
+        "id": "aspects/data_entities/ENT-001.md#/relationships/consists_of/8@05df7da2c098",
+        "source": "ENT-001",
+        "target": "FIE-009",
+        "relationshipType": "consists_of",
+        "role": "consists_of",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-001.md#/relationships/consists_of/8",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:29:30.147771+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-001.md#/relationships/references/0@05df7da2c098",
+        "source": "ENT-001",
+        "target": "ENT-002",
+        "relationshipType": "references",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-001.md#/relationships/references/0",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:29:30.147782+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-001.md#/relationships/references/16@05df7da2c098",
+        "source": "ENT-001",
+        "target": "FIE-009",
+        "relationshipType": "references",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-001.md#/relationships/references/16",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:29:30.147835+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-001.md#/children/8@05df7da2c098",
+        "source": "ENT-001",
+        "target": "FIE-009",
+        "relationshipType": "child",
+        "role": "children",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/data_entities/ENT-001.md#/children/8"
+      },
+      {
+        "id": "aspects/data_entities/ENT-002/FIE-010.md#/parent@05df7da2c098",
+        "source": "FIE-010",
+        "target": "ENT-002",
+        "relationshipType": "parent",
+        "role": "parent",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/data_entities/ENT-002/FIE-010.md#/parent"
+      },
+      {
+        "id": "aspects/data_entities/ENT-002/FIE-010.md#/derived_from/0@05df7da2c098",
+        "source": "FIE-010",
+        "target": "SRC-003",
+        "relationshipType": "derived_from",
+        "role": "derived_from",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/data_entities/ENT-002/FIE-010.md#/derived_from/0",
+        "unresolved": true
+      },
+      {
+        "id": "aspects/data_entities/ENT-002.md#/relationships/consists_of/0@05df7da2c098",
+        "source": "ENT-002",
+        "target": "FIE-010",
+        "relationshipType": "consists_of",
+        "role": "consists_of",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-002.md#/relationships/consists_of/0",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:30:07.008220+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-002.md#/relationships/references/0@05df7da2c098",
+        "source": "ENT-002",
+        "target": "ENT-001",
+        "relationshipType": "references",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-002.md#/relationships/references/0",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:30:07.008294+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-002.md#/relationships/references/8@05df7da2c098",
+        "source": "ENT-002",
+        "target": "FIE-010",
+        "relationshipType": "references",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/data_entities/ENT-002.md#/relationships/references/8",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": "2026-09-26T04:30:07.008342+00:00",
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/data_entities/ENT-002.md#/children/0@05df7da2c098",
+        "source": "ENT-002",
+        "target": "FIE-010",
+        "relationshipType": "child",
+        "role": "children",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/data_entities/ENT-002.md#/children/0"
+      },
+      {
+        "id": "aspects/implementation/CA-030.md#/relationships/implements/1@05df7da2c098",
+        "source": "CA-030",
+        "target": "DSC-029",
+        "relationshipType": "implements",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/implementation/CA-030.md#/relationships/implements/1",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/implementation/IMP-server.md#/relationships/implements/0@05df7da2c098",
+        "source": "IMP-server",
+        "target": "REQ-002",
+        "relationshipType": "implements",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/implementation/IMP-server.md#/relationships/implements/0",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/implementation/IMP-server.md#/relationships/implements/2@05df7da2c098",
+        "source": "IMP-server",
+        "target": "REQ-002",
+        "relationshipType": "implements",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/implementation/IMP-server.md#/relationships/implements/2",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/non_functional/REQ-002.md#/relationships/applies_to/62@05df7da2c098",
+        "source": "REQ-002",
+        "target": "CA-030",
+        "relationshipType": "applies_to",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/non_functional/REQ-002.md#/relationships/applies_to/62",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/non_functional/REQ-002.md#/relationships/implemented_by/0@05df7da2c098",
+        "source": "REQ-002",
+        "target": "IMP-server",
+        "relationshipType": "implemented_by",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/non_functional/REQ-002.md#/relationships/implemented_by/0",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029/STE-040.md#/relationships/next_step/0@05df7da2c098",
+        "source": "STE-040",
+        "target": "STE-041",
+        "relationshipType": "next_step",
+        "role": "next_step",
+        "origin": "relationship",
+        "sourceRef": "aspects/user_scenarios/DSC-029/STE-040.md#/relationships/next_step/0"
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029/STE-040.md#/relationships/refines/0@05df7da2c098",
+        "source": "STE-040",
+        "target": "DSC-029",
+        "relationshipType": "refines",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/user_scenarios/DSC-029/STE-040.md#/relationships/refines/0"
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029/STE-040.md#/parent@05df7da2c098",
+        "source": "STE-040",
+        "target": "DSC-029",
+        "relationshipType": "parent",
+        "role": "parent",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/user_scenarios/DSC-029/STE-040.md#/parent"
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029/STE-041.md#/relationships/refines/0@05df7da2c098",
+        "source": "STE-041",
+        "target": "DSC-029",
+        "relationshipType": "refines",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/user_scenarios/DSC-029/STE-041.md#/relationships/refines/0"
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029/STE-041.md#/parent@05df7da2c098",
+        "source": "STE-041",
+        "target": "DSC-029",
+        "relationshipType": "parent",
+        "role": "parent",
+        "origin": "frontmatter_reference",
+        "sourceRef": "aspects/user_scenarios/DSC-029/STE-041.md#/parent"
+      },
+      {
+        "id": "aspects/user_scenarios/DSC-029.md#/relationships/interacts_with/20@05df7da2c098",
+        "source": "DSC-029",
+        "target": "CA-030",
+        "relationshipType": "interacts_with",
+        "role": "relates_to",
+        "origin": "relationship",
+        "sourceRef": "aspects/user_scenarios/DSC-029.md#/relationships/interacts_with/20",
+        "metadata": {
+          "confirmed_at": null,
+          "confirmed_by": null,
+          "linked_at": null,
+          "source_version": null,
+          "target_version": null
+        }
+      }
+    ],
+    "diagnostics": [],
+    "capture": {
+      "durationMs": 506.466583,
+      "files": 3050,
+      "parallelWorkers": 10,
+      "consistency": "metadata-checked working-tree capture; not an atomic storage transaction",
+      "operationReferences": "not_loaded",
+      "sourceKind": "spec-editor-markdown"
+    }
+  },
+  "elements": [
+    {
+      "id": "CA-030",
+      "codeLocations": [
+        {
+          "path": "plugins/example/src/example_plugin/plugin.py",
+          "startLine": 72,
+          "endLine": null,
+          "origin": "content/line/3",
+          "inferred": false,
+          "availability": "present"
+        }
+      ]
+    },
+    {
+      "id": "DSC-029"
+    },
+    {
+      "id": "ENT-001"
+    },
+    {
+      "id": "ENT-002"
+    },
+    {
+      "id": "FIE-009"
+    },
+    {
+      "id": "FIE-010"
+    },
+    {
+      "id": "IMP-server"
+    },
+    {
+      "id": "REQ-002"
+    },
+    {
+      "id": "STE-040"
+    },
+    {
+      "id": "STE-041"
+    }
+  ],
+  "notationProfile": {
+    "id": "spec-editor-software-uml-v1",
+    "standard": "UML 2.5.1",
+    "namespace": "spec",
+    "description": "Visualization profile for Spec Editor's software methodology. Custom stereotypes extend the listed UML metaclasses; they do not imply SysML or runtime instance multiplicities.",
+    "nodeKinds": {
+      "sources.source": {
+        "kind": "artifact",
+        "stereotype": "requirement"
+      },
+      "modules.module": {
+        "kind": "component",
+        "stereotype": null
+      },
+      "modules.component": {
+        "kind": "component",
+        "stereotype": null
+      },
+      "user_scenarios.high_level_scenario": {
+        "kind": "useCase",
+        "stereotype": null
+      },
+      "user_scenarios.detailed_scenario": {
+        "kind": "activity",
+        "stereotype": null
+      },
+      "user_scenarios.step": {
+        "kind": "action",
+        "stereotype": null
+      },
+      "user_interface.section": {
+        "kind": "component",
+        "stereotype": "section"
+      },
+      "user_interface.screen": {
+        "kind": "component",
+        "stereotype": "screen"
+      },
+      "user_interface.widget": {
+        "kind": "component",
+        "stereotype": "widget"
+      },
+      "user_interface.control": {
+        "kind": "component",
+        "stereotype": "control"
+      },
+      "data_entities.entity": {
+        "kind": "class",
+        "stereotype": null
+      },
+      "data_entities.field": {
+        "kind": "property",
+        "stereotype": null
+      },
+      "non_functional.requirement": {
+        "kind": "artifact",
+        "stereotype": "nonFunctionalRequirement"
+      },
+      "implementation.code_artifact": {
+        "kind": "artifact",
+        "stereotype": null
+      },
+      "implementation.api_endpoint": {
+        "kind": "interface",
+        "stereotype": null
+      },
+      "implementation.test_case": {
+        "kind": "artifact",
+        "stereotype": "testCase"
+      },
+      "implementation.build_artifact": {
+        "kind": "artifact",
+        "stereotype": null
+      },
+      "implementation.host": {
+        "kind": "node",
+        "stereotype": "host"
+      },
+      "implementation.deployment": {
+        "kind": "artifact",
+        "stereotype": "deploymentRecord"
+      },
+      "metrics.gauge": {
+        "kind": "class",
+        "stereotype": "gauge"
+      },
+      "metrics.event": {
+        "kind": "class",
+        "stereotype": "event"
+      },
+      "metrics.dashboard": {
+        "kind": "component",
+        "stereotype": "dashboard"
+      },
+      "metrics.alert": {
+        "kind": "class",
+        "stereotype": "alert"
+      },
+      "metrics.kpi": {
+        "kind": "class",
+        "stereotype": "kpi"
+      },
+      "decisions.decision": {
+        "kind": "artifact",
+        "stereotype": "decision"
+      }
+    },
+    "relationshipRules": {
+      "references": "Association only between data classifiers; no inferred endpoint multiplicities.",
+      "next_step": "ControlFlow only between actions.",
+      "parent/child/consists_of": "Declared containment becomes nesting or class properties; it does not imply UML composition lifetime semantics.",
+      "other": "Named UML dependencies preserve the original type, direction, role, and record identity. implements is not automatically an interface realization."
+    },
+    "propertyTags": {
+      "spec::required": "The source methodology's required-field flag; no implicit UML instance multiplicity.",
+      "spec::uniqueValue": "The source methodology's value uniqueness across records; not UML Plusperty::isUnique collection semantics."
+    },
+    "conditionalStereotypes": {
+      "implementation.code_artifact.change_request": "A declared change_request object extends the artifact as spec::changeRequest."
+    },
+    "presentationGroups": "Packages marked spec::view or spec::directory, and file artifacts in the code map, contain references for navigation, not asserted domain ownership. Counts are annotations, not UML multiplicities.",
+    "methodologyNames": [
+      "waterfall"
+    ],
+    "features": {
+      "bpmn": true,
+      "er": true
+    }
+  }
+}

@@ -238,13 +238,13 @@ def main():
 
         # ── Summary ──
         hr("VISUAL TEST SUMMARY")
-        print(f"  All frontend data shapes verified against live MCP server")
-        print(f"  Next: start frontend dev server to see UI:")
+        print("  All frontend data shapes verified against live MCP server")
+        print("  Next: start frontend dev server to see UI:")
         print(
-            f"    Terminal 1: .venv/bin/python -m src.main mcp --transport http --port 8088"
+            "    Terminal 1: .venv/bin/python -m src.main mcp --transport http --port 8088"
         )
-        print(f"    Terminal 2: cd packages/frontend && npm run dev")
-        print(f"    Browser: http://localhost:3000")
+        print("    Terminal 2: cd packages/frontend && npm run dev")
+        print("    Browser: http://localhost:3000")
 
     finally:
         server.shutdown()

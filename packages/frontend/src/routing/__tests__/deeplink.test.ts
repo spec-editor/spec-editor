@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { parseDeepLinkParams } from "../deeplink";
+import { parseDeepLinkParams, resolveViewParam } from "../deeplink";
 
 // `?view=<mode>` is trusted and passed through AS-IS (fix, 2026-09-20
 // acceptance) — no longer validated against whatever's registered at
 // parse time (`isValidViewMode`, phase 11.3a's original behavior).
-// Validating here meant a Pro view id ("agents"/"pipeline"/...) was
+// Validating here meant a plugin view id ("agents"/"pipeline"/...) was
 // silently dropped on every fresh load, since this parses synchronously
 // on mount, before the async plugin loader could possibly have
 // registered anything. Resolving whether a requested view actually
@@ -73,5 +73,19 @@ describe("parseDeepLinkParams", () => {
 
   it("an empty ?view= value is treated as absent", () => {
     expect(parseDeepLinkParams("?view=")).toEqual({ viewMode: null, elementId: null });
+  });
+});
+
+describe("resolveViewParam", () => {
+  const known = ["inbox", "incident"];
+  it("resolves a known id", () => {
+    expect(resolveViewParam("incident", known)).toEqual({ kind: "known", viewMode: "incident" });
+  });
+  it("reports an unknown id explicitly", () => {
+    expect(resolveViewParam("bogus", known)).toEqual({ kind: "unknown", requested: "bogus" });
+  });
+  it("treats empty/missing as absent", () => {
+    expect(resolveViewParam("", known)).toEqual({ kind: "absent" });
+    expect(resolveViewParam(null, known)).toEqual({ kind: "absent" });
   });
 });

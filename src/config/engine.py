@@ -8,7 +8,9 @@ from pathlib import Path
 
 from src.config.methodology import (
     AspectDef,
+    AttributeDef,
     Methodology,
+    RequirementFormRules,
     RoleDef,
     get_aspect,
     get_element_type,
@@ -21,6 +23,7 @@ from src.mcp.metrics import MetricsReport, compute_metrics
 from src.mcp.validator import ValidationReport
 from src.mcp.validator import validate as run_validate
 from src.storage.adapter import StorageAdapter
+from src.tracing import implements
 
 
 def resolve_project_path(candidate: Path) -> Path | None:
@@ -36,7 +39,9 @@ def resolve_project_path(candidate: Path) -> Path | None:
     Returns the resolved Path if a project is found, None otherwise.
     """
     root_method = (candidate / "methodology.yaml").is_file()
-    root_has_data = (candidate / "aspects").is_dir() and any((candidate / "aspects").iterdir())
+    root_has_data = (candidate / "aspects").is_dir() and any(
+        (candidate / "aspects").iterdir()
+    )
     root_has_local = (candidate / "local.yaml").is_file()
 
     sub = candidate / "spec-editor"
@@ -68,6 +73,7 @@ def resolve_project_path(candidate: Path) -> Path | None:
     return None
 
 
+@implements("CA-005")
 class MethodologyEngine:
     """Central entry point for methodology operations.
 
@@ -76,6 +82,8 @@ class MethodologyEngine:
     - Connectivity metrics computation
     - Aspect and element type queries
     - Methodology introspection
+
+
     """
 
     def __init__(self, methodology: Methodology) -> None:
@@ -129,6 +137,30 @@ class MethodologyEngine:
         # (and any code that loads it directly, like registry_get) has them.
         return list(self._methodology.roles)
 
+    @property
+    @implements("COM-287")
+    def requirement_form(self) -> RequirementFormRules | None:
+        """Proxies Methodology.requirement_form — like ``roles`` above: the
+        requirement-form checks of ``run_validate`` read their thresholds and
+        defect levels off whatever object they are handed, and the MCP server
+        hands them this engine. Without the proxy those checks would silently
+        not run for every caller that holds an engine.
+
+
+        """
+        return self._methodology.requirement_form
+
+    @property
+    @implements("COM-537")
+    def common_attributes(self) -> list[AttributeDef]:
+        """Proxies Methodology.common_attributes — like ``roles`` above:
+        ``check_kernel`` (COM-537) reads this off whatever object it is
+        handed, and ``validate`` (src/mcp/validator.py) hands it this engine.
+
+
+        """
+        return list(self._methodology.common_attributes)
+
     def get_aspect(self, name: str) -> AspectDef | None:
         """Find an aspect by name."""
         return get_aspect(self._methodology, name)
@@ -170,9 +202,59 @@ class MethodologyEngine:
 
     # ── Validation ──
 
-    def validate(
-        self, storage: StorageAdapter, fix: bool = True
-    ) -> ValidationReport:
+    @implements("COM-2397", "REQ-274", "COM-2425", "COM-2553")
+    def settle_element_status(
+        self,
+        element,
+        *,
+        criteria_passed: bool,
+        promotion=None,
+        observation=None,
+        project_path=None,
+    ):
+        """Passing criteria is tested; only post-promotion live evidence confirms."""
+        from src.journal import now_ts
+        from src.storage.models import ElementStatus
+        from src.tracing import check_observable, derive_live_evidence
+
+        if not criteria_passed or element.status in {
+            ElementStatus.DRAFT,
+            ElementStatus.DEPRECATED,
+        }:
+            return element.status
+        observable = check_observable(element, project_path=project_path)
+        if observable["verdict"] == "unobservable":
+            # Operator change 2026-11-20 (release blocker): «unobservable» is a finding, not a failed
+            # verify. A project without spec-editor markers has no decorated operations at all, so a
+            # raise here kept every element of every user project out of «tested». The element is
+            # tested on passing criteria and stays unconfirmed (derive_live_evidence says unobservable).
+            from src.tracing import emit_op_event
+
+            emit_op_event(
+                "element/unobservable",
+                "warning",
+                f"{element.id}: unobservable: {observable['reason']}",
+                {"element_id": element.id, "reason": observable["reason"]},
+                project_path=project_path,
+                element_id=element.id,
+                operation="element/unobservable",
+                outcome="empty",
+                duration_ms=0.0,
+            )
+        if element.status not in {ElementStatus.TESTED, ElementStatus.CONFIRMED}:
+            element.attributes["tested_at"] = now_ts()
+            element.status = ElementStatus.TESTED
+        evidence = derive_live_evidence(
+            element,
+            promotion,
+            [observation] if observation is not None else None,
+            project_path=project_path,
+        )
+        if evidence["verdict"] == "confirmed":
+            element.status = ElementStatus.CONFIRMED
+        return element.status
+
+    def validate(self, storage: StorageAdapter, fix: bool = True) -> ValidationReport:
         """Validate specification elements against methodology rules.
 
         Args:

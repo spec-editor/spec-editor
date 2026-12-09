@@ -27,10 +27,9 @@ impl zed::Extension for SpecEditorExtension {
     ) -> Result<zed::SlashCommandOutput, String> {
         match command.name.as_str() {
             "spec" => run_spec_command(&args, worktree),
-            "spec-diagram" => run_diagram_command(&args),
-            "spec-validate" => run_validate_command(&args),
-            "spec-search" => run_search_command(&args),
-            "spec-context" => run_context_command(&args, worktree),
+            "spec-diagram" | "spec-validate" | "spec-search" | "spec-context" => {
+                Err(server_not_running(&command.name))
+            }
             _ => Err(format!("Unknown slash command: {}", command.name)),
         }
     }
@@ -290,117 +289,16 @@ fn run_spec_command(
     })
 }
 
-fn run_diagram_command(args: &[String]) -> Result<zed::SlashCommandOutput, String> {
-    let aspect = args.first().map(|s| s.as_str()).unwrap_or("all");
-
-    let (mcp_aspect, label, description) = match aspect {
-        "modules" => ("modules", "Modules", "System decomposition into functional modules with dependencies"),
-        "user_scenarios" => ("user_scenarios", "User Scenarios", "User journeys and interaction flows"),
-        "data_entities" => ("data_entities", "Data Entities", "Entity-relationship model"),
-        "ui_states" => ("ui_states", "UI States", "Screen states and navigation graph"),
-        "implementation" => ("implementation", "Implementation", "Module implementation dependencies"),
-        "metrics" => ("metrics", "Metrics", "Cross-aspect relationship coverage"),
-        _ => ("all", "All Aspects", "Complete specification overview"),
-    };
-
-    Ok(zed::SlashCommandOutput {
-        text: format!(
-            "📊 **{label} Diagram**\n\n\
-             {description}\n\n\
-             **Run this MCP tool:**\n\
-             `generate_diagram(aspect: \"{mcp_aspect}\", diagram_type: \"graph\")`\n\
-             → Returns Mermaid.js code — paste into mermaid.live to view.\n\n\
-             **Diagram types:** graph, flowchart, sequence, class, er, state, gantt, pie\n\
-             `list_diagram_types` → all available diagram formats for this aspect."
-        ),
-        sections: vec![],
-    })
-}
-
-fn run_validate_command(_args: &[String]) -> Result<zed::SlashCommandOutput, String> {
-    Ok(zed::SlashCommandOutput {
-        text: format!(
-            "🔍 **Specification Validation**\n\n\
-             **Run these MCP tools:**\n\
-             1. `run_validate` → returns `passed: bool`, `errors: []`, `warnings: []`\n\
-             - YAML frontmatter syntax errors\n\
-             - Broken cross-references\n\
-             - Invalid relationship types\n\
-             - Missing required fields\n\
-             - Status inconsistencies\n\n\
-             2. `run_metrics` → returns:\n\
-             - total_elements, coverage_ratio, orphan_elements\n\
-             - cross_aspect_relationships, per-aspect counts\n\n\
-             **Present results as:**\n\
-             - Pass/Fail status with emoji\n\
-             - List errors/warnings with element IDs\n\
-             - Coverage % and orphan count"
-        ),
-        sections: vec![],
-    })
-}
-
-fn run_search_command(args: &[String]) -> Result<zed::SlashCommandOutput, String> {
-    let query = args.join(" ");
-
-    if query.is_empty() {
-        return Ok(zed::SlashCommandOutput {
-            text: format!(
-                "🔍 **Search**\n\n\
-                 **MCP tools for search:**\n\
-                 - `search_elements(query: \"term\")` — full-text search across all elements\n\
-                 - `search_code(query: \"term\")` — grep in codebase\n\n\
-                 Provide a search term: `/spec-search <query>`"
-            ),
-            sections: vec![],
-        });
-    }
-
-    Ok(zed::SlashCommandOutput {
-        text: format!(
-            "🔍 **Search: \"{query}\"**\n\n\
-             **Run this MCP tool:**\n\
-             `search_elements(query: \"{query}\")`\n\
-             → Returns matching elements with id, title, aspect.\n\n\
-             **Then drill down:**\n\
-             `read_element(element_id: \"<ID>\")` → full details\n\
-             `find_related(element_id: \"<ID>\")` → connections"
-        ),
-        sections: vec![],
-    })
-}
-
-fn run_context_command(
-    _args: &[String],
-    worktree: Option<&zed::Worktree>,
-) -> Result<zed::SlashCommandOutput, String> {
-    let project = detect_project(worktree);
-
-    Ok(zed::SlashCommandOutput {
-        text: format!(
-            "🔗 **Spec Editor Context**\n\n\
-             Project: {project}\n\n\
-             **For code files with @implements annotations:**\n\
-             `get_context_for_file(path: \"<filepath>\")`\n\
-             → Loads all referenced requirements + related elements.\n\n\
-             **Example:**\n\
-             ```\n\
-             // @implements(\"MOD-001\")\n\
-             class AuthService {{ }}\n\
-             ```\n\
-             → `get_context_for_file(\"src/auth/service.py\")`\n\
-             → Returns MOD-001 + all related requirements\n\n\
-             **Traceability check:**\n\
-             `verify_traceability` → coverage % and gaps.\n\n\
-             **Annotate existing code:**\n\
-             `annotate_code(code_dir: \"src/\", dry_run: true)`\n\
-             → Auto-adds @implements decorators based on symbol names."
-        ),
-        sections: vec![],
-    })
-}
-
 // ── Helpers ─────────────────────────────────────────────────────
+
+/// Commands that need the MCP server: a WASM extension cannot reach it,
+/// so they report that the server is not running.
+/// @implements COM-611
+/// @implements COM-612
+/// @implements COM-622
+fn server_not_running(command: &str) -> String {
+    format!("/{command} needs the spec-editor server, which is not running. Start it and configure it as a context_server.")
+}
 
 fn detect_project(worktree: Option<&zed::Worktree>) -> String {
     if let Some(wt) = worktree {
@@ -408,6 +306,40 @@ fn detect_project(worktree: Option<&zed::Worktree>) -> String {
         format!("{root} (current worktree)")
     } else {
         "Not in a worktree — use `switch_project` to select".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// @implements COM-611
+    /// @implements COM-612
+    /// @implements COM-622
+    /// @implements COM-1251
+    #[test]
+    fn static_commands() {
+        let manifest = include_str!("../extension.toml");
+        assert!(manifest.contains("repository = \"https://github.com/spec-editor/spec-editor\""));
+        let declared: Vec<&str> = manifest
+            .lines()
+            .filter_map(|l| l.strip_prefix("[slash_commands."))
+            .filter_map(|l| l.strip_suffix(']'))
+            .collect();
+        assert_eq!(
+            declared,
+            ["spec", "spec-diagram", "spec-validate", "spec-search", "spec-context"]
+        );
+        for c in &declared[1..] {
+            assert!(server_not_running(c).contains("not running"), "{c}");
+        }
+        // CLI names removed without aliases (COM-599) must not appear.
+        let source = include_str!("lib.rs");
+        let removed = ["spec-editor analyze", "spec-editor drain", "spec-editor pause", "spec-editor resume"];
+        let own_code = source.split("#[cfg(test)]").next().unwrap();
+        for name in removed {
+            assert!(!manifest.contains(name) && !own_code.contains(name), "{name}");
+        }
     }
 }
 

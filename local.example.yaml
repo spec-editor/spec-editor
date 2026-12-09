@@ -1,3 +1,10 @@
+# Settings live in three places (COM-1279; see docs/ARCHITECTURE.md):
+#   1. installation host element (HOST-* with installation: true in the home
+#      project) -- machine facts: queue_url, server, mcp, log_file;
+#   2. this file, local.yaml -- project policy only;
+#   3. ~/.spec-editor/user.yaml -- your accounts by alias (tariff, config_dir),
+#      licence key, secrets and UI preferences; never a token.
+# Move misplaced keys with `spec-editor migrate settings -p .`.
 # ============================================================================
 # Spec Editor — Local Project Configuration (TEMPLATE)
 # ============================================================================
@@ -8,6 +15,50 @@
 # Project identification
 project_path: /absolute/path/to/your/project
 project_slug: my-project
+
+# @implements COM-2851 -- once per interval and machine, in the background,
+# spec-editor asks https://pypi.org/pypi/spec-editor/json for a newer final
+# release; the request sends only the package name. `release_check: false` (or
+# the env var SPEC_EDITOR_RELEASE_CHECK=0, which overrides this file) turns it
+# off: no request is made and no newer version is reported. The interval is in
+# seconds; the result is kept in ~/.spec-editor/release_check.json.
+# release_check: true
+# release_check_interval_s: 3600
+
+# Maximum done files retained per deploy-smoke role in a file queue.
+# Zero removes the probe's task and result files after each smoke run (COM-1805).
+smoke_done_keep: 0
+
+# @implements COM-2013 -- mark an acceptance entry with timing_sensitive: true.
+# The limit is the 1-minute machine load average divided by CPU count.
+# Verify waits for load strictly below this value before starting the command.
+# If the wait expires, verify defers and retries after backoff.
+# A failure under load gets one re-run at low load (COM-2014).
+# @implements REQ-335 -- runner wait = setup allowance + criterion command budget.
+# runner_setup_s defaults to 900 seconds; negative values
+# count as zero so the wait is never shorter than the command budget.
+# verification:
+#   load_limit: 0.7
+#   runner_setup_s: 900
+
+# @implements COM-1758 -- reread at every gate decision; no restart required.
+# All modes default to blocking. Advisory runs checks and journals their outcome
+# and reasons while allowing work to pass. Off skips refusal.
+# The aggregate gates can relax all of their checks; a sub-check setting relaxes
+# only that check. A relaxed release mode also reconsiders an existing check hold.
+# gates:
+#   analysis_input: {mode: blocking}
+#   analysis_coverage: {mode: blocking}
+#   analysis_evidence: {mode: advisory}
+#   coder_done: {mode: blocking}
+#   server_release_check: {mode: blocking}
+#   server_release_provider_login: {mode: blocking}
+#   server_release_startup: {mode: blocking}
+#   server_release_first_sweep: {mode: blocking}
+#   server_release_screen_load: {mode: blocking}
+#   server_release_projections: {mode: blocking}
+#   server_release_prefold: {mode: 'off'}
+#   server_release_role_failure: {mode: blocking}
 
 # ============================================================================
 # MCP Server
@@ -21,8 +72,25 @@ mcp:
 # LLM Provider
 # ============================================================================
 llm:
-  provider: deepseek              # deepseek | openai | anthropic | ollama | claude-code
-  model: deepseek/deepseek-v4-pro
+  provider: claude-code           # claude-code | chatgpt-subscription | deepseek | openai | anthropic | ollama
+  model: opus                     # a metered provider (deepseek, openai, …) is
+                                  # your own explicit choice, never the default
+
+  # The ONE provider every role runs inside when it has no `roles.<role>.llm`
+  # profile of its own — one setting for all roles, regardless of role, and
+  # the only place a default is stated. Here it is the flat `claude-code`
+  # subscription; a metered provider (a litellm or DeepSeek key, say) may be
+  # declared in config/llm.models.yaml but enters a resolution only when named
+  # explicitly — by this setting or by a role's own `roles.<role>.llm` profile
+  # — never by being the cheapest record in the registry. How many
+  # subscription accounts you have does not affect this setting: the account
+  # inside the pool is chosen separately. `model:` and `effort:` are optional
+  # narrowings, left commented out below. Read on under
+  # "llm.default_provider" below.
+  default_provider:
+    provider: claude-code         # this project's flat Claude subscription
+    # model: opus                 # optional — the default model
+    # effort: high                # optional — the default strength
 
 # claude-code — routes through the local `claude` CLI under your Claude
 # Code subscription login (no API key; run `claude login` once). See
@@ -31,6 +99,40 @@ llm:
 # llm:
 #   provider: claude-code
 #   model: sonnet                  # or: opus, fable, haiku (claude --help)
+
+# ChatGPT subscription — local Sign in with ChatGPT, no API key.
+# Run `spec-editor account login --account main`, then `spec-editor account models --account main`.
+# For the Cycle plugin also declare the model in config/llm.models.yaml
+# (see data/chatgpt.models.example.yaml) and use this account pool:
+# llm:
+#   provider: chatgpt-subscription
+#   model: gpt-6.1-sol
+#   account_id: main
+#   default_provider: {provider: chatgpt-subscription}
+#   models:
+#     - {account_id: main, provider: chatgpt-subscription, model: gpt-6.1-sol}
+# coding:
+#   backend: chatgpt-subscription
+#   account_id: main
+#   model: gpt-6.1-sol
+#   codex_binary: codex
+# Hosted subscription sharing is not enabled by this local OAuth flow.
+
+# Google Gemini subscription (via Antigravity CLI) — runs the unmodified `agy`
+# binary on your own Google login; no API key, no token handling.
+# Run `agy` once and sign in with your Google account, then:
+#   spec-editor account setup gemini-main --provider gemini-subscription -p .
+#   spec-editor account status --provider gemini-subscription
+#   spec-editor account models --provider gemini-subscription
+# Merge data/gemini.models.example.yaml into config/llm.models.yaml, then:
+# llm:
+#   provider: gemini-subscription
+#   model: gemini-4-neon
+#   default_provider: {provider: gemini-subscription}
+#   models:
+#     - {account_id: gemini-main, provider: gemini-subscription, model: gemini-4-neon}
+# Only one Gemini account is enabled by default; extra accounts are written
+# parked with `disabled_until:` set.
 
 # fake — e2e tests / demos ONLY, never for real agent work: no network, no
 # subprocess, no API key. Deterministically replies "echo: <last user
@@ -41,6 +143,337 @@ llm:
 # llm:
 #   provider: fake
 #   model: echo
+
+# ============================================================================
+# native_core — Rust components (COM-1537)
+# ============================================================================
+# List of native components to install at process start; empty by default and
+# then the native bridge is not imported. Stage 1 allows only `model`.
+# SPEC_EDITOR_NATIVE_CORE in the environment overrides this list. Unknown or
+# unsafe values (all, journal-cache, 1, true, yes) refuse to start.
+#
+# native_core: []
+# native_core: [model]
+
+# ============================================================================
+# llm.models — the account pool every call runs as
+# ============================================================================
+# @implements FIE-028
+# @implements FIE-029
+#
+# One record = ONE provider account, not one model: the same provider type may
+# appear several times with different `account_id` and different credentials,
+# and records that carry the same `model` are interchangeable for failover —
+# the first record in order (primary) runs every task, and only when it comes
+# back `provider_limited` (session limit, 429, overloaded) is it parked and the
+# next one (backup) takes over until the limit resets within that provider.
+# Providers run in parallel. For a role allowed on several providers, the
+# first provider in failover order with a free slot takes the task.
+#
+# REQUIRED, not optional: every call of every role is launched AS one of these
+# accounts (COM-183), so at least TWO claude-code records have to be declared —
+# the primary and the backup, the second one's config directory being
+# ~/.claude-acc2. An empty or absent block is a configuration error reported at
+# start, never a run on the machine's ambient `claude login`.
+#
+# Fields of a record:
+#   account_id      unique id of the record inside the pool (rotation logs and
+#                   the UI name the account by it)
+#   provider        claude-code | chatgpt-subscription | gemini-subscription | litellm
+#   model           model id the account is called with
+#   credentials     claude-code: `config_dir` — a directory of its OWN, so two
+#                   accounts never share one login (exported as
+#                   CLAUDE_CONFIG_DIR for the call) — and/or `token`;
+#                   litellm: `api_key` + `base_url`
+#   tariff          the VOLUME of this account's own subscription limits (a
+#                   Max 20x login states a larger tariff than a Max 5x one).
+#                   It ONLY sets the failover order: the LARGER tariff is the
+#                   primary and does all the work; the smaller one is the
+#                   backup, taken only while the primary is parked by a limit
+#                   or unusable, never in parallel with it. Not a price. There
+#                   is NO `weight` field — a record that declares one has it
+#                   skipped and reported at load; order is unaffected.
+#   priority       int, LOWER = earlier; the last tie-breaker after tariff
+#   max_concurrent  positive int, concurrent calls on this account; absent or
+#                   null adds no bound beyond the existing worker limits.
+#                   A full primary spills to another provider, not its backup.
+#   limits          this account's session/window ceilings
+#   disabled_until  UTC instant the record is excluded from rotation until;
+#                   empty (or absent) = available now. Written by the rotation
+#                   from the limit's reset time; set it by hand to park an
+#                   account.
+#
+# NOT here: prices, effort levels, the roles a model is allowed for and the
+# per-call ceiling — those are config/llm.models.yaml's, for the (provider,
+# model) this account routes to (ENT-008).
+#
+# NEVER write a literal key, token or password here — every credential value
+# is a reference: `${ENV_VAR}` (resolved from the environment by the secrets
+# provider) or a key of this machine-local file.
+#
+# llm:
+#   models:
+#     # The primary: the login whose plan carries the larger limits.
+#     - account_id: claude-main
+#       provider: claude-code
+#       model: opus
+#       credentials:
+#         config_dir: ~/.claude
+#         token: ${CLAUDE_MAIN_TOKEN}                  # optional with a login
+#       tariff: 20                                     # Max 20x
+#       priority: 10
+#       limits: {session_usd: 40.0, window_hours: 5, window_requests: 4000}
+#       disabled_until:                                # empty = in rotation
+#
+#     # The backup, REQUIRED: same provider, same model, another login — its
+#     # own config directory is the whole of what keeps the two apart.
+#     - account_id: claude-acc2
+#       provider: claude-code
+#       model: opus
+#       credentials:
+#         config_dir: ~/.claude-acc2
+#       tariff: 5                                      # Max 5x
+#       priority: 20
+#       limits: {session_usd: 15.0, window_hours: 5, window_requests: 1000}
+#       disabled_until: 2026-09-24T21:10:00Z           # parked until this instant
+#
+#     - account_id: litellm-main
+#       provider: litellm
+#       model: gpt-4o
+#       credentials:
+#         api_key: ${LITELLM_API_KEY_MAIN}
+#         base_url: https://litellm.internal/v1
+#       priority: 30
+#       limits: {session_usd: 10.0, window_hours: 1, window_requests: 500}
+#       disabled_until:
+
+# ============================================================================
+# llm.default_provider — the one provider every unprofiled role runs inside
+# ============================================================================
+# ONE setting for all roles, regardless of role (SRC-BUG-114). A role with no
+# `roles.<role>.llm` profile of its own is resolved among the records OF THIS
+# PROVIDER in config/llm.models.yaml — cheapest of them first — and never
+# among every provider's records: a metered provider (a litellm key, say) is
+# declared in the registry but is reached only when a role's own profile, or
+# this setting, names it explicitly. `model:` and `effort:` are optional
+# narrowings; left out, the cheapest record of this provider that the role is
+# allowed picks itself. Every such resolution is written to the journal as
+# `llm/role-fallback` with source=default_provider.
+#
+# Required: with a registry present and neither this key nor the registry's
+# own `default_provider:` set, startup stops with a configuration error —
+# nothing is chosen by price instead.
+#
+# The setting itself is the live `llm: default_provider:` block at the top of
+# this file — `provider: claude-code`, with `model:` and `effort:` commented
+# out because both are optional.
+#
+# @implements COM-280
+
+# ============================================================================
+# Per-role LLM routing — which model and which effort a role calls at
+# ============================================================================
+# Overrides, entry by entry, the `roles.<role>.llm` section of agents.yaml
+# (this file wins). A role with no entry in either file is resolved by
+# `llm.default_provider` above and logged as a fallback.
+#
+# The analyst validator's profile must differ from the author's (other model
+# or other effort) — an identical pair fails configuration validation at
+# startup, because a second opinion from the same route is not a second
+# opinion.
+#
+# roles:
+#   coding:
+#     llm: {model: sonnet, effort: medium}
+#   analyst-validator:
+#     llm: {model: sonnet, effort: high}
+#   delivery-coordinator:
+#     llm: {model: sonnet, effort: medium}
+
+# ============================================================================
+# Role-call timeout — how long one call of a role may take
+# ============================================================================
+# Computed per call by the ONE implementation (src/providers/role_timeout.py),
+# from this section alone: the base of the role's class, multiplied once the
+# machine's load average passes its core count. Every path that launches a
+# role call reads it here — there is no second section and no timeout
+# constant at a call site. The values below are the defaults; uncomment to
+# change them.
+#
+# role_timeout:
+#   manager_base_s: 180    # analysis-coordinator, delivery-coordinator, coordinators
+#   analyst_base_s: 600    # analysts think longer than managers do
+#   judge_base_s: 600
+#   other_base_s: 180      # any role outside the three classes above
+#   load_coefficient: 1.0  # share of the overload ratio that reaches the timeout
+#   max_coefficient: 4.0   # ceiling: no load stretches a call past base * this
+#   # Name -> class, matched before the class stems below. This is what makes
+#   # the plan call a manager instead of an anonymous `other`.
+#   role_classes:
+#     pipeline:plan: manager
+#   manager_stems: [manager, coordinator, supervisor]
+#   judge_stems: [judge, arbiter]
+#   analyst_stems: [analyst, analysis]
+#   unmapped_class: other  # applied, and journalled, when no rule matches
+
+# ============================================================================
+# Delivery — the analysis branch's retry policy and the engine's thresholds
+# ============================================================================
+# analysis_retry: an infrastructure failure
+# of an analysis-coordinator, analyst or judge task — a call timeout, a provider
+# limit, an HTTP 5xx — reschedules the same task for the same assignee after
+# these delays, at most `max_retries` times. Past them the task is blocked
+# and escalated internally to `escalate_to`; no question is put to the human.
+#
+# engine (src/engine/stuck_analysis.py): how long a source may sit in phase
+# `analysis` with nothing queued, nothing running and no retry booked before
+# the engine takes it back to `incoming`.
+#
+# partial : what the pipeline does with a run
+# whose claims its evidence did not confirm (COM-078). `auto_decide: false` —
+# the default — holds the task for a manager: it is not closed, not handed on
+# and advances nowhere until somebody chooses, through `spec-editor partial
+# decide` or an API. Turn it on to let the pipeline apply `default_action`
+# itself; an empty `default_action` means "repeat at the next escalation step,
+# or send to the analysts when the requirements are the problem". Closing the
+# task is not one of the choices, whatever is configured here.
+#
+# ops: the duty engineer's role — @implements COM-320,
+# @implements COM-321, @implements COM-322, @implements COM-325. `tick_minutes`
+# is the period the engine runs the role on; `checks` holds the thresholds of
+# all eight health checks — they live here and nowhere else, so a check never
+# carries a number of its own; `action_rules` is the action applied per check
+# type on a tick the model took no part in (unavailable, out of budget, no key,
+# or nothing usable said) — `null` means no standard action fits that check and
+# the role escalates to the owner instead; `summary_time` is the local time the
+# morning summary is due at. Two of the eight checks have no number to set:
+# `idle_with_pending_plans` uses COM-283's own idle condition, and
+# `dangling_plan_dependency` fires on a dependency pointing at a missing or
+# withdrawn element. A missing or invalid `ops` section leaves every default
+# below — a broken config is never the reason the pipeline goes unwatched.
+#
+# plan_health : the deterministic linter of every
+# current plan of the project — @implements COM-329, @implements COM-330.
+# Every number a check compares against and the level of every defect class
+# live here, so no check carries a constant of its own. `stale_pending_hours`
+# is the age at which a task standing `pending` becomes a defect, and it is the
+# only threshold of the four checks: a dangling `depends_on`, a second current
+# plan on one element and a plan with no task that can be taken into work fire
+# on the state itself and have no number to set. `levels` gives each of the
+# four classes its level — `error` or `warning`; a class the block leaves out
+# keeps its default below. As with `ops`, a missing or invalid `plan_health`
+# section leaves every default — a broken config is never the reason the plans
+# go unchecked.
+#
+# The pause on one error signature shared by several tasks (data/role_pause.py,
+# @implements COM-333, @implements COM-336) has its own section under
+# `delivery`; its keys and defaults are documented in that module. A missing
+# or invalid section leaves the defaults.
+#
+# The values below are the defaults; uncomment to change them. The devops
+# slot count is not left to a default: it is set explicitly (COM-1439).
+#
+delivery:
+  # @implements COM-1394: per-role reclaim thresholds in milliseconds, capped
+  # at workers.heartbeat_silence_minutes. Only a run without a fresh heartbeat
+  # can be reclaimed; consumer stream reads do not establish run liveness.
+  reclaim_idle_ms:
+    coding: 60000
+    tester: 60000
+    verify: 60000
+  workers:
+    devops: {count: 1}  # one deploy at a time: single-port stand (ENV-local) built from the shared working tree (COM-1439)
+#   analysis_retry:
+#     delays_minutes: [1, 3, 9]
+#     max_retries: 3
+#     escalate_to: delivery-coordinator
+#   worker_permit:           # @implements COM-1056
+#     # How many work units may hold a worker permit at once. The pool is
+#     # never one permit for the whole process: a role does not wait for a
+#     # permit held by another role, so a long work unit of one role never
+#     # blocks a run of another. Set it to at least the number of in-process
+#     # workers (the sum of the role slots) so two roles run concurrently.
+#     # Unset, it defaults to workers + 1, workers being summed across all
+#     # roles hosted in the process. An explicit value must not be below
+#     # the worker count: it is refused at start and journalled once as
+#     # worker/permit-undersized {workers, max_concurrent}.
+#     max_concurrent: 4
+#   engine:
+#     stuck_analysis_minutes: 10
+#     rules:                 # @implements COM-1211, COM-1212
+#       # One block per engine rule, under the rule's name (e1, e5, e10, e12,
+#       # resume_stalled_plan, check_open_element_work, plan_needs_deploy,
+#       # queue_suspect_link_review, ...). Read again on every sweep.
+#       queue_suspect_link_review:
+#         enabled: false     # off until its job is released; any other rule: true
+#         max_per_sweep: 10  # tasks the rule may queue in one sweep
+#         max_per_30min: 60  # ... and in any 30 minutes, manager tasks included
+#         # The rule does not queue a task id again within this many minutes
+#         # (0 for e1, e10 and e12, which re-queue an id by design).
+#         requeue_window_minutes: 10
+#   partial:
+#     auto_decide: false
+#     default_action: ""   # retry_next_escalation | split_into_subtasks |
+#                          # send_to_analysts | "" (the verdict's own default)
+#     escalation_limit: 5
+#   ops:
+#     tick_minutes: 5        # how often the engine runs the Ops role
+#     summary_time: "07:00"  # HH:MM, local time the morning summary is due at
+#     checks:
+#       # 1. restart storm: more than `restart_storm_events` `server/restarted`
+#       #    events inside `restart_window_minutes`
+#       restart_window_minutes: 10
+#       restart_storm_events: 5
+#       # 2. stuck verify: one `verify` running longer than
+#       #    `verify_stuck_minutes`, or restarted `verify_stuck_restarts` times
+#       verify_stuck_minutes: 30
+#       verify_stuck_restarts: 10
+#       # 3. mass identical errors: one error signature across this many tasks
+#       error_signature_tasks: 10
+#       # 5. lost analyses: a `draft` source with no task of it for this long
+#       lost_analysis_minutes: 60
+#       # 7. stale refines: an unanswered clarification request standing this
+#       #    long (a request whose subject is gone is stale at once)
+#       stale_refine_minutes: 1440
+#       # 8. empty claim loop: a role claiming more than
+#       #    `claim_loop_claims_per_minute` per minute, or with more than
+#       #    `claim_loop_empty_share` of its claims empty (taken and put back
+#       #    without work), over `claim_loop_window_minutes`
+#       claim_loop_window_minutes: 10
+#       claim_loop_claims_per_minute: 60.0
+#       claim_loop_empty_share: 0.8
+#       # checks 4 (idle_with_pending_plans) and 6 (dangling_plan_dependency)
+#       # have no threshold — see the note above
+#     action_rules:            # pause_task | pause_role | retry_task |
+#       restart_storm: stop_devops        # stop_devops | unblock_element |
+#       stuck_verify: pause_task          # null (escalate to the owner)
+#       error_signature_burst: pause_role
+#       idle_with_pending_plans: retry_task
+#       lost_analysis: null
+#       dangling_plan_dependency: null
+#       stale_refine: unblock_element
+#       empty_claim_loop: pause_role
+#   plan_health:              # the deterministic linter of every current plan
+#     stale_pending_hours: 24 # class 3: a task standing `pending` longer than
+#                             # this many hours is stale (>= 1). The only
+#                             # threshold of the four checks — classes 1, 2
+#                             # and 4 have no number, see the note above
+#     levels:                 # error | warning, one per defect class
+#       dangling_depends_on: error   # 1. a broken task graph sends work wrong
+#       duplicate_plan: error        # 2. two plans on one element do it twice
+#       stale_pending: warning       # 3. nothing moves — a human has to look
+#       no_next_action: warning      # 4. nothing to take — a human has to look
+
+# Run housekeeping of the project (top-level `ops`, read by the cycle plugin's
+# housekeeping and the e2e harness). `e2e_runs_keep` is the count limit the Ops
+# tick applies to packages/e2e/runs (@implements COM-1670); `e2e_runs_max_age_days`
+# is the age limit the e2e harness prunes older run folders by, a second bound
+# beside the count; E2E_RUNS_MAX_AGE_DAYS overrides it (@implements REQ-297).
+# Gallery, screencast and in-progress runs stay under both limits.
+#
+# ops:
+#   e2e_runs_keep: 20
+#   e2e_runs_max_age_days: 3
 
 # ============================================================================
 # Secrets Provider — where API keys are resolved from
@@ -64,6 +497,9 @@ llm:
 # Notifications — alerts on lifecycle events
 # ============================================================================
 # Backends: log (default) | slack | telegram | email
+# telegram pushes through the chat channels in the channels: section; its
+# credential comes from TELEGRAM_API_HASH or a key file (api_hash_file),
+# never plain text here.
 #
 # notifications:
 #   backend: log
@@ -87,10 +523,18 @@ llm:
 #   backend: file
 #   customer_limit: 1500   # chars, shared CUSTOMER.md
 #   personal_limit: 2200   # chars, per-agent MEMORY.md
-#   episodic: true         # FTS5 (or LIKE-scan fallback) recall over the journal
+#   episodic: false        # enable after: spec-editor memory rebuild-episodic
+#   episodic_limits:
+#     payload_max_chars: 2000
+#     retention_days: 30
+#     max_bytes: 134217728        # 128 MiB, SQLite page ceiling
+#     daily_growth_bytes: 40000000 # always capped below 50 MB/day
+#   role_memory_limit: 2000        # chars, default curated MEMORY per role (COM-053)
+#   role_memory_limits:            # per-role overrides, optional
+#     coding: 3000
 
 # ============================================================================
-# License (core) — Pro/Cloud tier validation
+# License (core) — paid/Cloud tier validation
 # ============================================================================
 # Backends: noop (default, always valid) | gumroad | file
 #
@@ -98,7 +542,74 @@ llm:
 #   backend: noop
 
 # ============================================================================
+# OpenAI-compatible API (core) — COM-124
+# ============================================================================
+# Off by default. When enabled, serves /v1/chat/completions and /v1/models
+# for external chat clients (e.g. Open WebUI); while disabled both
+# endpoints answer 404. `agents` is the registry of agent ids exposed as
+# OpenAI "models" — must include at least "spec-editor".
+#
+# openai_api:
+#   enabled: false
+#   agents:
+#     - spec-editor
+
+# ============================================================================
+# Claude Code Remote Control — WID-068
+# ============================================================================
+# The URL `claude remote-control` (or `/remote-control` in a running
+# session) prints; the Workspace screen's "remote" panel shows it as a link
+# + QR code, or "no active session" when unset. Env var
+# SPEC_EDITOR_REMOTE_CONTROL_SESSION_URL overrides this.
+#
+# remote_control:
+#   session_url: https://claude.ai/code/session/xxxxxxxx
+
+# ============================================================================
+# Stats & priors exchange (core) — MOD-020, REQ-021
+# ============================================================================
+# Opt-in and off by default: while `outbound` is not literally `true`, no
+# outgoing request is made at all — no stats_push, no priors_pull, no
+# publication of SOUL learned rules or skills. Local statistics and priors
+# keep working offline either way.
+#
+# What goes out when it is on is limited to the closed StatsAggregate schema
+# (no goals, paths, element text, content hashes, module names or URLs),
+# learned rules explicitly marked `generic`, and skills from a catalog or
+# published by the owner.
+#
+# `server_url` + `token` address the remote stats MCP server (tools
+# `stats_push` / `priors_pull`, protocol in docs/DELIVERY.md). Without
+# `server_url` the client stays in local mode: no connection is opened and
+# nothing is retried. `nightly_hour` (0–23, default 3) is when the nightly
+# exchange window opens; a manual run ignores it.
+#
+# stats:
+#   outbound: false
+#   server_url: https://stats.example.org/mcp
+#   token: your-server-token
+#   nightly_hour: 3
+
+# ============================================================================
 # Plugin-specific keys
 # ============================================================================
 # A plugin may read its own keys from this file — see that plugin's
 # documentation for what it expects under `local.yaml`.
+
+# ============================================================================
+# Project checks (COM-1377)
+# ============================================================================
+# The ONLY source of the verifier's deterministic criteria and of the stand
+# deploy's build. One entry per kind (build, types, tests, e2e, screenshots):
+# `command`, `cwd` (relative to the project root) and `toolchain` (a path under
+# `cwd`; a missing one skips the kind). An undeclared kind is skipped and the
+# skip is journalled; nothing is inferred from the directory layout.
+#
+# checks:
+#   build:
+#     command: npm run build
+#     cwd: site
+#     toolchain: node_modules/.bin/astro
+#   tests:
+#     command: npm test
+#     cwd: site

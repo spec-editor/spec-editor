@@ -34,12 +34,10 @@ def _clean_journal_cache():
 
 
 def _events(project: Path) -> list[dict]:
-    out: list[dict] = []
-    for f in sorted((project / "journal").glob("*.jsonl")):
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                out.append(json.loads(line))
-    return sorted(out, key=lambda e: e["seq"])
+    # COM-556: JSONL is an export; writers append to the event store.
+    from src.journal.reader import JournalReader
+
+    return [e.model_dump(mode="json") for e in JournalReader(project).iter_events()]
 
 
 # ── The kind ──
@@ -147,6 +145,8 @@ class TestRecording:
         a, b = tmp_path / "a", tmp_path / "b"
         a.mkdir()
         b.mkdir()
+        for project in (a, b):
+            (project / "project.yaml").write_text(f"key: {project.name}\n")
         get_journal(a).append("run/start", {})
         get_journal(b).append("run/start", {})
         assert [e["kind"] for e in _events(a)] == [PLUGIN_SET_KIND, "run/start"]

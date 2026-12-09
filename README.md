@@ -6,7 +6,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue.svg" alt="Apache 2.0"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python 3.11+"></a>
-  <a href="tests/"><img src="https://img.shields.io/badge/tests-340+-green.svg" alt="340+ tests"></a>
+  <a href="tests/"><img src="https://img.shields.io/badge/tests-9000+-green.svg" alt="9000+ tests"></a>
   <a href="#vs-code-extension"><img src="https://img.shields.io/badge/VS_Code-extension-blue.svg" alt="VS Code extension"></a>
   <a href="#web-ui"><img src="https://img.shields.io/badge/Web_UI-included-green.svg" alt="Web UI"></a>
 </p>
@@ -14,6 +14,9 @@
 <p align="center">
   <a href="docs/demo.gif">▶ Watch the demo (GIF)</a>
 </p>
+
+<!-- @implements COM-2053 -->
+> **Beta.** This is a beta version. Feedback and problems can be discussed at info@radianceteam.com. Active testers receive the commercial plugin free of charge.
 
 ---
 
@@ -26,7 +29,7 @@ cross-reference, and evolve the project knowledge.
 curl -sSL https://raw.githubusercontent.com/spec-editor/spec-editor/main/install.sh | bash
 
 # Or via pip (requires Python 3.11+):
-pip install spec-editor && spec-editor init --with-example && spec-editor run
+pip install spec-editor && spec-editor init -p my-project --with-example
 ```
 
 > *Every AI coding agent suffers from amnesia between sessions. Spec Editor gives them — and your team — a shared, persistent memory that grows smarter with every run. Not a wiki. Not a task tracker. An active, self-maintaining knowledge base that debates its own completeness.*
@@ -76,14 +79,14 @@ agent skills that populate them. Create your own or use the built-in waterfall.
 - An **active memory layer** — AI agents debate, maintain, and evolve project knowledge
 - A methodology engine — define your own aspects, relationships, and agent skills in YAML
 - An architectural code generator — produces structured code from patterns (hexagonal, DDD, MVC)
-- An MCP server — 40+ tools for external AI agents to read, search, and drive your specification
+- An MCP server — 89+ tools for external AI agents to read, search, and drive your specification
 - A VS Code extension + web UI — tree view, diagrams, trace map, and inline validation, no terminal required
 
 **It is NOT:**
 - A replacement for human decision-making — agents debate, humans decide
 
 > [!NOTE]
-> Works with any OpenAI-compatible API. Default: DeepSeek Reasoner (~$0.55/M tokens).
+> **Recommended setup:** run on an AI subscription (tested with **Claude Opus 5.5**, **Gemini Neon**, and **OpenAI Astra**) — no API keys required. Also works with any OpenAI-compatible API (e.g. DeepSeek Reasoner).
 > **Free & Open Source** — Apache 2.0. No per-seat pricing, no vendor lock-in, your data stays in your Git repo.
 
 ---
@@ -141,32 +144,149 @@ can achieve.
 
 ## Quick Start
 
+<!-- @implements COM-613 -->
+<!-- @implements COM-2391 -->
+<!-- @implements COM-598 -->
+
 ```bash
 pip install spec-editor
 
 # 1. Instant preview (no API key)
 spec-editor demo              # opens pre-generated spec in browser
 
-# 2. Create project and run agents
-spec-editor init my-project --with-example   # creates project with sample requirements
+# 2. Create a project
+spec-editor init -p my-project --with-example
 cd my-project
-spec-editor run                               # needs DEEPSEEK_API_KEY in .env
+spec-editor ui                # prints its address and opens your browser
 
-# 3. Connect to your AI coding agent
+# 3. Analyse a source using your own configured provider
+spec-editor source add --file source/readme.md
+spec-editor source list        # sources with id, title, status, tags
+
+# or add one element by hand; prints "<id> <path>"
+spec-editor element add --type module --title "Order Export" --check "pytest tests -q"
+
+# 4. Connect to your AI coding agent
 spec-editor mcp &             # start MCP server in background
 # Add the MCP config to your agent (see below)
 
-# 4. Export to shareable format
+# 5. Export to shareable format
 spec-editor export -f html    # styled HTML report
 spec-editor export -f srs     # IEEE 830 Markdown
 spec-editor validate          # check methodology compliance
 ```
 
-After `spec-editor run` completes, you'll have:
-- `aspects/` — structured specification in Markdown + YAML frontmatter
-- `source/session_summary.md` — what the agents did and why
+Configure your provider in `local.yaml` before adding and analysing a source
+(see [Configuration](#configuration)). `source add` starts the analysis, which writes elements and
+links to the model in `aspects/` and sends questions to the Inbox. Every source
+added by any path (CLI, channels, web UI, MCP) is analysed the same way; there is
+no per-source command.
+
+With the [commercial plugin](https://spec-editor.com), describe accounts in the
+project's `local.yaml`, log in with that account, then run
+`spec-editor agents start`.
 
 ---
+
+## Use an AI subscription locally (Recommended)
+
+**Recommended usage is on a local AI subscription** — tested with **Claude Opus 5.5**, **Gemini Neon**, and **OpenAI Astra** via `claude-code`, `gemini-subscription`, and `chatgpt-subscription`. No paid API keys are required.
+
+### ChatGPT subscription (`chatgpt-subscription`)
+
+Eligible accounts can authorize Spec Editor to use their ChatGPT plan without
+an API key. This is a separate connection from your Codex login:
+
+```bash
+spec-editor account login --account main
+spec-editor account models --account main
+spec-editor account status --account main
+spec-editor account probe --account main  # small live tool round trip; uses plan allowance
+```
+
+Add and probe an account of any provider (claude-code, codex, chatgpt-subscription,
+gemini-subscription, litellm, ollama) with its MCP connection in one step; the result is recorded on the
+account and listed by `spec-editor account show`:
+
+```bash
+spec-editor account setup main --provider chatgpt-subscription -p .
+```
+
+Use an available model ID from `spec-editor account models` in `local.yaml`:
+
+```yaml
+llm:
+  provider: chatgpt-subscription
+  model: gpt-6.1-sol
+  account_id: main
+```
+
+For routing through [the commercial plugin](https://spec-editor.com), merge [the example model registry](data/chatgpt.models.example.yaml)
+into `config/llm.models.yaml`, add a pool record under `llm.models` with
+`account_id: main`, `provider: chatgpt-subscription`, and the model ID, and set
+`llm.default_provider.provider: chatgpt-subscription`. Explicit role profiles
+in `agents.yaml` must refer to the new model registry ID. One ChatGPT account
+is sufficient; Claude accounts are not required for an OpenAI-only pool.
+
+For coding tasks, install Codex CLI with app-server support and set
+`coding.backend: chatgpt-subscription` and `coding.account_id: main`. With a
+role profile from the commercial plugin, select the model through `roles.coding.llm` in `agents.yaml`;
+otherwise set `coding.model` to the selected model. Do not set both: the role
+router rejects duplicate model settings. The adapter uses the configured code repository,
+an isolated Codex configuration, the project's read-only MCP tools, a workspace
+write sandbox with no shell network access, and no interactive approvals.
+Start Spec Editor MCP before running coding tasks. Existing project verification
+and task integration remain responsible for accepting the edits.
+
+**Google Gemini subscription (via Antigravity CLI).** Set `provider: gemini-subscription`
+to drive the unmodified local `agy` binary under your own Google login (no API key,
+no token handling by Spec Editor). Sign in once by running `agy`, then register and
+check the connection:
+
+```bash
+spec-editor account setup gemini-main --provider gemini-subscription -p .
+spec-editor account status --provider gemini-subscription
+spec-editor account models --provider gemini-subscription
+spec-editor account probe --provider gemini-subscription  # small live call; uses plan quota
+```
+
+By default only one Gemini account is active; any additional Gemini account added with
+`account setup` is written with `disabled_until` set (multi-account routing remains
+in code). See [data/gemini.models.example.yaml](data/gemini.models.example.yaml) for
+`config/llm.models.yaml` records (`gemini-4-neon` with effort ladder `low`→`xhigh`,
+`gemini-4-carbon`, plus `claude-opus-5-5` inside Antigravity for vision). Billing and
+usage limits remain between you and Google.
+
+Roles such as the analyst use the shared, permission-scoped MCP tool loop when
+the caller does not supply its own tools. Coding applies the configured turn,
+stall, repetition, refusal and internal cost limits, and installs and verifies
+Spec Editor's own command-policy hook in the isolated Codex home before a turn
+starts. Claude Code remains available through the same provider factory and
+account pool; account selection stays within the selected provider.
+
+After configuring the routes, `spec-editor agents start -p /path/to/project`
+starts the control server and the separate coding/tester/devops execution loop.
+When using a pinned runtime build, promote the updated provider code before
+starting workers. An opt-in live check is available as
+`scripts/check_chatgpt_subscription_live.py --coding-adapter --role-check --policy-check`.
+
+OAuth records live under `~/.config/spec-editor/chatgpt/` with owner-only
+permissions. `SPEC_EDITOR_CHATGPT_AUTH_DIR` can select another protected local
+directory. Do not put tokens into project YAML. Use `spec-editor account logout
+--account main` to revoke the connection. Subscription failures never trigger
+an implicit paid API-key fallback; separately configured fallback routes still
+follow your routing policy.
+
+Subscription requests currently stream Responses with local history replay;
+the route does not accept the common `temperature` or `max_tokens` controls.
+Token usage is recorded, but subscription allowance percentages are unavailable
+and internal cost estimates are not subscription charges.
+
+This implementation supports local macOS/Linux installations. Hosted or paid
+subscription sharing requires OpenAI eligibility/approval and a separate
+tenant-bound credential service; this local connection must not be shared
+between hosted users. See the official [integration overview](https://developers.openai.com/siwc/token-sharing-open-source)
+and [current protocol limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
 
 ## Connect to AI Coding Assistants (MCP)
 
@@ -177,7 +297,7 @@ Spec Editor runs an MCP server for any MCP-compatible agent
 spec-editor mcp &   # start in background
 ```
 
-Add to your agent's MCP config (`.mcp.json`):
+Add to the workspace-root `.mcp.json` (git-ignored; the VS Code extension writes it for you):
 
 ```json
 {
@@ -214,10 +334,19 @@ Full API reference: [readme_mcp.md](readme_mcp.md)
 
 ## VS Code Extension
 
-Install from the `.vsix` file included in the repository:
+The **VS Code extension is tested and ready** (primary IDE integration; JetBrains and Zed packages are also built with releases).
+
+Install from the `.vsix` bundled with the `spec-editor` Python package (requires VS Code's `code` CLI on `PATH`; interactive `spec-editor init` also offers to install or upgrade it automatically):
 
 ```bash
-code --install-extension packages/vscode-extension/spec-editor-vscode-1.4.0.vsix
+spec-editor vscode install
+spec-editor vscode status
+```
+
+Or install a downloaded release `.vsix` explicitly from GitHub Releases (or via the VS Code Extensions view → **Install from VSIX…**):
+
+```bash
+spec-editor vscode install --vsix /path/to/spec-editor-vscode-2.0.0.vsix
 ```
 
 **What you get:**
@@ -229,26 +358,20 @@ The extension automatically connects to the MCP server started by `spec-editor m
 
 ---
 
-## Web UI (Experimental)
+## Web UI
 
 Launch a browser-based interface to explore your specification visually:
 
 ```bash
-spec-editor mcp --transport http --port 8088   # terminal 1 — MCP server (or `make dev-http`)
-make web                                       # terminal 2 — static export on the fixed port
-# Open http://127.0.0.1:3080
+spec-editor ui [-p PATH] [--port PORT] [--no-open]
 ```
 
-The local web version always lives on **port 3080** (`WEB_PORT` in the
-Makefile) and talks to the MCP server on 8088. Do not serve the static export
-on port 3000: the frontend treats 3000 as the nginx-proxied Docker deployment
-and routes MCP calls through `/api/mcp` instead of `127.0.0.1:8088`.
+It attaches to the project's MCP server (or starts one), serves the built
+frontend on `127.0.0.1` at the web port of the project's registry record, prints the URL and opens the browser
+(`--no-open` only prints it). Ctrl-C stops both servers.
 
-Or with Docker (configured during `spec-editor init`):
-
-```bash
-docker compose up -d
-```
+There is no `make web` target; `spec-editor ui` is the way to serve the
+built frontend.
 
 Ideal for team reviews, stakeholder walkthroughs, and non-technical users.
 A web-cloud version is coming!
@@ -268,7 +391,7 @@ elements — and edit their relationships — from the UI itself, no editor
 required.
 
 A commercial plugin can add further tabs and view groups on top of this —
-see [Pro plugin](#pro-plugin) below.
+see [Commercial Plugin](#commercial-plugin) below.
 
 ---
 
@@ -313,7 +436,7 @@ see [Pro plugin](#pro-plugin) below.
 │                     ▼                                        │
 │  ┌──────────────────────────────────────┐                    │
 │  │           MCP SERVER                  │                    │
-│  │  40+ tools — read_element,           │                    │
+│  │  89+ tools — read_element,           │                    │
 │  │  search_elements, run_validate,      │                    │
 │  │  changeset_get, ...                   │                    │
 │  └──────────────────┬───────────────────┘                    │
@@ -341,7 +464,7 @@ see [Pro plugin](#pro-plugin) below.
 | **Pluggable methodologies** | Define any set of aspects, relationships, and agent skills in YAML — not locked into one framework |
 | **Skill-based helpers** | Agents spawn specialised helpers: scenario decomposer, UI navigator, metrics linker |
 | **Architectural codegen** | Generates code following patterns: hexagonal, DDD, clean architecture, MVC |
-| **MCP server** | 40+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
+| **MCP server** | 89+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
 | **Export formats** | SRS (IEEE 830), TRLC (BMW), OpenAPI 3.0, Jira CSV, styled HTML |
 | **Git-native** | Everything is Markdown + YAML in git — version, diff, merge, blame |
 | **Pluggable subsystems** | Swappable backends for ingestion, visualization, storage, secrets, events, auth, and notifications |
@@ -363,21 +486,28 @@ or use the built-in ones:
 | **api-first** | OpenAPI 3.0 contract (service → endpoint → schema + auth) | 🔜 Coming |
 
 Create your own methodology in YAML — define aspects, element types,
-cross-aspect relationships, and agent skills. See `data/methodology.yaml`
+cross-aspect relationships, and agent skills. See `data/methodologies/waterfall.yaml`
 for the waterfall example.
 
 ### Reverse Engineering
 
-Already have code but no spec? Run agents in reengineer mode to extract
-requirements from an existing codebase:
+<!-- @implements COM-2018 -->
+Already have code but no spec? Reengineering of an existing code project is part
+of the free version. `spec-editor init` creates the project, then
+`spec-editor reengineer` builds the model from the code:
 
 ```bash
-spec-editor run --reengineer --code-dir ./my-codebase
+spec-editor init
+spec-editor reengineer
 ```
 
-The code-scanning tools this mode uses come from a plugin.
+`spec-editor init` gives you a valid empty model, so you can also fill it by hand
+(`spec-editor validate` checks it as you go).
 
 Supported languages: Python, TypeScript, JavaScript, Go, Java, Kotlin, Rust.
+
+The commercial plugin adds the next step: the delivery of changes through the
+pipeline.
 
 ---
 
@@ -385,18 +515,26 @@ Supported languages: Python, TypeScript, JavaScript, Go, Java, Kotlin, Rust.
 
 ```bash
 spec-editor demo                         # Instant preview (no API key)
-spec-editor init ./my-project            # Create project
-spec-editor run -p ./my-project          # Run agent dialogue
+spec-editor init -p ./my-project         # Create project
+spec-editor agents start -p ./my-project          # Run agent dialogue
+spec-editor agents restart -p ./my-project        # Drain with SIGTERM and start again
 spec-editor view -p ./my-project         # Interactive Mermaid graph
 spec-editor validate -p ./my-project     # Validate specification
 spec-editor status -p ./my-project       # Show spec status
 spec-editor export -p ./my-project       # Export to SRS/TRLC/OpenAPI/Jira/HTML
-spec-editor mcp                          # Start MCP server (40+ tools)
+spec-editor mcp                          # Start MCP server (89+ tools)
 
 spec-editor migrate -p ./my-project      # Upgrade an existing project to the latest conventions
-spec-editor sync -p ./my-project         # Bidirectional sync with tracker channels
+spec-editor source sync -p ./my-project         # Bidirectional sync with tracker channels
+spec-editor source add --file requirements.txt -p ./my-project  # Add a source
 spec-editor diff -p ./my-project --run RUN_ID  # Show what changed (--run/--change/--element/--since)
 ```
+
+Running `spec-editor` with no command opens the CLI menu (`--no-menu` prints the
+usage text instead). Gate modes (auto, consensus, human) set how each stage is
+approved; the duty coordinator proposes remedies for stuck work
+(docs/OPERATOR_ON_DUTY.md); the Atlas is the embedded map view in the web UI
+(`view=atlas`, docs/ARCHITECTURE.md).
 
 A commercial plugin extends the core beyond the requirements model; the
 extension points are documented in docs/PLUGINS.md.
@@ -428,7 +566,7 @@ shells out to your locally installed `claude` CLI, authenticated by
 
 ## Configuration
 
-Edit `agents.yaml` to choose your provider:
+For everyday use, **subscription providers are recommended** (`claude-code`, `gemini-subscription`, `chatgpt-subscription` — tested with Claude Opus 5.5, Gemini Neon, and OpenAI Astra). API-key providers (`deepseek`, `openai`, `anthropic`) are also supported in `agents.yaml`:
 
 ```yaml
 agents:
@@ -464,13 +602,20 @@ agents:
 limits: [docs/FAQ.md](docs/FAQ.md), "Can I use my Claude Code subscription
 instead of API keys?".
 
+**OpenAI-compatible API.** Off by default. Set
+`SPEC_EDITOR__OPENAI_API__ENABLED=true` to serve `/v1/chat/completions` and
+`/v1/models` for external chat clients (e.g. Open WebUI); the agent
+registry defaults to `["spec-editor"]` and can be overridden with
+`SPEC_EDITOR__OPENAI_API__AGENTS='["spec-editor"]'`. While disabled, both
+endpoints answer 404.
+
 ---
 
 ## Contributing
 
 Prompts are the engine of Spec Editor. Better prompts = better specifications.
 
-- **Language packs** — translations for EN, RU, ES, FR, DE. Missing your language? Add `prompts/xx.yaml` and open a PR.
+- **Language packs** — translations for EN, RU, DE, ES, FR, ID, KO, PT, TR, ZH. Missing your language? Add `data/prompts/xx.yaml` (and optionally `data/methodologies/waterfall-xx.yaml`) and open a PR.
 - **LLM-specific tuning** — DeepSeek, GPT-4, Claude each respond differently. Share your tuned prompts.
 - **Few-shot examples** — help us add domain-specific examples.
 
@@ -478,7 +623,84 @@ Got ideas? **Open an issue** or **submit a PR** — we review everything.
 
 ---
 
-## Pro Plugin
+## Process profiling
+
+Use `spec-editor profile targets` to list spec-editor processes, then capture
+one with `spec-editor profile capture --pid PID --mode cpu --duration 30`.
+Use `--mode gil` to sample threads holding Python's GIL. Captures and JSON
+metadata are stored under `.spec-editor/profiles/` in the project and can be
+opened as a Speedscope profile. On Linux, `py-spy` may need ptrace permission;
+when attach is denied, retry the capture with `sudo spec-editor profile
+capture --pid PID`.
+
+---
+
+## Claude Code Plugin
+
+<!-- @implements COM-2051.document_plugin_install -->
+
+This repository is also a Claude Code plugin (`.claude-plugin/plugin.json`)
+that gives Claude access to read, write and validate the project model over
+MCP. It includes the `check-traceability` and `write-source` skills.
+
+**Install** from this repository's `spec-editor` marketplace. Requires
+Claude Code and [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
+(`uvx` on your PATH). Open Claude Code in an initialized Spec Editor project.
+
+```bash
+claude plugin marketplace add spec-editor/spec-editor
+claude plugin install spec-editor@spec-editor
+```
+
+**What the plugin runs.** Claude Code uses the launcher in `.mcp.json` to
+start the local MCP server with an exact package version:
+
+```bash
+uvx --from spec-editor==2.0 spec-editor mcp -p "${CLAUDE_PROJECT_DIR}"
+```
+
+`${CLAUDE_PROJECT_DIR}` is the project directory supplied by Claude Code.
+The server reads and writes that project's model and runs model validation
+and traceability checks when its MCP tools are called. The bundled skills
+are Markdown instructions: `check-traceability` asks Claude to check and
+link existing elements; `write-source` asks it to record a request as a
+source and derive linked specification elements. They contain no executable
+scripts or hooks. The server also loads separately installed Spec Editor
+extensions for the project.
+
+**What it sends.** Claude Code sends MCP requests and tool arguments
+(such as request text, element IDs and paths) to the local server over
+stdin. The server returns tool results over stdout, including requested
+model/source text, file paths, relationships and validation findings.
+Claude Code can send these results to Claude's model service as conversation
+context under your Claude Code settings. The bundled stdio configuration
+specifies no HTTP listener or telemetry endpoint. Additional Spec Editor
+extensions and provider calls can send data to services configured for the
+project.
+
+**What it fetches.** The install commands fetch the marketplace and plugin
+files from `spec-editor/spec-editor` on GitHub. At launch, `uvx` fetches
+`spec-editor==2.0` and its dependencies from PyPI (or your configured Python
+package index) when they are absent from its cache. It may also download a
+compatible Python interpreter if one is unavailable locally.
+
+**Offline submission check.** From the repository root, run:
+
+```bash
+python3 scripts/check_plugin_submission.py
+```
+
+This requires non-empty manifest fields (`name`, `version`, `description`,
+`license`, `homepage` and `repository`), rejects `http://localhost` URLs,
+requires an exact launcher version, and rejects binary files, minified code
+and files over 256 KiB in `.claude-plugin/`, `.mcp.json` and the declared
+skills folder. Exactly 256 KiB is allowed. It prints findings and exits
+non-zero if any are found, or exits 0 with no findings. It does not install
+or fetch anything.
+
+---
+
+## Commercial Plugin
 
 A commercial plugin extends the core beyond the requirements model —
 through the same extension points described in
@@ -486,14 +708,23 @@ through the same extension points described in
 code directly; it works standalone as a requirements and methodology tool
 with or without it.
 
+**More features:** see [spec-editor.com](https://spec-editor.com) for what
+the plugin adds and how to get it.
+
+See the [licence guide](docs/LICENCE.md) for buying, installing, activating and
+checking the [commercial plugin](https://spec-editor.com) on macOS, Linux,
+Windows and on-premise.
+
 ---
 
 ## Documentation
 
 - [Quickstart](docs/QUICKSTART.md) — 5-minute setup
-- [Upgrading from 0.2.x to 1.4](docs/MIGRATION-1.4.md) — migrating an existing 0.2.x project
+- [Upgrading from 0.2.x to 2.0](docs/MIGRATION-1.4.md) — migrating an existing 0.2.x project
 - [Architecture](docs/ARCHITECTURE.md) — pipeline, components, CLI reference
-- [Plugins](docs/PLUGINS.md) — the plugin extension points (e.g. the Pro plugin)
+- [Duty coordinator](docs/OPERATOR_ON_DUTY.md) — resident operator remedies
+- [Plugins](docs/PLUGINS.md) — the plugin extension points (e.g. the commercial plugin)
+- [Commercial plugin licence](docs/LICENCE.md) — purchase, installation, activation and status
 - [MCP API Reference](readme_mcp.md) — MCP server tools
 - [Extension Integration](docs/EXTENSION_INTEGRATION.md) — VS Code + MCP setup
 - [e2e Scenarios](packages/e2e/SCENARIOS.md) — Playwright scenario suite + demo videos

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "scenario-context",
+  "title": "Feedback scenario context",
+  "summary": "A fixed slice of DSC-029, its seven steps, selected modules, and implementation records. Membership is supplied by this local fixture.",
+  "projectId": "$CAPTURE_PROJECT",
+  "sourceRevision": "$CAPTURE_REVISION",
+  "producer": {"name":"Local scenario fixture","kind":"fixture","description":"Demonstrates explicit slice membership and a supplied review lens. Review annotations are illustrative demo data."},
+  "scope": {
+    "label": "Feedback scenario",
+    "description": "The listed scenario, steps, module, and code records, with all captured relationships between these members.",
+    "completeness": "complete",
+    "elementIds": ["DSC-029","STE-039","STE-040","STE-041","STE-042","STE-043","STE-057","STE-058","MOD-011","CA-030","CA-038"],
+    "relationshipIds": []
+  },
+  "initialFocus": "DSC-029",
+  "lenses": [{
+    "id":"demo-review","title":"Demo review","description":"Illustrative producer annotations; these are not implementation or coverage assessments.",
+    "states":[{"id":"attention","label":"Review requested","color":"#b56b12"},{"id":"unknown","label":"Evidence unknown","color":"#697b88"},{"id":"ready","label":"Example reviewed","color":"#087f8c"}],
+    "annotations":[
+      {"elementId":"DSC-029","stateId":"attention","explanation":"Demo finding: review the supplied scenario context together with its code records.","evidence":[{"kind":"element","id":"CA-030"}]},
+      {"elementId":"STE-040","stateId":"ready","explanation":"Illustrative reviewed step. This label is supplied by the fixture and does not assert a passed test.","evidence":[{"kind":"element","id":"STE-040"}]},
+      {"elementId":"CA-030","stateId":"unknown","explanation":"Demo unknown evidence state. File presence alone is not implementation evidence.","evidence":[]}
+    ]
+  },{
+    "id":"demo-focus","title":"Demo focus","description":"A second supplied lens over the same eligible objects; changing lenses does not change scope.",
+    "states":[{"id":"focus","label":"Focus item","color":"#5867b4"}],
+    "annotations":[{"elementId":"CA-038","stateId":"focus","explanation":"Illustrative focus item from the same fixed slice.","evidence":[{"kind":"element","id":"DSC-029"}]}]
+  }],
+  "findings":[{"id":"review-context","title":"Demo: inspect scenario and code together","explanation":"This fixture supplies a sample finding to exercise explanation and evidence navigation. It does not diagnose a project defect.","elementIds":["DSC-029","CA-030"],"evidence":[{"kind":"element","id":"CA-030"}]}]
+}

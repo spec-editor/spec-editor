@@ -53,6 +53,23 @@ def sleep(s: float = 3.0) -> None:
 header("Spec Editor — Quick Demo")
 sleep(1)
 
+# 0. Menu (@implements REQ-157: terminal recording of the menu)
+step(0, "Type spec-editor and pick an action")
+cmd("spec-editor")
+sleep(0.5)
+menu = Table(show_header=False, box=None, padding=(0, 2))
+for key, label, command in [
+    ("1", "Open the web UI", "spec-editor ui"),
+    ("2", "Project status", "spec-editor status"),
+    ("3", "Start the agents", "spec-editor agents start"),
+    ("4", "Validate the model", "spec-editor validate"),
+    ("5", "Help / all commands", "spec-editor --help"),
+]:
+    menu.add_row(f"[bold yellow]{key}[/]", label, f"[dim]{command}[/]")
+console.print(Panel(menu, title="Spec Editor", width=80))
+info("Arrows + Enter, 1-9 shortcut, Esc/q to leave")
+sleep()
+
 # 1. Demo
 step(1, "Instant preview — no API key needed")
 cmd("spec-editor demo")
@@ -76,7 +93,7 @@ sleep()
 
 # 3. Run — key selling point
 step(3, "Run agents — multi-agent debate")
-cmd("spec-editor run", "needs DEEPSEEK_API_KEY in .env")
+cmd("spec-editor agents start", "needs DEEPSEEK_API_KEY in .env")
 sleep(0.5)
 info("Agent 1 (reasoner) — creates modules, entities, scenarios")
 info("Agent 2 (reasoner) — adds NFRs, UI, metrics, links")

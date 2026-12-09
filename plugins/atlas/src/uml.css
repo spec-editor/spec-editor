@@ -1,0 +1,65 @@
+.uml-shell { position: relative; }
+.uml-glyph { position: absolute; left: 0; top: 0; box-sizing: border-box; border-style: solid; border-color: var(--aspect-color); background: #fff; color: #294858; box-shadow: 0 2px 7px #193d4d08; overflow: hidden; }
+.uml-heading { padding: 10px 16px 9px; text-align: center; border-bottom: 0 solid #9baeb8; }
+.uml-stereotype { color: #738b99; min-height: 12px; line-height: 1.25; }
+.uml-name { font-weight: 600; line-height: 1.3; max-height: 2.6em; overflow: hidden; overflow-wrap: anywhere; }
+.uml-id { display: block; margin-top: 6px; font-size: 10px; color: #8097a3; }
+.uml-count { text-align: left; margin: 20px 0 0; font-size: 28px; font-weight: 550; color: var(--aspect-color); }
+.uml-count span { font-size: 10px; color: #8b9fa9; font-weight: 400; }
+.uml-contained-count { margin-top: 12px; font-size: 10px; font-weight: 400; color: #7d939e; }
+.uml-package { overflow: visible; border-radius: 2px; padding-top: 15px; }
+.uml-package:before { content: ''; position: absolute; top: -17px; left: -1px; width: 90px; height: 18px; border: inherit; border-bottom: 0; background: white; }
+.uml-package .uml-heading { text-align: left; }
+.uml-package .uml-name { margin-top: 10px; }
+.uml-component-icon, .uml-artifact-icon, .uml-node-icon { width: 23px; height: 25px; position: absolute; right: 8px; top: 8px; fill: white; stroke: var(--aspect-color); stroke-width: 1.3; }
+.uml-component .uml-heading, .uml-artifact .uml-heading, .uml-node .uml-heading { padding-left: 26px; padding-right: 28px; }
+.uml-artifact { border-top-right-radius: 12px; }
+.uml-node { box-shadow: 5px -5px 0 -1px #fff, 5px -5px 0 0 var(--aspect-color); }
+.uml-useCase { border-radius: 50%; display: grid; align-items: center; }
+.uml-useCase .uml-heading { padding: 15px 38px; }
+.uml-action { border-radius: 16px; display: grid; align-items: center; }
+.uml-activity:before { content: 'act'; position: absolute; top: 3px; left: 6px; font-size: 9px; color: #668494; }
+.uml-class .uml-heading, .uml-interface .uml-heading { border-bottom-style: solid; border-bottom-width: 1px; }
+.uml-compartment { border-bottom: 1px solid #abbcc5; padding: 6px 12px; font-size: 12px; text-align: left; }
+.uml-member { display: block; text-align: left; border: 0; background: none; width: 100%; padding: 4px 5px; line-height: 15px; font-family: inherit; font-size: inherit; border-radius: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uml-member:hover, .uml-member.selected { background: #def3f1; color: #087f8c; }
+.uml-operation { height: 23px; line-height: 23px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 5px; }
+.uml-open { position: absolute; bottom: 7px; left: 15px; right: 15px; border: 0; background: transparent; padding: 7px 0; font-size: 10px; color: var(--aspect-color); text-align: left; }
+.react-flow__node.selected .uml-glyph { box-shadow: 0 0 0 3px #0d899326; }
+.expanded .uml-glyph { background: #ffffff0a; box-shadow: none; overflow: visible; border-color: #9bafba; }
+.expanded .uml-heading { pointer-events: auto; background: #f7fafcee; display: inline-block; max-width: 95%; position: absolute; left: 0; top: 0; text-align: left; padding: 2px 8px; border: 0; }
+.expanded .uml-heading .uml-name { max-height: 1.3em; white-space: nowrap; text-overflow: ellipsis; }
+.expanded .uml-stereotype, .expanded .uml-id, .expanded .uml-component-icon, .expanded .uml-artifact-icon, .expanded .uml-node-icon { display: none; }
+.expanded .uml-package:before { background: #f7fafc; }
+.expanded .uml-package:before { width: calc(90px / var(--semantic-zoom)); height: calc(18px / var(--semantic-zoom)); top: calc(-17px / var(--semantic-zoom)); }
+.expanded .uml-useCase { border-radius: 0; display: block; }
+.uml-edge-label { position: absolute; font-size: 10px; color: #5c7889; background: #f7fafce8; padding: 2px 4px; border-radius: 3px; pointer-events: all; white-space: nowrap; }
+.notation-badge { position: absolute; left: 15px; top: 10px; z-index: 5; color: #5c7889; background: #fff; padding: 7px 9px; border: 1px solid #e0e8ed; border-radius: 6px; font-size: 9px; pointer-events: none; }
+.notation-badge span { color: #9babb5; padding-left: 5px; }
+.mapping-description { border-left: 2px solid #d4e7e9; padding-left: 10px; margin-top: 15px; }
+.bpmn-task { border-radius:calc(10px / var(--semantic-zoom)); }
+.bpmn-task .uml-heading { padding:calc(4px / var(--semantic-zoom)); }
+.bpmn-task .uml-stereotype { display:none; }
+.bpmn-task .uml-name { line-height:1.2;max-height:2.4em; }
+.bpmn-task .uml-id { font-size:calc(8px / var(--semantic-zoom));margin-top:calc(3px / var(--semantic-zoom)); }
+.bpmn-task.deprecated { background:#f4f5f6;color:#7d8990;border-color:#9ca9af; }
+.bpmn-status { display:block;font-size:calc(8px / var(--semantic-zoom));color:#8b6e53; }
+.expanded .bpmn-process .uml-stereotype { display:block; }
+.bpmn-process:before { content:none; }
+.bpmn-note { font-size:calc(9px / var(--semantic-zoom));font-weight:400;line-height:1.3;color:#7b8791;max-width:100%;max-height:1.3em;overflow:hidden;margin-top:calc(3px / var(--semantic-zoom)); }
+/* @implements REQ-382 */
+.uml-subsystem .uml-heading { background: color-mix(in srgb, var(--aspect-color) 14%, var(--atlas-surface, white)); }
+/* @implements REQ-382 */
+.uml-subsystem .uml-footer { position: absolute; left: 15px; right: 15px; bottom: 7px; height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uml-subsystem .uml-footer .uml-open { position: static; padding: 0; font-size: inherit; }
+.uml-chip { margin-left: auto; display: inline-flex; align-items: center; gap: .3em; border: 0; padding: .1em .55em; border-radius: 999px; font: inherit; font-weight: 400; color: var(--atlas-text-secondary, #5c7889); background: color-mix(in srgb, var(--aspect-color) 10%, var(--atlas-surface, white)); }
+/* @implements REQ-383 */
+.expanded .uml-subsystem .uml-stereotype { display: inline; margin-right: 6px; }
+.expanded .uml-subsystem .uml-heading { white-space: nowrap; }
+.expanded .uml-subsystem .uml-heading > div { display: inline-block; vertical-align: baseline; }
+.uml-shell[data-spec-id="REQ-414"] .uml-package { background: #e8f0f5; }
+.se-atlas[data-theme=dark] .uml-shell[data-spec-id="REQ-414"] .uml-package { background: #23394a; }
+.uml-shell[data-spec-id="REQ-414"] .uml-package:before { background: inherit; }
+.uml-package-footer { position: absolute; bottom: 7px; left: 15px; right: 15px; display: flex; align-items: baseline; gap: 8px; }
+.uml-package-footer .uml-open { position: static; padding: 7px 0; }
+.uml-package-count { font-size: 10px; color: var(--atlas-text-secondary, #6b8594); }

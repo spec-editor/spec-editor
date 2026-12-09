@@ -1,43 +1,28 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
-import { LoadingState, ErrorBanner, EmptyState } from "@/components/ui";
-import { STATUS_COLORS } from "@/styles/theme";
+import { TracedMark, useTracedElementIds } from "@/mcp/tracedElements";
+import { invalidateElementList } from "@/mcp/elementList";
+import { useControlVisibility } from "@/mcp/useControlVisibility";
+import { LoadingState, EmptyState } from "@/components/ui";
 import { ElementForm } from "@/components/edit/ElementForm";
-import { RelationshipEditor } from "@/components/edit/RelationshipEditor";
 import { ConfirmDialog } from "@/components/edit/ConfirmDialog";
-import { useDetailSections } from "@/shell/registry";
-import type {
-  EditableElementData,
-  MethodologyResult,
-  RelationshipsByType,
-  WriteToolResult,
-} from "@/edit/types";
+import { DemoRecordPanel } from "@/components/DemoRecordPanel";
+import { ManualExportDialog } from "@/components/edit/ManualExportDialog";
+import { ElementDesignText, type CardMenuItem, type CardPlacement } from "@/views/element/ElementDesignText";
+import type { EditableElementData, WriteToolResult } from "@/edit/types";
+import { uiText } from "@/config/uiPresentation";
 
-interface SpecElement {
-  id: string;
-  title: string;
-  aspect?: string;
-  element_type?: string;
-}
-interface Link {
-  id: string;
-  title: string;
-}
-/** `read_element`'s real shape (confirmed against a running server) —
- * `relationships` is a dict keyed by relationship-type name, each value a
- * list of `{role, target}` entries. See `src/edit/types.ts`'s
- * `RelationshipsByType` doc comment: this used to be assumed a flat array
- * (`Array.isArray(el.relationships)`, always false for this shape), so the
- * "Relationships" section silently rendered nothing against a real
- * server — fixed here as part of task 9.6 alongside adding the editor. */
+import { CardPriorityPanel } from "@/views/board/CardPriorityPanel";
+import { PathTab, onPathTabRequest, pathTabRequested } from "@/views/board/PathTab";
+
 type ElementData = EditableElementData;
 
 export interface ElementDetailProps {
   elementId: string;
   onNavigate?: (id: string) => void;
   /**
-   * Called after a successful edit-save, "＋ New sibling" create, or
+   * Called after a successful edit-save, "New sibling" create, or
    * delete — lets the host page refresh whatever else shows this element
    * (tree, diagram, breadcrumbs). Not called on a validation/server error
    * (the relevant form/dialog stays open with the error shown inline
@@ -46,110 +31,128 @@ export interface ElementDetailProps {
    * - `"updated"` / `"created"`: `id` is the element that was saved
    *   (for `"created"`, the *new* sibling's id, not `elementId`).
    * - `"deleted"`: `id` is `elementId` itself — this panel then shows its
-   *   own "deleted" placeholder rather than trying to re-`read_element` it.
+   *   own "deleted" placeholder rather than trying to re-read it.
    */
   onChanged?: (id: string, action: "created" | "updated" | "deleted") => void;
+  /** WID-062: opens the Element Lineage Dialog rooted at this panel's
+   * element — this panel's own entry point (the other is `ElementTree`'s
+   * per-row action). Omitting it leaves Lineage out of the overflow menu. */
+  onOpenLineage?: (id: string) => void;
+  /** Where the card is shown: the main column, the right panel (default)
+   * or the Delivery inspector. */
+  placement?: CardPlacement;
+  /** Observation window of the card's delivery facts. */
+  window?: string;
+  /** `Esc` closes the right-panel instance. */
+  onClose?: () => void;
   className?: string;
 }
 
-/** Truncate long titles for display. */
-function truncate(s: string, max: number): string {
-  return s.length <= max ? s : s.slice(0, max - 1) + "…";
-}
-
-export function ElementDetail({ elementId, onNavigate, onChanged, className }: ElementDetailProps) {
+/**
+ * The element card with its editing: the one component that shows an element
+ * in the Design × Text main column, the right panel and the Delivery
+ * inspector. The card itself is `ElementDesignText`; this adds Edit, New
+ * sibling, Lineage and Delete behind the header's overflow menu.
+ *
+ * @implements STE-026
+ * @implements WID-115
+ * @implements CON-094 — overflow menu entries and the `E` key
+ * @implements CON-214 — live signals and per-state live coverage through ElementDesignText
+ */
+// COM-515: page-wide tree updates must not redraw an unrelated element card.
+export const ElementDetail = memo(function ElementDetail({
+  elementId,
+  onNavigate,
+  onChanged,
+  onOpenLineage,
+  placement = "panel",
+  window: viewWindow,
+  onClose,
+  className,
+}: ElementDetailProps) {
   const mcp = useMcp();
-  // Phase 11.3a: Pro's own Element Detail extras (Code, Gates, Diff/
-  // versions' code parts) — none today (the OSS `ElementDetail` never had
-  // a Code/Gates/version-history section for Pro to extend; every real
-  // `DiffPanel`/`VersionModal` usage was already inside a Pro-owned view —
-  // see `shell/registry.ts`'s `registerDetailSection`). Reading this live
-  // (rather than a plain getter) means a Pro bundle that registers one
-  // after this panel already mounted still shows up without a reload.
-  const extraSections = useDetailSections();
-  const [el, setEl] = useState<ElementData | null>(null);
-  const [titleById, setTitleById] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const traced = useTracedElementIds().has(elementId);
   const [deleted, setDeleted] = useState(false);
+  // WID-143: a Board card's Path link opens the inspector on the Path tab.
+  const [inspectorTab, setInspectorTab] = useState<"details" | "path">(() => (pathTabRequested(elementId) ? "path" : "details"));
+  useEffect(() => onPathTabRequest(elementId, () => setInspectorTab("path")), [elementId]);
 
   // ── Editing affordances — hidden entirely when the server is read-only ──
-  const [canWrite, setCanWrite] = useState(false);
-  const [methodology, setMethodology] = useState<MethodologyResult | null>(null);
+  // (WID-057's shared guard; `EditToolbar` gates its own "＋ New element"
+  // button the same way.)
+  const canWrite = useControlVisibility("write_element") === true;
   const [mode, setMode] = useState<"view" | "edit" | "new-sibling">("view");
-  const [deleteStep, setDeleteStep] = useState<"closed" | "confirm" | "confirm-force">("closed");
+  const [el, setEl] = useState<ElementData | null>(null);
+  const [deleteStep, setDeleteStep] = useState<"closed" | "confirm">("closed");
   const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // WID-118: «Export → User manual» is offered on a detailed scenario or a section.
+  const [elementType, setElementType] = useState<string | null>(null);
+  const [humanAuthored, setHumanAuthored] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [r, all] = await Promise.all([
-        mcp.callToolJson<ElementData>("read_element", { element_id: elementId }),
-        mcp.callToolJson<{ elements: SpecElement[] }>("list_all_elements", {}),
-      ]);
-      setEl(r);
-      const lookup: Record<string, string> = {};
-      for (const e of all.elements || []) {
-        lookup[e.id] = e.title || e.id;
-      }
-      setTitleById(lookup);
-    } catch (e: any) {
-      setError(e.message);
-      setLoading(false);
-      return;
-    }
-    try {
-      const tools = await mcp.listTools();
-      setCanWrite(tools.some((t) => t.name === "write_element"));
-    } catch {
-      setCanWrite(false);
-    }
-    setLoading(false);
-  }, [elementId, mcp]);
+  // CON-094: `E` opens Edit (ignored while typing in a field). With the
+  // main-column card on the page, only that instance answers the key.
+  useEffect(() => {
+    if (!canWrite || mode !== "view") return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (placement !== "main" && document.querySelector('[data-element-card="main"]')) return;
+      if (e.key === "e" || e.key === "E") setMode("edit");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canWrite, mode, placement]);
 
   useEffect(() => {
-    let cancelled = false;
     setDeleted(false);
     setMode("view");
     setDeleteStep("closed");
     setActionError(null);
-    (async () => {
-      await load();
-      if (cancelled) return;
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [elementId, load]);
+  }, [elementId]);
 
-  // Methodology is only needed once editing UI is actually shown — fetched
-  // lazily rather than on every ElementDetail mount.
   useEffect(() => {
-    if (!canWrite || methodology) return;
     let cancelled = false;
+    setElementType(null);
+    setHumanAuthored(false);
     mcp
-      .callToolJson<MethodologyResult>("get_methodology", {})
-      .then((m) => {
-        if (!cancelled) setMethodology(m);
+      .callToolJson<{ element_type?: string; attributes?: { author_kind?: string } }>("read_element", { element_id: elementId })
+      .then((r) => {
+        if (cancelled) return;
+        setElementType(r.element_type ?? null);
+        setHumanAuthored(r.attributes?.author_kind === "human");
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [canWrite, methodology, mcp]);
+  }, [elementId, mcp]);
 
-  const titleFor = useCallback((id: string) => titleById[id], [titleById]);
-
-  function resolve(id: string): Link {
-    return { id, title: titleById[id] || id };
-  }
+  // The forms edit the element as `read_element` gives it — read when one opens.
+  useEffect(() => {
+    if (mode === "view") return;
+    let cancelled = false;
+    setEl(null);
+    mcp
+      .callToolJson<ElementData>("read_element", { element_id: elementId })
+      .then((r) => {
+        if (!cancelled) setEl(r);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setActionError(e instanceof Error ? e.message : "read_element failed");
+        setMode("view");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, elementId, mcp]);
 
   function handleSaved(_id: string) {
     setMode("view");
     onChanged?.(elementId, "updated");
-    load();
   }
 
   function handleSiblingSaved(newId: string) {
@@ -158,31 +161,35 @@ export function ElementDetail({ elementId, onNavigate, onChanged, className }: E
     onNavigate?.(newId);
   }
 
-  function requestDelete() {
-    setDeleteStep("confirm");
-  }
-
-  function runDelete(force: boolean) {
-    if (!el) return;
+  // @implements COM-1849 -- force carries the human's dialog confirmation.
+  // @implements MOD-003.ui_delete_source
+  function runDelete() {
     setDeleting(true);
     setActionError(null);
     mcp
-      .callToolJson<WriteToolResult>("delete_element", { element_id: el.id, force })
+      .callToolJson<{ project_key: string; project_path: string }>("get_project_info", {})
+      .then(({ project_key, project_path }) => {
+        if (!project_key || !project_path) {
+          throw new Error("The server did not identify the project for deletion");
+        }
+        return mcp.callToolJson<WriteToolResult>("delete_element", {
+          element_id: elementId,
+          force: true,
+          project_key,
+          project_path,
+        });
+      })
       .then((r) => {
-        if (r.status === "error") {
-          // SRC-* protection without force: offer the force step instead
-          // of just failing silently.
-          if (!force && /protected/i.test(r.message || "")) {
-            setDeleteStep("confirm-force");
-            return;
-          }
+        if (r.status !== "ok") {
           setActionError(r.message || "delete_element failed");
           setDeleteStep("closed");
           return;
         }
+        // The shared list (REQ-038) no longer matches the model.
+        invalidateElementList();
         setDeleteStep("closed");
         setDeleted(true);
-        onChanged?.(el.id, "deleted");
+        onChanged?.(elementId, "deleted");
       })
       .catch((e: unknown) => {
         setActionError(e instanceof Error ? e.message : "delete_element failed");
@@ -191,81 +198,77 @@ export function ElementDetail({ elementId, onNavigate, onChanged, className }: E
       .finally(() => setDeleting(false));
   }
 
-  if (loading) return <LoadingState message={`Loading ${elementId}...`} />;
-  if (error) return <ErrorBanner message={error} />;
+  const rootClass = `element-card ${placement === "main" ? "" : "panel panel-padded "}${className || ""}`;
 
   if (deleted) {
     return (
-      <div className={`panel panel-padded ${className || ""}`}>
+      <div className={rootClass} data-spec-id="WID-115">
         <EmptyState message={`Element ${elementId} deleted.`} />
       </div>
     );
   }
 
-  if (!el) return null;
-
-  const relationships: RelationshipsByType = el.relationships || {};
-  const parentId = el.parent || undefined;
+  // CON-094: Edit, New sibling, Lineage and Delete live in the overflow menu only.
+  const menu: CardMenuItem[] = [
+    ...(canWrite
+      ? [
+          { id: "edit", label: uiText("cardMenuEdit"), testid: "edit-detail-edit-btn", onSelect: () => setMode("edit") },
+          { id: "new-sibling", label: uiText("cardMenuNewSibling"), testid: "edit-detail-new-sibling-btn", onSelect: () => setMode("new-sibling") },
+        ]
+      : []),
+    ...(onOpenLineage
+      ? [{ id: "lineage", label: uiText("cardMenuLineage"), testid: "edit-detail-lineage-btn", specId: "WID-062", onSelect: () => onOpenLineage(elementId) }]
+      : []),
+    ...(elementType === "detailed_scenario" || elementType === "section"
+      ? [{ id: "export-manual", label: "Export → User manual", testid: "edit-detail-export-manual-btn", specId: "WID-118", onSelect: () => setManualOpen(true) }]
+      : []),
+    ...(canWrite
+      ? [{ id: "delete", label: uiText("cardMenuDelete"), testid: "edit-detail-delete-btn", danger: true, onSelect: () => setDeleteStep("confirm") }]
+      : []),
+  ];
 
   return (
-    <div
-      className={`panel panel-padded ${className || ""}`}
-      style={{ overflow: "auto", maxHeight: "100%" }}
-    >
-      <div className="detail-header">
-        <div className="detail-header-row">
-          <span className="detail-id">{el.id}</span>
-          <span
-            className="detail-status"
-            style={{ color: STATUS_COLORS[el.status] || "#888" }}
-          >
-            {el.status}
-          </span>
-          {canWrite && mode === "view" && (
-            <div className="edit-detail-actions">
-              <button
-                type="button"
-                className="edit-toolbar-btn"
-                onClick={() => setMode("edit")}
-                data-testid="edit-detail-edit-btn"
-                data-tip="Turn this read-only detail into an editable form."
-              >
-                Edit
-              </button>
-              <button
-                type="button"
-                className="edit-toolbar-btn"
-                onClick={() => setMode("new-sibling")}
-                data-testid="edit-detail-new-sibling-btn"
-                data-tip="Create a new element with the same parent and aspect as this one."
-              >
-                ＋ New sibling
-              </button>
-              <button
-                type="button"
-                className="edit-toolbar-btn edit-toolbar-btn--danger"
-                onClick={requestDelete}
-                data-testid="edit-detail-delete-btn"
-                data-tip="Permanently remove this element, after confirming."
-              >
-                Delete
-              </button>
-            </div>
-          )}
-        </div>
-        <h2 className="detail-title">{el.title}</h2>
-        <div className="detail-meta">
-          <span className="detail-meta-item">
-            📂 {el.aspect} / {el.element_type}
-          </span>
-          {el.tags?.length ? (
-            <span className="detail-meta-item">🏷️ {el.tags.join(", ")}</span>
-          ) : null}
-        </div>
-        {actionError && <div className="edit-form-error-banner">⚠️ {actionError}</div>}
-      </div>
+    <div className={rootClass} data-spec-id="WID-115">
+      {traced && <TracedMark testId="card-traced-mark" />}
+      {humanAuthored && <span className="human-mark" data-testid="card-human-mark" title="Added by a human">human</span>}
+      {actionError && <div className="edit-form-error-banner" role="alert">{actionError}</div>}
 
-      {mode === "edit" && (
+      {mode === "view" && placement === "inspector" && (
+        <div role="tablist" aria-label="Inspector tabs" data-testid="inspector-tabs" style={{ display: "flex", gap: 4 }}>
+          {(["details", "path"] as const).map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={inspectorTab === t} className={`toolbar-btn${inspectorTab === t ? " active" : ""}`} data-testid={`inspector-tab-${t}`} onClick={() => setInspectorTab(t)}>
+              {t === "details" ? "Details" : "Path"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {mode === "view" && placement === "inspector" && inspectorTab === "path" && (
+        <PathTab elementId={elementId} window={viewWindow} onNavigate={onNavigate} />
+      )}
+
+      {mode === "view" && !(placement === "inspector" && inspectorTab === "path") && (
+        <ElementDesignText
+          elementId={elementId}
+          window={viewWindow}
+          placement={placement}
+          onNavigate={onNavigate}
+          menu={menu}
+          onClose={onClose}
+        />
+      )}
+
+      {mode === "view" && placement === "inspector" && inspectorTab === "details" && (
+        <CardPriorityPanel elementId={elementId} window={viewWindow} />
+      )}
+
+      {mode === "view" && elementType === "detailed_scenario" && <DemoRecordPanel elementId={elementId} />}
+
+      {mode !== "view" && !el && (
+        <LoadingState message={`Loading ${elementId}...`} source={`read_element(${elementId})`} />
+      )}
+
+      {mode === "edit" && el && (
         <ElementForm
           mode="edit"
           initialValues={el}
@@ -274,7 +277,7 @@ export function ElementDetail({ elementId, onNavigate, onChanged, className }: E
         />
       )}
 
-      {mode === "new-sibling" && (
+      {mode === "new-sibling" && el && (
         <ElementForm
           mode="create"
           defaultAspect={el.aspect}
@@ -284,137 +287,18 @@ export function ElementDetail({ elementId, onNavigate, onChanged, className }: E
         />
       )}
 
-      {mode === "view" && (
-        <>
-          {el.content && (
-            <div className="detail-section">
-              <h3 className="detail-section-title">Description</h3>
-              <div className="detail-content">{el.content}</div>
-            </div>
-          )}
-          {parentId && (
-            <LinkSection
-              title="Parent"
-              links={[resolve(parentId)]}
-              onNavigate={onNavigate}
-            />
-          )}
-          {el.children && el.children.length > 0 && (
-            <LinkSection
-              title={`Children (${el.children.length})`}
-              links={el.children.map(resolve)}
-              onNavigate={onNavigate}
-            />
-          )}
-
-          <div className="detail-section">
-            <h3 className="detail-section-title">
-              Relationships ({Object.values(relationships).reduce((n, l) => n + l.length, 0)})
-            </h3>
-            <RelationshipEditor
-              elementId={el.id}
-              aspect={el.aspect}
-              relationships={relationships}
-              titleFor={titleFor}
-              methodology={methodology}
-              editable={canWrite}
-              onNavigate={onNavigate}
-              onChanged={load}
-            />
-          </div>
-
-          {el.derived_from?.length ? (
-            <LinkSection
-              title="Derived From"
-              links={el.derived_from.map(resolve)}
-              onNavigate={onNavigate}
-              prefix="📄"
-            />
-          ) : null}
-
-          {extraSections.map(({ id, component: ExtraSection }) => (
-            <ExtraSection key={id} elementId={el.id} onNavigate={onNavigate} />
-          ))}
-        </>
-      )}
-
-      {deleteStep === "confirm" && el.id.startsWith("SRC-") && (
-        <ConfirmDialog
-          title="SRC-* elements are protected"
-          message={
-            <>
-              <p>
-                <code>{el.id}</code> is a source requirement — these are protected from
-                deletion by default, to avoid accidentally losing traceability.
-              </p>
-              <p>Continue to force-delete anyway?</p>
-            </>
-          }
-          confirmLabel="Continue"
-          busy={deleting}
-          onCancel={() => setDeleteStep("closed")}
-          onConfirm={() => setDeleteStep("confirm-force")}
-        />
-      )}
-      {deleteStep === "confirm" && !el.id.startsWith("SRC-") && (
+      {manualOpen && <ManualExportDialog scope={elementId} onClose={() => setManualOpen(false)} />}
+      {deleteStep === "confirm" && (
         <ConfirmDialog
           title="Delete element"
-          message={<>Delete <code>{el.id}</code>? This cannot be undone.</>}
+          message={<>Delete <code>{elementId}</code>? This cannot be undone.</>}
           confirmLabel="Delete"
           danger
           busy={deleting}
           onCancel={() => setDeleteStep("closed")}
-          onConfirm={() => runDelete(false)}
-        />
-      )}
-      {deleteStep === "confirm-force" && (
-        <ConfirmDialog
-          title="Force-delete a protected element"
-          message={
-            <>
-              This bypasses SRC-* protection for <code>{el.id}</code>. This cannot be undone.
-            </>
-          }
-          confirmLabel="Force delete"
-          danger
-          busy={deleting}
-          onCancel={() => setDeleteStep("closed")}
-          onConfirm={() => runDelete(true)}
+          onConfirm={runDelete}
         />
       )}
     </div>
   );
-}
-
-function LinkSection({
-  title,
-  links,
-  onNavigate,
-  prefix = "📎",
-}: {
-  title: string;
-  links: Link[];
-  onNavigate?: (id: string) => void;
-  prefix?: string;
-}) {
-  return (
-    <div className="detail-section">
-      <h3 className="detail-section-title">{title}</h3>
-      <div className="detail-link-list">
-        {links.map((link) => (
-          <button
-            key={link.id}
-            className="detail-link"
-            onClick={() => onNavigate?.(link.id)}
-            title={link.title}
-          >
-            {prefix} <span className="rel-target-id">{link.id}</span>
-            <span className="rel-target-title">
-              {truncate(link.title, 50)}
-            </span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
+});

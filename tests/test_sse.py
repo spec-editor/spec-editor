@@ -7,14 +7,10 @@ References:
     SSE spec: https://html.spec.whatwg.org/multipage/server-sent-events.html
 """
 
-import json
 import threading
 import time
 from pathlib import Path
 
-import pytest
-
-from src.mcp.server import MCPHandler
 from src.mcp.sse import (
     SseConnection,
     SseEvent,
@@ -164,6 +160,8 @@ class TestSseFromMcpServer:
         )
         (tmp_path / "source").mkdir(exist_ok=True)
         return FilesystemStorage(tmp_path)
+
+
 class TestSseStream:
     def test_stream_writes_events(self):
         hub = SseHub()

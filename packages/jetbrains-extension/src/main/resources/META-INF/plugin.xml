@@ -1,8 +1,9 @@
 <idea-plugin>
     <id>com.speceditor</id>
     <name>Spec Editor</name>
-    <version>0.1.0</version>
-    <vendor url="https://github.com/zed-industries/spec-editor">Spec Editor Team</vendor>
+    <!-- @implements COM-613 -->
+    <version>2.0.0</version>
+    <vendor url="https://github.com/spec-editor/spec-editor">Spec Editor Team</vendor>
 
     <description><![CDATA[
         AI-powered requirements engineering with structured specs.

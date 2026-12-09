@@ -76,7 +76,7 @@ runs tests, and reports completion.
 
 ```bash
 spec-editor feedback --health
-spec-editor deprecate SRC-BUG-001
+spec-editor element deprecate SRC-BUG-001
 ```
 
 ## Key metrics

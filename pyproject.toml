@@ -1,14 +1,23 @@
 [build-system]
-requires = ["setuptools>=75", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "spec-editor"
-version = "1.4.0"
+version = "2.0"
 description = "Automated requirements engineering system with AI agents"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.11"
+# @implements REQ-280: stops at the newest Python whose required dependencies have builds.
+requires-python = ">=3.11,<3.16"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
 authors = [
     {name = "Spec Editor Team"},
 ]
@@ -20,29 +29,58 @@ dependencies = [
     "python-frontmatter>=1.1",
     "click>=8.1",
     "rich>=13.0",
+    "prompt_toolkit>=3.0",
     "structlog>=24.0",
     "pyyaml>=6.0",
     "jinja2>=3.0",
     "markdown>=3.5",
     "httpx>=0.27",
-    "tree-sitter>=0.21,<0.22",
-    "tree-sitter-languages==1.9.1",
+    "PyJWT[crypto]>=2.10,<3",
+    # @implements REQ-273: one tree-sitter stack shared with the plugin.
+    "tree-sitter>=0.23",
+    "tree-sitter-language-pack>=1.10",
     "numpy>=2.0",
-    "fastembed>=0.4",
-    "langgraph>=1.2",
-    "langchain-core>=1.0",
+    "ladybug>=0.22",
+    # @implements COM-2851: PEP 440 comparison of release versions.
+    "packaging>=23.0",
+    # @implements COM-2853: finds the project servers an update restarts.
+    "psutil>=6.0",
 ]
 
 [project.optional-dependencies]
+# @implements REQ-281: embedding search is optional; the core installs without it.
+embeddings = [
+    "fastembed>=0.4",
+    "onnxruntime",
+]
+server = [
+    "neo4j>=5.0",
+]
 dev = [
+    # `python -m pip check` in the REQ-273 install check.
+    "pip>=24.0",
+    # Build real wheel/sdist artifacts in the release packaging tests.
+    "setuptools>=77",
+    "wheel",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
     "pytest-xdist>=3.0",
+    "pytest-timeout>=2.3",
+    "psutil>=6.0",
     "ruff>=0.6",
+    # `python -m mypy <file>` in type-check acceptance criteria (COM-2221).
+    "mypy>=1.10",
     "openpyxl>=3.0",
+    "openai>=1.50",
+    # @implements CON-163 -- «Record demo» drives this package on the stand; locked so the runner's
+    # shared venv (keyed by uv.lock) keeps it through every job's `uv sync`.
+    "playwright>=1.49",
+    # @implements REQ-280 -- REQ-280#AC-4 runs the uv binary (fetch a 3.15 interpreter, sync an isolated
+    # environment from uv.lock); the runner job's python3.14 venv gets it on PATH through this extra.
+    "uv>=0.5",
 ]
-pro = [
+plugins = [
     "redis>=5.0",
     "cryptography>=42.0",
 ]
@@ -57,36 +95,75 @@ exclude = ["src.plugins*", "src.plugins.*"]
 
 [tool.setuptools.package-data]
 data = ["**/*"]
-src = ["codegen/templates/*.j2"]
+src = ["codegen/templates/*.j2", "mcp/snapshot.schema.json", "ui/frontend_dist/**/*"]
 
-[tool.setuptools.data-files]
-"share/spec-editor" = ["packages/vscode-extension/spec-editor-vscode-1.4.0.vsix"]
+# @implements REQ-280, REQ-280#AC-4 -- ladybug's cp315 source build requires OpenSSL 3.
+# Prefer Homebrew's OpenSSL 3 without disabling CMake's system search on Linux.
+[tool.uv.extra-build-variables]
+ladybug = { CMAKE_PREFIX_PATH = "/opt/homebrew/opt/openssl@3:/usr/local/opt/openssl@3" }
+# fastuuid 0.14.0 (litellm) has no cp315 wheel and pins PyO3 0.26, whose version check stops at 3.14;
+# build it against the stable ABI on 3.15.
+fastuuid = { PYO3_USE_ABI3_FORWARD_COMPATIBILITY = "1" }
 
 [tool.pytest.ini_options]
+# @implements REQ-107: per-test limit of 300 s (pytest-timeout) for every pytest run
+timeout = 300
 asyncio_mode = "auto"
-testpaths = ["tests"]
-addopts = "-v --tb=short"
+# A bare `pytest -k ...` from the repo root collects the core suite AND the
+# own suite of every installed plugin (same `plugins/*/tests` glob the
+# Makefile's `test-plugins` target walks). A glob that matches nothing is
+# silently skipped, so a checkout with no plugins installed is unaffected,
+# and `make test` (which passes `tests/` explicitly) never sees this list.
+testpaths = ["tests", "plugins/*/tests"]
+addopts = "-v --tb=short --dist loadgroup -m 'not slow'"
+# @implements REQ-151: slow tests (the 856k-event memory budget) are deselected by default;
+# the release check runs them with `pytest -m slow`.
+markers = ["slow: long-running tests excluded from the default run, run by the release check"]
 
 # ── Parallel execution (pytest-xdist) ──
 # Run: pytest -n auto          (one worker per CPU core)
 # Run: pytest -n 4             (exactly 4 workers)
-# Run: pytest -n auto --dist loadscope  (group by file, safer for port-heavy tests)
+# Tests marked @pytest.mark.serial all run in one group on one worker (--dist loadgroup, REQ-223)
 #
-# xdist ensures each worker gets isolated temp dirs.
-# Tests within the same file always run sequentially on one worker,
-# so hardcoded ports within a single test file are safe.
+# The root conftest isolates state before collection. Use worker_port for
+# subprocess listeners, or bind port 0 for in-process servers.
 #
-# To skip parallel for specific CI jobs, use: pytest -p no:xdist
+# To run serially, use: pytest -n 0
 
 [tool.ruff]
 target-version = "py312"
 
+[tool.ruff.lint.isort]
+known-first-party = ["src", "data", "tests"]
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "C4", "SIM"]
+# Rules whose fixes are not behaviour-neutral (re-exports, import order side effects,
+# exception chaining, enum bases) or are purely stylistic; the formatter owns line length.
+ignore = ["E501", "E402", "E741", "E731", "F401", "F811", "F841", "B007", "B023", "B024", "B027", "B904", "B905", "C401", "C408", "N801", "N806", "N817", "N818", "SIM102", "SIM103", "SIM105", "SIM108", "SIM115", "SIM117", "SIM118", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+# @implements COM-1269 -- an __init__.py import is a re-export, never counted as unused
+"__init__.py" = ["F401"]
 
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
+
+# A file given on the command line is checked; the modules it imports are
+# analysed but not reported, so `mypy <file>` judges that file alone (COM-2221).
+# `mypy src` still reports every file under src/.
+[tool.mypy]
+follow_imports = "silent"
+ignore_missing_imports = true
+
+# Owner decision 2026-11-10: the only mypy findings left in src/ sit inside native-contract
+# functions of src/storage/filesystem.py (_fast_parse_file, FilesystemStorage._rebuild_index),
+# whose source text may not change until a declared contract change works (SRC-BUG-1349).
+# Remove this override once those functions can be edited.
+[[tool.mypy.overrides]]
+module = "src.storage.filesystem"
+disable_error_code = ["no-redef", "arg-type", "assignment"]
 
 [tool.coverage.run]
 source = ["src"]

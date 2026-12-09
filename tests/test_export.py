@@ -7,8 +7,6 @@ from the CLI command layer.
 import tempfile
 from pathlib import Path
 
-import pytest
-
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 
@@ -118,10 +116,13 @@ class TestExportSRS:
 
             pipeline = pipeline_from_config(
                 {"gatherer": "srs", "formatter": "markdown", "transport": "file"},
-                storage, proj,
+                storage,
+                proj,
             )
             _, _ = pipeline.run(
-                storage, tpl, proj,
+                storage,
+                tpl,
+                proj,
                 transport_config={"output": output},
             )
 
@@ -147,10 +148,13 @@ class TestExportSRS:
 
             pipeline = pipeline_from_config(
                 {"gatherer": "srs", "formatter": "markdown", "transport": "file"},
-                storage, proj,
+                storage,
+                proj,
             )
             _, _ = pipeline.run(
-                storage, tpl, proj,
+                storage,
+                tpl,
+                proj,
                 transport_config={"output": output},
             )
 
@@ -182,10 +186,13 @@ class TestExportHTML:
 
             pipeline = pipeline_from_config(
                 {"gatherer": "srs", "formatter": "jinja2", "transport": "file"},
-                storage, proj,
+                storage,
+                proj,
             )
             _, _ = pipeline.run(
-                storage, srs_tpl, proj,
+                storage,
+                srs_tpl,
+                proj,
                 format_config={"template": str(html_tpl)},
                 transport_config={"output": output},
             )
@@ -272,11 +279,14 @@ class TestExportEmptyProject:
 
             pipeline = pipeline_from_config(
                 {"gatherer": "srs", "formatter": "markdown", "transport": "file"},
-                storage, proj,
+                storage,
+                proj,
             )
             # Should not crash on empty project
             _, _ = pipeline.run(
-                storage, tpl, proj,
+                storage,
+                tpl,
+                proj,
                 transport_config={"output": output},
             )
             assert Path(output).exists()

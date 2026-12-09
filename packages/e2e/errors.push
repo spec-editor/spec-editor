@@ -1,0 +1,56 @@
+ole", (m) = if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", (e) =(e.message));
+  page.on("request", (r) =
+    if (r.method() !== "POST" || !new URL(r.url()).pathname.endsWith("/mcp")) return;
+    const body = r.postDataJSON();
+    if (body?.method !== "tools/call") return;
+    calls.push({ name: body.params.name, key: `${body.params.name}:${JSON.stringify(body.params.arguments ?? {})}` });
+    started.set(r, { name: body.params.name, t: Date.now() });
+  });
+  page.on("requestfinished", (r) =
+    const s = started.get(r);
+    if (s) timings.push({ name: s.name, ms: Date.now() - s.t });
+  });
+  return { errors, calls, timings };
+}
+
+for (const time of TIMES) {
+  for (const media of MEDIA) {
+    test(`${time} x ${media} loads with every tool answering within 2 s, each called once @screen-load-budget`, async ({ page }, testInfo) =
+      const w = watch(page);
+      await openElementViewByUrl(page, { time, media });
+      await expect.poll(() = { timeout: 10_000 }).toBeGreaterThan(0);
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(1000);
+      for (const t of w.timings) expect(t.ms, `${t.name} answered in ${t.ms} ms`).toBeLessThan(BOUND_MS);
+      const seen = new Map<string, number>();
+      for (const c of w.calls) seen.set(c.key, (seen.get(c.key) ?? 0) + 1);
+      const repeated = [...seen].filter(([, n]) = ).map(([k, n]) = x${n}`);
+      expect(repeated, "no load-time tool is called twice with the same arguments").toEqual([]);
+      expect(w.errors).toEqual([]);
+      await testInfo.attach(`${time}-${media}`, { body: await page.screenshot(), contentType: "image/png" });
+    });
+  }
+}
+
+Running 12 tests using 2 workers
+
+  ✓   2 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget design × text (4.9s)
+  ✓   1 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 design × text answers every load call within 2 s @screen-load-budget (4.8s)
+  ✓   3 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget design × image (4.1s)
+  ✓   4 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 design × image answers every load call within 2 s @screen-load-budget (4.2s)
+  ✓   5 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget design × dynamic (4.3s)
+  ✓   6 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 design × dynamic answers every load call within 2 s @screen-load-budget (4.3s)
+  ✓   7 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget run × text (4.1s)
+  ✓   8 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 run × text answers every load call within 2 s @screen-load-budget (4.2s)
+  ✓   9 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget run × image (4.3s)
+  ✓  10 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 run × image answers every load call within 2 s @screen-load-budget (4.3s)
+  ✓  11 [e2e] › tests/screen-load-budget.spec.ts:38:5 › @screen-load-budget six time × media screens load within budget › @screen-load-budget run × dynamic (4.1s)
+  ✓  12 [e2e] › tests/s59-screen-load-budget.spec.ts:16:3 › S59 run × dynamic answers every load call within 2 s @screen-load-budget (4.2s)
+
+  12 passed (1.4m)
+
+run folder:   /home/ton/gitlab-runner/builds/3nnuq8sPr/0/spec-editor/spec-editor-runs-empty/packages/e2e/runs/2026-11-17_00-20-07-1kj8UD
+summary:      /home/ton/gitlab-runner/builds/3nnuq8sPr/0/spec-editor/spec-editor-runs-empty/packages/e2e/runs/2026-11-17_00-20-07-1kj8UD/summary.md
+report:       npx playwright show-report /home/ton/gitlab-runner/builds/3nnuq8sPr/0/spec-editor/spec-editor-runs-empty/packages/e2e/runs/2026-11-17_00-20-07-1kj8UD/report
+

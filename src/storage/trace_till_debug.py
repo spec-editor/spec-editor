@@ -1,0 +1,130 @@
+"""MOD-011.trace_till_debug: from a failure with a ``trace_id`` to evidence.
+
+Raises the element's trace level to debug on a host for a limited ``ttl``
+(COM-569 ``set_trace``), and — once the failure has been reproduced —
+returns the inputs and outputs of the run's operations (COM-571
+``runtime_trace``) and attaches them to the SRC-BUG element or
+``contract_drift`` remark. The level returns to the element default by
+itself when the ``ttl`` expires (COM-569 ``get_trace``).
+
+
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from src.mcp.runtime_tools import runtime_trace
+from src.storage.trace_config import set_trace
+from src.tracing import implements, implements_module
+
+implements_module("COM-572")
+
+
+if TYPE_CHECKING:
+    from src.storage.adapter import StorageAdapter
+
+
+@implements("COM-572", "COM-572.trace_till_debug")
+def trace_till_debug(
+    project_path: str | Path,
+    *,
+    element: str,
+    host: str,
+    ttl: float,
+    trace_id: str | None = None,
+    storage: StorageAdapter | None = None,
+    attach_to: str | None = None,
+) -> dict[str, Any]:
+    """Raise ``element`` to debug on ``host`` for ``ttl`` seconds.
+
+    Without ``trace_id`` only the level is raised (call again after the
+    failure is reproduced). With ``trace_id`` the run's operation inputs and
+    outputs are returned, and when ``attach_to`` (a SRC-BUG or
+    ``contract_drift`` remark id) and ``storage`` are given they are stored
+    in that element's ``trace_evidence`` attribute.
+
+
+
+    """
+    result: dict[str, Any] = {
+        "element": element,
+        "host": host,
+        "level": "debug",
+        "ttl": ttl,
+    }
+    missing: list[str] = []
+    try:
+        raised = set_trace(
+            project_path, element=element, host=host, level="debug", ttl=ttl
+        )
+    except Exception as exc:  # never block the caller
+        raised = {"error": str(exc)}
+    if "error" in raised:
+        result["level"] = None
+        missing.append(f"set_trace: {raised['error']}")
+
+    if trace_id:
+        result["trace_id"] = trace_id
+        try:
+            trace = runtime_trace(project_path, trace_id=trace_id)
+        except Exception as exc:
+            trace = {"error": str(exc)}
+        if "error" in trace:
+            missing.append(f"runtime_trace: {trace['error']}")
+            result["operations"] = []
+            result["chain"] = []
+        else:
+            result["operations"] = trace["operations"]
+            result["chain"] = [
+                {"element": op["element_id"], "operation": op["operation"]}
+                for op in trace["operations"]
+            ]
+    elif not missing:
+        return result
+    else:
+        missing.append("trace_id not set: failure not reproduced")
+
+    if missing:
+        result["evidence_missing"] = "; ".join(missing)
+
+    if attach_to and storage is not None and trace_id:
+        try:
+            target = storage.read_element(attach_to)
+            evidence: dict[str, Any] = {
+                "trace_id": trace_id,
+                "operations": result["operations"],
+            }
+            if missing:
+                evidence["evidence_missing"] = result["evidence_missing"]
+            target.attributes["trace_evidence"] = evidence
+            storage.write_element(target, dedupe_by_title=False)
+            result["attached_to"] = attach_to
+        except Exception as exc:
+            result["attach_error"] = str(exc)
+    return result
+
+
+#: Debug window opened when a task goes blocked or a verify fails.
+FAILURE_TRACE_TTL = 900.0
+FAILURE_TRACE_HOST = "dev"
+
+
+@implements("COM-572", "COM-572.trace_till_debug")
+def raise_debug_on_failure(
+    project_path: str | Path, element_id: str, trace_id: str | None = None
+) -> None:
+    """Raise ``element_id`` to debug with a ``ttl`` after a blocked task or a
+    failed verify, so the reproduction leaves a ``runtime_trace``.
+
+
+
+    """
+    trace_till_debug(
+        project_path,
+        element=element_id,
+        host=FAILURE_TRACE_HOST,
+        ttl=FAILURE_TRACE_TTL,
+        trace_id=trace_id,
+    )

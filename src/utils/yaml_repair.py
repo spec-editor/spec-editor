@@ -17,7 +17,9 @@ import re
 
 import yaml
 
-_KV_LINE = re.compile(r"^(?P<indent>\s*(?:-\s+)?)(?P<key>[A-Za-z_][\w-]*):\s+(?P<value>.*?)\s*$")
+_KV_LINE = re.compile(
+    r"^(?P<indent>\s*(?:-\s+)?)(?P<key>[A-Za-z_][\w-]*):\s+(?P<value>.*?)\s*$"
+)
 _LEAVE_ALONE_PREFIX = ("'", '"', "[", "{", "|", ">", "&", "*", "!")
 
 
@@ -40,7 +42,9 @@ def repair_yaml_text(text: str) -> str:
     for line in text.splitlines():
         m = _KV_LINE.match(line)
         if m and _needs_quotes(m.group("value")):
-            out.append(f"{m.group('indent')}{m.group('key')}: {_quote(m.group('value'))}")
+            out.append(
+                f"{m.group('indent')}{m.group('key')}: {_quote(m.group('value'))}"
+            )
         else:
             out.append(line)
     return "\n".join(out) + ("\n" if text.endswith("\n") else "")

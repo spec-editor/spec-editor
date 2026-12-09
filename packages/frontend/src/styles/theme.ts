@@ -9,36 +9,36 @@
 
 export const colors = {
   bg: {
-    page: "#0f0f1a",
-    panel: "#16213e",
-    input: "#1a1a2e",
+    page: "var(--bg)",
+    panel: "var(--bg-panel)",
+    input: "var(--bg-input)",
   },
   border: {
-    default: "#333",
-    subtle: "#222",
-    accent: "#4A90D9",
-    separator: "#2a2a4a",
+    default: "var(--border)",
+    subtle: "var(--border-subtle)",
+    accent: "var(--accent)",
+    separator: "var(--border-subtle)",
   },
   text: {
-    primary: "#eee",
-    secondary: "#ccc",
-    tertiary: "#aaa",
-    muted: "#888",
-    dim: "#666",
-    subtle: "#555",
-    placeholder: "#444",
-    error: "#faa",
+    primary: "var(--text)",
+    secondary: "var(--text-secondary)",
+    tertiary: "var(--text-tertiary)",
+    muted: "var(--text-muted)",
+    dim: "var(--text-dim)",
+    subtle: "var(--text-dim)",
+    placeholder: "var(--text-dim)",
+    error: "var(--error-text)",
   },
   accent: {
-    primary: "#4A90D9",
-    success: "#4CAF50",
-    warning: "#FFA726",
-    error: "#f44336",
+    primary: "var(--accent)",
+    success: "var(--success)",
+    warning: "var(--warning)",
+    error: "var(--error)",
   },
   interactive: {
     hover: "rgba(74, 144, 217, 0.08)",
     selected: "rgba(74, 144, 217, 0.15)",
-    errorBg: "#3e1a1a",
+    errorBg: "var(--error-bg)",
   },
 } as const;
 
@@ -66,6 +66,8 @@ export const font = {
 export const STATUS_COLORS: Record<string, string> = {
   draft: colors.text.muted,
   reviewed: colors.accent.primary,
+  // @implements COM-2397
+  tested: colors.accent.warning,
   confirmed: colors.accent.success,
   deprecated: colors.accent.error,
 };
@@ -76,14 +78,14 @@ export const STATUS_COLORS: Record<string, string> = {
  * swarm overlay's per-agent ring, the org graph). Order matters for
  * `colorForAgent`'s hashing but not otherwise. */
 export const AGENT_COLOR_PALETTE: readonly string[] = [
-  "#4A90D9", // blue
-  "#4CAF50", // green
-  "#FFA726", // amber
-  "#AB47BC", // purple
-  "#26C6DA", // cyan
-  "#EF5350", // red
-  "#8D6E63", // brown
-  "#7CB342", // olive
+  "var(--agent-0)",
+  "var(--agent-1)",
+  "var(--agent-2)",
+  "var(--agent-3)",
+  "var(--agent-4)",
+  "var(--agent-5)",
+  "var(--agent-6)",
+  "var(--agent-7)",
 ];
 
 /** Deterministic (same key -> same color, across renders/sessions) color
@@ -99,15 +101,40 @@ export function colorForAgent(key: string): string {
   return AGENT_COLOR_PALETTE[index];
 }
 
+// @implements WID-086 — aspect labels use the methodology display name
 export const ASPECT_LABELS: Record<string, string> = {
   sources: "📄 Sources",
   modules: "🧩 Modules",
   user_scenarios: "👤 User Scenarios",
-  user_interface: "🖥️ UI States",
-  ui_states: "🖥️ UI States",
+  user_interface: "🖥️ User Interface",
   data_entities: "🗄️ Data Entities",
   nfr: "⚡ Non-Functional",
   non_functional: "⚡ Non-Functional",
   implementation: "🔧 Implementation",
   metrics: "📊 Metrics",
 };
+
+/** Resolve a `var(--name)` reference (or a plain colour) to its computed
+ * value on the document root, for consumers that cannot take CSS variables
+ * (Mermaid theme variables, luminance maths). Returns "" when unresolvable. */
+export function resolveColor(value: string): string {
+  const m = /^var\((--[\w-]+)\)$/.exec(value.trim());
+  if (!m) return value;
+  if (typeof document === "undefined") return "";
+  return getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim();
+}
+
+function luminance(hex: string): number {
+  const c = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+/** Black or white, whichever has the higher contrast against the fill (>= 4.5:1 for every health fill).
+ * @implements WID-086 */
+export function textOn(fill: string): string {
+  const l = luminance(resolveColor(fill));
+  return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) ? "var(--on-health-dark)" : "var(--on-health-light)";
+}

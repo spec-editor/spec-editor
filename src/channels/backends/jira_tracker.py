@@ -28,7 +28,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.channels.http_helpers import get_aiohttp, http_get, http_post
 from src.channels.models import ChannelConfig, LifecycleEvent, TrackerItem
 from src.channels.tracker_channel import TrackerChannel
 
@@ -52,6 +51,7 @@ class JiraTrackerChannel(TrackerChannel):
         """
         if not self._url or not self._token:
             import sys
+
             print("[jira] Missing url/token in channel config", file=sys.stderr)
             return []
 
@@ -66,7 +66,7 @@ class JiraTrackerChannel(TrackerChannel):
             }
             jql = f"project={self._project_key} AND labels=spec-editor"
             url = f"{self._url.rstrip('/')}/rest/api/3/search"
-            params = {"jql": jql, "maxResults": 50}
+            params = {"jql": jql, "maxResults": "50"}
 
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=headers, params=params) as resp:
@@ -74,36 +74,43 @@ class JiraTrackerChannel(TrackerChannel):
                         data = await resp.json()
                         for issue in data.get("issues", []):
                             fields = issue.get("fields", {})
-                            status_name = (
-                                fields.get("status", {}).get("name", "")
+                            status_name = fields.get("status", {}).get("name", "")
+                            issues.append(
+                                TrackerItem(
+                                    id=issue.get("key", ""),
+                                    title=fields.get("summary", ""),
+                                    description=(fields.get("description", {}) or {})
+                                    .get("content", [{}])[0]
+                                    .get("content", [{}])[0]
+                                    .get("text", "")
+                                    if isinstance(fields.get("description"), dict)
+                                    else str(fields.get("description", "")),
+                                    status=status_name,
+                                    labels=fields.get("labels", []),
+                                    assignee=(fields.get("assignee", {}) or {}).get(
+                                        "displayName"
+                                    ),
+                                    url=f"{self._url.rstrip('/')}/browse/{issue.get('key', '')}",
+                                    raw=issue,
+                                )
                             )
-                            issues.append(TrackerItem(
-                                id=issue.get("key", ""),
-                                title=fields.get("summary", ""),
-                                description=(
-                                    fields.get("description", {}) or {}
-                                ).get("content", [{}])[0].get("content", [{}])[0].get("text", "")
-                                if isinstance(fields.get("description"), dict)
-                                else str(fields.get("description", "")),
-                                status=status_name,
-                                labels=fields.get("labels", []),
-                                assignee=(
-                                    fields.get("assignee", {}) or {}
-                                ).get("displayName"),
-                                url=f"{self._url.rstrip('/')}/browse/{issue.get('key', '')}",
-                                raw=issue,
-                            ))
                     else:
                         import sys
+
                         print(
                             f"[jira] HTTP {resp.status} from {url}",
                             file=sys.stderr,
                         )
         except ImportError:
             import sys
-            print("[jira] aiohttp not installed — install with: pip install aiohttp", file=sys.stderr)
+
+            print(
+                "[jira] aiohttp not installed — install with: pip install aiohttp",
+                file=sys.stderr,
+            )
         except Exception as exc:
             import sys
+
             print(f"[jira] pull failed: {exc}", file=sys.stderr)
 
         return issues
@@ -114,9 +121,7 @@ class JiraTrackerChannel(TrackerChannel):
             return False
 
         # Map element status back to Jira status
-        reverse_map = {
-            v: k for k, v in self._config.mapping.get("status", {}).items()
-        }
+        reverse_map = {v: k for k, v in self._config.mapping.get("status", {}).items()}
         jira_status = reverse_map.get(event.new_status, "")
         if not jira_status:
             return True  # no mapping — nothing to push
@@ -158,10 +163,7 @@ class JiraTrackerChannel(TrackerChannel):
                 # Optionally add a comment
                 comment_on = self._config.response.get("comment_on", [])
                 if event.event_type in comment_on and event.message:
-                    from src.channels.models import LifecycleEvent
-                    payload["update"] = {
-                        "comment": [{"add": {"body": event.message}}]
-                    }
+                    payload["update"] = {"comment": [{"add": {"body": event.message}}]}
 
                 async with session.post(
                     transitions_url, headers=headers, json=payload
@@ -169,6 +171,7 @@ class JiraTrackerChannel(TrackerChannel):
                     return resp.status in (200, 204)
         except Exception as exc:
             import sys
+
             print(f"[jira] push failed: {exc}", file=sys.stderr)
             return False
 

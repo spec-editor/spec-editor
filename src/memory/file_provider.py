@@ -30,9 +30,9 @@ from pathlib import Path
 
 from src.agents.registry import MemoryPolicy
 from src.config import get_logger
-from src.journal.context import emit as journal_emit
 from src.memory.base import MemoryProvider
 from src.providers.base import ToolDef, make_tool_params
+from src.tracing import emit_op_event, implements
 
 logger = get_logger(__name__)
 
@@ -190,7 +190,9 @@ class FileMemoryProvider(MemoryProvider):
             )
         ]
 
+    @implements("MOD-013")
     def handle_tool_call(self, name: str, args: dict, agent_key: str) -> str:
+        """"""
         if name != "memory":
             return json.dumps({"error": f"Unknown memory tool: {name}"})
 
@@ -269,7 +271,9 @@ class FileMemoryProvider(MemoryProvider):
 
         _atomic_write(path, new_text)
 
-        journal_emit(
+        emit_op_event(
+            "memory/write",
+            "info",
             "memory/write",
             {
                 "target": target,
@@ -280,6 +284,10 @@ class FileMemoryProvider(MemoryProvider):
             },
             project_path=self._project_path,
             agent=agent_key,
+            element_id="MOD-013",
+            delivery=True,
+            operation="memory/write",
+            outcome="ok",
         )
 
         return json.dumps(
@@ -288,6 +296,7 @@ class FileMemoryProvider(MemoryProvider):
 
     # ── Delegation ledger ─────────────────────────────────────────────
 
+    @implements("MOD-013")
     def on_delegation(
         self,
         task: str,
@@ -304,6 +313,7 @@ class FileMemoryProvider(MemoryProvider):
         line per delegation outcome — most recent last. Bounded to the last
         20 lines and 800 chars (oldest dropped first); best-effort, never
         raises (mirrors every other lifecycle hook in this class).
+
         """
         path = self._personal_path(agent_key)
         entries = _parse_entries(self._read(path))
@@ -338,7 +348,9 @@ class FileMemoryProvider(MemoryProvider):
         chars_after = len(new_text)
         _atomic_write(path, new_text)
 
-        journal_emit(
+        emit_op_event(
+            "memory/write",
+            "info",
             "memory/write",
             {
                 "target": "personal",
@@ -349,4 +361,8 @@ class FileMemoryProvider(MemoryProvider):
             },
             project_path=self._project_path,
             agent=agent_key,
+            element_id="MOD-013",
+            delivery=True,
+            operation="memory/write",
+            outcome="ok",
         )

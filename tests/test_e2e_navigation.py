@@ -1,6 +1,6 @@
-"""Playwright end-to-end test: the OSS shell's single "Spec" section tab
-(task 9.1's original multi-tab strip, now just "Spec" — see
-below), its own sub-view tabs, and "tree follows the aspect" (task 9.2).
+"""Playwright end-to-end test: the axis matrix (WID-012), which replaced the
+"Spec" section tab and its sub-view tabs described below (WID-013 is
+deprecated), and "tree follows the aspect" (task 9.2).
 
 The web frontend is split into an OSS shell (``packages/frontend``)
 that registers only its own "Spec" section (``shell/specSection.ts``:
@@ -25,8 +25,9 @@ keeps the network busy forever) mirrors ``tests/test_e2e_diff_views.py``.
 
 The fixture project is a small, purpose-built one (like
 ``test_e2e_diff_views.py``'s own ``_build_diff_project``, not the shared
-``scripts/e2e_fixture.py`` project): the real ``methodology.yaml`` (for a
-real "modules" aspect + "Modules" chip), one module (``MOD-1``), one
+``scripts/e2e_fixture.py`` project): the real ``methodology.yaml``, or the
+shipped template in a tree without one (for a "modules" aspect + "Modules"
+chip), one module (``MOD-1``), one
 implementation element (``IMP-1``) and one source element (``SRC-BP-1``),
 all written directly via ``storage.write_element``. ``IMP-1`` and
 ``SRC-BP-1`` are not targets of this file's own test; ``SRC-BP-1``'s
@@ -41,7 +42,6 @@ plugin-provided Agents tab needs to have something real to show.
 from __future__ import annotations
 
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -49,6 +49,18 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
+
+from src.config._data_path import data_path
+from src.tracing import verifies
+
+pytestmark = pytest.mark.usefixtures("loopback_listener")
+
+from tests.installation_isolation import (
+    allocate_worker_port,
+    package_workspace,
+    start_mcp_http,
+    stop_process,
+)
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -81,7 +93,12 @@ def _build_navigation_project(target_dir: Path) -> Path:
     project = target_dir
     project.mkdir(parents=True, exist_ok=True)
     (project / "source").mkdir(exist_ok=True)
-    shutil.copy(REPO_ROOT / "methodology.yaml", project / "methodology.yaml")
+    source = REPO_ROOT / "methodology.yaml"
+    if not source.is_file():  # the project model is not published
+        source = data_path("methodologies/waterfall.yaml")
+    shutil.copy(source, project / "methodology.yaml")
+    # The server is started by the project key (COM-1361).
+    (project / "project.yaml").write_text("key: t\n", encoding="utf-8")
 
     storage = FilesystemStorage(project)
 
@@ -114,7 +131,9 @@ def _build_navigation_project(target_dir: Path) -> Path:
                     "plan": [],
                 }
             },
-            relationships={"implements": [RelationshipEntry(role="implements", target=MOD_ID)]},
+            relationships={
+                "implements": [RelationshipEntry(role="implements", target=MOD_ID)]
+            },
         ),
         dedupe_by_title=False,
     )
@@ -144,9 +163,7 @@ def _build_navigation_project(target_dir: Path) -> Path:
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return allocate_worker_port()
 
 
 def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
@@ -165,31 +182,24 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
 
 
 def _start_mcp(project_path: str, mcp_port: int) -> subprocess.Popen:
-    return subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"from src.mcp.server import mcp_server; "
-            f"mcp_server(path='{project_path}', transport='http', port={mcp_port}, host='127.0.0.1')",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
+    return start_mcp_http(project_path, mcp_port)
 
 
 def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
     import os
 
-    frontend_dir = REPO_ROOT / "packages" / "frontend"
+    frontend_dir = package_workspace("frontend")
     env = os.environ.copy()
-    env["SPEC_MCP_PORT"] = str(mcp_port)
+    # The /api/mcp proxy takes the stand's full MCP address (REQ-112).
+    env["SPEC_MCP_URL"] = f"http://127.0.0.1:{mcp_port}/mcp"
+    env["SPEC_NEXT_DIST_DIR"] = ".next"
     return subprocess.Popen(
         ["npm", "run", "dev", "--", "-p", str(frontend_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(frontend_dir),
         env=env,
+        start_new_session=True,
     )
 
 
@@ -198,31 +208,36 @@ def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
 # =============================================================================
 
 
-
 def _capabilities_has_ui_plugin(mcp_port: int) -> bool:
     """True when the fixture MCP server reports any plugin with a UI."""
     import json
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{mcp_port}/capabilities", timeout=5) as r:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{mcp_port}/capabilities", timeout=5
+        ) as r:
             data = json.load(r)
     except Exception:
         return False
-    return any(
-        (p.get("ui") or {}).get("manifest_url")
-        for p in data.get("plugins", [])
-    )
+    return any((p.get("ui") or {}).get("manifest_url") for p in data.get("plugins", []))
 
+
+@verifies("REQ-216", "COM-2817", note="the pinned build is a macOS application.")
 def test_spec_section_tab_and_tree_follows_aspect(tmp_path: Path) -> None:
-    """The app bar renders exactly one section tab ("Spec" — no Pro bundle
-    loaded), that section's own sub-view tabs (Diagram/Trace map),
-    "tree follows the aspect" (9.2), and view-mode persistence across a
-    reload."""
+    """The axis matrix (WID-012) that replaced the section and sub-view tabs,
+    "tree follows the aspect" (9.2), and the view kept by its address across
+    a reload (REQ-193, REQ-180).
+
+
+    """
     if sync_playwright is None:
         pytest.skip("playwright is not installed")
     if not CHROME_BINARY.exists():
-        pytest.skip(f"Chromium test binary not found at {CHROME_BINARY}")
+        pytest.skip(
+            f"macOS Chromium test binary not found at {CHROME_BINARY} "
+            f"(platform: {sys.platform})"
+        )
 
     project = _build_navigation_project(tmp_path / "e2e-nav-project")
     mcp_port = _free_port()
@@ -234,13 +249,17 @@ def test_spec_section_tab_and_tree_follows_aspect(tmp_path: Path) -> None:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
 
         frontend_proc = _start_frontend(mcp_port, frontend_port)
-        assert _wait_for_http(frontend_port, timeout=30.0), "Frontend dev server didn't start"
+        assert _wait_for_http(frontend_port, timeout=30.0), (
+            "Frontend dev server didn't start"
+        )
 
         base_url = f"http://127.0.0.1:{frontend_port}/"
 
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(executable_path=str(CHROME_BINARY), headless=True)
+                browser = pw.chromium.launch(
+                    executable_path=str(CHROME_BINARY), headless=True
+                )
             except PlaywrightError as exc:
                 pytest.skip(f"Could not launch Chromium test binary: {exc}")
                 return
@@ -250,39 +269,31 @@ def test_spec_section_tab_and_tree_follows_aspect(tmp_path: Path) -> None:
                 page.add_init_script(f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};")
                 page.goto(base_url, wait_until="load")
 
-                # ── App bar: exactly one section tab ("Spec") — the OSS
-                # shell only ever registers its own Spec section; Agents/Ops
-                # only exist once a Pro bundle loads (not the case here). ──
-                section_tabs = page.locator('[data-testid="section-tabs"] [role="tab"]')
-                section_tabs.first.wait_for(state="visible", timeout=15000)
-                # The OSS shell registers only Spec; a plugin bundle (served
-                # by the fixture MCP when a UI-bearing plugin is installed)
-                # adds Agents and Ops. Decide from the server's own
-                # capabilities so this test is valid in both layouts.
-                expected_tabs = 3 if _capabilities_has_ui_plugin(mcp_port) else 1
-                # Wait for the plugin loader to actually settle
+                # ── Axis matrix (WID-012): it replaced the section tabs
+                # (WID-013, deprecated) and the sub-view tabs. Wait for the
+                # plugin loader to actually settle
                 # (`window.__specEditor.plugins.status`, set by
                 # `shell/pluginLoader.ts`'s `startPluginLoad`) instead of a
-                # fixed sleep "hoping" a Pro bundle had enough time to
+                # fixed sleep "hoping" a plugin bundle had enough time to
                 # register — deterministic and as fast as the real load is.
                 page.wait_for_function(
                     "() => window.__specEditor && window.__specEditor.plugins "
                     "&& window.__specEditor.plugins.status === 'ready'",
                     timeout=15000,
                 )
-                assert section_tabs.count() == expected_tabs, (
-                    f"expected {expected_tabs} section tab(s) for this server "
-                    f"(UI plugin {'present' if expected_tabs == 3 else 'absent'}), "
-                    f"got {section_tabs.count()}"
+                page.locator('[data-testid="axis-switcher"]').wait_for(
+                    state="visible", timeout=15000
                 )
-                page.locator('[data-testid="section-tab-spec"]').wait_for(
-                    state="visible", timeout=5000
-                )
-
-                # ── View bar: the Spec section's own sub-view tabs (Diagram,
-                # Trace map) — the only two views the OSS shell registers. ──
-                for mode in ("diagram", "trace"):
-                    page.locator(f'[data-testid="subview-tab-{mode}"]').wait_for(
+                # The bare root opens Inbox (REQ-193), whose media column
+                # offers Text only; choosing Design brings back the full
+                # Design/Run × Text/Graph matrix.
+                for cell in ("time-design", "time-run", "media-text"):
+                    page.locator(f'[data-testid="axis-{cell}"]').wait_for(
+                        state="visible", timeout=10000
+                    )
+                page.locator('[data-testid="axis-time-design"]').click()
+                for cell in ("media-text", "media-image"):
+                    page.locator(f'[data-testid="axis-{cell}"]').wait_for(
                         state="visible", timeout=10000
                     )
                 page.screenshot(path=str(tmp_path / "view-switcher.png"))
@@ -299,7 +310,9 @@ def test_spec_section_tab_and_tree_follows_aspect(tmp_path: Path) -> None:
                 mod_item.wait_for(state="visible", timeout=10000)
                 page.screenshot(path=str(tmp_path / "reqs-modules-expanded.png"))
 
-                only_aspect_toggle = page.locator('[data-testid="tree-only-aspect-toggle"]')
+                only_aspect_toggle = page.locator(
+                    '[data-testid="tree-only-aspect-toggle"]'
+                )
                 only_aspect_toggle.wait_for(state="visible", timeout=5000)
                 only_aspect_toggle.click()
                 # The "sources" group (the SRC-BP-1 fixture element lives
@@ -313,35 +326,28 @@ def test_spec_section_tab_and_tree_follows_aspect(tmp_path: Path) -> None:
                 modules_group.wait_for(state="visible", timeout=5000)
                 page.screenshot(path=str(tmp_path / "reqs-only-aspect-filtered.png"))
 
-                # ── State persists across reload: the view mode (generic
-                # shell localStorage persistence — unrelated to any
-                # plugin-provided view; the plugin's own e2e suite covers
-                # its views). ──
-                page.evaluate(
-                    "() => { window.localStorage.setItem('specEditor.viewMode', 'trace'); }"
+                # ── State persists across reload through the address: the
+                # bare root opens Inbox whatever was saved, a named address
+                # is honoured (REQ-193). Design × Graph with view=trace is
+                # the Tracing tile (REQ-180). ──
+                page.goto(
+                    f"{base_url}?time=design&media=image&view=trace", wait_until="load"
+                )
+                page.locator('[data-testid="view-trace"]').wait_for(
+                    state="visible", timeout=15000
                 )
                 page.reload(wait_until="load")
                 page.locator('[data-testid="view-trace"]').wait_for(
                     state="visible", timeout=15000
                 )
-                section_tab_spec = page.locator('[data-testid="section-tab-spec"]')
-                section_tab_spec.wait_for(state="visible", timeout=15000)
-                classes = section_tab_spec.get_attribute("class") or ""
-                assert "active" in classes, (
-                    f"expected Spec tab to be active after reload, class={classes!r}"
+                trace_tile = page.locator('[data-testid="axis-view-trace"]')
+                trace_tile.wait_for(state="visible", timeout=15000)
+                assert trace_tile.get_attribute("aria-selected") == "true", (
+                    "expected the Tracing tile to stay selected after reload"
                 )
                 page.screenshot(path=str(tmp_path / "persisted-state.png"))
             finally:
                 browser.close()
     finally:
-        if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-        mcp_proc.terminate()
-        try:
-            mcp_proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            mcp_proc.kill()
+        stop_process(frontend_proc, process_group=True)
+        stop_process(mcp_proc)

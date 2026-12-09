@@ -1,0 +1,35 @@
+# Merge the provider and models into config/llm.models.yaml. Check model slugs
+# available on your Google login with:
+#   spec-editor account models --provider gemini-subscription
+# Prices below are EXAMPLE INTERNAL ACCOUNTING WEIGHTS, not Google prices or
+# subscription allowance estimates. Replace with your policy.
+version: 1
+providers:
+  gemini-subscription: {}
+default_provider:
+  provider: gemini-subscription
+models:
+  - id: gemini-neon
+    provider: gemini-subscription
+    model: gemini-4-neon
+    price: {input_per_m: 1.0, output_per_m: 1.0}
+    efforts: {low: 1.0, medium: 1.5, high: 2.0, xhigh: 3.0}
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: false
+    max_cost_usd: 3.0
+  - id: gemini-carbon
+    provider: gemini-subscription
+    model: gemini-4-carbon
+    price: {input_per_m: 2.0, output_per_m: 2.0}
+    efforts: {low: 1.0, medium: 1.5, high: 2.0}
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: false
+    max_cost_usd: 4.5
+  - id: antigravity-opus
+    provider: gemini-subscription
+    model: claude-opus-5-5
+    price: {input_per_m: 1.5, output_per_m: 1.5}
+    efforts: {low: 1.0, medium: 1.5, high: 2.0}
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: true
+    max_cost_usd: 3.0

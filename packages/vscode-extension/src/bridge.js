@@ -146,6 +146,22 @@
     });
   };
 
+  // Uncaught exceptions and rejected promises never reach console.error, so
+  // the section smoke (COM-2022) would miss them: report them the same way.
+  window.addEventListener("error", function (e) {
+    v.postMessage({
+      type: "log",
+      text: "ERROR: uncaught " + (e.message || (e.error && e.error.message) || "error"),
+    });
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    var r = e.reason;
+    v.postMessage({
+      type: "log",
+      text: "ERROR: unhandled rejection " + ((r && r.message) || r),
+    });
+  });
+
   window.loadMermaid = function (cb) {
     if (window.mermaid) {
       cb(window.mermaid);
@@ -154,21 +170,8 @@
     var s = document.createElement("script");
     s.src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js";
     s.onload = function () {
-      window.mermaid.initialize({
-        startOnLoad: false,
-        theme: "dark",
-        maxEdges: 3000,
-        maxTextSize: 90000,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        themeVariables: {
-          primaryColor: "#4A90D9",
-          primaryTextColor: "#eee",
-          lineColor: "#888",
-          secondaryColor: "#16213e",
-          tertiaryColor: "#1a1a2e",
-        },
-      });
+      // REQ-129: the theme (base + CSS-variable themeVariables) is set by
+      // MermaidDiagram on every render, so it follows the theme switch.
       cb(window.mermaid);
     };
     document.head.appendChild(s);
@@ -316,149 +319,130 @@
     panY = 0;
     applyTransform();
   }
-  (function waitArea() {
-    var a = document.querySelector(".diagram-area");
-    if (a) {
-      a.style.position = "relative";
-      var btns = document.createElement("div");
-      btns.style.cssText =
-        "position:absolute;top:4px;right:4px;display:flex;gap:3px;z-index:10";
+  function installDiagramControls(a) {
+    a.style.position = "relative";
+    var btns = document.createElement("div");
+    btns.style.cssText =
+      "position:absolute;top:4px;right:4px;display:flex;gap:3px;z-index:10";
 
-      function refreshDiagram() {
-        // Post a message to the same window so the React app picks it up
-        // (v.postMessage goes to VSCode host, not to the window listener).
-        window.postMessage({ type: "specEditor", event: "refreshDiagram" }, "*");
-      }
+    function refreshDiagram() {
+      // Post a message to the same window so the React app picks it up
+      // (v.postMessage goes to VSCode host, not to the window listener).
+      window.postMessage({ type: "specEditor", event: "refreshDiagram" }, "*");
+    }
 
-      // Relation scope toggle: internal / external / all
-      var scopeModes = ["internal", "external", ""];
-      var scopeLabels = ["Ri", "Re", "R"];
-      var scopeIdx = 0;
-      var btnR = document.createElement("button");
+    // Relation scope toggle: internal / external / all
+    var scopeModes = ["internal", "external", ""];
+    var scopeLabels = ["Ri", "Re", "R"];
+    var scopeIdx = 0;
+    var btnR = document.createElement("button");
+    btnR.textContent = scopeLabels[scopeIdx];
+    btnR.title = "Relations: internal only";
+    btnR.style.cssText =
+      "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#2a3a5a;color:#8af;cursor:pointer;padding:0;text-align:center";
+    btnR.onclick = function () {
+      scopeIdx = (scopeIdx + 1) % 3;
       btnR.textContent = scopeLabels[scopeIdx];
-      btnR.title = "Relations: internal only";
-      btnR.style.cssText =
-        "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#2a3a5a;color:#8af;cursor:pointer;padding:0;text-align:center";
-      btnR.onclick = function () {
-        scopeIdx = (scopeIdx + 1) % 3;
-        btnR.textContent = scopeLabels[scopeIdx];
-        window.__SPEC_EDITOR_RELATION_SCOPE__ = scopeModes[scopeIdx];
-        if (scopeModes[scopeIdx] === "") {
-          btnR.style.background = "#222";
-          btnR.style.color = "#aaa";
-          btnR.title = "Relations: all (click to change)";
-        } else {
-          btnR.style.background = "#2a3a5a";
-          btnR.style.color = "#8af";
-          btnR.title =
-            "Relations: " + scopeModes[scopeIdx] + " (click to change)";
-        }
-        refreshDiagram();
-      };
-      // Set initial scope to internal
       window.__SPEC_EDITOR_RELATION_SCOPE__ = scopeModes[scopeIdx];
-      btns.appendChild(btnR);
+      if (scopeModes[scopeIdx] === "") {
+        btnR.style.background = "#222";
+        btnR.style.color = "#aaa";
+        btnR.title = "Relations: all (click to change)";
+      } else {
+        btnR.style.background = "#2a3a5a";
+        btnR.style.color = "#8af";
+        btnR.title =
+          "Relations: " + scopeModes[scopeIdx] + " (click to change)";
+      }
+      refreshDiagram();
+    };
+    // Set initial scope to internal
+    window.__SPEC_EDITOR_RELATION_SCOPE__ = scopeModes[scopeIdx];
+    btns.appendChild(btnR);
 
-      // Auto-refresh toggle
-      var btnA = document.createElement("button");
-      btnA.textContent = "A";
-      btnA.title = "Auto-refresh OFF";
-      btnA.style.cssText =
-        "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#222;color:#aaa;cursor:pointer;padding:0;text-align:center";
-      btnA._auto = false;
-      btnA._dirty = false;
-      btnA.onclick = function () {
-        btnA._auto = !btnA._auto;
+    // Auto-refresh toggle
+    var btnA = document.createElement("button");
+    btnA.textContent = "A";
+    btnA.title = "Auto-refresh OFF";
+    btnA.style.cssText =
+      "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#222;color:#aaa;cursor:pointer;padding:0;text-align:center";
+    btnA._auto = false;
+    btnA._dirty = false;
+    btnA.onclick = function () {
+      btnA._auto = !btnA._auto;
+      if (btnA._auto) {
+        btnA.style.background = "#2a5a2a";
+        btnA.style.color = "#5f5";
+        btnA.title = "Auto-refresh ON";
+        if (btnA._dirty) {
+          refreshDiagram();
+          btnA._dirty = false;
+        }
+      } else {
+        btnA.style.background = "#222";
+        btnA.style.color = "#aaa";
+        btnA.title = "Auto-refresh OFF";
+      }
+    };
+
+    // Listen for elementsChanged from VSCode host
+    function onElementsChanged(e) {
+      var m = e.data;
+      if (m && m.type === "specEditor" && m.event === "elementsChanged") {
         if (btnA._auto) {
-          btnA.style.background = "#2a5a2a";
-          btnA.style.color = "#5f5";
-          btnA.title = "Auto-refresh ON";
-          if (btnA._dirty) {
-            refreshDiagram();
-            btnA._dirty = false;
-          }
+          refreshDiagram();
         } else {
-          btnA.style.background = "#222";
-          btnA.style.color = "#aaa";
-          btnA.title = "Auto-refresh OFF";
+          btnA._dirty = true;
+          btnA.style.background = "#5a3a00";
+          btnA.style.color = "#fa0";
+          btnA.title = "Diagram outdated — click to refresh";
         }
-      };
+      }
+    }
+    window.addEventListener("message", onElementsChanged);
 
-      // Listen for elementsChanged from VSCode host
-      window.addEventListener("message", function (e) {
-        var m = e.data;
-        if (m && m.type === "specEditor" && m.event === "elementsChanged") {
-          if (btnA._auto) {
-            refreshDiagram();
-          } else {
-            btnA._dirty = true;
-            btnA.style.background = "#5a3a00";
-            btnA.style.color = "#fa0";
-            btnA.title = "Diagram outdated — click to refresh";
-          }
-        }
-      });
+    btns.appendChild(btnA);
 
-      btns.appendChild(btnA);
+    var btnW = document.createElement("button");
+    btnW.textContent = "W";
+    btnW.title = "Fit Width";
+    btnW.style.cssText =
+      "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#222;color:#aaa;cursor:pointer;padding:0;text-align:center";
+    btnW.onclick = fitWidth;
+    btns.appendChild(btnW);
+    // Download SVG button
+    var btnD = document.createElement("button");
+    btnD.innerHTML = "&#8595;";
+    btnD.title = "Download SVG";
+    btnD.style.cssText = btnW.style.cssText;
+    btnD.onclick = function () {
+      var svg = document.querySelector(".diagram-area svg");
+      if (!svg) return;
+      var clone = svg.cloneNode(true);
+      var data = new XMLSerializer().serializeToString(clone);
+      v.postMessage({ type: "downloadSvg", svg: data });
+    };
+    btns.appendChild(btnD);
+    a.appendChild(btns);
+    return function () { window.removeEventListener("message", onElementsChanged); };
+  }
 
-      var btnW = document.createElement("button");
-      btnW.textContent = "W";
-      btnW.title = "Fit Width";
-      btnW.style.cssText =
-        "width:22px;height:22px;font-size:11px;font-weight:700;line-height:1;border:1px solid #555;border-radius:3px;background:#222;color:#aaa;cursor:pointer;padding:0;text-align:center";
-      btnW.onclick = fitWidth;
-      btns.appendChild(btnW);
-      // Download SVG button
-      var btnD = document.createElement("button");
-      btnD.innerHTML = "&#8595;";
-      btnD.title = "Download SVG";
-      btnD.style.cssText = btnW.style.cssText;
-      btnD.onclick = function () {
-        var svg = document.querySelector(".diagram-area svg");
-        if (!svg) return;
-        var clone = svg.cloneNode(true);
-        var data = new XMLSerializer().serializeToString(clone);
-        v.postMessage({ type: "downloadSvg", svg: data });
-      };
-      btns.appendChild(btnD);
-      a.appendChild(btns);
-    } else setTimeout(waitArea, 200);
-  })();
-
-  // Re-fit on resize (panel resize, metrics toggle, etc.)
-  (function observeResize() {
-    var ro = new ResizeObserver(function () {
-      // Debounce — wait for resize to settle
-      clearTimeout(ro._timer);
-      ro._timer = setTimeout(function () {
-        fitWidth();
-      }, 150);
-    });
-    (function wait() {
-      var a = document.querySelector(".diagram-area");
-      if (a) {
-        ro.observe(a);
-      } else setTimeout(wait, 500);
-    })();
-  })();
-
-  (function autoFit() {
-    var s = document.querySelector(".diagram-area svg");
-    if (s) {
-      setTimeout(function () {
-        s.style.transform = "";
-        var a = document.querySelector(".diagram-area");
-        var ab = a.getBoundingClientRect();
-        var sb = s.getBoundingClientRect();
-        if (sb.width && sb.height) {
-          scale = Math.min(ab.width / sb.width, ab.height / sb.height, 2);
-          panX = 0;
-          panY = 0;
-          applyTransform();
-        }
-      }, 300);
-    } else setTimeout(autoFit, 200);
-  })();
+  var resizeObserver = new ResizeObserver(fitWidth);
+  var diagramLifecycle = window.settleDiagramView(document, function (message) {
+    v.postMessage(message);
+  }, {
+    onArea: function (area) {
+      resizeObserver.disconnect();
+      var cleanup = installDiagramControls(area);
+      resizeObserver.observe(area);
+      return function () { cleanup(); resizeObserver.disconnect(); };
+    },
+    onDrawn: fitWidth,
+  });
+  window.addEventListener("pagehide", function () {
+    diagramLifecycle.dispose();
+    resizeObserver.disconnect();
+  }, { once: true });
 
   var errObs = new MutationObserver(function () {
     var b = document.querySelector(".error-banner");
@@ -470,13 +454,8 @@
       });
     }
   });
-  setTimeout(function () {
-    errObs.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-  }, 500);
+  errObs.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  window.addEventListener("pagehide", function () { errObs.disconnect(); }, { once: true });
 })();
 
 // Global JS error reporter — sends all uncaught errors to VSCode log
@@ -493,156 +472,6 @@ window.addEventListener("unhandledrejection", function (e) {
   if (e.reason && e.reason.stack) msg += "\n" + e.reason.stack;
   (window.__vscodeApi || v).postMessage({ type: "log", text: msg });
 });
-
-// Tracing: report React render state
-(function traceReact() {
-  var attempts = 0;
-  function check() {
-    attempts++;
-    var area = document.querySelector(".diagram-area");
-    var svg = area && area.querySelector("svg");
-    var chips = document.querySelectorAll(".aspect-chips .chip");
-    var errorBanner = document.querySelector(".error-banner");
-    var msg = "[TRACE] attempt " + attempts;
-    msg += " chips=" + chips.length;
-    msg += " area=" + !!area;
-    msg += " svg=" + !!svg;
-    msg +=
-      " error=" +
-      (errorBanner ? errorBanner.textContent.trim().substring(0, 80) : "none");
-    (window.__vscodeApi || v).postMessage({ type: "log", text: msg });
-    if (!svg && attempts < 15) setTimeout(check, 1000);
-  }
-  setTimeout(check, 2000);
-})();
-
-// Notify VSCode when diagram area gets SVG content
-(function notifyReady() {
-  var done = false;
-  function check() {
-    if (done) return;
-    var svg = document.querySelector(".diagram-area svg");
-    if (svg) {
-      done = true;
-      (window.__vscodeApi || v).postMessage({
-        type: "log",
-        text: "[READY] diagram SVG detected in DOM",
-      });
-    } else {
-      setTimeout(check, 500);
-    }
-  }
-  setTimeout(check, 1500);
-})();
-
-// Signal to VS Code that diagram is ready (SVG in DOM)
-(function signalDiagramReady() {
-  var done = false;
-  function check() {
-    if (done) return;
-    var svg = document.querySelector(".diagram-area svg");
-    if (svg) {
-      done = true;
-      (window.__vscodeApi || v).postMessage({
-        type: "diagramReady",
-        svgCount: document.querySelectorAll(".diagram-area svg").length,
-      });
-      console.log(
-        "[bridge] diagramReady sent, SVG count=" +
-          document.querySelectorAll(".diagram-area svg").length,
-      );
-    } else {
-      setTimeout(check, 500);
-    }
-  }
-  setTimeout(check, 2000);
-})();
-
-// Monitor diagram rendering — check if Mermaid.render actually produces SVG
-(function monitorRender() {
-  var origRender = window.mermaid && window.mermaid.render;
-  if (!origRender) {
-    // Mermaid not loaded yet — wait and retry
-    var checkCount = 0;
-    var checkInterval = setInterval(function () {
-      checkCount++;
-      if (window.mermaid && window.mermaid.render) {
-        clearInterval(checkInterval);
-        wrapRender(window.mermaid);
-      } else if (checkCount > 60) {
-        clearInterval(checkInterval);
-        console.log("[bridge] Mermaid never loaded after 60 attempts");
-      }
-    }, 1000);
-    return;
-  }
-  wrapRender(window.mermaid);
-
-  function wrapRender(m) {
-    var orig = m.render.bind(m);
-    m.render = function (id, code) {
-      console.log(
-        "[bridge] mermaid.render CALLED id=" +
-          id +
-          " code_preview=" +
-          (code || "").substring(0, 50),
-      );
-      var promise = orig(id, code);
-      promise
-        .then(function (result) {
-          var svgLen = result && result.svg ? result.svg.length : 0;
-          console.log(
-            "[bridge] mermaid.render RESOLVED id=" + id + " svg_len=" + svgLen,
-          );
-        })
-        .catch(function (err) {
-          console.log(
-            "[bridge] mermaid.render REJECTED id=" +
-              id +
-              " error=" +
-              ((err && err.message) || err),
-          );
-        });
-      return promise;
-    };
-  }
-})();
-
-// Aggressive SVG checker — runs every 500ms forever until SVG found
-(function aggressiveSvgCheck() {
-  var attempts = 0;
-  var done = false;
-  function check() {
-    if (done) return;
-    attempts++;
-    var area = document.querySelector(".diagram-area");
-    var svg = area && area.querySelector("svg");
-    if (svg) {
-      done = true;
-      (window.__vscodeApi || v).postMessage({
-        type: "diagramReady",
-        svgCount: 1,
-        attempts: attempts,
-      });
-      console.log(
-        "[bridge] AGGRESSIVE: SVG found after " + attempts + " attempts",
-      );
-    } else {
-      if (attempts <= 5 || attempts % 10 === 0) {
-        console.log(
-          "[bridge] AGGRESSIVE check #" +
-            attempts +
-            ": area=" +
-            !!area +
-            " svg=" +
-            !!svg,
-        );
-      }
-      setTimeout(check, 500);
-    }
-  }
-  setTimeout(check, 500);
-})();
 
 // Diagram type validator: checks backend + mermaid.render
 // Validate diagram types for an aspect.
@@ -849,27 +678,4 @@ window._validateDiagramTypes = function (aspect) {
     },
     true,
   );
-})();
-
-// Clean up Mermaid error text nodes left in diagram-area
-(function cleanupErrors() {
-  setInterval(function () {
-    var area = document.querySelector(".diagram-area");
-    if (!area) return;
-    var walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
-    var node;
-    while ((node = walker.nextNode())) {
-      if (
-        node.textContent &&
-        (node.textContent.indexOf("Syntax error") !== -1 ||
-          node.textContent.indexOf("mermaid version") !== -1)
-      ) {
-        node.textContent = "";
-        // Also remove parent if it's a text/SVG element holding the error
-        var p = node.parentElement;
-        if (p && (p.tagName === "text" || p.tagName === "tspan"))
-          p.textContent = "";
-      }
-    }
-  }, 2000);
 })();

@@ -1,0 +1,7 @@
+Playwright e2e report
+======================
+Spec: workspace-files-panel.spec.ts
+Status: passed
+Duration: 4.2s
+Screenshots: 1
+Video: clip.webm

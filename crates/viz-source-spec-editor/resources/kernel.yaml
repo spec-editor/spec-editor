@@ -1,0 +1,495 @@
+# ============================================================================
+# _kernel.yaml — invariant part of the methodology (contract 6.5a).
+#
+# NOT a selectable methodology (the leading "_" excludes it from
+# MethodologyManager.list_available() and from `spec-editor init` choices
+# — see src/config/methodology.py / src/cli/commands_init.py).
+#
+# This is the subset of `aspects` (element types + relationship types) and
+# `common_attributes` (attributes available on every element, e.g.
+# `operations` — COM-537) that spec-editor's own Python code depends on
+# BY NAME — e.g.
+# `element_type == "host"` in src/deploy/record.py and
+# src/mcp/journal_tools.py, `element_type="source"` in
+# src/cli/commands_ingest.py, `"code_artifact"`/`"test_case"` in
+# src/mcp/verifier.py, relationship roles `implements`/`tested_by`/
+# `deployed_to`/`violates` in src/gates/risk.py and src/mcp/journal_tools.py,
+# `resolves` (IMP -> SRC-BUG) consumed by the delivery formulator/
+# promoter. Every catalog methodology, and every generated one (6.5c), is
+# expected to contain this kernel verbatim.
+#
+# `check_kernel(methodology)` (src/config/methodology.py) compares a
+# methodology against this file and returns the missing items; the
+# loader (`load_methodology`) logs it as a warning, `spec-editor
+# validate` reports it as a warning line. The blocks below are copied
+# VERBATIM from data/methodologies/waterfall.yaml (aspects `sources` and
+# `implementation`) — keep them in sync by hand if that file's kernel
+# aspects ever change.
+# ============================================================================
+
+name: _kernel
+version: "1.0"
+description: "Invariant kernel aspects (sources, implementation) that spec-editor's own code depends on by name. Not a selectable methodology."
+# @implements COM-537 — attribute available on every element regardless of
+# aspect/element_type, declared once here rather than duplicated per element
+# type or split into a separate catalog/registry. An operation's name is a
+# verb per Product/naming-conventions.md; it is addressed together with the
+# owning element (COM-294.classify_limit).
+# @implements COM-484.declare_operations — each entry carries a name unique
+# within the element, a description of what the object does and its inputs;
+# entries live in the element's own file, no history or run results.
+common_attributes:
+  - name: operations
+    type: list
+    title: "Operations of this element — each item: name (verb, unique in the element), description (what it does), inputs (what it accepts), outputs, errors, pre, post, trace"
+  - name: operations_reason
+    type: string
+    title: "Reason an element with code declares an explicit empty operations: [] (COM-540)"
+  # @implements COM-569 — `trace` here is only the default value; the current
+  # per-host level lives in tracestorage (set_trace), never in the element file.
+  - name: trace
+    type: string
+    title: "Default trace level of this element (COM-537); a host config record (COM-569) overrides it — see MOD-005.get_trace"
+    values: [error, warn, info, debug, trace]
+  # @implements COM-559 — optional requirement attributes with an enum of
+  # allowed values, declared once here like `operations` (COM-537) rather
+  # than duplicated per element type or split into a separate catalog.
+  - name: risk_level
+    type: string
+    title: "Risk level of this requirement (optional): low, medium, high, critical"
+    values: [low, medium, high, critical]
+  - name: verification_method
+    type: string
+    title: "How this requirement is verified (optional): analysis, inspection, demonstration, test"
+    values: [analysis, inspection, demonstration, test]
+aspects:
+  - name: sources
+    title: Source Requirements
+    description:
+      "Original requirements extracted from external sources (documents,
+      chats, PDFs). Source elements serve as traceability anchors: every specification
+      element references its origin via derived_from. Sources are immutable — they
+      cannot be deleted, only deprecated. They do not participate in structural relationships.
+
+      "
+    element_types:
+      - name: source
+        title: Source Requirement
+        attributes:
+          - name: source_file
+            type: string
+            title: Original source file name
+          - name: priority
+            type: string
+            title: Priority (high, medium, low)
+          - name: environment
+            type: string
+            title: Host element id (HOST-*) where the incident was observed
+          - name: signature
+            type: string
+            title: Dedup signature of (module, level, normalized message)
+          - name: owner_approved
+            type: boolean
+            title: The owner ordered this work (set by human provenance at creation)
+          - name: approved_by
+            type: object
+            title: "{actor, time, note} of the human provenance that approved the source"
+          - name: occurrences
+            type: number
+            title: Number of times this incident has occurred
+          - name: window
+            type: object
+            title: "{first_seen, last_seen}"
+          - name: trace_ids
+            type: list
+            title: Trace IDs associated with this incident
+          - name: detected_by
+            type: string
+            title: "loki | file | health_check | acceptance_test | manual"
+          - name: kind
+            type: string
+            title: "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)"
+          - name: screen
+            type: string
+            title: Screen route or title where the breakpoint was captured
+          - name: widget
+            type: string
+            title: Captured element's spec-id (data-spec-id), when the product marks it up
+          - name: element_path
+            type: string
+            title: DOM / accessibility path to the captured element
+          - name: data_snapshot
+            type: string
+            title: sha256 of the stored state snapshot blob (journal/blobs)
+          - name: screenshot
+            type: string
+            title: sha256 of the stored screenshot asset (journal/assets), empty if screenshots are disabled
+          - name: reporter
+            type: string
+            title: Owner name who captured this breakpoint (resolved from the hook token)
+          - name: captured_at
+            type: string
+            title: ISO-8601 timestamp of capture, as sent by the SDK
+          - name: app
+            type: string
+            title: Captured product/app identifier
+          - name: app_version
+            type: string
+            title: Captured app version
+          - name: note
+            type: string
+            title: Optional one-line note the reporter typed at capture time
+          - name: session_id
+            type: string
+            title: Groups captures from one browsing session in the inbox
+          - name: dialogue_status
+            type: string
+            title: "dialogue_status: captured | described | formulated | closed"
+          - name: captures
+            type: list
+            title: History of individual captures merged into this breakpoint by signature
+          - name: binding_status
+            type: string
+            title: "about-binding status (8.2): exact | confirmed | pending"
+          - name: lifecycle_state
+            type: string
+            title: "Breakpoint lifecycle_state (FIE-022): active | obsolete | removed (required, default active on capture; `removed` is terminal and never listed on the board)"
+    relationship_types:
+      - name: violates
+        title: Incident violates requirement
+        source_aspects:
+          - sources
+        target_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+        cardinality: many-to-many
+      - name: about
+        title: Breakpoint is about a UI element or data entity
+        source_aspects:
+          - sources
+        target_aspects:
+          - user_interface
+          - data_entities
+        cardinality: many-to-many
+      # @implements COM-845 — declare_source_dependency: the only record
+      # of a source's dependency on other sources.
+      - name: depends_on
+        title: Source depends on other sources (COM-845, declare_source_dependency)
+        source_aspects:
+          - sources
+        target_aspects:
+          - sources
+        cardinality: many-to-many
+  - name: implementation
+    title: Implementation (Code)
+    description:
+      "Requirements-to-code traceability: code artifacts, API endpoints,
+      tests. Code implements requirements (implements). Tests verify requirements (tested_by)."
+    element_types:
+      - name: code_artifact
+        title: Code Artifact (class, function, module)
+        parent: null
+        attributes:
+          - name: file_path
+            type: string
+            title: File path
+          - name: language
+            type: string
+            title: Programming language
+          - name: change_request
+            type: object
+            title: "origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan"
+      - name: api_endpoint
+        title: API Endpoint
+        parent: null
+        attributes:
+          - name: method
+            type: string
+            title: HTTP method (GET, POST, ...)
+          - name: route
+            type: string
+            title: Route (/api/sites)
+      - name: test_case
+        title: Test Case
+        parent: null
+        attributes:
+          - name: test_type
+            type: string
+            title: Test type (unit, integration, e2e)
+          - name: framework
+            type: string
+            title: Framework (pytest, jest, ...)
+          - name: kind
+            type: string
+            title: "kind: deterministic | judge"
+          - name: command
+            type: string
+            title: "Shell command that must exit 0 (pytest -k ..., npm test -- ...)"
+          - name: judge_prompt
+            type: string
+            title: Instruction for the LLM judge when kind=judge
+          - name: expected
+            type: string
+            title: Expected observable outcome
+      - name: build_artifact
+        title: Build Artifact
+        parent: null
+        attributes:
+          - name: build_command
+            type: string
+            title: How to build (e.g. make build-core, npm run package)
+          - name: output
+            type: string
+            title: Produced artifact (e.g. *.whl, *.vsix, Docker image)
+          - name: tool
+            type: string
+            title: Build tool (docker, twine, vsce, npm, pip)
+          - name: inputs
+            type: string
+            title: Input files/dirs (e.g. src/, packages/vscode-extension/)
+      # @implements REQ-086 — host (HOST-*) replaces environment/deployment;
+      # `kind` is required and limited to dev / test / prod.
+      - name: host
+        title: "Host (dev / test / prod stand)"
+        parent: null
+        attributes:
+          - name: kind
+            type: string
+            required: true
+            values: [dev, test, prod]
+            title: "Kind: dev, test, prod"
+          - name: commit
+            type: string
+            title: Current commit deployed on the host
+          - name: deployed_at
+            type: string
+            title: ISO timestamp of the last deploy
+          - name: plan_id
+            type: string
+            title: Delivery plan the host serves
+          - name: deploy_failed
+            type: boolean
+            title: The last deploy of the host failed (cleared by the next success)
+          - name: deploy_failed_count
+            type: number
+            title: Consecutive failed deploys of the host
+          - name: deploy_failed_at
+            type: string
+            title: ISO timestamp of the last failed deploy
+          - name: deploy_failed_cause
+            type: string
+            title: Last line of the stderr of the last failed deploy of the host (COM-1075)
+          - name: deploy_failed_incident
+            type: string
+            title: Cause for which the Ops tick raised the incident and question after 3 consecutive failed deploys (COM-1075)
+          - name: log_config
+            type: string
+            title: Logging settings of the nodes on this host
+          - name: log_channel
+            type: string
+            title: Name of the log channel in local.yaml that observes this host
+          - name: base_url
+            type: string
+            title: Base URL
+          - name: deploy_command
+            type: string
+            title: Optional shell command devops runs to deploy to this host
+          - name: ui_port
+            type: number
+            title: UI port of the stand
+          - name: mcp_port
+            type: number
+            title: MCP port of the stand
+          - name: mcp_url
+            type: string
+            title: MCP URL of the stand
+          - name: build_root
+            type: string
+            title: Directory the stand is built in
+          - name: revisions_root
+            type: string
+            title: Directory holding the stand's kept revisions
+          - name: keep_revisions
+            type: number
+            title: How many revisions to keep
+          - name: current_revision
+            type: string
+            title: Revision currently served by the stand
+          - name: last_build_inputs
+            type: string
+            title: Inputs hash of the last build
+          - name: owner_role
+            type: string
+            title: Role that may bind the stand's ports
+          # @implements REQ-119 — remote stand attributes; secret_ref only names
+          # a local.yaml/keychain entry, the secret never lands in element files.
+          - name: address
+            type: string
+            title: Remote stand address (ssh user@host or docker context)
+          - name: checkout_path
+            type: string
+            title: Checkout path of the project on the remote stand
+          - name: sync
+            type: string
+            values: [rsync, git]
+            title: "How the tree reaches the remote stand: rsync or git"
+          - name: runner_roles
+            type: list
+            title: Roles that may execute on this host (devops, tester; never coding)
+          - name: capacity
+            type: string
+            title: Capacity hint (cpu/mem)
+          # @implements COM-1279 — machine facts of the installation: the second
+          # layer of the settings parser (src/config/layered_settings.py).
+          - name: installation
+            type: boolean
+            title: This host carries the machine settings of the installation (home project)
+          - name: queue_url
+            type: string
+            title: Task queue URL of this installation
+          - name: server
+            type: object
+            title: Server host/port of this installation
+          - name: mcp
+            type: object
+            title: MCP server settings of this installation
+          - name: log_file
+            type: string
+            title: Log file path on this machine
+          - name: port_range
+            type: list
+            title: Port range of the installation, [first, last]
+          - name: stand_ports
+            type: object
+            title: Ports of the stands of this installation, by stand
+          - name: state_dir
+            type: string
+            title: Path of the state directory of this installation
+          - name: build_store
+            type: string
+            title: Path of the build store of this installation
+          - name: memory_limit
+            type: string
+            title: Memory limit of this installation (e.g. 8G)
+          - name: engine_revision
+            type: string
+            title: Current engine revision of this installation
+          - name: secret_ref
+            type: string
+            title: Name of the ssh key or token entry in local.yaml or the keychain (never the secret)
+    relationship_types:
+      - name: implements
+        title: Implements requirement
+        source_aspects:
+          - implementation
+        target_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+        cardinality: many-to-many
+      - name: tested_by
+        title: Verified by test
+        source_aspects:
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+        target_aspects:
+          - implementation
+        cardinality: many-to-many
+      - name: deployed_to
+        title: Deployed to host
+        source_aspects:
+          - implementation
+        target_aspects:
+          - implementation
+        cardinality: many-to-many
+      - name: resolves
+        title: Change resolves bug (IMP → SRC-BUG)
+        source_aspects:
+          - implementation
+        target_aspects:
+          - sources
+        cardinality: many-to-many
+  - name: metrics
+    title: Business Metrics and Events
+    description: "Kernel part of the metrics aspect: the kpi element type (COM-1156)."
+    element_types:
+      # @implements COM-1156.declare_kpi_type — the current definition only;
+      # targets are the owner's element attributes, never config, and the
+      # element never stores history.
+      - name: kpi
+        title: KPI (key performance indicator)
+        attributes:
+          - name: formula
+            type: string
+            title: "Expression over journal measures cost_usd(role?, kind?), stage_minutes(stage), count(kind, filter), ratio(a, b), median(measure), p90(measure) with a window suffix"
+          - name: window
+            type: string
+            values: ["1h", "24h", "7d"]
+            title: "Window: 1h, 24h, 7d"
+          - name: unit
+            type: string
+            title: Unit of the value
+          - name: target
+            type: number
+            title: Target value
+          - name: direction
+            type: string
+            values: [min, max, range]
+            title: "Direction: min, max, range"
+          - name: tolerance
+            type: number
+            title: Tolerance, percent
+          - name: owner_role
+            type: string
+            title: Role that owns the KPI
+          - name: review_every
+            type: string
+            title: Review period
+          - name: template
+            type: string
+            title: Template the KPI was proposed from (provenance), empty for owner-written KPIs
+    relationship_types:
+      - name: measures
+        title: KPI measures a process, role or element
+        source_aspects:
+          - metrics
+        target_aspects:
+          - modules
+          - data_entities
+          - non_functional
+          - user_scenarios
+          - implementation
+        cardinality: many-to-many
+
+# @implements COM-1156.declare_kpi_templates — starting KPIs proposed at
+# project init, per aspect; `kpi_templates` entries become kpi elements
+# carrying `template` provenance. Targets are placeholders the owner edits.
+kpi_templates:
+  - id: sources-open-bugs
+    aspect: sources
+    title: Open incident sources
+    formula: count(source, open) over 7d
+    window: 7d
+    unit: sources
+    target: 0
+    direction: max
+    tolerance: 10
+    owner_role: project_manager
+    review_every: 7d
+  - id: implementation-cost
+    aspect: implementation
+    title: Coding cost per day
+    formula: cost_usd(coder) over 24h
+    window: 24h
+    unit: USD
+    target: 20
+    direction: max
+    tolerance: 20
+    owner_role: project_manager
+    review_every: 7d

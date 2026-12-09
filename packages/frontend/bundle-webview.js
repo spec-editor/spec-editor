@@ -2,6 +2,7 @@
  * Bundle frontend for VSCode WebView — all JS/CSS inlined.
  * Run after: cd packages/frontend && STATIC_EXPORT=1 npm run build
  * Usage: node bundle-webview.js
+ * @implements CA-012
  */
 const fs = require("fs");
 const path = require("path");

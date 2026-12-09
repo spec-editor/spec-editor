@@ -1,12 +1,9 @@
-"""Agent interface — abstract base for agent implementations.
-
-Allows swapping between current LoopAgent, future LangGraphAgent, etc.
-"""
+"""Agent interface — abstract base for agent implementations."""
 
 from abc import ABC, abstractmethod
-from typing import Callable
+from collections.abc import Callable
 
-from src.providers.base import LLMProvider, LLMResponse, Message, ToolDef
+from src.providers.base import LLMProvider, Message, ToolDef
 
 
 class AgentRunResult:

@@ -9,27 +9,10 @@ class TestContextCompactor:
 
     def test_initial_state(self):
         """New compactor is empty."""
-        c = ContextCompactor(max_llm_calls=5, token_budget=100)
+        c = ContextCompactor()
         assert c.calls == 0
         assert c.total_tokens == 0
-        assert not c.should_compact()
-
-    def test_should_compact_on_llm_calls(self):
-        """Triggers when LLM call limit is reached."""
-        c = ContextCompactor(max_llm_calls=3, token_budget=99999)
-        c.record_llm_call(10, 5)
-        c.record_llm_call(10, 5)
-        assert not c.should_compact()
-        c.record_llm_call(10, 5)
-        assert c.should_compact()
-
-    def test_should_compact_on_token_budget(self):
-        """Triggers when token budget is exceeded."""
-        c = ContextCompactor(max_llm_calls=99, token_budget=100)
-        c.record_llm_call(60, 30)  # 90 tokens
-        assert not c.should_compact()
-        c.record_llm_call(10, 5)  # 105 tokens
-        assert c.should_compact()
+        assert not c.should_compact([])
 
     def test_record_plan_captures_first_message(self):
         """record_plan saves only the first message."""
@@ -51,7 +34,7 @@ class TestContextCompactor:
 
     def test_compact_preserves_system_prompt(self):
         """After compaction, the system prompt is preserved."""
-        c = ContextCompactor(max_llm_calls=1, token_budget=99999)
+        c = ContextCompactor()
         messages = [
             Message(role=MessageRole.SYSTEM, content="SYSTEM"),
             Message(
@@ -69,7 +52,7 @@ class TestContextCompactor:
 
     def test_compact_includes_plan_in_summary(self):
         """Summary contains the plan."""
-        c = ContextCompactor(max_llm_calls=1, token_budget=99999)
+        c = ContextCompactor()
         messages = [
             Message(role=MessageRole.SYSTEM, content="SYS"),
             Message(
@@ -97,3 +80,71 @@ class TestContextCompactor:
         assert c.total_tokens == 0
         assert not c._first_plan
         assert not c._aspect_counts
+
+
+def _hist(n: int) -> list[Message]:
+    msgs = [Message(role=MessageRole.SYSTEM, content="SYS")]
+    for i in range(n):
+        msgs.append(Message(role=MessageRole.USER, content=f"fact-{i}", name="user"))
+        msgs.append(
+            Message(role=MessageRole.ASSISTANT, content=f"ack-{i}", tool_calls=[])
+        )
+    return msgs
+
+
+def test_observation_step_prefix_byte_identical():
+    c = ContextCompactor()
+    first = c.compact(_hist(4), reason="a")
+    block1 = first[1].content
+    second = c.compact(first + _hist(3)[1:], reason="b")
+    assert second[0].content == "SYS"
+    assert second[1].content.startswith(block1)
+
+
+def test_observation_block_early_fact_after_two_steps():
+    c = ContextCompactor()
+    first = c.compact(_hist(4), reason="a")
+    second = c.compact(first + _hist(3)[1:], reason="b")
+    third = c.compact(second + _hist(3)[1:], reason="c")
+    assert "fact-0" in third[1].content
+
+
+def test_prune_only_above_threshold():
+    c = ContextCompactor(observe_threshold=100, prune_threshold=400)
+    out = c.compact(_hist(2), reason="a")
+    assert "fact-0" in out[1].content
+    for _ in range(6):
+        out = c.compact(out + _hist(6)[1:], reason="x")
+    assert "fact-0" not in out[1].content
+
+
+def test_unobserved_tail_threshold_triggers_step():
+    c = ContextCompactor(observe_threshold=50)
+    assert not c.should_compact(_hist(1))
+    assert c.should_compact(_hist(10))
+
+
+async def test_unobserved_tail_threshold_background_prefix_identical():
+    c = ContextCompactor(observe_threshold=50, prune_threshold=10**6)
+    msgs = c.compact(_hist(2), reason="a")
+    block1 = msgs[1].content
+    msgs = msgs + _hist(10)[1:]
+    same = c.step(msgs)
+    assert same is msgs  # step only started; turn path not blocked
+    await c._pending
+    out = c.step(msgs + [Message(role=MessageRole.USER, content="new", name="user")])
+    assert out[0].content == "SYS"
+    assert out[1].content.startswith(block1)
+    assert out[-1].content == "new"
+
+
+def test_pruning_higher_threshold_drops_stale_first():
+    c = ContextCompactor(observe_threshold=100)
+    assert c._prune_threshold > 100
+    text = "\n".join(
+        ["[2026-10-05] [Context compacted: x] | Tokens: 1"]
+        + [f"[2026-10-05] user: fact-{i}" for i in range(3)]
+    )
+    c._prune_threshold = len(text)
+    out = c._prune(text)
+    assert "Context compacted" not in out and "fact-2" in out

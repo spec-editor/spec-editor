@@ -1,0 +1,39 @@
+{
+  "measuredAt": "2026-10-18T08:52:49.230Z",
+  "schemaVersion": 2,
+  "rawBytes": 6952637,
+  "gzipBytes": 753812,
+  "targetRawBytes": 8000000,
+  "elements": 3050,
+  "records": 15510,
+  "sourceRevision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+  "parts": {
+    "summaries": {
+      "rawBytes": 1017183,
+      "gzipBytes": 190920
+    },
+    "projectionData": {
+      "rawBytes": 95429,
+      "gzipBytes": 18143
+    },
+    "relationships": {
+      "rawBytes": 5805516,
+      "gzipBytes": 534447
+    },
+    "methodology": {
+      "rawBytes": 29401,
+      "gzipBytes": 8074
+    }
+  },
+  "environment": {
+    "node": "v24.14.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M1 Max"
+  },
+  "measurement": "UTF-8 compact JSON; gzip default level; frozen real model, identical source revision to accepted v1 capture",
+  "baseline": {
+    "rawBytes": 21728213,
+    "gzipBytes": 2752038
+  }
+}

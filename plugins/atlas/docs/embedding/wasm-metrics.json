@@ -1,0 +1,24 @@
+{
+  "measuredAt": "2026-11-01T03:54:34.966Z",
+  "environment": "Node v24.14.0",
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M1 Max"
+  },
+  "build": "Rust wasm32-unknown-unknown release, wasm-bindgen 0.2.129",
+  "sourceRevision": "05df7da2c098f089e7590537a77c417b27dd5495b35c0f4cb3ce1766a12d1560",
+  "wasmBytes": 1140517,
+  "initializationMs": 14.029167000000008,
+  "compilationMs": 244.73133300000018,
+  "elements": 3050,
+  "records": 15510,
+  "branchJoinFixture": {
+    "elements": 6,
+    "records": 7,
+    "flows": 7,
+    "compilationMs": 0.9546249999998508,
+    "parity": "all projections, validation and trace match native Rust"
+  },
+  "parity": "all projections, validation, trace and supplied coverage match native Rust"
+}

@@ -55,6 +55,7 @@ class TestRoleDefBasics:
         assert role.llm_profile is None
         assert role.analysis is False
         assert role.tools == []
+        assert role.restricted_tools is None
 
     def test_methodology_without_roles_loads_as_before(self):
         m = Methodology(**BASE_METHODOLOGY)
@@ -98,7 +99,7 @@ class TestRoleValidation:
 
     def test_role_skill_not_in_methodology_skills_is_allowed(self):
         """A role's skill need not be declared in the methodology's own
-        top-level `skills:` — skills.yaml may define it later."""
+        top-level `skills:` — the SKILL.md catalog may define it later."""
         data = dict(BASE_METHODOLOGY)
         data["skills"] = []
         data["roles"] = [
@@ -163,8 +164,11 @@ class TestCheckKernel:
         path = tmp_path / "methodology.yaml"
         _write_yaml(path, BASE_METHODOLOGY)
         with caplog.at_level("WARNING"):
-            load_methodology(path)
-        assert any("kernel item" in rec.message for rec in caplog.records)
+            methodology = load_methodology(path)
+        # COM-1193 adds mandatory items before COM-1194 checks for gaps.
+        assert check_kernel(methodology) == []
+        assert ("implementation", "aspect") in methodology._kernel_added
+        assert not any("missing kernel item" in rec.message for rec in caplog.records)
 
     def test_kernel_file_itself_skips_self_check(self):
         """Loading _kernel.yaml directly must not warn about itself (no
@@ -209,7 +213,9 @@ class TestValidateCommandKernelWarning:
         runner = CliRunner()
         result = runner.invoke(cli, ["validate", "-p", str(proj)])
         assert result.exit_code == 0
-        assert "kernel_missing" in result.output
+        # COM-1193 repairs the effective schema before validation.
+        assert check_kernel(load_methodology(proj / "methodology.yaml")) == []
+        assert "kernel_missing" not in result.output
 
     def test_validate_no_kernel_warning_for_full_methodology(self, tmp_path):
         import shutil

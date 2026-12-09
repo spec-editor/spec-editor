@@ -2,9 +2,10 @@
 
 Covers: FileMemoryProvider (add/replace/remove, limits, policy
 enforcement, frozen snapshot, atomic writes), EpisodicProvider
-(incremental indexing, search, prefetch, FTS5-unavailable fallback),
+(incremental indexing, search, prefetch, FTS5-unavailable failure),
 MemoryManager (layer order, stable hashes, journal privacy), and the
 create_memory_manager factory (kill switch, backend: none).
+
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ from src.memory.file_provider import (
     _serialize_entries,
 )
 from src.memory.manager import MemoryManager
+from src.tracing import implements_module, verifies
+
+implements_module("COM-2817", "COM-385", "COM-609")
 
 
 @pytest.fixture(autouse=True)
@@ -411,46 +415,30 @@ class TestEpisodicProvider:
         assert "run/end" in line
         assert "run/start" in line
 
-    def test_fts5_unavailable_falls_back_to_like_scan(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        import src.memory.episodic as episodic_module
+    def test_fts5_unavailable_skips_index_pass(self, tmp_path: Path, monkeypatch):
+        from src.memory import episodic_index
 
-        monkeypatch.setattr(episodic_module, "_fts5_available", lambda: False)
+        real_connect = episodic_index.store.connect
 
-        writer = JournalWriter(tmp_path)
-        writer.append(
-            "delegation/end", {"status": "ok"}, agent="coder-1", elements=["IMP-1"]
+        class NoFTS:
+            """Delegates to the cached journal connection; FTS5 scripts fail."""
+
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def executescript(self, sql):
+                raise sqlite3.OperationalError("no such module: fts5")
+
+        JournalWriter(tmp_path).append("run/start", {})
+        monkeypatch.setattr(
+            episodic_index.store,
+            "connect",
+            lambda *a, **k: NoFTS(real_connect(*a, **k)),
         )
-
-        provider = episodic_module.EpisodicProvider(tmp_path)
-        assert provider._fts5 is False
-        assert provider.index_new() == 1
-
-        results = provider.search("delegation")
-        assert len(results) == 1
-        assert results[0]["kind"] == "delegation/end"
-
-        # Table is a plain table, not a virtual FTS5 one.
-        conn = sqlite3.connect(str(tmp_path / "journal" / "fts.sqlite"))
-        row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name='events'"
-        ).fetchone()
-        assert "VIRTUAL TABLE" not in row[0]
-
-    def test_fts5_fallback_warns_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
-    ):
-        import src.memory.episodic as episodic_module
-
-        monkeypatch.setattr(episodic_module, "_fts5_available", lambda: False)
-        provider = episodic_module.EpisodicProvider(tmp_path)
-        assert provider._warned_fallback is False
-        provider._get_conn()
-        assert provider._warned_fallback is True
-        # Calling again must not flip any state / re-create the table.
-        provider._get_conn()
-        assert provider._warned_fallback is True
+        assert EpisodicProvider(tmp_path).index_new() == 0
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -465,6 +453,7 @@ class TestMemoryManagerAssemble:
         assembled = manager.assemble(persona="PERSONA", task_context="TASK", query="q")
         assert [layer.name for layer in assembled.layers] == [
             "persona",
+            "soul",
             "customer",
             "personal",
             "episodic",
@@ -605,3 +594,1030 @@ class TestCreateMemoryManager:
     def test_resolve_agent_key_falls_back_to_role(self, tmp_path: Path):
         registry = AgentRegistry.load(tmp_path)  # default registry, no "made-up-role"
         assert resolve_agent_key(registry, "made-up-role") == "made-up-role"
+
+    def test_role_memory_provider_always_included(self, tmp_path: Path):
+        manager = create_memory_manager(tmp_path, "a1")
+        names = [p.name for p in manager._providers]
+        assert "role_memory" in names
+
+    def test_soul_glued_into_prompt_separately_from_memory(self, tmp_path: Path):
+        # "coder" is a default-registry agent key whose role ("coding") has a
+        # shipped SOUL.md (COM-054) — its text must land in the assembled
+        # prompt as its own layer, distinct from the MEMORY-snapshot layers.
+        manager = create_memory_manager(tmp_path, "coder")
+        assembled = manager.assemble(persona="PERSONA", query="q")
+        soul_layer = next(layer for layer in assembled.layers if layer.name == "soul")
+        assert soul_layer.chars > 0
+        assert "SOUL" in assembled.text
+        assert "SOUL" not in (manager._providers[0].system_prompt_block("coder") or "")
+
+    def test_unknown_role_gets_empty_soul_not_a_crash(self, tmp_path: Path):
+        manager = create_memory_manager(tmp_path, "a1")
+        assembled = manager.assemble(persona="PERSONA", query="q")
+        soul_layer = next(layer for layer in assembled.layers if layer.name == "soul")
+        assert soul_layer.chars == 0
+
+
+class TestRoleMemoryReadAtTaskStart:
+    @verifies("COM-2085", note="the task-start memory read carries the task id.")
+    def test_role_memory_read_journaled_with_task_id(self, tmp_path: Path):
+        """"""
+        provider = FileMemoryProvider(tmp_path, policy_for=_policy())
+        _call(provider, "add", "personal", content="The build uses Python 3.12.")
+        manager = MemoryManager(tmp_path, "a1", [provider])
+        manager.assemble(persona="P", query="q", task_id="TASK-7")
+
+        events = list(JournalReader(tmp_path).iter_events(kinds=["memory/read"]))
+        assert len(events) == 1
+        assert events[0].payload["task_id"] == "TASK-7"
+        assert events[0].payload["agent"] == "a1"
+
+    @verifies("COM-2206", note="a task id alone is not memory use.")
+    def test_empty_memory_does_not_emit_read(self, tmp_path: Path):
+        """"""
+        manager = MemoryManager(tmp_path, "a1", [])
+        manager.assemble(persona="P", task_id="TASK-7")
+        assert list(JournalReader(tmp_path).iter_events(kinds=["memory/read"])) == []
+
+
+@verifies(
+    "COM-2200", note="positive/negative entries, similar ones within the token bound."
+)
+def test_duty_memory_entries(tmp_path: Path):
+    """"""
+    from src.memory.duty_memory import DutyMemoryStore
+
+    store = DutyMemoryStore(tmp_path)
+    pos = store.record_duty_outcome_memory(
+        "confirmed", "build fails on lint", "rerun ruff", "green"
+    )
+    neg = store.record_duty_outcome_memory(
+        "overridden", "build fails on lint", "ignore", "fixed imports"
+    )
+    assert (pos.polarity, neg.polarity) == ("positive", "negative")
+    store.record_duty_outcome_memory(
+        "missed", "disk full on host", "none", "cleaned logs"
+    )
+    with pytest.raises(ValueError):
+        store.record_duty_outcome_memory("weird", "p", "a", "r")
+
+    text = store.select_duty_memory_for_prompt("build fails on lint again")
+    assert "rerun ruff" in text and "fixed imports" in text
+    assert "disk full" not in text
+    bounded = store.select_duty_memory_for_prompt(
+        "build fails on lint again", token_bound=15
+    )
+    assert 0 < len(bounded.splitlines()) < 2
+
+
+@verifies(
+    "COM-2201", note="candidate after three matching entries, accepted only by a human."
+)
+def test_duty_rule_candidate(tmp_path: Path):
+    """"""
+    from src.memory.duty_memory import DutyMemoryStore
+
+    store = DutyMemoryStore(tmp_path)
+    for _ in range(2):
+        store.record_duty_outcome_memory(
+            "reverted", "flaky e2e", "restart", "fixed test"
+        )
+    assert store.propose_duty_rule_candidate() == []
+    store.record_duty_outcome_memory("reverted", "flaky e2e", "restart", "fixed test")
+    (cand,) = store.propose_duty_rule_candidate()
+    assert store.propose_duty_rule_candidate() == []
+
+    with pytest.raises(PermissionError):
+        store.create_soul("# core", by_human=False)
+    store.create_soul("# core", by_human=True)
+    with pytest.raises(PermissionError):
+        store.accept_candidate(cand.id, by_human=False)
+    assert "Learned rule" not in (tmp_path / "memory/duty/SOUL.md").read_text()
+    store.accept_candidate(cand.id, by_human=True)
+    assert "flaky e2e" in (tmp_path / "memory/duty/SOUL.md").read_text()
+    assert (
+        "role_config_change"
+        in (tmp_path / "memory/duty/config_changes.jsonl").read_text()
+    )
+
+
+@verifies("COM-2206", note="every role gets every mechanism through one path.")
+def test_default_all_roles(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import MECHANISMS, enable_mechanisms_for_role
+
+    for role in ("analyst", "sre", "code-reviewer", "coding"):
+        got = enable_mechanisms_for_role(role)
+        assert got.enabled == MECHANISMS
+    assert enable_mechanisms_for_role("analyst").soul_missing
+    assert "COM-2074" in enable_mechanisms_for_role("analyst").reports[0]
+    assert not enable_mechanisms_for_role("coding").soul_missing
+
+
+@verifies("COM-2207", note="one finding per silent mechanism, none for idle roles.")
+def test_daily_silent_mechanism(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import (
+        MECHANISM_EVENTS,
+        check_mechanisms_daily,
+        confirm_by_live_event,
+    )
+
+    writer = JournalWriter(tmp_path)
+    ts = "2026-11-09T10:00:00.000Z"
+    writer.append("run/start", {}, agent="analyst", ts=ts)
+    writer.append("memory/read", {"agent": "analyst"}, agent="analyst", ts=ts)
+    found = check_mechanisms_daily(tmp_path, ["analyst", "sre"], "2026-11-09")
+    assert {f.role for f in found} == {"analyst"}
+    assert len(found) == len(MECHANISM_EVENTS) - 1
+    assert "memory_read" not in {f.mechanism for f in found}
+
+    # COM-2208: tests alone do not confirm; a live event does.
+    kw = {"tests_passed": True, "prior_status": "reviewed"}
+    assert (
+        confirm_by_live_event(tmp_path, "COM-2085", "memory_read", **kw) == "reviewed"
+    )
+    writer.append(
+        "memory/read", {"agent": "analyst"}, agent="analyst", elements=["COM-2085"]
+    )
+    assert (
+        confirm_by_live_event(tmp_path, "COM-2085", "memory_read", **kw) == "confirmed"
+    )
+    assert (
+        confirm_by_live_event(
+            tmp_path,
+            "COM-2085",
+            "memory_read",
+            tests_passed=False,
+            prior_status="reviewed",
+        )
+        == "reviewed"
+    )
+
+
+def _kinds(tmp_path):
+    from src.journal.reader import JournalReader
+
+    return [e.kind for e in JournalReader(tmp_path).iter_events()]
+
+
+@verifies("COM-2206")
+def test_role_layer_emits_events(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import begin_role_run, finish_role_run
+
+    for role in ("coding", "delivery-coordinator"):
+        begin_role_run(
+            tmp_path, role, run_id=f"r-{role}", soul_version="v3", memory_hits=2
+        )
+        finish_role_run(
+            tmp_path, role, "d1", True, run_id=f"r-{role}", memory_written=True
+        )
+    kinds = _kinds(tmp_path)
+    for k in ("config/version", "memory/read", "memory/write", "outcome/labeled"):
+        assert kinds.count(k) == 2
+    assert "soul/loaded" not in kinds
+    begin_role_run(tmp_path, "sre", run_id="r-sre")
+    finish_role_run(tmp_path, "sre", "d1", False, run_id="r-sre")
+    kinds = _kinds(tmp_path)
+    assert kinds.count("memory/read") == 2 and kinds.count("memory/write") == 2
+
+
+@verifies("COM-2207")
+def test_daily_engine_call_reopen(tmp_path: Path):
+    """"""
+    from src.journal.writer import JournalWriter
+    from src.roles.self_improvement import run_daily_engine_check
+
+    ts = "2026-11-09T10:00:00.000Z"
+    w = JournalWriter(tmp_path)
+    w.append("run/start", {}, agent="analyst", ts=ts)
+    w.append("memory/read", {"agent": "analyst"}, agent="analyst", ts=ts)
+    got = run_daily_engine_check(
+        tmp_path,
+        ["analyst"],
+        "2026-11-09",
+        {"COM-2085": "memory_read", "COM-101": "soul"},
+    )
+    assert got == ["COM-101"]
+
+
+@verifies("COM-2206")
+def test_shared_labeler(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import label_outcome
+
+    assert label_outcome(tmp_path, "sre", "d1", False) == "negative"
+    assert label_outcome(tmp_path, "sre", "d2", True) == "positive"
+    assert _kinds(tmp_path).count("outcome/labeled") == 2
+
+
+@verifies("COM-2369")
+def test_shared_labeler_journal_outcomes(tmp_path: Path):
+    """label_journal_outcome: replan with operator_review is negative with both artefacts."""
+    from src.memory.role_memory import create_role_memory_store
+    from src.roles.self_improvement import label_journal_outcome
+
+    neg = label_journal_outcome(
+        tmp_path,
+        "planner",
+        "manager_action",
+        {
+            "action": "replan",
+            "operator_review": True,
+            "decision": "p1",
+            "original": "plan A",
+            "corrected": "plan B",
+        },
+    )
+    pos = label_journal_outcome(
+        tmp_path,
+        "planner",
+        "plan/accepted",
+        {"decision": "p2", "accepted_first_pass": True},
+    )
+    assert (neg, pos) == ("negative", "positive")
+    assert (
+        label_journal_outcome(
+            tmp_path, "planner", "manager_action", {"action": "replan"}
+        )
+        is None
+    )
+    assert _kinds(tmp_path).count("outcome/labeled") == 2
+    statements = [
+        e.statement for e in create_role_memory_store(tmp_path).list("planner")
+    ]
+    assert (
+        len(statements) == 2 and "plan A" in statements[0] and "plan B" in statements[0]
+    )
+
+
+@verifies("COM-2370")
+def test_role_kpis(tmp_path: Path):
+    """The delivery coordinator's KPIs computed on their window from journal facts:
+    plan parallelism (share of plans with two or more independent FIX tasks, and
+    mean concurrent coder runs) and plan lead time to confirmation."""
+    from datetime import UTC, datetime, timedelta
+
+    from src.roles.self_improvement import define_role_kpis
+
+    now = datetime.now(UTC)
+
+    def at(minutes_ago: float) -> str:
+        return (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    w = JournalWriter(tmp_path)
+    # outside the 7d window: an independent-FIX plan that must not count
+    w.append(
+        "plan/applied",
+        {"plan_id": "P-old", "tasks": [{"id": "FIX-1"}, {"id": "FIX-2"}]},
+        agent="delivery-coordinator",
+        ts=at(60 * 24 * 8),
+    )
+    # P-1: FIX-1 and FIX-2 independent (only a shared prerequisite T1)
+    w.append(
+        "plan/applied",
+        {
+            "plan_id": "P-1",
+            "tasks": [
+                {"id": "T1"},
+                {"id": "FIX-1", "depends_on": ["T1"]},
+                {"id": "FIX-2", "depends_on": ["T1"]},
+            ],
+        },
+        agent="delivery-coordinator",
+        ts=at(100),
+    )
+    # P-2: FIX-2 depends on FIX-1 through T2: no independent pair
+    w.append(
+        "plan/applied",
+        {
+            "plan_id": "P-2",
+            "tasks": [
+                {"id": "FIX-1"},
+                {"id": "T2", "depends_on": ["FIX-1"]},
+                {"id": "FIX-2", "depends_on": ["T2"]},
+            ],
+        },
+        agent="delivery-coordinator",
+        ts=at(90),
+    )
+    # P-3: a single FIX task first, then a revision adding an independent second one
+    w.append(
+        "plan/applied",
+        {"plan_id": "P-3", "tasks": [{"id": "FIX-1"}]},
+        agent="delivery-coordinator",
+        ts=at(80),
+    )
+    w.append(
+        "plan/applied",
+        {"plan_id": "P-3", "tasks": [{"id": "FIX-1"}, {"id": "FIX-2"}]},
+        agent="delivery-coordinator",
+        ts=at(70),
+    )
+    # P-4: one FIX task only
+    w.append(
+        "plan/applied",
+        {"plan_id": "P-4", "tasks": [{"id": "A"}, {"id": "FIX-1"}]},
+        agent="delivery-coordinator",
+        ts=at(60),
+    )
+    # coder runs: r1 starts (1 open), r2 starts (2 open), r1 ends, r3 starts (2 open),
+    # r2 and r3 end, r4 starts (1 open): mean (1 + 2 + 2 + 1) / 4 = 1.5
+    for kind, run in (
+        ("run/start", "r1"),
+        ("run/start", "r2"),
+        ("run/end", "r1"),
+        ("run/start", "r3"),
+        ("run/end", "r2"),
+        ("run/end", "r3"),
+        ("run/start", "r4"),
+    ):
+        w.append(kind, {}, agent="coding", run_id=run, ts=at(50))
+    # a tester run open meanwhile is not a coder run
+    w.append("run/start", {}, agent="tester", run_id="t1", ts=at(50))
+    # lead time: P-1 closed done 40 min after its first plan/applied, P-3 20 min
+    # after its first one; P-2 failed (not a confirmation)
+    w.append("delivery/plan-closed", {"plan_id": "P-1", "outcome": "done"}, ts=at(60))
+    w.append("delivery/plan-closed", {"plan_id": "P-3", "outcome": "done"}, ts=at(60))
+    w.append("delivery/plan-closed", {"plan_id": "P-2", "outcome": "failed"}, ts=at(10))
+
+    kpis = define_role_kpis(tmp_path, "delivery-coordinator")
+    assert kpis["plan_parallelism"] == 2 / 4  # P-1 and P-3 of P-1..P-4
+    assert kpis["coder_concurrency"] == 1.5
+    assert kpis["plan_lead_time"] == (40 * 60 + 20 * 60) / 2
+    values = {
+        e.payload["key"]: (e.payload["value"], e.payload["window"])
+        for e in JournalReader(tmp_path).iter_events(kinds=["kpi/value"])
+    }
+    assert values == {
+        "plan_parallelism": (0.5, "7d"),
+        "coder_concurrency": (1.5, "7d"),
+        "plan_lead_time": (1800.0, "7d"),
+    }
+
+
+@verifies("COM-2370")
+def test_role_kpis_every_role(tmp_path: Path):
+    """Every zone's KPIs are computed from journal facts, each with formula,
+    window, target, current value, daily history and trend."""
+    from datetime import UTC, datetime, timedelta
+
+    from src.roles.self_improvement import (
+        _load_role_kpi_store,
+        _save_role_kpi_store,
+        define_role_kpis,
+        role_kpi_values,
+    )
+    from src.storage.filesystem import shared_storage
+
+    w = JournalWriter(tmp_path)
+    w.append("engine/sweep-profile", {"cycle_s": 1.0}, agent="ops")
+    w.append("engine/sweep-profile", {"cycle_s": 3.0}, agent="ops")
+    w.append("task/verify", {"task_id": "T-1", "verdict": "pass"}, agent="tester")
+    w.append("task/verify", {"task_id": "T-2", "verdict": "unable"}, agent="tester")
+    assert define_role_kpis(tmp_path, "operator")["sweep_cycle_time"] == 2.0
+    assert define_role_kpis(tmp_path, "tester")["unverifiable_share"] == 0.5
+    # the tester's verifies are not of coding's tasks: no pipeline-wide value
+    assert define_role_kpis(tmp_path, "coding") == {}
+
+    # yesterday's point of the sweep KPI: today's higher value trends up
+    store = _load_role_kpi_store(tmp_path)
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+    store["KPI-operator-sweep_cycle_time"]["history"] = [
+        {"day": yesterday, "value": 1.0}
+    ]
+    _save_role_kpi_store(tmp_path, store)
+
+    w.append("task/done", {"task_id": "T-3"}, agent="coding")
+    w.append("task/verify", {"task_id": "T-3", "verdict": "pass"}, agent="tester")
+    w.append(
+        "task/verify",
+        {"task_id": "T-4", "verdict": "pass", "duration_s": 30.0},
+        agent="tester",
+    )
+    w.append("llm/call-finished", {"cost_usd": 3.0}, agent="coding")
+    for source, verdict in (("SRC-1", "refused"), ("SRC-2", "accept")):
+        w.append(
+            "analysis/validation",
+            {"source_id": source, "verdict": verdict},
+            agent="analyst",
+        )
+    assert define_role_kpis(tmp_path, "coding") == {
+        "cost_per_confirmed_task": 3.0,
+        "first_attempt_success": 1.0,
+    }
+    analyst = define_role_kpis(tmp_path, "analyst")
+    assert analyst["refusal_rate"] == 0.5
+    assert 0 <= analyst["open_finding_age"] < 1
+    assert define_role_kpis(tmp_path, "tester")["verify_duration"] == 30.0
+    operator = define_role_kpis(tmp_path, "operator")
+    assert operator == {"cost_per_source": 1.5, "sweep_cycle_time": 2.0}
+
+    stored = _load_role_kpi_store(tmp_path)
+    for kpi_id, entry in stored.items():
+        for attr in ("formula", "window", "target"):
+            assert entry.get(attr) not in (None, ""), (kpi_id, attr)
+    sweep = stored["KPI-operator-sweep_cycle_time"]
+    assert [p["value"] for p in sweep["history"]] == [1.0, 2.0]
+    assert sweep["trend"] == "up"
+    # REQ-490: the kpis live in the tool's own store, never in the project's aspects
+    assert not [
+        s for s in shared_storage(tmp_path).list_all() if s.element_type == "kpi"
+    ]
+    assert not list(tmp_path.rglob("KPI-*.md"))
+    assert (
+        role_kpi_values(tmp_path, "operator")["KPI-operator-sweep_cycle_time"]["value"]
+        == 2.0
+    )
+    # one of the three verifies the tester journaled ended unverifiable
+    assert role_kpi_values(tmp_path, "tester")["KPI-tester-unverifiable_share"][
+        "value"
+    ] == pytest.approx(1 / 4)
+
+
+@verifies("COM-2648")
+def test_role_kpis_single_journal_read(tmp_path: Path, monkeypatch):
+    """COM-2648.read_kpi_facts_once: all KPIs of the role share one iter_events call."""
+    from src.roles.self_improvement import _KPI_EVENT_KINDS, ROLE_KPIS, define_role_kpis
+
+    assert len(ROLE_KPIS["operator"]) == 2
+    JournalWriter(tmp_path).append(
+        "engine/sweep-profile", {"cycle_s": 1.0}, agent="ops"
+    )
+    calls = []
+    real = JournalReader.iter_events
+
+    def counting(self, **kw):
+        if tuple(kw.get("kinds") or ()) == _KPI_EVENT_KINDS:
+            calls.append(kw)
+        return real(self, **kw)
+
+    monkeypatch.setattr(JournalReader, "iter_events", counting)
+    define_role_kpis(tmp_path, "operator")
+    assert len(calls) == 1
+
+
+@verifies("COM-2648")
+def test_role_kpis_incremental_read(tmp_path: Path, monkeypatch):
+    """COM-2648.read_kpi_facts_once: the second call reads only new events, same values."""
+    from src.roles import self_improvement as si
+
+    w = JournalWriter(tmp_path)
+    w.append("engine/sweep-profile", {"cycle_s": 1.0}, agent="ops")
+    w.append("engine/sweep-profile", {"cycle_s": 3.0}, agent="ops")
+    assert si.define_role_kpis(tmp_path, "operator")["sweep_cycle_time"] == 2.0
+    w.append("engine/sweep-profile", {"cycle_s": 8.0}, agent="ops")
+    seen = []
+    real = JournalReader.iter_events
+
+    def recording(self, **kw):
+        for e in real(self, **kw):
+            seen.append(e.payload["cycle_s"])
+            yield e
+
+    monkeypatch.setattr(JournalReader, "iter_events", recording)
+    second = si.define_role_kpis(tmp_path, "operator")
+    assert seen == [8.0]
+    si._KPI_FACTS.clear()
+    assert si.define_role_kpis(tmp_path, "operator") == second
+
+
+@verifies("COM-2370")
+def test_role_kpis_called_by_loop(tmp_path: Path):
+    """A role run through the loop entry journals kpi/value with no per-role code."""
+    from src.roles.self_improvement import run_role
+
+    JournalWriter(tmp_path).append(
+        "engine/sweep-profile", {"cycle_s": 1.5}, agent="ops"
+    )
+    assert run_role(tmp_path, "operator", lambda: True)
+    assert "kpi/value" in _kinds(tmp_path)
+
+
+@verifies("COM-2370")
+def test_sweep_kpi_gate_reads_kpi_values(tmp_path: Path):
+    """The release gate reads the sweep cycle time KPI from kpi_values."""
+    import json
+
+    from src.agents.operator_on_duty import verify_sweep_kpi_gate
+
+    assert not verify_sweep_kpi_gate(str(tmp_path))[0]
+    (tmp_path / "runtime").mkdir(exist_ok=True)
+    for value, ok in ((1.0, True), (2.5, False)):
+        (tmp_path / "runtime" / "kpi_values.json").write_text(
+            json.dumps(
+                {"kpis": {"KPI-1": {"title": "Sweep cycle time", "value": value}}}
+            )
+        )
+        assert verify_sweep_kpi_gate(str(tmp_path))[0] is ok
+
+
+@verifies("COM-2206")
+def test_rules_from_labels():
+    """"""
+    from src.roles.self_improvement import accept_rule, propose_rules_from_labels
+
+    ok = [{"pattern": "p", "label": "positive"}] * 18 + [
+        {"pattern": "p", "label": "negative"}
+    ] * 2
+    few = [{"pattern": "q", "label": "positive"}] * 19
+    weak = [{"pattern": "r", "label": "positive"}] * 17 + [
+        {"pattern": "r", "label": "negative"}
+    ] * 3
+    (rule,) = propose_rules_from_labels(ok + few + weak)
+    assert rule["pattern"] == "p"
+    assert accept_rule([], 4, rule) == (["p"], 5)
+
+
+@verifies("REQ-490", note="seed the installation's role KPI store.")
+def _write_kpi_values(project: Path, kpis: dict[str, dict]) -> None:
+    """"""
+    from src.roles.self_improvement import _save_role_kpi_store
+
+    _save_role_kpi_store(project, kpis)
+
+
+@verifies("COM-2206")
+def test_planner_rule_experiment(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import PLANNER_RULE, run_planner_rule_experiment
+
+    assert "disjoint" in PLANNER_RULE
+    _write_kpi_values(
+        tmp_path,
+        {"KPI-001": {"value": 1.0, "direction": "max", "owner_role": "planner"}},
+    )
+    cur = {"cost": 2.0}
+    assert (
+        run_planner_rule_experiment(
+            tmp_path, cur, {"kpis": {"KPI-001": 1.5}, "cost": 2.0}
+        )
+        == "variant"
+    )
+    assert (
+        run_planner_rule_experiment(
+            tmp_path, cur, {"kpis": {"KPI-001": 1.5}, "cost": 3.0}
+        )
+        == "current"
+    )
+    assert "experiment/eligible" in _kinds(tmp_path)
+    assert _kinds(tmp_path).count("experiment/assigned") == 1
+
+
+@verifies("COM-2206", note="a real role run emits every mechanism event.")
+def test_role_run_through_loop_entry(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import run_role
+
+    assert run_role(tmp_path, "coding", lambda: True, soul_version="v2")
+    kinds = _kinds(tmp_path)
+    for k in ("run/start", "config/version", "outcome/labeled"):
+        assert kinds.count(k) == 1
+    assert "soul/loaded" not in kinds and "memory/write" not in kinds
+
+
+@verifies(
+    "COM-2206",
+    note="a gateway run inside the loop's layer adds no second config/version.",
+)
+def test_role_run_through_loop_entry_nested_gateway(tmp_path: Path):
+    """"""
+    from src.llm.gateway import LlmGateway
+    from src.roles.self_improvement import role_layer
+
+    with role_layer(tmp_path, "coding", run_id="T-1", decision_id="T-1") as layer:
+        with LlmGateway(project_path=tmp_path).run("coding", task_id="T-1"):
+            pass
+        layer.positive = True
+    kinds = _kinds(tmp_path)
+    assert kinds.count("config/version") == 1 and kinds.count("outcome/labeled") == 1
+
+
+@verifies("COM-2208", note="an event before the promotion does not confirm.")
+def test_mechanism_live_event_required(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import confirm_by_live_event
+
+    kw = {
+        "tests_passed": True,
+        "prior_status": "reviewed",
+        "promoted_at": "2026-11-09T12:00:00.000Z",
+    }
+    w = JournalWriter(tmp_path)
+    w.append(
+        "memory/read",
+        {},
+        agent="a",
+        elements=["COM-2085"],
+        ts="2026-11-09T10:00:00.000Z",
+    )
+    assert (
+        confirm_by_live_event(tmp_path, "COM-2085", "memory_read", **kw) == "reviewed"
+    )
+    w.append(
+        "memory/read",
+        {},
+        agent="a",
+        elements=["COM-2085"],
+        ts="2026-11-09T13:00:00.000Z",
+    )
+    assert (
+        confirm_by_live_event(tmp_path, "COM-2085", "memory_read", **kw) == "confirmed"
+    )
+
+
+@verifies("COM-2207", note="advancing the day reopens a mechanism gone silent.")
+def test_engine_sweep_daily_check(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import run_daily_engine_check
+
+    w = JournalWriter(tmp_path)
+    for day in ("2026-11-09", "2026-11-10"):
+        w.append("run/start", {}, agent="analyst", ts=f"{day}T10:00:00.000Z")
+    w.append("memory/read", {}, agent="analyst", ts="2026-11-09T10:00:00.000Z")
+    conf = {"COM-2085": "memory_read"}
+    assert run_daily_engine_check(tmp_path, ["analyst"], "2026-11-09", conf) == []
+    assert run_daily_engine_check(tmp_path, ["analyst"], "2026-11-10", conf) == [
+        "COM-2085"
+    ]
+
+
+@verifies(
+    "COM-2372",
+    note="run_role_experiment stays reviewed until experiment/assigned is live after promotion.",
+)
+def test_experiment_live_event_required(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import confirm_by_live_event, run_role_experiment
+
+    promoted_at = "2026-11-09T12:00:00.000Z"
+    kw = {"tests_passed": True, "prior_status": "reviewed", "promoted_at": promoted_at}
+
+    def status() -> str:
+        return confirm_by_live_event(tmp_path, "COM-2372", "experiments", **kw)
+
+    # empty live journal: stays reviewed
+    assert status() == "reviewed"
+    # an experiment/assigned event dated before the promotion does not confirm
+    JournalWriter(tmp_path).append(
+        "experiment/assigned",
+        {"role": "planner"},
+        agent="planner",
+        elements=["COM-2372"],
+        ts="2026-11-09T10:00:00.000Z",
+    )
+    assert status() == "reviewed"
+    _write_kpi_values(
+        tmp_path,
+        {"KPI-001": {"value": 1.0, "direction": "max", "owner_role": "planner"}},
+    )
+    # a run whose variant loses writes only experiment/eligible: still reviewed
+    assert (
+        run_role_experiment(
+            tmp_path,
+            "planner",
+            {"cost": 1},
+            {"name": "v", "kpis": {"KPI-001": 0.5}, "cost": 1},
+        )
+        == "current"
+    )
+    assert _kinds(tmp_path).count("experiment/eligible") == 1
+    assert _kinds(tmp_path).count("experiment/assigned") == 1
+    assert status() == "reviewed"
+    # the winning run journals experiment/assigned after the promotion: confirmed
+    assert (
+        run_role_experiment(
+            tmp_path,
+            "planner",
+            {"cost": 1},
+            {"name": "v", "kpis": {"KPI-001": 2.0}, "cost": 1},
+        )
+        == "variant"
+    )
+    (live,) = [
+        e
+        for e in JournalReader(tmp_path).iter_events(
+            kinds=["experiment/assigned"], element="COM-2372", since_ts=promoted_at
+        )
+        if e.ts > promoted_at
+    ]
+    assert live.payload["variant"] == "v"
+    assert status() == "confirmed"
+    # without passing tests the live event alone does not confirm
+    assert (
+        confirm_by_live_event(
+            tmp_path,
+            "COM-2372",
+            "experiments",
+            tests_passed=False,
+            prior_status="reviewed",
+            promoted_at=promoted_at,
+        )
+        == "reviewed"
+    )
+
+
+@verifies(
+    "COM-2206", note="the gateway run path writes config/version and outcome/labeled."
+)
+def test_role_run_live_journal_end_to_end(tmp_path: Path):
+    """"""
+    from src.journal.reader import JournalReader
+    from src.llm.gateway import LlmGateway
+
+    gw = LlmGateway(project_path=tmp_path)
+    with gw.run("coding", run_id="run-e2e"):
+        pass
+    events = list(JournalReader(tmp_path).iter_events())
+    cfg = [e for e in events if e.kind == "config/version"]
+    assert len(cfg) == 1
+    assert {"run_id", "soul_version", "variant", "memory_hits"} <= set(cfg[0].payload)
+    (lab,) = [e for e in events if e.kind == "outcome/labeled"]
+    assert lab.payload["run_id"] == "run-e2e" and lab.payload["label"] == "positive"
+    assert not {"soul/loaded", "memory/read", "memory/write"} & {e.kind for e in events}
+
+
+@verifies(
+    "COM-2085",
+    note="every role task start has a journaled memory read with that task id.; each default role reads its task's memory.",
+)
+def test_role_memory_every_role_task_start(tmp_path: Path):
+    """"""
+    agents = AgentRegistry.from_dict({}).list_agents()
+    assert agents
+    started: dict[str, str] = {}
+    for agent in agents:
+        provider = FileMemoryProvider(tmp_path, policy_for=_policy())
+        _call(
+            provider,
+            "add",
+            "personal",
+            agent.key,
+            content=f"{agent.role} learned a fact.",
+        )
+        manager = MemoryManager(tmp_path, agent.key, [provider])
+        task_id = f"TASK-{agent.key}"
+        manager.assemble(persona="P", query="q", task_id=task_id)
+        started[task_id] = agent.key
+
+    reads = [
+        (e.payload.get("task_id"), e.payload.get("agent"))
+        for e in JournalReader(tmp_path).iter_events(kinds=["memory/read"])
+    ]
+    missing = [t for t in started if (t, started[t]) not in reads]
+    assert not missing, f"task starts without a journaled memory read: {missing}"
+
+
+@verifies(
+    "COM-2372",
+    note="the variant is decided by kpi_values of the role's kpi elements and cost.",
+)
+def test_planner_variant_decided_by_kpi_values(tmp_path: Path):
+    """"""
+    from src.roles.self_improvement import run_planner_rule_experiment
+
+    _write_kpi_values(
+        tmp_path,
+        {
+            # planner kpis: parallelism (higher is better), lead time (lower is better)
+            "KPI-001": {"value": 2.0, "direction": "max", "owner_role": "planner"},
+            "KPI-002": {"value": 60.0, "direction": "min", "owner_role": "planner"},
+            # another role's kpi does not take part in the planner's decision
+            "KPI-003": {"value": 5.0, "direction": "max", "owner_role": "coding"},
+        },
+    )
+    cur = {"cost": 1.0}
+
+    def run(kpis: dict, cost: float) -> str:
+        return run_planner_rule_experiment(tmp_path, cur, {"kpis": kpis, "cost": cost})
+
+    assert run({"KPI-001": 3.0, "KPI-002": 50.0}, 1.0) == "variant"
+    assert run({"KPI-001": 3.0, "KPI-002": 70.0}, 1.0) == "current"
+    assert run({"KPI-001": 3.0, "KPI-002": 50.0}, 1.5) == "current"
+    assert run({"KPI-001": 2.0, "KPI-002": 60.0}, 0.5) == "variant"
+    assert run({"KPI-003": 9.0}, 0.5) == "current"
+
+    won, tie = [
+        e.payload
+        for e in JournalReader(tmp_path).iter_events(kinds=["experiment/assigned"])
+    ]
+    assert won["kpis"] == {"KPI-001": 3.0, "KPI-002": 50.0}
+    assert tie["current_kpis"] == {"KPI-001": 2.0, "KPI-002": 60.0}
+
+
+@verifies("COM-2608", "REQ-490", note="read definitions from the installation's store.")
+def test_code_size_kpis(tmp_path: Path):
+    """define_code_size_kpis leaves two coder kpi elements with formula, window
+    and target derived from the task records, and journals kpi/value for them.
+
+    """
+
+    from src.roles.self_improvement import (
+        define_code_size_kpis,
+        define_role_kpis,
+        role_kpi_values,
+    )
+    from src.storage.filesystem import shared_storage
+
+    assert define_code_size_kpis(tmp_path) == {}
+    w = JournalWriter(tmp_path)
+    for net, added, rework in ((30, 60, 5), (10, 20, 0), (50, 80, 20)):
+        w.append(
+            "task/code_size",
+            {
+                "product_net": net - 10,
+                "tests_net": 10,
+                "product_added": added - 10,
+                "tests_added": 10,
+                "rework_lines": rework,
+            },
+            agent="coding",
+        )
+    assert define_code_size_kpis(tmp_path) == {
+        "net_lines_per_confirmed_task": 30.0,
+        "rework_share": 25 / 160,
+    }
+    assert not list(tmp_path.rglob("KPI-*.md"))
+    kpis = {
+        e["title"] + f" ({e['owner_role']})": e
+        for e in role_kpi_values(tmp_path, "coding").values()
+    }
+    assert set(kpis) == {
+        "Net lines per confirmed task (coding)",
+        "Rework share (coding)",
+    }
+    net = kpis["Net lines per confirmed task (coding)"]
+    share = kpis["Rework share (coding)"]
+    assert (net["window"], net["target"], net["owner_role"]) == ("7d", 30.0, "coding")
+    assert share["target"] == 5 / 60 and "rework_lines" in share["formula"]
+    values = [
+        e.payload for e in JournalReader(tmp_path).iter_events(kinds=["kpi/value"])
+    ]
+    assert {v["key"]: v["target"] for v in values} == {
+        "net_lines_per_confirmed_task": 30.0,
+        "rework_share": 5 / 60,
+    }
+    # the coder zone's role KPIs carry them too, without new elements
+    assert set(define_role_kpis(tmp_path, "coding")) >= {
+        "net_lines_per_confirmed_task",
+        "rework_share",
+    }
+    assert not any(s.element_type == "kpi" for s in shared_storage(tmp_path).list_all())
+
+
+@verifies("COM-2623")
+def test_role_kpi_values_per_role(tmp_path: Path):
+    """A1: with a fixed journal of runs of two roles, scope_kpi_formula_to_role
+    gives each role's per-run cost and outcome share equal to hand-computed
+    values, and the two roles differ."""
+    from src.roles.self_improvement import define_role_kpis
+
+    w = JournalWriter(tmp_path)
+    # planner: 2 runs, spend 1.0 + 3.0, outcomes positive + negative
+    for _ in range(2):
+        w.append("run/start", {}, agent="planner")
+    w.append("llm/call-finished", {"cost_usd": 1.0}, agent="planner")
+    w.append("llm/call-finished", {"cost_usd": 3.0}, agent="planner")
+    w.append("outcome/labeled", {"label": "positive"}, agent="planner")
+    w.append("outcome/labeled", {"label": "negative"}, agent="planner")
+    # reviewer: 4 runs, spend 2.0, outcomes 3 positive of 4
+    for _ in range(4):
+        w.append("run/start", {}, agent="reviewer")
+    w.append("llm/call-finished", {"cost_usd": 2.0}, agent="reviewer")
+    for label in ("positive", "positive", "positive", "negative"):
+        w.append("outcome/labeled", {"label": label}, agent="reviewer")
+    # spend and outcomes of other roles never leak into either
+    w.append("llm/call-finished", {"cost_usd": 100.0}, agent="coding")
+    w.append("outcome/labeled", {"label": "negative"}, agent="coding")
+
+    planner = define_role_kpis(tmp_path, "planner")
+    reviewer = define_role_kpis(tmp_path, "reviewer")
+    assert planner == {"cost_per_run": 4.0 / 2, "positive_outcome_share": 1 / 2}
+    assert reviewer == {"cost_per_run": 2.0 / 4, "positive_outcome_share": 3 / 4}
+    assert planner["cost_per_run"] != reviewer["cost_per_run"]
+    assert planner["positive_outcome_share"] != reviewer["positive_outcome_share"]
+
+
+@verifies("COM-2623", "REQ-490", note="role KPIs never become project KPI elements.")
+def test_role_kpi_no_value_when_not_per_role(tmp_path: Path):
+    """E2: a kpi whose formula cannot be computed per role has no value and
+    raises no breach question."""
+    from src.agents.questions import QuestionList
+    from src.mcp.kpi import materialize_kpi_values, raise_kpi_breach
+    from src.roles.self_improvement import _load_role_kpi_store, define_role_kpis
+
+    w = JournalWriter(tmp_path)
+    # verifies of tasks the coding role never did: a pipeline-wide ratio of 0.0
+    w.append("task/verify", {"task_id": "T-1", "verdict": "fail"}, agent="tester")
+    w.append("task/verify", {"task_id": "T-2", "verdict": "fail"}, agent="tester")
+    assert define_role_kpis(tmp_path, "coding") == {}
+    values = {
+        e.payload["key"]: e.payload["value"]
+        for e in JournalReader(tmp_path).iter_events(kinds=["kpi/value"])
+    }
+    assert values == {"first_attempt_success": None, "cost_per_confirmed_task": None}
+    stored = _load_role_kpi_store(tmp_path)
+    assert stored and all(k["value"] is None for k in stored.values())
+    kpis = materialize_kpi_values(tmp_path)
+    assert kpis == {}
+    assert raise_kpi_breach(tmp_path, stored) == []
+    assert raise_kpi_breach(tmp_path, kpis) == []
+    assert QuestionList(tmp_path).list_open() == []
+
+
+@verifies(
+    "COM-2370",
+    "REQ-490",
+    note="role KPI definitions stay in the tool's store.; each zone has formula, window and target, defined",
+)
+def test_role_kpi_elements_in_model(tmp_path: Path):
+    """
+
+    once; the loop entry journals kpi/value.
+    """
+    from src.roles.self_improvement import (
+        ROLE_KPIS,
+        _load_role_kpi_store,
+        define_role_kpis,
+        run_role,
+    )
+    from src.storage.filesystem import shared_storage
+
+    roles = ["delivery-coordinator", "analyst", "coding", "tester", "operator"]
+    assert set(roles) <= set(ROLE_KPIS)
+    for role in roles:
+        define_role_kpis(tmp_path, role)
+    storage = shared_storage(tmp_path)
+    kpis = _load_role_kpi_store(tmp_path)
+    owners = {}
+    for kpi_id, attrs in kpis.items():
+        for attr in ("formula", "window", "target"):
+            assert attrs.get(attr) not in (None, ""), (kpi_id, attr)
+        owners.setdefault(attrs["owner_role"], []).append(kpi_id)
+    assert set(roles) <= set(owners)
+    # a second run creates no duplicates, and the loop entry journals kpi/value
+    assert run_role(tmp_path, "tester", lambda: True)
+    assert set(_load_role_kpi_store(tmp_path)) == set(kpis)
+    assert not any(s.element_type == "kpi" for s in storage.list_all())
+    assert not list(tmp_path.rglob("KPI-*.md"))
+    assert "kpi/value" in _kinds(tmp_path)
+
+
+@verifies(
+    "COM-2748.write_product_kpi",
+    "COM-2748",
+    "REQ-490",
+    note="every product kpi spec passes the lint.; stored role KPI formulas pass the lint.; definitions are stored outside project aspects.",
+)
+def test_role_kpi_specs_pass_lint(tmp_path: Path):
+    """"""
+    from src.mcp.kpi import lint_kpi_formula
+    from src.roles import self_improvement as si
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element
+
+    # The code-size targets are measured at definition time; any number will do.
+    code_size = [{**spec, "target": 1.0} for spec, _ in si.CODE_SIZE_KPIS]
+    sets = [
+        *si.ROLE_KPIS.items(),
+        ("reengineer", si._GENERIC_KPIS),  # a role without its own set
+        (si.CODE_SIZE_ROLE, code_size),
+    ]
+    assert si.ROLE_KPIS and si._GENERIC_KPIS and code_size
+    assert "reengineer" not in si.ROLE_KPIS
+
+    refused = {}
+    for role, specs in sets:
+        for spec in specs:
+            element = Element(
+                aspect="metrics",
+                element_type="kpi",
+                id="KPI-901",
+                title=spec["title"],
+                attributes={"formula": spec["formula"]},
+            )
+            if errors := lint_kpi_formula(element):
+                refused[role, spec["key"]] = errors
+    assert refused == {}
+
+    # The role's own writing path persists every definition in the tool store.
+    written: list[str] = []
+    for role, specs in sets:
+        ids = si._ensure_kpi_elements(tmp_path, role, specs)
+        assert set(ids) == {spec["key"] for spec in specs}, role
+        written += ids.values()
+    storage = shared_storage(tmp_path)
+    assert len(set(written)) == sum(len(specs) for _, specs in sets)
+    stored = si._load_role_kpi_store(tmp_path)
+    assert set(stored) == set(written)
+    for kpi_id in written:
+        element = Element(
+            aspect="metrics",
+            element_type="kpi",
+            id=kpi_id,
+            title=stored[kpi_id]["title"],
+            attributes=stored[kpi_id],
+        )
+        assert lint_kpi_formula(element) == [], kpi_id
+    assert not any(s.element_type == "kpi" for s in storage.list_all())

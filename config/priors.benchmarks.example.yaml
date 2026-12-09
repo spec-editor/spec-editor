@@ -1,0 +1,30 @@
+# The public-benchmark seed layer of the prior estimator (COM-118).
+#
+# Copy to config/priors.benchmarks.yaml to use. Every entry names the public
+# benchmark it was read off, so a seeded number stays distinguishable from an
+# observed one: the estimator keeps this layer separate from the aggregates in
+# delivery/stats/ and moves away from it as real observations accrue.
+#
+# 'source' must be one of the four published benchmarks the component names:
+#   HAL | SWE-rebench | Aider polyglot | Artificial Analysis
+#
+# The numbers below are placeholders — replace them with the ones you read off
+# the benchmark's own published results for that arm, or delete the entry. A
+# missing file simply means no seed layer.
+
+version: 1
+
+seeds:
+  - class_key: role-coder-size-s-novelty-known-risk-low-domain-backend
+    arm:
+      model: placeholder-model
+      provider: placeholder-provider
+      model_version: unknown
+      harness: placeholder-harness
+    source: SWE-rebench
+    # Resolved-instance rate of that arm on the benchmark.
+    success_rate: 0.5
+    # Average USD per resolved instance, if the benchmark reports cost.
+    cost: 0.0
+    # Confidence of this seed relative to other seeds for the same pair.
+    weight: 1.0

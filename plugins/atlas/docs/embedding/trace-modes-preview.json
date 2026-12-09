@@ -1,0 +1,32 @@
+{
+  "capturedAt": "2026-10-18T10:45:33.271Z",
+  "model": "Frozen host snapshot; overlay and divergence fixtures are synthetic",
+  "images": [
+    "status-light.png",
+    "status-dark.png",
+    "overlay-folded.png",
+    "overlay-detail.png",
+    "host-coverage.png",
+    "host-coverage-no-acceptance.png",
+    "overview-touch.png"
+  ],
+  "status": {
+    "legend": "draft\n8\nreviewed\n31\nconfirmed\n2635\nblocked\n1\ndeprecated\n375\nCanonical elements in scope · independent of zoom",
+    "folded": "{\"confirmed\":44,\"deprecated\":6}"
+  },
+  "overlay": {
+    "marker": "🐞 9\n3 marked",
+    "markedIds": "[\"ENT-001\",\"FIE-001\",\"ENT-002\"]"
+  },
+  "coverage": {
+    "metric": "62 requirements\n\n1 with explicit missing @implements findings",
+    "unimplemented": "0",
+    "implemented": "1",
+    "tested": "1",
+    "acceptancePassed": "1"
+  },
+  "overviewTouch": {
+    "tiles": 9,
+    "labels": 12
+  }
+}

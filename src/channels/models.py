@@ -17,9 +17,9 @@ from pydantic import BaseModel, Field
 class ChannelKind(str, Enum):
     """Top-level channel taxonomy — determines analysis & response strategy."""
 
-    CHAT = "chat"          # Unstructured natural language — Telegram, Slack, etc.
-    TRACKER = "tracker"    # Structured cards/issues — Jira, Plankanban, Trello
-    LOG = "log"            # Streaming machine events — Grafana Loki, Datadog, etc.
+    CHAT = "chat"  # Unstructured natural language — Telegram, Slack, etc.
+    TRACKER = "tracker"  # Structured cards/issues — Jira, Plankanban, Trello
+    LOG = "log"  # Streaming machine events — Grafana Loki, Datadog, etc.
 
 
 # ── Raw items (what channels produce/consume) ───────────────────────
@@ -62,10 +62,10 @@ class LogItem(BaseModel):
     trace_id: str | None = None
     count: int = 1
     raw: dict[str, Any] = Field(default_factory=dict)
-    environment: str | None = Field(
+    host: str | None = Field(
         default=None,
-        description="Element id of the environment that produced this line "
-        "(e.g. 'ENV-prod') — stamped by the owning LogChannel from its config",
+        description="Element id of the host that produced this line "
+        "— stamped by the owning LogChannel from its config",
     )
     signature: str = Field(
         default="",
@@ -103,7 +103,9 @@ class ChannelConfig(BaseModel):
     ``channel:telegram:in`` when ``name`` is set.
     """
 
-    type: str = Field(description="Channel identifier — e.g. telegram, jira, grafana_loki")
+    type: str = Field(
+        description="Channel identifier — e.g. telegram, jira, grafana_loki"
+    )
     name: str = Field(
         default="",
         description="Optional instance name to distinguish multiple channels of the same type (e.g. 'dev-team', 'qa-alerts')",
@@ -164,7 +166,9 @@ class ChannelConfig(BaseModel):
             if not kind:
                 errors.append(f"{prefix} ({ctype}): missing required field 'kind'")
             elif kind not in valid_kinds:
-                errors.append(f"{prefix} ({ctype}): invalid kind '{kind}' — must be one of {valid_kinds}")
+                errors.append(
+                    f"{prefix} ({ctype}): invalid kind '{kind}' — must be one of {valid_kinds}"
+                )
 
             cfg = raw.get("config", {})
             if not isinstance(cfg, dict):
@@ -172,9 +176,13 @@ class ChannelConfig(BaseModel):
 
             # Warn about common missing fields based on kind
             if kind == "chat" and not cfg.get("bot_token") and not cfg.get("api_id"):
-                errors.append(f"{prefix} ({ctype}): chat channels typically need bot_token or api_id in config")
+                errors.append(
+                    f"{prefix} ({ctype}): chat channels typically need bot_token or api_id in config"
+                )
             if kind == "tracker" and not cfg.get("url"):
-                errors.append(f"{prefix} ({ctype}): tracker channels typically need url in config")
+                errors.append(
+                    f"{prefix} ({ctype}): tracker channels typically need url in config"
+                )
 
         return errors
 
@@ -185,7 +193,9 @@ class ChannelConfig(BaseModel):
 class LifecycleEvent(BaseModel):
     """An event that may be pushed to external channels."""
 
-    event_type: str = Field(description="created | status_changed | deployed | test_failed | ...")
+    event_type: str = Field(
+        description="created | status_changed | deployed | test_failed | ..."
+    )
     element_id: str = ""
     element_title: str = ""
     old_status: str | None = None

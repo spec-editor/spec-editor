@@ -19,6 +19,6 @@ workflow:
     - id: record_deployment
       tool: terminal
       params:
-        command: "spec-editor deploy-record -p . --env ${SPEC_EDITOR_DEPLOY_ENV:-ENV-test} --commit $(git rev-parse --short HEAD) --status live --json || true"
+        command: "spec-editor deploy-record -p . --env ${SPEC_EDITOR_DEPLOY_ENV:-HOST-test} --commit $(git rev-parse --short HEAD) --status live --json || true"
       description: "Record this deployment as a `deployment` element (best-effort — never fails the workflow)"
       continue_on_failure: true

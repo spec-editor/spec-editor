@@ -15,7 +15,9 @@ from __future__ import annotations
 from src.view.renderer import MermaidRenderer
 
 
-def _els(n: int = 2, aspect: str = "sources", element_type: str = "source") -> list[dict]:
+def _els(
+    n: int = 2, aspect: str = "sources", element_type: str = "source"
+) -> list[dict]:
     return [
         {
             "id": f"SRC-{i:03d}",
@@ -29,7 +31,11 @@ def _els(n: int = 2, aspect: str = "sources", element_type: str = "source") -> l
 
 def _period_lines(out: str) -> list[str]:
     """Lines that start a new period (carry a period label before " : ")."""
-    return [l for l in out.splitlines() if l.startswith("    ") and " : " in l and not l.strip().startswith(":")]
+    return [
+        l
+        for l in out.splitlines()
+        if l.startswith("    ") and " : " in l and not l.strip().startswith(":")
+    ]
 
 
 def _continuation_lines(out: str) -> list[str]:
@@ -75,7 +81,9 @@ def test_timeline_orders_periods_by_count_descending() -> None:
 
 
 def test_timeline_falls_back_to_other_for_missing_element_type() -> None:
-    out = MermaidRenderer()._build_timeline([{"id": "SRC-001", "aspect": "sources", "title": "x"}])
+    out = MermaidRenderer()._build_timeline(
+        [{"id": "SRC-001", "aspect": "sources", "title": "x"}]
+    )
     periods = _period_lines(out)
     assert periods[0].strip().split(" : ", 1)[0] == "other"
 
@@ -94,8 +102,14 @@ def test_timeline_caps_a_section_with_an_overflow_marker() -> None:
     # 45 elements across two types; the section-wide cap (30) still applies
     # as a TOTAL across all periods, same semantics as before this task.
     out = MermaidRenderer()._build_timeline(
-        _els(20, element_type="alpha") + [
-            {"id": f"SRC-B{i:03d}", "aspect": "sources", "element_type": "beta", "title": f"b {i}"}
+        _els(20, element_type="alpha")
+        + [
+            {
+                "id": f"SRC-B{i:03d}",
+                "aspect": "sources",
+                "element_type": "beta",
+                "title": f"b {i}",
+            }
             for i in range(1, 26)
         ]
     )
@@ -103,8 +117,12 @@ def test_timeline_caps_a_section_with_an_overflow_marker() -> None:
     continuations = _continuation_lines(out)
     total_event_lines = len(periods) + len(continuations)
     # 30 total events/overflow-markers max for the section.
-    assert total_event_lines <= MermaidRenderer._TIMELINE_MAX_PER_SECTION + 2  # +1 "+N more" per period at most
-    assert any(l.strip().startswith(": +") or " : +" in l for l in periods + continuations)
+    assert (
+        total_event_lines <= MermaidRenderer._TIMELINE_MAX_PER_SECTION + 2
+    )  # +1 "+N more" per period at most
+    assert any(
+        l.strip().startswith(": +") or " : +" in l for l in periods + continuations
+    )
 
 
 def test_timeline_notes_entirely_dropped_types_once_section_cap_is_hit() -> None:
@@ -115,11 +133,21 @@ def test_timeline_notes_entirely_dropped_types_once_section_cap_is_hit() -> None
     # into a trailing summary line instead of being dropped with no trace.
     def _group(etype: str, n: int) -> list[dict]:
         return [
-            {"id": f"SRC-{etype}{i:03d}", "aspect": "sources", "element_type": etype, "title": f"{etype} {i}"}
+            {
+                "id": f"SRC-{etype}{i:03d}",
+                "aspect": "sources",
+                "element_type": etype,
+                "title": f"{etype} {i}",
+            }
             for i in range(n)
         ]
 
-    elements = _group("alpha", 15) + _group("beta", 15) + _group("gamma", 4) + _group("delta", 3)
+    elements = (
+        _group("alpha", 15)
+        + _group("beta", 15)
+        + _group("gamma", 4)
+        + _group("delta", 3)
+    )
     out = MermaidRenderer()._build_timeline(elements)
     periods = _period_lines(out)
     labels = [l.strip().split(" : ", 1)[0] for l in periods]
@@ -140,7 +168,12 @@ def test_timeline_labels_are_sanitized() -> None:
 
 
 def test_timeline_truncates_long_titles() -> None:
-    long = {"id": "SRC-1", "aspect": "sources", "element_type": "source", "title": "x" * 200}
+    long = {
+        "id": "SRC-1",
+        "aspect": "sources",
+        "element_type": "source",
+        "title": "x" * 200,
+    }
     out = MermaidRenderer()._build_timeline([long])
     line = out.splitlines()[-1]
     _, _, event = line.strip().partition(":")
@@ -150,6 +183,8 @@ def test_timeline_truncates_long_titles() -> None:
 
 
 def test_timeline_empty_title_falls_back_to_id() -> None:
-    out = MermaidRenderer()._build_timeline([{"id": "SRC-1", "aspect": "sources", "element_type": "source", "title": ""}])
+    out = MermaidRenderer()._build_timeline(
+        [{"id": "SRC-1", "aspect": "sources", "element_type": "source", "title": ""}]
+    )
     line = out.splitlines()[-1]
     assert "SRC-1 – SRC-1" in line

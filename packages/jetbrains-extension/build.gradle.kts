@@ -5,7 +5,8 @@ plugins {
 }
 
 group = "com.speceditor"
-version = "0.1.0"
+// @implements COM-613
+version = "2.0.0"
 
 repositories {
     mavenCentral()
@@ -23,11 +24,17 @@ dependencies {
 
         // Plugin dependencies
         bundledPlugin("Git4Idea")           // Built-in git integration
+        bundledModule("intellij.platform.vcs.dvcs.impl")  // AbstractRepositoryManager (supertype of GitRepositoryManager)
         bundledPlugin("com.intellij.java")  // Java PSI support
+
+        // Required by the :instrumentCode task
+        instrumentationTools()
 
         // Test support
         testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
     }
+    testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
 }
 
 kotlin {

@@ -1,12 +1,9 @@
 """Tests for SessionManager: session persistence and incremental runs."""
 
-import json
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import pytest
 
 from src.storage.session import SessionManager, SessionRecord
 
@@ -58,7 +55,7 @@ class TestSessionRecord:
     def test_timestamps_are_utc_aware(self):
         sr = SessionRecord(session_id="sess-001")
         assert sr.created_at.tzinfo is not None
-        assert sr.created_at.tzinfo == timezone.utc
+        assert sr.created_at.tzinfo == UTC
 
 
 # ======================================================================
@@ -144,7 +141,7 @@ class TestSessionManagerIncremental:
 
     def test_files_since_date(self, tmp_path):
         source_dir = tmp_path / "source"
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         # Create files with different modification times
         _touch(source_dir / "old.md", mtime=(now - timedelta(days=7)).timestamp())

@@ -171,9 +171,7 @@ def _group_elements(elements: list[Element], group_by: str) -> dict[str, list[El
         return result
 
     if group_by == "parent":
-        result: dict[str, list[Element]] = {
-            el.id: [el] for el in elements if not el.parent
-        }
+        result = {el.id: [el] for el in elements if not el.parent}
         for el in elements:
             if el.parent:
                 key = el.parent

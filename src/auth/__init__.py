@@ -194,9 +194,7 @@ m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && keyMatch(r.obj, p.obj) && keyMat
         context: dict[str, Any] | None = None,
     ) -> bool:
         self._ensure_enforcer()
-        return bool(
-            self._enforcer.enforce(user, domain or "default", resource, action)
-        )
+        return bool(self._enforcer.enforce(user, domain or "default", resource, action))
 
     def get_roles(self, user: str, domain: str = "") -> list[str]:
         self._ensure_enforcer()
@@ -215,7 +213,9 @@ m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && keyMatch(r.obj, p.obj) && keyMat
         self._ensure_enforcer()
         try:
             return bool(
-                self._enforcer.add_policy(subject, domain or "default", resource, action)
+                self._enforcer.add_policy(
+                    subject, domain or "default", resource, action
+                )
             )
         except Exception:
             return False
@@ -345,7 +345,9 @@ def create_auth_provider(project_path: str | Path) -> AuthProvider:
         try:
             import yaml
 
-            data = yaml.safe_load(local_yaml.read_text()) or {}
+            from src.config.layered_settings import read_project_settings
+
+            data = read_project_settings(local_yaml.parent)
             auth_cfg = data.get("auth", {})
             backend_name = auth_cfg.get("backend", "noop")
             backend_config = auth_cfg.get(backend_name, {})

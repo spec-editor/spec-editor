@@ -1,28 +1,41 @@
 """CLI subcommand."""
 
 import asyncio
-import datetime
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
-from rich.console import Console
 
-from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
-from src.config.settings import AgentConfig, create_provider
-from src.ingestion.analyzer import AnalysisReport, Analyzer
+from src.cli.commands import cli, console
+from src.cli.options import dry_run_option, json_output_option
+from src.cli.source_group import source_group
 from src.ingestion.preprocessor import SourcePreprocessor
 from src.ingestion.telegram_hook import TelegramWatcher
-from src.storage.filesystem import FilesystemStorage
-from src.tracing import implements
+from src.storage.filesystem import FilesystemStorage, shared_storage
+from src.tracing import implements, implements_module
+
+implements_module("COM-1321", note="the help lists exactly the registry's clients.")
 
 
+cli.add_command(source_group)
+
+
+@source_group.command(name="listen")
+@click.option(
+    "--path",
+    "-p",
+    default=".",
+    envvar="SPEC_EDITOR_PROJECT",
+    type=click.Path(exists=True),
+    help="Project path (default: current directory)",
+)
 @click.option(
     "--config",
     "-c",
-    default="hooks.yaml",
+    default=None,
     type=click.Path(exists=True),
-    help="Path to hooks.yaml",
+    help="Path to hooks.yaml (default: <path>/hooks.yaml)",
 )
 @click.option(
     "--fetch-since",
@@ -35,21 +48,39 @@ from src.tracing import implements
     type=int,
     help="Max messages when loading history (default: 200)",
 )
-@cli.command(name="hooks")
-def hooks_start(config: str, fetch_since: str | None, fetch_limit: int) -> None:
+@dry_run_option
+@json_output_option
+@implements("COM-600", note="dry-run names the hook and mode, receives nothing.")
+def source_listen(
+    path: str,
+    config: str | None,
+    fetch_since: str | None,
+    fetch_limit: int,
+    dry_run: bool = False,
+) -> None:
     """Start a Telegram hook for receiving requirements.
 
+
     \b
-    Live mode:        spec-editor hooks
-    Fetch history:    spec-editor hooks --fetch-since 2026-01-01
-    History + limit:  spec-editor hooks --fetch-since 2026-01-01 --fetch-limit 500
+    Live mode:        spec-editor source listen
+    Fetch history:    spec-editor source listen --fetch-since 2026-01-01
+    History + limit:  spec-editor source listen --fetch-since 2026-01-01 --fetch-limit 500
     """
     import asyncio
     from datetime import datetime
     from pathlib import Path
 
-    from src.ingestion.telegram_hook import HookConfig, TelegramWatcher
+    from src.ingestion.telegram_hook import HookConfig
 
+    config = config or str(Path(path).resolve() / "hooks.yaml")
+    if dry_run:
+        mode = (
+            f"history since {fetch_since} (limit {fetch_limit})"
+            if fetch_since
+            else "live"
+        )
+        click.echo(f"Dry run: would listen with {config}, {mode}; nothing received")
+        return
     try:
         hook_config = HookConfig.from_file(Path(config))
     except Exception as e:
@@ -79,7 +110,7 @@ def hooks_start(config: str, fetch_since: str | None, fetch_limit: int) -> None:
         console.print(f"  :   from {fetch_since} (limit: {fetch_limit})")
         asyncio.run(watcher.fetch_history(since=since, limit=fetch_limit))
     else:
-        console.print(f"  : live-")
+        console.print("  : live-")
         asyncio.run(watcher.start())
 
 
@@ -121,61 +152,58 @@ def _find_channel_config(
     return matches[0] if matches else None
 
 
+@implements("REQ-198", "REQ-199", "COM-446")
 def _analyze_content(
     storage: FilesystemStorage,
     extractor: Any,
     diff_engine: Any,
     source_name: str,
     content: str,
-    dry_run: bool,
 ) -> None:
-    """Analyze one piece of content (file, inline text, or a single pulled
-    channel item) and create/deprecate SRC elements exactly as the
-    original single-source ``analyze`` command did — factored out so
-    ``--channel`` can run it once per pulled item without duplicating the
-    dedup/diff/write logic a third time.
-    """
+    """Analyze one pulled channel item and create/deprecate SRC elements."""
     from src.storage.models import Element, ElementStatus, Provenance
 
     fact = extractor.extract(content)
+    run_id = f"cli-{uuid.uuid4().hex[:12]}"
 
     console.print(f"\n[bold]═══ {source_name} ═══[/bold]\n")
     console.print(f"[dim]{fact.title}[/dim]\n")
 
     diff = diff_engine.analyze(fact.title, fact.description)
 
-    def _next_src_id() -> str:
-        next_id = 1
-        for s in storage.list_all():
-            if s.id.startswith("SRC-"):
-                try:
-                    n = int(s.id.split("-")[1])
-                    if n >= next_id:
-                        next_id = n + 1
-                except ValueError:
-                    pass
-        return f"SRC-{next_id:03d}"
-
     if not diff.is_duplicate:
         console.print("[bold green]🆕  [/bold green]")
         console.print(f"  {fact.title}")
         console.print(f"  {fact.description[:200]}")
 
-        if not dry_run:
-            src_id = _next_src_id()
-            el = Element(
-                aspect="sources",
-                element_type="source",
-                id=src_id,
-                title=fact.title,
-                content=fact.description,
-                status=ElementStatus.DRAFT,
-                provenance=Provenance(source=source_name),
-            )
-            storage.write_element(el)
-            console.print(f"[green]  ✓  {src_id}[/green]")
-        else:
-            console.print(f"[dim]  Dry run — use without --dry-run to generate SRC[/dim]")
+        from src.utils.placeholders import (
+            project_zone,
+            substitute_time_placeholders,
+        )
+
+        title, description, subs, unknown = substitute_time_placeholders(
+            fact.title,
+            fact.description,
+            project_zone(getattr(storage, "_project_path", None)),
+        )
+        for s in subs:
+            console.print(f"[dim]  {s['placeholder']} -> {s['value']}[/dim]")
+        for u in unknown:
+            console.print(f"[yellow]  unknown placeholder {u}[/yellow]")
+        el = Element(
+            aspect="sources",
+            element_type="source",
+            id="",
+            title=title,
+            content=description,
+            status=ElementStatus.DRAFT,
+            provenance=Provenance(source=source_name),
+            attributes={"author_kind": "human"},
+        )
+
+        storage.write_element(el, id_prefix="SRC", actor="human:cli", run_id=run_id)
+        src_id = el.id
+        console.print(f"[green]  ✓  {src_id}[/green]")
 
     elif diff.conflicts:
         console.print("[bold yellow]🔄 agent limit reached[/bold yellow]")
@@ -184,30 +212,29 @@ def _analyze_content(
         for c in diff.conflicts:
             console.print(f"  [yellow]⚠ {c}[/yellow]")
 
-        if not dry_run:
-            storage.write_element(
-                storage.read_element(diff.matched_id).model_copy(
-                    update={"status": ElementStatus("deprecated")}
-                )
-            )
-            console.print(f"[yellow]  ✓ {diff.matched_id} → deprecated[/yellow]")
+        storage.write_element(
+            storage.read_element(diff.matched_id).model_copy(
+                update={"status": ElementStatus("deprecated")}
+            ),
+            actor="human:cli",
+            run_id=run_id,
+        )
+        console.print(f"[yellow]  ✓ {diff.matched_id} → deprecated[/yellow]")
 
-            src_id = _next_src_id()
-            el = Element(
-                aspect="sources",
-                element_type="source",
-                id=src_id,
-                title=fact.title,
-                content=fact.description,
-                status=ElementStatus.DRAFT,
-                provenance=Provenance(source=source_name),
-            )
-            storage.write_element(el)
-            console.print(f"[green]  ✓  {src_id}[/green]")
-        else:
-            console.print(
-                f"[dim]  Dry run — use without --dry-run to deprecate + generate SRC[/dim]"
-            )
+        el = Element(
+            aspect="sources",
+            element_type="source",
+            id="",
+            title=fact.title,
+            content=fact.description,
+            status=ElementStatus.DRAFT,
+            provenance=Provenance(source=source_name),
+            attributes={"author_kind": "human"},
+        )
+
+        storage.write_element(el, id_prefix="SRC", actor="human:cli", run_id=run_id)
+        src_id = el.id
+        console.print(f"[green]  ✓  {src_id}[/green]")
 
     else:
         console.print("[bold cyan]📋 [/bold cyan]")
@@ -273,7 +300,153 @@ def _channel_item_to_content(cfg: Any, item: Any) -> tuple[str, str]:
     return (str(item_id), f"{title}\n\n{description}".strip())
 
 
-@cli.command(name="analyze")
+def _draft_source_text(
+    project_path: Path, name: str, body: str
+) -> tuple[str, str, list[dict], list[str]]:
+    """(title, content, substitutions, unknown) of the source ``body`` makes:
+    the title is the first line of the content, time placeholders substituted.
+    """
+    from src.utils.placeholders import project_zone, substitute_time_placeholders
+
+    first = body.strip().splitlines()[0] if body.strip() else name
+    title, content, subs, unknown = substitute_time_placeholders(
+        first, body, project_zone(project_path)
+    )
+    return title[:80], content, subs, unknown
+
+
+def _input_source(file: str | None, text: str | None) -> tuple[str, str]:
+    """(source_name, content) of the ``--file`` / ``--text`` input."""
+    if text:
+        return "inline", text
+    assert file is not None
+    file_path = Path(file)
+    return file_path.name, SourcePreprocessor.read_file(file_path)
+
+
+@implements("COM-2874", "COM-2874.preview_source_add")
+def _preview_source_add(
+    project_path: Path, file: str | None, text: str | None, channel: str | None
+) -> None:
+    """Show each source ``source add`` would create; no model, no writes."""
+    if channel:
+        cfg, items = _pull_channel_items(project_path, *_parse_channel_id(channel))
+        inputs = [_channel_item_to_content(cfg, item) for item in items]
+        inputs = [(name, body) for name, body in inputs if body.strip()]
+        if not inputs:
+            console.print(f"No items pulled from channel '{channel}'", markup=False)
+            return
+    else:
+        inputs = [_input_source(file, text)]
+    console.print("[dim]Dry run — nothing is written, no model is called.[/dim]")
+    for name, body in inputs:
+        title, content, _, _ = _draft_source_text(project_path, name, body)
+        for line in (f"would create a source from {name}", f"title: {title}", content):
+            console.print(line, markup=False, soft_wrap=True)
+
+
+@implements(
+    "COM-2873", note="analysis now: under the analysis role, never an empty one."
+)
+def _analyse_source_now(
+    storage: FilesystemStorage, project_path: Path, source_id: str
+) -> None:
+    """Run the analysis of the written ``source_id`` in this command."""
+    from src.agents import open_core_analysis as oca
+    from src.agents.constants import ANALYST_MANAGER
+    from src.agents.tools import system_caller
+    from src.cli.commands_agents import require_usable_model_pool
+    from src.config.methodology import load_methodology
+    from src.llm.gateway import role_provider
+
+    require_usable_model_pool(str(project_path), core_only=oca.oss_without_plugin())
+    provider = role_provider(project_path, ANALYST_MANAGER)
+    methodology = load_methodology(project_path / "methodology.yaml")
+    with system_caller(project_path):
+        result = asyncio.run(
+            oca.start_open_core_analysis(
+                storage, methodology, source_id, str(project_path), provider=provider
+            )
+        )
+    if result.get("status") != "ok":
+        reasons = [r for found in result.get("rejected", {}).values() for r in found]
+        message = "; ".join(dict.fromkeys([str(result.get("message")), *reasons]))
+        raise click.ClickException(
+            f"{source_id} is added, but its analysis failed: {' '.join(message.split())}"
+        )
+    if oca.oss_without_plugin():
+        oca.mark_analysed(storage, source_id)
+    console.print(f"[green]  ✓  {source_id} analysed[/green]")
+
+
+@implements("COM-2873", "COM-2873.add_source_without_model")
+def _add_source_without_model(
+    project_path: Path, file: str | None, text: str | None, analyse_now: bool
+) -> None:
+    """Write one draft source from ``--file`` / ``--text`` without a model."""
+    from src.agents import open_core_analysis as oca
+    from src.storage.models import Element, ElementStatus, Provenance
+
+    name, body = _input_source(file, text)
+    title, content, subs, unknown = _draft_source_text(project_path, name, body)
+    for s in subs:
+        console.print(f"[dim]  {s['placeholder']} -> {s['value']}[/dim]")
+    for u in unknown:
+        console.print(f"[yellow]  unknown placeholder {u}[/yellow]")
+    storage = shared_storage(project_path)
+    el = Element(
+        aspect="sources",
+        element_type="source",
+        id="",
+        title=title,
+        content=content,
+        status=ElementStatus.DRAFT,
+        provenance=Provenance(source=name),
+        attributes={"author_kind": "human"},
+    )
+    with oca.auto_start_suppressed():
+        storage.write_element(
+            el,
+            id_prefix="SRC",
+            actor="human:cli",
+            run_id=f"cli-{uuid.uuid4().hex[:12]}",
+        )
+    console.print(f"[green]  ✓  {el.id}[/green]")
+
+    oss = oca.oss_without_plugin()
+    if analyse_now:
+        _analyse_source_now(storage, project_path, el.id)
+    elif oss and not oca.provider_configured(str(project_path)):
+        message = oca.report_waiting_analysis(storage, str(project_path), [el.id])
+        console.print(f"[yellow]{message}[/yellow]")
+        return
+    elif not oss:
+        console.print(
+            "The pipeline's analysis role analyses the source once it is "
+            "owner-approved and agents start runs.",
+            markup=False,
+        )
+    else:
+        oca._set_analysis_state(storage, el.id, "waiting")
+
+
+def _start_waiting(storage: FilesystemStorage, project_path: Path) -> None:
+    """COM-2450: a provider is connected — analyse the waiting sources."""
+    from src.agents import open_core_analysis as oca
+    from src.config.methodology import load_methodology
+
+    if not oca.waiting_sources(storage):
+        return
+    asyncio.run(
+        oca.start_waiting_analyses(
+            storage,
+            load_methodology(project_path / "methodology.yaml"),
+            str(project_path),
+        )
+    )
+
+
+@source_group.command(name="add")
 @click.option(
     "--path",
     "-p",
@@ -287,13 +460,13 @@ def _channel_item_to_content(cfg: Any, item: Any) -> tuple[str, str]:
     "-f",
     default=None,
     type=click.Path(exists=True),
-    help="Requirements file to analyze",
+    help="Requirements file to add",
 )
 @click.option(
     "--text",
     "-t",
     default=None,
-    help="Inline requirement text to analyze",
+    help="Inline requirement text to add",
 )
 @click.option(
     "--channel",
@@ -306,30 +479,44 @@ def _channel_item_to_content(cfg: Any, item: Any) -> tuple[str, str]:
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="Analyze only — do not write any SRC elements",
+    help="Show the sources it would create — writes nothing, calls no model",
 )
-def analyze_cmd(
+@click.option(
+    "--analyse-now",
+    is_flag=True,
+    help="Analyse the added text or file at once, under the analysis role",
+)
+@json_output_option
+@implements(
+    "DSC-010",
+    "COM-2450",
+    "COM-598",
+    "COM-2730",
+    note="only a channel or --analyse-now needs a model.",
+)
+def source_add(
     path: str,
     file: str | None,
     text: str | None,
     dry_run: bool,
     channel: str | None = None,
+    analyse_now: bool = False,
 ) -> None:
-    """Analyze requirements from a file, inline text, or a channel, and
-    create SRC elements.
+    """Add a source from a file, inline text, or a channel.
+
+    Text and a file are written as one draft source without a model; its
+    analysis runs afterwards, or at once with --analyse-now. Channel items
+    are analyzed by this command.
 
     \b
-    By file:        spec-editor analyze -p . -f new_features.txt
-    Inline text:    spec-editor analyze -p . -t "Users must login via SSO"
-    By channel:     spec-editor analyze -p . --channel jira:SPEC
-    Dry-run only:   spec-editor analyze -p . -f new_features.txt --dry-run
+    By file:        spec-editor source add -p . -f new_features.txt
+    Inline text:    spec-editor source add -p . -t "Users must login via SSO"
+    Analyse now:    spec-editor source add -p . -f new_features.txt --analyse-now
+    By channel:     spec-editor source add -p . --channel jira:SPEC
+    Dry-run only:   spec-editor source add -p . -f new_features.txt --dry-run
+
+
     """
-    from pathlib import Path
-
-    from src.config.settings import AgentConfig, AgentsConfig, create_provider
-    from src.ingestion.analyzer import DiffEngine
-    from src.ingestion.preprocessor import FactExtractor, SourcePreprocessor
-
     sources_given = [s for s in (file, text, channel) if s]
     if not sources_given:
         console.print("[red]Specify --file, --text, or --channel[/red]")
@@ -339,89 +526,265 @@ def analyze_cmd(
         raise SystemExit(1)
 
     project_path = Path(path).resolve()
-    storage = FilesystemStorage(project_path)
+    if dry_run:
+        _preview_source_add(project_path, file, text, channel)
+        return
+    if not channel:
+        _add_source_without_model(project_path, file, text, analyse_now)
+        return
 
-    # Load agent config from project's agents.yaml, fall back to defaults
-    agents_path = project_path / "agents.yaml"
-    if agents_path.exists():
-        agents_config = AgentsConfig.from_yaml(agents_path)
-        agent = agents_config.agent_1
-    else:
-        agent = AgentConfig()
-    provider = create_provider(agent)
+    from src.agents import open_core_analysis as oca
+    from src.cli.commands_agents import require_usable_model_pool
+    from src.ingestion.analyzer import DiffEngine
+    from src.ingestion.preprocessor import FactExtractor
+    from src.llm.gateway import agent_provider
+
+    require_usable_model_pool(str(project_path))
+    storage = shared_storage(project_path)
+
+    if oca.oss_without_plugin():
+        if not oca.provider_configured(str(project_path)):
+            console.print(f"[yellow]{oca.WAITING_MESSAGE}[/yellow]")
+            return
+        _start_waiting(storage, project_path)
+
+    # agents.yaml is read by the agent registry alone (REQ-010: one loader)
+    provider = agent_provider(project_path, "analytic-1")
 
     extractor = FactExtractor(provider)
     diff_engine = DiffEngine(storage)
 
-    if channel:
-        channel_type, channel_name = _parse_channel_id(channel)
-        cfg, items = _pull_channel_items(project_path, channel_type, channel_name)
+    channel_type, channel_name = _parse_channel_id(channel)
+    cfg, items = _pull_channel_items(project_path, channel_type, channel_name)
 
-        if not items:
-            console.print(f"[dim]No items pulled from channel '{channel}'[/dim]")
-            return
-
-        # Publish + mirror each item exactly as sync_external_channels()'s
-        # inbound half does, so a pulled item is visible on the event
-        # bridge and (for chat/tracker kinds) in sources_raw/ regardless of
-        # whether it turns into a new SRC here.
-        import asyncio
-        import contextlib
-
-        from src.channels.event_bridge import ChannelBridge, ChannelEvent
-        from src.channels.mirror import (
-            mirror_chat_item_to_sources_raw,
-            mirror_tracker_item_to_sources_raw,
-        )
-        from src.channels.models import ChannelKind
-
-        async def _publish_and_mirror() -> None:
-            bridge = ChannelBridge()
-            try:
-                for item in items:
-                    evt = ChannelEvent.from_item(
-                        channel_type, item, channel_name=channel_name
-                    )
-                    # ChannelBridge.publish() already never raises (degrades
-                    # to False) — no try/except needed here.
-                    await bridge.publish(evt)
-                    with contextlib.suppress(Exception):
-                        if cfg.kind == ChannelKind.CHAT:
-                            mirror_chat_item_to_sources_raw(
-                                project_path, evt.channel_id, item
-                            )
-                        elif cfg.kind == ChannelKind.TRACKER:
-                            mirror_tracker_item_to_sources_raw(
-                                project_path, evt.channel_id, item
-                            )
-            finally:
-                with contextlib.suppress(Exception):
-                    await bridge.close()
-
-        asyncio.run(_publish_and_mirror())
-
-        for item in items:
-            source_name, content = _channel_item_to_content(cfg, item)
-            if not content.strip():
-                continue
-            _analyze_content(
-                storage, extractor, diff_engine, source_name, content, dry_run
-            )
+    if not items:
+        console.print(f"[dim]No items pulled from channel '{channel}'[/dim]")
         return
 
-    # Determine source name and content (--file / --text)
-    if text:
-        source_name = "inline"
-        content = text
-    else:
-        file_path = Path(file)
-        source_name = file_path.name
-        content = SourcePreprocessor.read_file(file_path)
+    # Publish + mirror each item exactly as sync_external_channels()'s
+    # inbound half does, so a pulled item is visible on the event
+    # bridge and (for chat/tracker kinds) in sources_raw/ regardless of
+    # whether it turns into a new SRC here.
+    import contextlib
 
-    _analyze_content(storage, extractor, diff_engine, source_name, content, dry_run)
+    from src.channels.event_bridge import ChannelBridge, ChannelEvent
+    from src.channels.mirror import (
+        mirror_chat_item_to_sources_raw,
+        mirror_tracker_item_to_sources_raw,
+    )
+    from src.channels.models import ChannelKind
+
+    async def _publish_and_mirror() -> None:
+        bridge = ChannelBridge()
+        try:
+            for item in items:
+                evt = ChannelEvent.from_item(
+                    channel_type, item, channel_name=channel_name
+                )
+                # ChannelBridge.publish() already never raises (degrades
+                # to False) — no try/except needed here.
+                await bridge.publish(evt)
+                with contextlib.suppress(Exception):
+                    if cfg.kind == ChannelKind.CHAT:
+                        mirror_chat_item_to_sources_raw(
+                            project_path, evt.channel_id, item
+                        )
+                    elif cfg.kind == ChannelKind.TRACKER:
+                        mirror_tracker_item_to_sources_raw(
+                            project_path, evt.channel_id, item
+                        )
+        finally:
+            with contextlib.suppress(Exception):
+                await bridge.close()
+
+    asyncio.run(_publish_and_mirror())
+
+    for item in items:
+        source_name, content = _channel_item_to_content(cfg, item)
+        if not content.strip():
+            continue
+        _analyze_content(storage, extractor, diff_engine, source_name, content)
 
 
-@cli.command()
+@source_group.command(name="import")
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["openslo"]),
+    help="Source file format (default: detected from the file)",
+)
+@click.option(
+    "--path",
+    "-p",
+    default=".",
+    envvar="SPEC_EDITOR_PROJECT",
+    type=click.Path(exists=True),
+    help="Project path (default: current directory)",
+)
+@click.argument("openslo_file", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--dry-run", is_flag=True, help="Show what would be imported without writing"
+)
+@implements("COM-562", "COM-598")
+@json_output_option
+def source_import(
+    path: str, fmt: str | None, openslo_file: str, dry_run: bool = False
+) -> None:
+    """Import an OpenSLO description as `metrics` aspect elements.
+
+    Re-running with the same file updates the elements it previously
+    created instead of duplicating them; manually-created metrics elements
+    are left untouched.
+
+    \b
+    spec-editor source import -p . slo.yaml
+    spec-editor source import -p . slo.yaml --dry-run
+    """
+    from src.ingestion.openslo_import import import_openslo
+
+    project_path = Path(path).resolve()
+    storage = shared_storage(project_path)
+    try:
+        report = import_openslo(storage, Path(openslo_file).resolve(), dry_run=dry_run)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if dry_run:
+        console.print(
+            f"[dim]Dry run — would import {openslo_file} into the metrics aspect.[/dim]"
+        )
+        for title in report.would_create:
+            console.print(f"  would create {title}", markup=False, soft_wrap=True)
+        for gid in report.updated:
+            console.print(f"  would update {gid}")
+        if not report.would_create and not report.updated:
+            console.print("[dim]No SLOs found in file[/dim]")
+        return
+
+    for gid in report.created:
+        console.print(f"[green]  ✓ created {gid}[/green]")
+    for gid in report.updated:
+        console.print(f"[cyan]  ↻ updated {gid}[/cyan]")
+    if not report.created and not report.updated:
+        console.print("[dim]No SLOs found in file[/dim]")
+
+
+@source_group.command(name="sync")
+@click.option(
+    "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Show what would be synced without syncing"
+)
+@json_output_option
+def source_sync(path: str, dry_run: bool = False) -> None:
+    """Bidirectional sync with all configured tracker channels.
+
+    Pulls new cards → creates spec elements.
+    Pushes element changes → updates Planka/Trello/Jira cards.
+    Safe for polling — idempotent, respects timestamps.
+    """
+    from src.main import _sync_channels
+
+    project_path = Path(path).resolve()
+    if dry_run:
+        console.print(
+            "[dim]Dry run — would pull new cards and push element changes.[/dim]"
+        )
+        return
+    asyncio.run(_sync_channels(project_path, direction="in"))
+    asyncio.run(_sync_channels(project_path, direction="out"))
+    console.print("Sync complete.")
+
+
+@source_group.command(name="list")
+@click.option(
+    "--path",
+    "-p",
+    default=".",
+    envvar="SPEC_EDITOR_PROJECT",
+    type=click.Path(exists=True),
+    help="Project path (default: current directory)",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON")
+@implements("COM-598")
+@implements("COM-2813", "COM-2813.print_source_list")
+def source_list(path: str, as_json: bool) -> None:
+    """List sources: id, title, status, tags."""
+    import json
+
+    from rich.table import Table
+    from rich.text import Text
+
+    storage = shared_storage(Path(path).resolve())
+    rows = [
+        {
+            "id": el.id,
+            "title": el.title,
+            "status": el.status.value,
+            "tags": list(el.tags),
+        }
+        for el in storage.list_aspect("sources")
+    ]
+    if as_json:
+        click.echo(json.dumps(rows, ensure_ascii=False))
+        return
+    if not rows:
+        click.echo("no sources")
+        return
+    table = Table()
+    for column in ("id", "title", "status", "tags"):
+        table.add_column(column, overflow="fold")
+    for r in rows:
+        # Text: a title such as "[bold]" is data, not rich markup.
+        cells = (r["id"], r["title"], r["status"], ",".join(r["tags"]))
+        table.add_row(*(Text(cast(str, cell)) for cell in cells))
+    console.print(table)
+
+
+@source_group.command(name="cleanup")
+@click.option(
+    "--path",
+    "-p",
+    default=".",
+    envvar="SPEC_EDITOR_PROJECT",
+    type=click.Path(exists=True),
+    help="Project path (default: current directory)",
+)
+@click.option(
+    "--approve",
+    is_flag=True,
+    help="Owner approval: delete the batch (default: dry-run)",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON")
+@dry_run_option
+@implements("COM-928", "COM-600", note="dry-run lists the batch even with --approve.")
+def source_cleanup(path: str, approve: bool, as_json: bool, dry_run: bool) -> None:
+    """Delete closed sources whose knowledge lives in confirmed elements."""
+    approve = approve and not dry_run
+    import json
+
+    from src.services.source_cleanup import cleanup_deprecated_sources
+
+    storage = shared_storage(Path(path).resolve())
+    result = cleanup_deprecated_sources(
+        storage, approved=approve, project_path=Path(path).resolve()
+    )
+    if as_json:
+        click.echo(json.dumps(result, ensure_ascii=False))
+        return
+    verb = "Deleted" if approve else "Would delete (dry-run)"
+    for sid in result["deleted"] if approve else result["deletable"]:
+        console.print(f"{verb}: {sid}")
+    for r in result["reported"]:
+        console.print(f"Reported: {r['source']} ({r['reason']})")
+    for b in result["blocked"]:
+        console.print(
+            f"Blocked: {b['source']} (see-only body in {b['blocking_element']})"
+        )
+
+
+@cli.group(invoke_without_command=True)
 @click.option(
     "--path",
     "-p",
@@ -438,9 +801,9 @@ def analyze_cmd(
 )
 @click.option(
     "--port",
-    default=8001,
+    default=None,
     type=int,
-    help="HTTP port (default: 8001)",
+    help="HTTP port (default: the project record's MCP port)",
 )
 @click.option(
     "--read-only",
@@ -461,16 +824,40 @@ def analyze_cmd(
     type=str,
     help="Unix socket path (for transport=socket)",
 )
-@implements("SRC-007")
-@implements("MOD-003")
+@click.option(
+    "--supervised",
+    is_flag=True,
+    default=False,
+    help=(
+        "Run as an external process supervisor: keep restarting this same "
+        "command whenever the server exits asking for it (COM-128)"
+    ),
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="http/socket: print the start record as one JSON line "
+    "(stdio already speaks JSON-RPC on stdout)",
+)
+@implements("COM-600", note="mcp takes -p/--path and --json like every command")
+@implements("MOD-003", "COM-2543", note="forward to the project's one shared server;")
 @implements("REQ-002")
+@implements("COM-128")
+@implements("COM-307")
+@implements("COM-1022")
+@implements("COM-2812", "COM-2812.keep_stdio_clean")
+@click.pass_context
 def mcp(
+    ctx: click.Context,
     path: str | None,
     transport: str,
-    port: int,
+    port: int | None,
     read_only: bool,
     host: str,
     socket_path: str = "",
+    supervised: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Start MCP server for external agents (stdio/json-rpc).
 
@@ -489,32 +876,122 @@ def mcp(
       }
     }
     """
+    if ctx.invoked_subcommand:
+        return
+
+    import os
     import sys
+
+    proj = path or "."
+    if path:
+        # The served project (-p) is where directory-plugin discovery looks
+        # first, even when the process runs in another working directory
+        # (COM-772). Set before anything triggers get_plugins().
+        os.environ["SPEC_EDITOR_PROJECT"] = str(Path(path).resolve())
+
+    if path and not supervised and os.environ.get("SPEC_EDITOR_COPY") != "green":
+        # COM-307: with a blue copy, run from it by default — re-exec with
+        # the blue copy's src/plugin on the path; no blue copy, one log
+        # line and the working tree. The green stand's server (COM-308) is
+        # started from the deployed tree and stays on its code.
+        try:
+            from src.extensions.registry import get_extension
+
+            blue_env = get_extension("delivery").blue_launch_env(path)
+        except Exception:
+            blue_env = None
+        if blue_env:
+            argv = list(getattr(sys, "orig_argv", ())) or [sys.executable, *sys.argv]
+            os.execve(sys.executable, [sys.executable, *argv[1:]], blue_env)
 
     from src.mcp.server import mcp_server as _server
 
-    proj = path or "."
+    if supervised:
+        # The supervisor never starts a server itself — it runs THIS same
+        # command without ``--supervised`` as a child process, over and
+        # over, per the exit-code protocol (COM-128). Exiting with the
+        # loop's own result keeps the exit code meaningful for whatever
+        # supervises the supervisor (launchd/systemd/a shell).
+        import functools
+
+        from src.config.project_registry import project_ports
+        from src.mcp.supervisor import run_supervisor, spawn_live_ui
+
+        # COM-1735: the blue server's supervisor also keeps the live UI on the project's UI port running
+        # against blue MCP; a green stand's server has its own UI and never starts it.
+        blue = transport == "http" and os.environ.get("SPEC_EDITOR_COPY") != "green"
+        result = run_supervisor(
+            list(sys.argv),
+            orig_argv=list(getattr(sys, "orig_argv", ())) or None,
+            project_path=path,
+            live_ui=(
+                functools.partial(
+                    spawn_live_ui, proj, port or project_ports(proj)["mcp"]
+                )
+                if blue and path
+                else None
+            ),
+        )
+        raise SystemExit(result.exit_code)
 
     if transport == "stdio":
-        print(
-            "[spec-editor] MCP server starting...",
-            "[spec-editor] This is not a command you run directly.",
-            "[spec-editor] MCP is configured in your AI agent — connect it with:",
-            f'  {{"mcpServers": {{"spec-editor": {{"command": "spec-editor", "args": ["mcp", "-p", "{proj}"]}}}}}}',
-            "[spec-editor] See README: https://github.com/spec-editor/spec-editor#using-spec-editor-with-ai-coding-assistants",
-            "[spec-editor] Waiting for agent connection... (Ctrl+C to stop)",
-            sep="\n",
-            file=sys.stderr,
-        )
+        # this process never loads the project.
+        from src.mcp.stdio_forward import run as forward_stdio_to_server
+
+        forward_stdio_to_server(Path(proj).resolve())
+        return
+
     # HTTP transport prints its own banner (host:port, read-only status)
 
+    # COM-1022: a chosen implementation that is missing/unavailable stops the start.
+    from src.modules import ModuleChoiceError, validate_module_choices
+
+    try:
+        validate_module_choices(proj)
+    except ModuleChoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    from src.config.project_identity import load_project_identity
+
+    if as_json:
+        import json
+
+        click.echo(
+            json.dumps(
+                {
+                    "transport": transport,
+                    "port": port,
+                    "socket": socket_path or None,
+                    "read_only": read_only,
+                    "project": str(Path(proj).resolve()),
+                }
+            )
+        )
+        sys.stdout.flush()
+
     _server(
+        key=load_project_identity(proj).key,
         path=proj if proj != "." else None,
         transport=transport,
         port=port,
         read_only=read_only,
         host=host,
     )
+
+
+from src.cli.mcp_install import mcp_install_cmd  # noqa: E402
+
+mcp.add_command(mcp_install_cmd)
+
+
+from src.cli.mcp_clients import CLIENTS as _MCP_CLIENTS  # noqa: E402
+
+mcp.help = (
+    (mcp.help or "")
+    + "\n\b\nRegister in agent environments: spec-editor mcp install [--client NAME | --all]"
+    + "\nClients: "
+    + ", ".join(_MCP_CLIENTS)
+)
 
 
 # ---------------------------------------------------------------------------

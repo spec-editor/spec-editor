@@ -1,0 +1,344 @@
+"""Native selection, one element store and one install outcome per loop start."""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import types
+from pathlib import Path
+
+import pytest
+
+from src import tracing
+from src.journal import store
+from src.tracing import implements_module, resolve_native_core, verifies
+
+implements_module("COM-1537", "COM-1976", "COM-1999", "COM-2000")
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTCOMES = [
+    "native-core/installed",
+    "native-core/error",
+    "native-core/skipped",
+    "native-core/refused",
+    "native-core/absent",
+]
+
+
+def _project(tmp_path, body="native_core: [model]\n"):
+    (tmp_path / "local.yaml").write_text(body)
+    return tmp_path
+
+
+def _receipt_build(tmp_path, project, receipt_revision="r", build_revision="r"):
+    import hashlib
+
+    build = tmp_path / "build"
+    build.mkdir(exist_ok=True)
+    module = build / "module.py"
+    module.write_text("# receiving build\n")
+    (build / ".blue-revision.json").write_text(json.dumps({"revision": build_revision}))
+    (build / tracing.NATIVE_CORE_RECEIPT).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "revision": receipt_revision,
+                "build_root": str(build.resolve()),
+                "project": {"path": str(project.resolve())},
+                "modules": {
+                    "module": {
+                        "path": "module.py",
+                        "sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+                    }
+                },
+            }
+        )
+    )
+    return build
+
+
+def _fake_control(tmp_path, monkeypatch, install=None):
+    _project(tmp_path)
+    build = _receipt_build(tmp_path, tmp_path)
+    monkeypatch.setattr(tracing, "_native_core_build_root", lambda: build)
+    monkeypatch.setattr(tracing, "_native_core_journaled", set())
+    monkeypatch.setattr(tracing, "_native_core_selected", {})
+    bridge = types.ModuleType("spec_editor_core_bridge")
+    bridge.__spec__ = importlib.machinery.ModuleSpec(bridge.__name__, None)
+    bridge.install_core = install or (
+        lambda selected, **kwargs: {
+            "installed": sorted(selected),
+            "replaced": ["refresh_if_changed"],
+            "refused_by_guard": [],
+        }
+    )
+    monkeypatch.setitem(sys.modules, bridge.__name__, bridge)
+    return build
+
+
+def test_nothing_selected_does_not_import_bridge(tmp_path, monkeypatch):
+    import builtins
+
+    imports = []
+    real_import = builtins.__import__
+
+    def track(name, *args, **kwargs):
+        imports.append(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", track)
+    assert resolve_native_core(_project(tmp_path, ""), env={}) == frozenset()
+    assert not any(name.startswith("spec_editor_core") for name in imports)
+    assert not store.load_events(tmp_path, kinds=OUTCOMES)
+
+
+@pytest.mark.parametrize("bad", ["all", "journal-cache", "1", "true", "yes", "nope"])
+def test_unsafe_env_value_refused(tmp_path, bad):
+    with pytest.raises(ValueError, match="allowed: model"):
+        resolve_native_core(_project(tmp_path), env={"SPEC_EDITOR_NATIVE_CORE": bad})
+
+
+def test_unsafe_local_yaml_value_refused(tmp_path):
+    with pytest.raises(ValueError, match="allowed: model"):
+        resolve_native_core(_project(tmp_path, "native_core: [all]\n"), env={})
+
+
+def test_env_overrides_local_yaml(tmp_path):
+    with pytest.raises(ValueError, match="'journal-cache'"):
+        resolve_native_core(
+            _project(tmp_path, "native_core: [all]\n"),
+            env={"SPEC_EDITOR_NATIVE_CORE": "journal-cache"},
+        )
+
+
+@pytest.mark.parametrize("control", [None, False])
+@pytest.mark.parametrize("selection", ["", "native_core: [model]\n"])
+def test_preclaim_journals_nothing(tmp_path, monkeypatch, control, selection):
+    _fake_control(
+        tmp_path, monkeypatch, lambda *a, **kw: pytest.fail("pre-claim installed")
+    )
+    _project(tmp_path, selection)
+    for _ in range(2):
+        assert resolve_native_core(tmp_path, env={}, control=control) == frozenset()
+    assert not store.load_events(tmp_path, kinds=OUTCOMES)
+
+
+def test_one_install_outcome_per_start(tmp_path, monkeypatch):
+    calls = []
+
+    def install(selected, *, confirm_live=False, build_receipt=None, extra_catalogs=()):
+        calls.append((selected, confirm_live, build_receipt, extra_catalogs))
+        return {
+            "installed": ["model"],
+            "replaced": ["refresh_if_changed"],
+            "refused_by_guard": [],
+        }
+
+    build = _fake_control(tmp_path, monkeypatch, install)
+    resolve_native_core(tmp_path, env={}, control=False)
+    for _ in range(2):
+        assert resolve_native_core(tmp_path, env={}, control=True) == {"model"}
+    assert calls == [
+        (frozenset({"model"}), True, build / tracing.NATIVE_CORE_RECEIPT, ())
+    ]
+    events = store.load_events(tmp_path, kinds=OUTCOMES)
+    assert [e.kind for e in events] == ["native-core/installed"]
+    assert events[0].payload["revision"] == "r"
+    assert events[0].payload["replaced"] == ["refresh_if_changed"]
+    assert tracing.native_core_state(tmp_path)["active"] is True
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "receipt",
+        "import",
+        "activation",
+        "signature",
+        "exception",
+        "empty",
+        "unreported",
+        "component",
+    ],
+)
+def test_install_failure_is_one_error(tmp_path, monkeypatch, failure):
+    def install(selected, *, confirm_live=False, build_receipt=None):
+        if failure == "activation":
+            raise RuntimeError("native-core activation refused: no access")
+        if failure == "exception":
+            raise OSError("cannot load index")
+        if failure == "unreported":
+            return None
+        return {
+            "installed": [] if failure == "component" else ["model"],
+            "replaced": [] if failure == "empty" else ["read_element"],
+        }
+
+    build = _fake_control(tmp_path, monkeypatch, install)
+    if failure == "receipt":
+        (build / ".blue-revision.json").write_text('{"revision": "other"}')
+    elif failure == "import":
+        monkeypatch.setitem(sys.modules, "spec_editor_core_bridge", None)
+    elif failure == "signature":
+        sys.modules["spec_editor_core_bridge"].install_core = lambda selected: None
+    for _ in range(2):
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
+    events = store.load_events(tmp_path, kinds=OUTCOMES)
+    assert [e.kind for e in events] == ["native-core/error"]
+    assert events[0].payload["error"]
+
+
+def _child(tmp_path, body):
+    """Run the actual wheel/bridge and checkout in a fresh isolated process."""
+    _project(tmp_path)
+    (tmp_path / "project.yaml").write_text(
+        "key: tst\nid: native-core-parity-isolated-copy\n"
+    )
+    (tmp_path / ".native-core-copy.json").write_text("{}\n")
+    build = _receipt_build(tmp_path, tmp_path)
+    env = {
+        **os.environ,
+        "SPEC_EDITOR_PROJECT": str(tmp_path),
+        "SPEC_EDITOR_HOME": str(tmp_path / "home"),
+        "SPEC_EDITOR_LOOP_STATE_DIR": str(tmp_path / "loop-state"),
+        "SPEC_EDITOR_QUEUE_URL": f"file://{tmp_path / 'queue'}",
+        "SPEC_EDITOR_NATIVE_CORE": "model",
+        "PYTHONPATH": str(ROOT),
+    }
+    header, _, body = body.partition("\n")
+    script = (
+        textwrap.dedent("""
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from src import tracing
+        from src.journal import store
+        from src.journal.writer import JournalWriter
+        root = Path(sys.argv[1]).resolve()
+        tracing.bind_process_project(root)
+        tracing._native_core_build_root = lambda: root / 'build'
+    """)
+        + header
+        + "\n"
+        + textwrap.dedent(body)
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result
+
+
+@verifies("REQ-501")
+def test_model_install_rollback_keeps_python_store(tmp_path):
+    """A failed conversion reports one error and leaves the prior store usable."""
+    for module in ("spec_editor_core", "spec_editor_core_bridge"):
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(
+                f"missing {module} native wheel; build crates/se-core-py with maturin"
+            )
+    _child(
+        tmp_path,
+        "NATIVE = True\n"
+        + """
+        from src.storage import filesystem
+        from spec_editor_core_bridge import contracts, model
+        storage = filesystem.shared_storage(root)
+        real_publish = model._publish
+        def fail(storage, delta):
+            real_publish(storage, delta)
+            raise RuntimeError('publication failed')
+        with (
+            patch.object(contracts, 'verify_declarations', lambda *a, **kw: None),
+            patch.object(contracts, 'allows', lambda *a, **kw: True),
+            patch.object(model, '_publish', side_effect=fail),
+        ):
+            assert tracing.resolve_native_core(root, env={}, control=True) == set()
+        assert isinstance(storage._index, dict)
+        assert isinstance(storage._summary_cache, dict)
+        assert not hasattr(storage, '_native_model')
+        assert not model._INDEXES
+        storage._rebuild_index()
+        assert storage.count_all() == 0
+        event, = store.load_events(root, kinds=['native-core/error', 'native-core/installed'])
+        assert event.kind == 'native-core/error' and event.payload['error'] == 'publication failed', event.payload
+    """,
+    )
+
+
+def _bridge_signatures():
+    def current(selected, *, confirm_live=False, build_receipt=None, extra_catalogs=()):
+        return _reported(selected)
+
+    def without_catalogs(selected, *, confirm_live=False, build_receipt=None):
+        return _reported(selected)
+
+    return [current, without_catalogs]
+
+
+def _reported(selected):
+    return {
+        "installed": sorted(selected),
+        "replaced": ["read_element"],
+        "refused_by_guard": [],
+    }
+
+
+@pytest.mark.parametrize("signature", _bridge_signatures(), ids=lambda f: f.__name__)
+@verifies(
+    "COM-1623", note="the control process installs through each real bridge signature."
+)
+def test_control_only_install_real_bridge_signatures(tmp_path, monkeypatch, signature):
+    """"""
+    calls = []
+
+    def install(*args, **kwargs):
+        calls.append((args, kwargs))
+        return signature(*args, **kwargs)
+
+    install.__signature__ = __import__("inspect").signature(signature)
+    build = _fake_control(tmp_path, monkeypatch, install)
+    assert resolve_native_core(tmp_path, env={}, control=True) == {"model"}
+    ((args, kwargs),) = calls
+    assert args == (frozenset({"model"}),)
+    assert kwargs["confirm_live"] is True
+    assert kwargs["build_receipt"] == build / tracing.NATIVE_CORE_RECEIPT
+    assert [e.kind for e in store.load_events(tmp_path, kinds=OUTCOMES)] == [
+        "native-core/installed"
+    ]
+
+
+@verifies(
+    "COM-1623", note="a receipt revision differing from the build root names both."
+)
+def test_control_only_install_receipt_revision_mismatch(tmp_path, monkeypatch):
+    """"""
+    _fake_control(
+        tmp_path,
+        monkeypatch,
+        lambda *a, **kw: pytest.fail("installed with a bad receipt"),
+    )
+    _receipt_build(
+        tmp_path, tmp_path, receipt_revision="r-receipt", build_revision="r-build"
+    )
+    assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
+    (event,) = store.load_events(tmp_path, kinds=OUTCOMES)
+    assert event.kind == "native-core/error"
+    assert "r-receipt" in event.payload["error"] and "r-build" in event.payload["error"]
+
+
+@verifies("COM-1623", note="a CLI process neither installs nor fails nor journals.")
+def test_control_only_install_cli_process_stays_python(tmp_path, monkeypatch):
+    """"""
+    _fake_control(tmp_path, monkeypatch, lambda *a, **kw: pytest.fail("CLI installed"))
+    assert resolve_native_core(tmp_path, env={}, control=False) == frozenset()
+    assert not store.load_events(tmp_path, kinds=OUTCOMES)

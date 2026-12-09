@@ -5,8 +5,6 @@ Use set_prompt_language() to switch languages at runtime.
 Use get_spec_agent_prompt() / get_orchestrator_prompt() for lazy loading.
 """
 
-from pathlib import Path
-
 from src.config._data_path import data_path
 from src.config.prompt_loader import PromptLoader
 

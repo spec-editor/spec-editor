@@ -4,6 +4,10 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefClient
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefFrame
+import org.cef.handler.CefLoadHandlerAdapter
+import org.cef.network.CefRequest
 import java.net.HttpURLConnection
 import java.net.URI
 import javax.swing.JComponent
@@ -36,9 +40,11 @@ class SpecEditorBrowserPanel(
             window.__SPEC_EDITOR_ADAPTER__ = 'jetbrains';
         """.trimIndent()
 
-        browser.jbCefClient.addLoadHandler { _, _ ->
-            browser.cefBrowser.executeJavaScript(jsCode, browser.cefBrowser.url, 0)
-        }
+        browser.jbCefClient.addLoadHandler(object : CefLoadHandlerAdapter() {
+            override fun onLoadStart(cefBrowser: CefBrowser, frame: CefFrame, transitionType: CefRequest.TransitionType) {
+                cefBrowser.executeJavaScript(jsCode, cefBrowser.url, 0)
+            }
+        }, browser.cefBrowser)
     }
 
     /**

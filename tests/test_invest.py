@@ -1,8 +1,6 @@
 """Tests for INVEST validator."""
 
 from src.agents.tools_agile import (
-    INVESTReport,
-    INVESTViolation,
     validate_invest,
 )
 

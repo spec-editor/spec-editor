@@ -6,10 +6,8 @@ collects, compares, and synthesizes — eliminating anchoring bias.
 """
 
 import asyncio
-from dataclasses import dataclass, field
-from unittest.mock import AsyncMock, MagicMock
-
-import pytest
+from dataclasses import dataclass
+from unittest.mock import MagicMock
 
 from src.agents.blind_vote import (
     BlindRound,
@@ -17,8 +15,7 @@ from src.agents.blind_vote import (
     BlindVotingResult,
     VotingStrategy,
 )
-from src.providers.base import LLMResponse, Message, MessageRole
-from src.storage.models import ElementStatus
+from src.providers.base import LLMResponse
 
 # ======================================================================
 # Minimal fakes for testing without real LLM calls
@@ -350,44 +347,60 @@ class TestAutoSelectStrategy:
     """Auto-selection of voting strategy by task keywords."""
 
     def test_debate_for_architecture(self):
-        assert BlindVoter.auto_select_strategy(
-            "Monolith vs microservices — which is better?"
-        ) == VotingStrategy.DEBATE
+        assert (
+            BlindVoter.auto_select_strategy(
+                "Monolith vs microservices — which is better?"
+            )
+            == VotingStrategy.DEBATE
+        )
 
     def test_debate_for_tradeoff(self):
-        assert BlindVoter.auto_select_strategy(
-            "Choose between PostgreSQL and MongoDB"
-        ) == VotingStrategy.DEBATE
+        assert (
+            BlindVoter.auto_select_strategy("Choose between PostgreSQL and MongoDB")
+            == VotingStrategy.DEBATE
+        )
 
     def test_weighted_for_risk(self):
-        assert BlindVoter.auto_select_strategy(
-            "Assess the risk of SQL injection in login"
-        ) == VotingStrategy.WEIGHTED
+        assert (
+            BlindVoter.auto_select_strategy("Assess the risk of SQL injection in login")
+            == VotingStrategy.WEIGHTED
+        )
 
     def test_weighted_for_security(self):
-        assert BlindVoter.auto_select_strategy(
-            "Security audit: review authentication flow"
-        ) == VotingStrategy.WEIGHTED
+        assert (
+            BlindVoter.auto_select_strategy(
+                "Security audit: review authentication flow"
+            )
+            == VotingStrategy.WEIGHTED
+        )
 
     def test_majority_for_estimate(self):
-        assert BlindVoter.auto_select_strategy(
-            "Estimate the effort for building the payment module"
-        ) == VotingStrategy.MAJORITY
+        assert (
+            BlindVoter.auto_select_strategy(
+                "Estimate the effort for building the payment module"
+            )
+            == VotingStrategy.MAJORITY
+        )
 
     def test_majority_for_forecast(self):
-        assert BlindVoter.auto_select_strategy(
-            "Predict how long the migration will take"
-        ) == VotingStrategy.MAJORITY
+        assert (
+            BlindVoter.auto_select_strategy("Predict how long the migration will take")
+            == VotingStrategy.MAJORITY
+        )
 
     def test_default_is_consensus(self):
-        assert BlindVoter.auto_select_strategy(
-            "Design the user login page"
-        ) == VotingStrategy.CONSENSUS
+        assert (
+            BlindVoter.auto_select_strategy("Design the user login page")
+            == VotingStrategy.CONSENSUS
+        )
 
     def test_generic_task_defaults_to_consensus(self):
-        assert BlindVoter.auto_select_strategy(
-            "Create a specification for the billing module"
-        ) == VotingStrategy.CONSENSUS
+        assert (
+            BlindVoter.auto_select_strategy(
+                "Create a specification for the billing module"
+            )
+            == VotingStrategy.CONSENSUS
+        )
 
     def test_adaptive_mode_auto_selects_per_round(self):
         """When adaptive=True and no explicit strategy, auto-select is used."""

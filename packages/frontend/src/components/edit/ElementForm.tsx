@@ -16,6 +16,9 @@
  *     per the task's contract; `element_type` stays editable (the contract
  *     only calls out `aspect` as locked).
  *
+ * @implements CON-021 — never replaced by a methodology loading screen; the
+ * methodology comes from the session-shared `fetchMethodology`.
+ *
  * Both modes call `write_element` and report through `onSaved(id, action)`
  * on success, or render the server's own error message inline
  * (`edit-form-error-banner`) on failure — never swallowed.
@@ -43,9 +46,10 @@
  *      valid for this element type; its rejection surfaces inline same as
  *      any other server error.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
-import { LoadingState, ErrorBanner } from "@/components/ui";
+import { fetchElementTree, invalidateElementList } from "@/mcp/elementList";
+import { fetchMethodology } from "@/mcp/methodologyStore";
 import { SearchPicker } from "@/components/edit/SearchPicker";
 import {
   attributeValueToFormValue,
@@ -93,8 +97,10 @@ export function ElementForm({
   className,
 }: ElementFormProps) {
   const mcp = useMcp();
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const formId = useId();
+  const [listReady, setListReady] = useState(false);
+  const [methodError, setMethodError] = useState<string | null>(null);
+  const [methodAttempt, setMethodAttempt] = useState(0);
   const [methodology, setMethodology] = useState<MethodologyResult | null>(null);
   const [elements, setElements] = useState<ElementIdish[]>([]);
   const [titleCache, setTitleCache] = useState<Record<string, string>>({});
@@ -135,20 +141,12 @@ export function ElementForm({
         },
   );
 
-  // ── Load methodology + element list once; seed attributes/id ──────────
+  // ── Element list once (REQ-038 shared list) ───────────────────────────
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [method, list] = await Promise.all([
-          mcp.callToolJson<MethodologyResult>("get_methodology", {}),
-          mcp.callToolJson<{ elements: (ElementIdish & { title?: string })[] }>(
-            "list_all_elements",
-            {},
-          ),
-        ]);
+    fetchElementTree<{ elements: (ElementIdish & { title?: string })[] }>(mcp)
+      .then((list) => {
         if (cancelled) return;
-        setMethodology(method);
         const els = list.elements || [];
         setElements(els);
         const cache: Record<string, string> = {};
@@ -156,7 +154,25 @@ export function ElementForm({
           if (e.title) cache[e.id] = e.title;
         }
         setTitleCache(cache);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setListReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  // ── Methodology: session-shared store; the form never waits for it ─────
+  useEffect(() => {
+    let cancelled = false;
+    setMethodError(null);
+    fetchMethodology(mcp)
+      .then((method) => {
+        if (cancelled) return;
+        setMethodology(method);
         if (mode === "edit" && initialValues) {
           const declared = formFieldsFor(method, initialValues.aspect, initialValues.element_type).filter(
             (f) => f.kind === "attribute",
@@ -186,31 +202,28 @@ export function ElementForm({
             defaultElementType && aspectDef?.element_types.some((t) => t.name === defaultElementType)
               ? defaultElementType
               : aspectDef?.element_types[0]?.name ?? "";
-          const suggestedId = aspect && elementType ? nextIdFor(els, aspect, elementType) : "";
-          setValues((v) => ({ ...v, aspect, element_type: elementType, id: suggestedId }));
+          setValues((v) => ({ ...v, aspect, element_type: elementType }));
         }
-      } catch (e) {
-        if (!cancelled) setLoadError(e instanceof Error ? e.message : "Failed to load methodology");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+      })
+      .catch((e) => {
+        if (!cancelled) setMethodError(e instanceof Error ? e.message : "Failed to load methodology");
+      });
     return () => {
       cancelled = true;
     };
-    // Runs once on mount only — mode/initialValues/defaults are fixed for
-    // the lifetime of one open form.
+    // mode/initialValues/defaults are fixed for the lifetime of one open form;
+    // only a retry re-runs this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [methodAttempt]);
 
   // ── create mode: keep the id suggestion in sync until the user edits it ──
   useEffect(() => {
-    if (mode !== "create" || loading || idTouched) return;
+    if (mode !== "create" || !listReady || idTouched) return;
     if (!values.aspect || !values.element_type) return;
     const suggested = nextIdFor(elements, values.aspect, values.element_type);
     setValues((v) => (v.id === suggested ? v : { ...v, id: suggested }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, loading, idTouched, values.aspect, values.element_type, elements]);
+  }, [mode, listReady, idTouched, values.aspect, values.element_type, elements]);
 
   const aspectDef = useMemo(
     () => methodology?.aspects.find((a) => a.name === values.aspect),
@@ -263,7 +276,7 @@ export function ElementForm({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
+    if (saving || !methodology) return;
     const errs = validateForm(values, fields);
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
@@ -272,10 +285,12 @@ export function ElementForm({
     setErrors({});
     setServerError(null);
     setSaving(true);
-    const payload = toWritePayload(values, fields);
+    const payload = toWritePayload(values, fields, mode === "edit" ? "update" : "create");
     mcp
       .callToolJson<WriteToolResult>("write_element", payload as unknown as Record<string, unknown>)
       .then((r) => {
+        // The shared list (REQ-038) no longer matches the model.
+        invalidateElementList();
         if (r.status === "error") {
           setServerError(r.message || "write_element failed");
           return;
@@ -288,183 +303,209 @@ export function ElementForm({
       .finally(() => setSaving(false));
   }
 
-  if (loading) return <LoadingState message="Loading methodology..." />;
-  if (loadError) return <ErrorBanner message={loadError} />;
-
   return (
-    <form className={`edit-form ${className || ""}`} onSubmit={handleSubmit} data-testid="edit-form">
-      <div className="edit-form-row">
-        <span className="edit-form-label">Aspect</span>
-        {mode === "edit" ? (
-          <span className="edit-form-static">{values.aspect}</span>
-        ) : (
+    <form className={`edit-form ${className || ""}`} onSubmit={handleSubmit} data-testid="edit-form" data-spec-id="CON-021">
+      <div className="edit-form-fields">
+        <div className="edit-form-row">
+          {mode === "edit" ? <span className="edit-form-label">Aspect</span> : <label className="edit-form-label" htmlFor={`${formId}-aspect`}>Aspect</label>}
+          {mode === "edit" ? (
+            <span className="edit-form-static">{values.aspect}</span>
+          ) : (
+            <select
+              id={`${formId}-aspect`}
+              className="edit-form-select"
+              value={values.aspect}
+              onChange={(e) => handleAspectChange(e.target.value)}
+            >
+              {methodology?.aspects.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.title || a.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {errors.aspect && <span className="edit-form-error">{errors.aspect}</span>}
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-element-type`}>Element type</label>
           <select
+            id={`${formId}-element-type`}
             className="edit-form-select"
-            value={values.aspect}
-            onChange={(e) => handleAspectChange(e.target.value)}
+            value={values.element_type}
+            onChange={(e) => setValues((v) => ({ ...v, element_type: e.target.value }))}
           >
-            {methodology?.aspects.map((a) => (
-              <option key={a.name} value={a.name}>
-                {a.title || a.name}
+            {(aspectDef?.element_types ?? []).map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.title || t.name}
               </option>
             ))}
           </select>
-        )}
-        {errors.aspect && <span className="edit-form-error">{errors.aspect}</span>}
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Element type</span>
-        <select
-          className="edit-form-select"
-          value={values.element_type}
-          onChange={(e) => setValues((v) => ({ ...v, element_type: e.target.value }))}
-        >
-          {(aspectDef?.element_types ?? []).map((t) => (
-            <option key={t.name} value={t.name}>
-              {t.title || t.name}
-            </option>
-          ))}
-        </select>
-        {errors.element_type && <span className="edit-form-error">{errors.element_type}</span>}
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">ID</span>
-        <input
-          type="text"
-          className="edit-form-input edit-form-input--mono"
-          value={values.id}
-          disabled={mode === "edit"}
-          data-testid="edit-form-id"
-          onChange={(e) => {
-            setIdTouched(true);
-            setValues((v) => ({ ...v, id: e.target.value }));
-          }}
-        />
-        {mode === "create" && !errors.id && (
-          <span className="edit-form-hint">Auto-suggested — editable before saving</span>
-        )}
-        {errors.id && <span className="edit-form-error">{errors.id}</span>}
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Title</span>
-        <input
-          type="text"
-          className="edit-form-input"
-          value={values.title}
-          data-testid="edit-form-title"
-          onChange={(e) => setValues((v) => ({ ...v, title: e.target.value }))}
-        />
-        {errors.title && <span className="edit-form-error">{errors.title}</span>}
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Status</span>
-        <select
-          className="edit-form-select"
-          value={values.status}
-          onChange={(e) => setValues((v) => ({ ...v, status: e.target.value as ElementStatusValue }))}
-        >
-          {ELEMENT_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-        {errors.status && <span className="edit-form-error">{errors.status}</span>}
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Tags</span>
-        <TagsInput value={values.tags} onChange={(tags) => setValues((v) => ({ ...v, tags }))} />
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Parent</span>
-        <SearchPicker
-          multi={false}
-          value={values.parent ? [values.parent] : []}
-          excludeIds={values.id ? [values.id] : []}
-          placeholder="Search parent element…"
-          titleFor={(id) => titleCache[id]}
-          onPick={(r) => setTitleCache((c) => ({ ...c, [r.id]: r.title }))}
-          onChange={(ids) => setValues((v) => ({ ...v, parent: ids[0] ?? "" }))}
-        />
-      </div>
-
-      <div className="edit-form-row">
-        <span className="edit-form-label">Derived from</span>
-        <SearchPicker
-          multi
-          value={values.derived_from}
-          excludeIds={values.id ? [values.id] : []}
-          placeholder="Search source requirements…"
-          titleFor={(id) => titleCache[id]}
-          onPick={(r) => setTitleCache((c) => ({ ...c, [r.id]: r.title }))}
-          onChange={(ids) => setValues((v) => ({ ...v, derived_from: ids }))}
-        />
-      </div>
-
-      <div className="edit-form-row edit-form-row--wide">
-        <span className="edit-form-label">Description</span>
-        <textarea
-          className="edit-form-textarea"
-          rows={6}
-          value={values.content}
-          onChange={(e) => setValues((v) => ({ ...v, content: e.target.value }))}
-        />
-      </div>
-
-      {allAttrFields.length > 0 && (
-        <div className="edit-form-attrs">
-          <div className="edit-form-attrs-title">Attributes</div>
-          {allAttrFields.map((f) => (
-            <AttributeInput
-              key={f.key}
-              field={f}
-              value={values.attributes[f.key]}
-              error={errors[`attributes.${f.key}`]}
-              onChange={(val) => setAttrValue(f.key, val)}
-            />
-          ))}
+          {errors.element_type && <span className="edit-form-error">{errors.element_type}</span>}
         </div>
-      )}
 
-      <div className="edit-form-add-attr">
-        <input
-          type="text"
-          className="edit-form-input"
-          placeholder="New attribute name"
-          value={newAttrName}
-          onChange={(e) => setNewAttrName(e.target.value)}
-          data-tip="Name of a new custom attribute to add to this element."
-        />
-        <select
-          className="edit-form-select"
-          value={newAttrType}
-          onChange={(e) => setNewAttrType(e.target.value as AttributeType)}
-          data-tip="Data type for the new attribute's value."
-        >
-          {ATTRIBUTE_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="edit-toolbar-btn"
-          onClick={handleAddAttribute}
-          data-tip="Appends this name/type pair as a new field on the element."
-        >
-          + Add attribute
-        </button>
-        {addAttrError && <span className="edit-form-error">{addAttrError}</span>}
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-id`}>ID</label>
+          <input
+            id={`${formId}-id`}
+            type="text"
+            className="edit-form-input edit-form-input--mono"
+            value={values.id}
+            disabled={mode === "edit"}
+            data-testid="edit-form-id"
+            onChange={(e) => {
+              setIdTouched(true);
+              setValues((v) => ({ ...v, id: e.target.value }));
+            }}
+          />
+          {mode === "create" && !errors.id && (
+            <span className="edit-form-hint">Auto-suggested — editable before saving</span>
+          )}
+          {errors.id && <span className="edit-form-error">{errors.id}</span>}
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-title`}>Title</label>
+          <input
+            id={`${formId}-title`}
+            type="text"
+            className="edit-form-input"
+            value={values.title}
+            data-testid="edit-form-title"
+            onChange={(e) => setValues((v) => ({ ...v, title: e.target.value }))}
+          />
+          {errors.title && <span className="edit-form-error">{errors.title}</span>}
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-status`}>Status</label>
+          <select
+            id={`${formId}-status`}
+            className="edit-form-select"
+            value={values.status}
+            onChange={(e) => setValues((v) => ({ ...v, status: e.target.value as ElementStatusValue }))}
+          >
+            {ELEMENT_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          {errors.status && <span className="edit-form-error">{errors.status}</span>}
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-tags`}>Tags</label>
+          <TagsInput inputId={`${formId}-tags`} value={values.tags} onChange={(tags) => setValues((v) => ({ ...v, tags }))} />
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-parent`}>Parent</label>
+          <SearchPicker
+            inputId={`${formId}-parent`}
+            multi={false}
+            value={values.parent ? [values.parent] : []}
+            excludeIds={values.id ? [values.id] : []}
+            placeholder="Search parent element…"
+            titleFor={(id) => titleCache[id]}
+            onPick={(r) => setTitleCache((c) => ({ ...c, [r.id]: r.title }))}
+            onChange={(ids) => setValues((v) => ({ ...v, parent: ids[0] ?? "" }))}
+          />
+        </div>
+
+        <div className="edit-form-row">
+          <label className="edit-form-label" htmlFor={`${formId}-derived`}>Derived from</label>
+          <SearchPicker
+            inputId={`${formId}-derived`}
+            multi
+            value={values.derived_from}
+            excludeIds={values.id ? [values.id] : []}
+            placeholder="Search source requirements…"
+            titleFor={(id) => titleCache[id]}
+            onPick={(r) => setTitleCache((c) => ({ ...c, [r.id]: r.title }))}
+            onChange={(ids) => setValues((v) => ({ ...v, derived_from: ids }))}
+          />
+        </div>
+
+        <div className="edit-form-row edit-form-row--wide">
+          <label className="edit-form-label" htmlFor={`${formId}-description`}>Description</label>
+          <textarea
+            id={`${formId}-description`}
+            className="edit-form-textarea"
+            rows={6}
+            value={values.content}
+            onChange={(e) => setValues((v) => ({ ...v, content: e.target.value }))}
+          />
+        </div>
+
+        {methodError && (
+          <div className="edit-form-error-banner" data-testid="edit-form-methodology-error">
+            ⚠️ {methodError}{" "}
+            <button
+              type="button"
+              className="edit-toolbar-btn"
+              data-testid="edit-form-methodology-retry"
+              onClick={() => setMethodAttempt((n) => n + 1)}
+              data-tip="Re-request the methodology."
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {allAttrFields.length > 0 && (
+          <div className="edit-form-attrs">
+            <div className="edit-form-attrs-title">Attributes</div>
+            {allAttrFields.map((f) => (
+              <AttributeInput
+                key={f.key}
+                field={f}
+                value={values.attributes[f.key]}
+                error={errors[`attributes.${f.key}`]}
+                onChange={(val) => setAttrValue(f.key, val)}
+              />
+            ))}
+          </div>
+        )}
+
+        <div className="edit-form-add-attr">
+          <label className="edit-form-label" htmlFor={`${formId}-new-attribute-name`}>New attribute name</label>
+          <input
+            id={`${formId}-new-attribute-name`}
+            type="text"
+            className="edit-form-input"
+            placeholder="New attribute name"
+            value={newAttrName}
+            onChange={(e) => setNewAttrName(e.target.value)}
+            data-tip="Name of a new custom attribute to add to this element."
+          />
+          <label className="edit-form-label" htmlFor={`${formId}-new-attribute-type`}>New attribute type</label>
+          <select
+            id={`${formId}-new-attribute-type`}
+            className="edit-form-select"
+            value={newAttrType}
+            onChange={(e) => setNewAttrType(e.target.value as AttributeType)}
+            data-tip="Data type for the new attribute's value."
+          >
+            {ATTRIBUTE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="edit-toolbar-btn"
+            onClick={handleAddAttribute}
+            data-tip="Appends this name/type pair as a new field on the element."
+          >
+            + Add attribute
+          </button>
+          {addAttrError && <span className="edit-form-error">{addAttrError}</span>}
+        </div>
+
+        {serverError && <div className="edit-form-error-banner">⚠️ {serverError}</div>}
       </div>
-
-      {serverError && <div className="edit-form-error-banner">⚠️ {serverError}</div>}
 
       <div className="edit-form-actions">
         <button
@@ -480,7 +521,7 @@ export function ElementForm({
         <button
           type="submit"
           className="edit-toolbar-btn edit-toolbar-btn--primary"
-          disabled={saving}
+          disabled={saving || !methodology}
           data-testid="edit-form-submit"
           data-tip={mode === "create" ? "Create this element." : "Save changes to this element."}
         >
@@ -493,7 +534,7 @@ export function ElementForm({
 
 // ── Small local sub-inputs (not exported — used only by this form) ───────
 
-function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: string[]) => void }) {
+function TagsInput({ value, onChange, inputId }: { value: string[]; onChange: (tags: string[]) => void; inputId: string }) {
   const [draft, setDraft] = useState("");
 
   function commit() {
@@ -523,6 +564,7 @@ function TagsInput({ value, onChange }: { value: string[]; onChange: (tags: stri
         </div>
       )}
       <input
+        id={inputId}
         type="text"
         className="edit-form-input"
         placeholder="Add a tag, press Enter"
@@ -555,17 +597,20 @@ function AttributeInput({
   onChange: (value: string | boolean) => void;
 }) {
   const type = field.attributeType ?? "string";
+  const inputId = useId();
   return (
     <div className="edit-form-row">
-      <span className="edit-form-label">{field.label}</span>
+      <label className="edit-form-label" htmlFor={inputId}>{field.label}</label>
       {type === "boolean" ? (
         <input
+          id={inputId}
           type="checkbox"
           checked={value === true}
           onChange={(e) => onChange(e.target.checked)}
         />
       ) : type === "list" || type === "object" ? (
         <textarea
+          id={inputId}
           className="edit-form-textarea edit-form-textarea--mono"
           rows={3}
           value={typeof value === "string" ? value : ""}
@@ -574,6 +619,7 @@ function AttributeInput({
         />
       ) : (
         <input
+          id={inputId}
           type="text"
           className="edit-form-input"
           value={typeof value === "string" ? value : ""}

@@ -40,7 +40,9 @@ class FakeEchoProvider(LLMProvider):
     but ignored — there is nothing to vary.
     """
 
-    def __init__(self, model: str = _DEFAULT_MODEL, *, include_system_size: bool = True) -> None:
+    def __init__(
+        self, model: str = _DEFAULT_MODEL, *, include_system_size: bool = True
+    ) -> None:
         self._model = model or _DEFAULT_MODEL
         self._include_system_size = include_system_size
 
@@ -78,6 +80,15 @@ class FakeEchoProvider(LLMProvider):
         reply = f"echo: {last_user}"
         if self._include_system_size:
             reply += f" (system_prompt: {system_chars} chars)"
+
+        from src.providers.text_stream import emit_text, text_observer
+
+        if text_observer.get() is not None:
+            import asyncio
+
+            for offset in range(0, len(reply), 64):
+                emit_text(reply[offset : offset + 64])
+                await asyncio.sleep(0.02)
 
         usage = LLMUsage(
             prompt_tokens=system_chars,

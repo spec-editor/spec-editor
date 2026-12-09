@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/viz-core", "crates/viz-source-spec-editor", "plugins/atlas/crates/viz-speech", "crates/tracestorage", "crates/se-model-index", "crates/se-core-py"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Serde's strict enum-field checks affect runtime validation, not TS shapes.
+ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
+
+
+# Matches the receiving workspace's existing SQLite binding.
+rusqlite = { version = "0.31", features = ["bundled", "functions"] }

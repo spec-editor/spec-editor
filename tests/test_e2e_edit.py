@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -49,6 +48,17 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import pytest
+
+from src.tracing import verifies
+
+pytestmark = pytest.mark.usefixtures("loopback_listener")
+
+from tests.installation_isolation import (
+    allocate_worker_port,
+    package_workspace,
+    start_mcp_http,
+    stop_process,
+)
 
 try:
     from playwright.sync_api import Error as PlaywrightError
@@ -72,9 +82,7 @@ CHROME_BINARY = Path(
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    return allocate_worker_port()
 
 
 def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
@@ -95,29 +103,22 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
 def _start_mcp(project_path: str, mcp_port: int) -> subprocess.Popen:
     # No --read-only: write_element/delete_element/add_relationship/
     # remove_relationship must all be present in tools/list.
-    return subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"from src.mcp.server import mcp_server; "
-            f"mcp_server(path='{project_path}', transport='http', port={mcp_port}, host='127.0.0.1')",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
+    return start_mcp_http(project_path, mcp_port)
 
 
 def _start_frontend(mcp_port: int, frontend_port: int) -> subprocess.Popen:
-    frontend_dir = REPO_ROOT / "packages" / "frontend"
+    frontend_dir = package_workspace("frontend")
     env = os.environ.copy()
-    env["SPEC_MCP_PORT"] = str(mcp_port)
+    # The /api/mcp proxy takes the stand's full MCP address (REQ-112).
+    env["SPEC_MCP_URL"] = f"http://127.0.0.1:{mcp_port}/mcp"
+    env["SPEC_NEXT_DIST_DIR"] = ".next"
     return subprocess.Popen(
         ["npm", "run", "dev", "--", "-p", str(frontend_port)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=str(frontend_dir),
         env=env,
+        start_new_session=True,
     )
 
 
@@ -126,7 +127,9 @@ def _mcp_call(mcp_port: int, method: str, params: dict) -> dict:
     state assertions, never through the UI (per the task's DoD)."""
     conn = HTTPConnection("127.0.0.1", mcp_port, timeout=10.0)
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-    conn.request("POST", "/mcp", body=body, headers={"Content-Type": "application/json"})
+    conn.request(
+        "POST", "/mcp", body=body, headers={"Content-Type": "application/json"}
+    )
     resp = conn.getresponse()
     data = json.loads(resp.read())
     conn.close()
@@ -137,9 +140,32 @@ def _mcp_call(mcp_port: int, method: str, params: dict) -> dict:
 
 def _read_element(mcp_port: int, element_id: str) -> dict:
     result = _mcp_call(
-        mcp_port, "tools/call", {"name": "read_element", "arguments": {"element_id": element_id}}
+        mcp_port,
+        "tools/call",
+        {"name": "read_element", "arguments": {"element_id": element_id}},
     )
     return json.loads(result["content"][0]["text"])
+
+
+@verifies("REQ-216", note="the stale panel-based flow updated to the current card.")
+def _element_url(base_url: str, element_id: str) -> str:
+    """Address of the element's design card (design × text, WID-012)."""
+    return f"{base_url}?element={element_id}&time=design&media=text"
+
+
+def _wait_for_card(page, element_id: str) -> None:
+    """Wait for the design card header to show ``element_id``."""
+    page.locator(
+        '[data-testid="design-header-id"]', has_text=element_id
+    ).first.wait_for(state="visible", timeout=15000)
+
+
+def _card_action(page, testid: str) -> None:
+    """Run one card action; CON-094 keeps Edit/New sibling/Delete in the overflow menu."""
+    page.locator('[data-testid="element-card-overflow-btn"]').first.click()
+    action = page.get_by_test_id(testid)
+    action.wait_for(state="visible", timeout=10000)
+    action.click()
 
 
 # =============================================================================
@@ -147,6 +173,7 @@ def _read_element(mcp_port: int, element_id: str) -> dict:
 # =============================================================================
 
 
+@verifies("COM-2817", note="the pinned build is a macOS application.")
 def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
     """Edit MOD-1's title and save (verified via `read_element`); create a
     sibling module via "＋ New sibling" (verified to exist via
@@ -157,7 +184,10 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
     if sync_playwright is None:
         pytest.skip("playwright is not installed")
     if not CHROME_BINARY.exists():
-        pytest.skip(f"Chromium test binary not found at {CHROME_BINARY}")
+        pytest.skip(
+            f"macOS Chromium test binary not found at {CHROME_BINARY} "
+            f"(platform: {sys.platform})"
+        )
 
     from scripts.e2e_fixture import build_project
 
@@ -171,13 +201,17 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
 
         frontend_proc = _start_frontend(mcp_port, frontend_port)
-        assert _wait_for_http(frontend_port, timeout=30.0), "Frontend dev server didn't start"
+        assert _wait_for_http(frontend_port, timeout=30.0), (
+            "Frontend dev server didn't start"
+        )
 
         base_url = f"http://127.0.0.1:{frontend_port}/"
 
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.launch(executable_path=str(CHROME_BINARY), headless=True)
+                browser = pw.chromium.launch(
+                    executable_path=str(CHROME_BINARY), headless=True
+                )
             except PlaywrightError as exc:
                 pytest.skip(f"Could not launch Chromium test binary: {exc}")
                 return
@@ -187,14 +221,9 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 page.add_init_script(f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};")
 
                 # ── 1. Edit MOD-1's title, save, verify via read_element ──
-                page.goto(f"{base_url}?element=MOD-1", wait_until="load")
-                page.locator('.panel-right .detail-id', has_text="MOD-1").first.wait_for(
-                    state="visible", timeout=15000
-                )
-
-                edit_btn = page.get_by_test_id("edit-detail-edit-btn")
-                edit_btn.wait_for(state="visible", timeout=10000)
-                edit_btn.click()
+                page.goto(_element_url(base_url, "MOD-1"), wait_until="load")
+                _wait_for_card(page, "MOD-1")
+                _card_action(page, "edit-detail-edit-btn")
 
                 title_input = page.get_by_test_id("edit-form-title")
                 title_input.wait_for(state="visible", timeout=10000)
@@ -204,9 +233,10 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 page.get_by_test_id("edit-form-submit").click()
 
                 # Saving re-fetches and returns to view mode — wait for the
-                # Edit button to reappear (mode === "view" again) before
+                # form to close and the card header to return before
                 # asserting server state.
-                page.get_by_test_id("edit-detail-edit-btn").wait_for(state="visible", timeout=10000)
+                page.get_by_test_id("edit-form").wait_for(state="hidden", timeout=10000)
+                _wait_for_card(page, "MOD-1")
                 page.screenshot(path=str(tmp_path / "01-after-edit-save.png"))
 
                 mod1 = _read_element(mcp_port, "MOD-1")
@@ -215,9 +245,7 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 )
 
                 # ── 2. "＋ New sibling": create a second module ──
-                new_sibling_btn = page.get_by_test_id("edit-detail-new-sibling-btn")
-                new_sibling_btn.wait_for(state="visible", timeout=10000)
-                new_sibling_btn.click()
+                _card_action(page, "edit-detail-new-sibling-btn")
 
                 sibling_form = page.get_by_test_id("edit-form")
                 sibling_form.wait_for(state="visible", timeout=10000)
@@ -230,12 +258,9 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 page.get_by_test_id("edit-form-title").fill("Second module (from e2e)")
                 page.get_by_test_id("edit-form-submit").click()
 
-                # Creating a sibling navigates the panel to the new element
-                # (ElementDetail.onSaved -> onNavigate) — wait for its id to
-                # show up in the header.
-                page.locator(".panel-right .detail-id", has_text=sibling_id).first.wait_for(
-                    state="visible", timeout=15000
-                )
+                # The design × text card has no onNavigate, so creating a
+                # sibling returns the card to view mode on the same element.
+                sibling_form.wait_for(state="hidden", timeout=15000)
 
                 created = _read_element(mcp_port, sibling_id)
                 assert created["title"] == "Second module (from e2e)"
@@ -243,10 +268,10 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 assert created["element_type"] == "module"
 
                 # ── 3. Add a relationship MOD-1 --depends_on--> <sibling> ──
-                page.goto(f"{base_url}?element=MOD-1", wait_until="load")
-                page.locator(".panel-right .detail-id", has_text="MOD-1").first.wait_for(
-                    state="visible", timeout=15000
-                )
+                page.goto(_element_url(base_url, "MOD-1"), wait_until="load")
+                _wait_for_card(page, "MOD-1")
+                # The relationship editor sits behind the card's «Edit links».
+                page.locator('[data-testid="design-edit-links"]').first.click()
 
                 add_rel_btn = page.get_by_test_id("edit-rel-add-btn")
                 add_rel_btn.wait_for(state="visible", timeout=10000)
@@ -260,18 +285,24 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 target_input = rel_form.locator("input.edit-search-picker-input")
                 target_input.fill(sibling_id)
                 # Wait for the search dropdown's matching option, then pick it.
-                option = rel_form.locator(".edit-search-picker-option", has_text=sibling_id)
+                option = rel_form.locator(
+                    ".edit-search-picker-option", has_text=sibling_id
+                )
                 option.first.wait_for(state="visible", timeout=10000)
                 option.first.click()
 
                 page.get_by_test_id("edit-rel-add-confirm").click()
 
-                rel_row = page.locator('[data-testid="edit-rel-row"]', has_text=sibling_id)
+                rel_row = page.locator(
+                    '[data-testid="edit-rel-row"]', has_text=sibling_id
+                )
                 rel_row.first.wait_for(state="visible", timeout=10000)
                 page.screenshot(path=str(tmp_path / "04-relationship-added.png"))
 
                 mod1_with_rel = _read_element(mcp_port, "MOD-1")
-                depends_on = mod1_with_rel.get("relationships", {}).get("depends_on", [])
+                depends_on = mod1_with_rel.get("relationships", {}).get(
+                    "depends_on", []
+                )
                 assert any(e["target"] == sibling_id for e in depends_on), (
                     f"expected MOD-1.relationships.depends_on to contain {sibling_id}, got {depends_on}"
                 )
@@ -280,26 +311,25 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
                 rel_row.first.locator('[data-testid="edit-rel-remove-btn"]').click()
                 confirm_btn = page.get_by_test_id("edit-confirm-confirm")
                 confirm_btn.wait_for(state="visible", timeout=10000)
-                page.screenshot(path=str(tmp_path / "05-remove-relationship-confirm.png"))
+                page.screenshot(
+                    path=str(tmp_path / "05-remove-relationship-confirm.png")
+                )
                 confirm_btn.click()
 
                 rel_row.first.wait_for(state="hidden", timeout=10000)
 
                 mod1_after_remove = _read_element(mcp_port, "MOD-1")
-                depends_on_after = mod1_after_remove.get("relationships", {}).get("depends_on", [])
+                depends_on_after = mod1_after_remove.get("relationships", {}).get(
+                    "depends_on", []
+                )
                 assert not any(e["target"] == sibling_id for e in depends_on_after), (
                     f"expected the relationship to {sibling_id} to be gone, got {depends_on_after}"
                 )
 
                 # ── 5. Delete the sibling, with confirmation ──
-                page.goto(f"{base_url}?element={sibling_id}", wait_until="load")
-                page.locator(".panel-right .detail-id", has_text=sibling_id).first.wait_for(
-                    state="visible", timeout=15000
-                )
-
-                delete_btn = page.get_by_test_id("edit-detail-delete-btn")
-                delete_btn.wait_for(state="visible", timeout=10000)
-                delete_btn.click()
+                page.goto(_element_url(base_url, sibling_id), wait_until="load")
+                _wait_for_card(page, sibling_id)
+                _card_action(page, "edit-detail-delete-btn")
 
                 delete_confirm = page.get_by_test_id("edit-confirm-confirm")
                 delete_confirm.wait_for(state="visible", timeout=10000)
@@ -317,14 +347,5 @@ def test_edit_create_relate_delete_from_web_ui(tmp_path: Path) -> None:
             finally:
                 browser.close()
     finally:
-        if frontend_proc:
-            frontend_proc.terminate()
-            try:
-                frontend_proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                frontend_proc.kill()
-        mcp_proc.terminate()
-        try:
-            mcp_proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            mcp_proc.kill()
+        stop_process(frontend_proc, process_group=True)
+        stop_process(mcp_proc)

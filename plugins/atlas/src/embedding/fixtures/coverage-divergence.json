@@ -1,0 +1,7 @@
+{
+  "dead_paths": {"REQ-001": ["src/missing-handler.rs"]},
+  "confirmed_without_implements": ["REQ-002"],
+  "acceptance_counts": {"REQ-001": 3, "REQ-002": 1},
+  "dangling_implements": ["REMOVED-404"],
+  "implements_share": {"src/core": [2, 5], "plugins/atlas": [1, 3]}
+}

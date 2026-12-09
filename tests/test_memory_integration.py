@@ -203,7 +203,7 @@ class TestBaseAgentPreCompressHook:
 
         # The compactor should have been invoked; verify by calling the
         # same code path directly and checking the preserve note lands.
-        compactor = ContextCompactor(max_llm_calls=1, token_budget=99999)
+        compactor = ContextCompactor()
         compactor.record_llm_call(10, 5)
         messages = [Message(role=MessageRole.SYSTEM, content="SYS")]
         preserve = memory.on_pre_compress(messages)

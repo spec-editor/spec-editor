@@ -1,0 +1,104 @@
+{
+  "localSpeech": "passed",
+  "service": true,
+  "host": "http://127.0.0.1:52722",
+  "measuredAt": "2026-10-18T09:36:21.333Z",
+  "status": {
+    "engine": "whisper.cpp · local CPU",
+    "ready": true,
+    "model": "ggml-base.bin",
+    "maxSeconds": 30
+  },
+  "health": {
+    "runtime": "rust",
+    "service": "viz-speech",
+    "status": "ok"
+  },
+  "audio": {
+    "path": "/var/folders/2_/7ct1sr_12ls29951s215zz4c0000gn/T/viz-speech-f2nLF0/command.wav",
+    "bytes": 36848,
+    "synthesized": true
+  },
+  "firstRequest": {
+    "transcript": "Show Priorities.",
+    "language": "en",
+    "engine": "whisper.cpp · local CPU",
+    "processingMs": 386.610917,
+    "roundTripMs": 391.24
+  },
+  "warmRequest": {
+    "transcript": "Show Priorities.",
+    "language": "en",
+    "engine": "whisper.cpp · local CPU",
+    "processingMs": 525.713083,
+    "roundTripMs": 529.15
+  },
+  "timingScope": "First request is the first decoder run only when the service was freshly started; the service verifies and loads its model before health readiness. processingMs measures recognition; roundTripMs includes HTTP and response parsing.",
+  "rejected": [
+    {
+      "name": "malformed WAV",
+      "status": 422,
+      "error": "Invalid WAV recording"
+    },
+    {
+      "name": "unsupported language",
+      "status": 422,
+      "error": "Choose English or Russian"
+    },
+    {
+      "name": "wrong sample rate",
+      "status": 422,
+      "error": "Expected mono 16 kHz, 16-bit PCM WAV"
+    },
+    {
+      "name": "stereo recording",
+      "status": 422,
+      "error": "Expected mono 16 kHz, 16-bit PCM WAV"
+    },
+    {
+      "name": "wrong sample depth",
+      "status": 422,
+      "error": "Expected mono 16 kHz, 16-bit PCM WAV"
+    },
+    {
+      "name": "below 0.2 s",
+      "status": 422,
+      "error": "Record between 0.2 and 30 seconds"
+    },
+    {
+      "name": "above 30 s",
+      "status": 422,
+      "error": "Record between 0.2 and 30 seconds"
+    },
+    {
+      "name": "silent recording",
+      "status": 422,
+      "error": "No audible speech. Check the microphone or type a command."
+    },
+    {
+      "name": "0.2 s duration admitted, silence rejected",
+      "status": 422,
+      "error": "No audible speech. Check the microphone or type a command."
+    },
+    {
+      "name": "30 s duration admitted, silence rejected",
+      "status": 422,
+      "error": "No audible speech. Check the microphone or type a command."
+    },
+    {
+      "name": "above 1 MB",
+      "status": 413,
+      "error": "Recording exceeds the audio limit"
+    }
+  ],
+  "concurrency": {
+    "admitted": 1,
+    "rejected": 1,
+    "status": 429
+  },
+  "slowBody": {
+    "status": 408,
+    "roundTripMs": 5004,
+    "concurrentStatus": 429
+  }
+}

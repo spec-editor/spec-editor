@@ -1,0 +1,78 @@
+{
+  "sourceRevision": "d9a7c62ed3f69059f1a7c73539d30828f9bb7a06ca3c29dcc5a0c67628d910a2",
+  "elements": 3024,
+  "relationshipRecords": 15414,
+  "entities": 14,
+  "dataRecords": 13,
+  "missingRouteRecords": [],
+  "routeFailures": 0,
+  "durationMs": 3926.6917080000003,
+  "coordinateUnits": "Atlas world units; crossing counts include T junctions; aliases count once",
+  "baselineRevision": "d9a7c62ed3f69059f1a7c73539d30828f9bb7a06ca3c29dcc5a0c67628d910a2",
+  "baseline": {
+    "paths": 13,
+    "overlapLength": 239.1576923076919,
+    "crossings": 40,
+    "length": 1064.6515384615386,
+    "bends": 30
+  },
+  "current": {
+    "paths": 13,
+    "overlapLength": 0,
+    "crossings": 1,
+    "length": 1404.5247122983583,
+    "bends": 30
+  },
+  "unassociated": [
+    {
+      "id": "ENT-005",
+      "fields": 1,
+      "crossAspectRecords": 4
+    },
+    {
+      "id": "ENT-006",
+      "fields": 4,
+      "crossAspectRecords": 14
+    },
+    {
+      "id": "ENT-007",
+      "fields": 0,
+      "crossAspectRecords": 2
+    },
+    {
+      "id": "ENT-008",
+      "fields": 4,
+      "crossAspectRecords": 17
+    },
+    {
+      "id": "ENT-009",
+      "fields": 1,
+      "crossAspectRecords": 4
+    },
+    {
+      "id": "ENT-010",
+      "fields": 0,
+      "crossAspectRecords": 2
+    },
+    {
+      "id": "ENT-011",
+      "fields": 0,
+      "crossAspectRecords": 4
+    },
+    {
+      "id": "ENT-012",
+      "fields": 0,
+      "crossAspectRecords": 2
+    },
+    {
+      "id": "ENT-013",
+      "fields": 0,
+      "crossAspectRecords": 2
+    },
+    {
+      "id": "ENT-014",
+      "fields": 2,
+      "crossAspectRecords": 6
+    }
+  ]
+}

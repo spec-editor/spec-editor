@@ -6,14 +6,18 @@ ONLY from those declarations; aspects with no declarations at all keep the
 legacy declaration-order heuristic unchanged, for backward compatibility
 with existing projects. Also covers the load-time validation of declared
 parents, and the real-world consequence this fixes: `write_element_tool`
-no longer forces a bogus parent chain (code_artifact -> ... -> environment
--> deployment) onto the `implementation` aspect of the shipped waterfall
+no longer forces a bogus parent chain (code_artifact -> ... -> build_artifact
+-> host) onto the `implementation` aspect of the shipped waterfall
 methodology.
 """
 
 from pathlib import Path
 
 import pytest
+
+from src.tracing import verifies
+
+pytestmark = pytest.mark.usefixtures("identified_tool_caller")
 
 from src.agents.tools import write_element_tool
 from src.config._data_path import data_path
@@ -269,10 +273,10 @@ aspects:
 
 class TestWriteElementToolWithRealTemplate:
     """Regression test for the bug this fix addresses: creating an
-    `environment` element used to require a `build_artifact` parent because
+    `host` element used to require a `build_artifact` parent because
     `get_hierarchy` inferred a linear declaration-order chain across the
     whole `implementation` aspect (code_artifact -> api_endpoint ->
-    test_case -> build_artifact -> environment -> deployment). With all six
+    test_case -> build_artifact -> host). With all five
     types now declared as explicit roots in the shipped template, none of
     them should require a parent.
     """
@@ -285,7 +289,9 @@ class TestWriteElementToolWithRealTemplate:
         (tmp_path / "methodology.yaml").write_text(template_text, encoding="utf-8")
         return tmp_path
 
-    async def test_creates_environment_with_no_parent(self, project: Path):
+    @verifies("REQ-086", note="a host (HOST-*) is a root of implementation.")
+    async def test_creates_host_with_no_parent(self, project: Path):
+        """"""
         methodology = load_methodology(project / "methodology.yaml")
         storage = FilesystemStorage(project)
 
@@ -293,28 +299,15 @@ class TestWriteElementToolWithRealTemplate:
             storage,
             methodology,
             aspect="implementation",
-            element_type="environment",
-            id="ENV-001",
+            element_type="host",
+            id="HOST-001",
             title="Production",
+            attributes={"kind": "prod"},
+            intent="create",
         )
 
         assert result["status"] == "ok", result
-        assert storage.exists("ENV-001")
-
-    async def test_creates_deployment_with_no_parent(self, project: Path):
-        methodology = load_methodology(project / "methodology.yaml")
-        storage = FilesystemStorage(project)
-
-        result = await write_element_tool(
-            storage,
-            methodology,
-            aspect="implementation",
-            element_type="deployment",
-            id="DEP-001",
-            title="Deploy to prod",
-        )
-
-        assert result["status"] == "ok", result
+        assert storage.exists("HOST-001")
 
     async def test_creates_build_artifact_with_no_parent(self, project: Path):
         methodology = load_methodology(project / "methodology.yaml")
@@ -327,12 +320,13 @@ class TestWriteElementToolWithRealTemplate:
             element_type="build_artifact",
             id="BLD-001",
             title="Core build",
+            intent="create",
         )
 
         assert result["status"] == "ok", result
 
     def test_template_hierarchy_has_no_implementation_chain(self, project: Path):
-        """Direct check on the hierarchy dict itself: none of the six
+        """Direct check on the hierarchy dict itself: none of the five
         implementation types should have an expected parent type anymore."""
         methodology = load_methodology(project / "methodology.yaml")
         hierarchy = get_hierarchy(methodology, "implementation")
@@ -341,8 +335,7 @@ class TestWriteElementToolWithRealTemplate:
             "api_endpoint",
             "test_case",
             "build_artifact",
-            "environment",
-            "deployment",
+            "host",
         ):
             assert hierarchy.get(type_name) is None, (
                 f"{type_name} still has an expected parent: {hierarchy}"

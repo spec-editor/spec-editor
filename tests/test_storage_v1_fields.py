@@ -28,12 +28,12 @@ from src.storage.parser import (
 )
 
 # A schema that declares `kind` as an attribute of (implementation,
-# environment), and `depends_on` as a relationship type — used by the
+# host), and `depends_on` as a relationship type — used by the
 # classification tests below that need to distinguish "declared attribute"
 # from "no schema at all" / "not declared for this element type".
 SCHEMA = ParseSchema(
     relationship_types=frozenset({"depends_on"}),
-    attributes_by_type={("implementation", "environment"): frozenset({"kind"})},
+    attributes_by_type={("implementation", "host"): frozenset({"kind"})},
 )
 
 _METHODOLOGY_YAML = """
@@ -43,8 +43,8 @@ aspects:
   - name: implementation
     title: Implementation
     element_types:
-      - name: environment
-        title: Environment
+      - name: host
+        title: Host
         attributes:
           - name: kind
             type: string
@@ -114,9 +114,9 @@ class TestParserRoundTrip:
         self, tmp_path: Path
     ):
         el = Element(
-            id="ENV-001",
+            id="HOST-001",
             aspect="implementation",
-            element_type="environment",
+            element_type="host",
             title="Production",
             status=ElementStatus.REVIEWED,
             attributes={"kind": "prod"},
@@ -129,13 +129,13 @@ class TestParserRoundTrip:
         assert loaded.relationships == {}
 
     def test_kind_declared_attribute_with_schema(self):
-        """`kind: prod` on an `environment` element, WITH a schema that
-        declares `kind` as an attribute of (implementation, environment):
+        """`kind: prod` on a `host` element, WITH a schema that
+        declares `kind` as an attribute of (implementation, host):
         classified as an attribute, not a relationship."""
         fm = {
             "aspect": "implementation",
-            "element_type": "environment",
-            "id": "ENV-002",
+            "element_type": "host",
+            "id": "HOST-002",
             "title": "Staging",
             "status": "reviewed",
             "kind": "prod",
@@ -151,8 +151,8 @@ class TestParserRoundTrip:
         would, and unlike the schema-aware case above."""
         fm = {
             "aspect": "implementation",
-            "element_type": "environment",
-            "id": "ENV-002",
+            "element_type": "host",
+            "id": "HOST-002",
             "title": "Staging",
             "status": "reviewed",
             "kind": "prod",
@@ -192,9 +192,7 @@ class TestParserRoundTrip:
         assert el.attributes["meta"] == {"a": 1}
         assert el.relationships == {}
 
-    def test_legacy_file_without_attributes_has_empty_attributes(
-        self, tmp_path: Path
-    ):
+    def test_legacy_file_without_attributes_has_empty_attributes(self, tmp_path: Path):
         path = tmp_path / "legacy.md"
         path.write_text(
             "---\n"
@@ -219,16 +217,16 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod", "base_url": "https://x"},
             )
         )
 
-        loaded = store.read_element("ENV-001")
+        loaded = store.read_element("HOST-001")
         assert loaded.attributes["kind"] == "prod"
         assert loaded.attributes["base_url"] == "https://x"
 
@@ -237,9 +235,9 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod"},
@@ -247,7 +245,7 @@ class TestFilesystemStorageAttributes:
         )
 
         summaries = store.list_aspect("implementation")
-        match = [s for s in summaries if s.id == "ENV-001"]
+        match = [s for s in summaries if s.id == "HOST-001"]
         assert len(match) == 1
         assert match[0].attributes["kind"] == "prod"
 
@@ -258,9 +256,9 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod"},
@@ -269,7 +267,7 @@ class TestFilesystemStorageAttributes:
 
         store2 = FilesystemStorage(tmp_path)  # forces _rebuild_index from disk
         summaries = store2.list_aspect("implementation")
-        match = [s for s in summaries if s.id == "ENV-001"]
+        match = [s for s in summaries if s.id == "HOST-001"]
         assert len(match) == 1
         assert match[0].attributes["kind"] == "prod"
 
@@ -278,9 +276,9 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod", "base_url": "https://x"},
@@ -289,15 +287,15 @@ class TestFilesystemStorageAttributes:
 
         # Simulate an agent updating just the status, omitting attributes.
         update = Element(
-            id="ENV-001",
+            id="HOST-001",
             aspect="implementation",
-            element_type="environment",
+            element_type="host",
             title="Production",
             status=ElementStatus.CONFIRMED,
         )
-        store.write_element(update)
+        store.write_element(update, actor="test")
 
-        reloaded = store.read_element("ENV-001")
+        reloaded = store.read_element("HOST-001")
         assert reloaded.status == ElementStatus.CONFIRMED
         assert reloaded.attributes["kind"] == "prod"
         assert reloaded.attributes["base_url"] == "https://x"
@@ -309,9 +307,9 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod", "base_url": "https://x"},
@@ -319,16 +317,16 @@ class TestFilesystemStorageAttributes:
         )
 
         update = Element(
-            id="ENV-001",
+            id="HOST-001",
             aspect="implementation",
-            element_type="environment",
+            element_type="host",
             title="Production",
             status=ElementStatus.REVIEWED,
             attributes={"kind": "staging"},
         )
         store.write_element(update)
 
-        reloaded = store.read_element("ENV-001")
+        reloaded = store.read_element("HOST-001")
         assert reloaded.attributes["kind"] == "staging"
         # Attribute not touched by the update is still preserved.
         assert reloaded.attributes["base_url"] == "https://x"
@@ -338,9 +336,9 @@ class TestFilesystemStorageAttributes:
         store = FilesystemStorage(tmp_path)
         store.write_element(
             Element(
-                id="ENV-001",
+                id="HOST-001",
                 aspect="implementation",
-                element_type="environment",
+                element_type="host",
                 title="Production",
                 status=ElementStatus.REVIEWED,
                 attributes={"kind": "prod", "base_url": "https://x"},
@@ -348,16 +346,16 @@ class TestFilesystemStorageAttributes:
         )
 
         update = Element(
-            id="ENV-001",
+            id="HOST-001",
             aspect="implementation",
-            element_type="environment",
+            element_type="host",
             title="Production",
             status=ElementStatus.REVIEWED,
             attributes={"base_url": None},
         )
         store.write_element(update)
 
-        reloaded = store.read_element("ENV-001")
+        reloaded = store.read_element("HOST-001")
         assert "base_url" not in reloaded.attributes
         assert reloaded.attributes["kind"] == "prod"
 
@@ -367,9 +365,9 @@ class TestFilesystemStorageAttributes:
         with pytest.raises(ValueError):
             store.write_element(
                 Element(
-                    id="ENV-002",
+                    id="HOST-002",
                     aspect="implementation",
-                    element_type="environment",
+                    element_type="host",
                     title="Staging",
                     status=ElementStatus.REVIEWED,
                     attributes={"status": "weird"},
@@ -382,11 +380,11 @@ class TestFilesystemStorageAttributes:
         with pytest.raises(ValueError):
             store.write_element(
                 Element(
-                    id="ENV-003",
+                    id="HOST-003",
                     aspect="implementation",
-                    element_type="environment",
+                    element_type="host",
                     title="QA",
                     status=ElementStatus.REVIEWED,
-                    attributes={"depends_on": "ENV-001"},
+                    attributes={"depends_on": "HOST-001"},
                 )
             )

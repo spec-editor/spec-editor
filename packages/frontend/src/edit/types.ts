@@ -51,6 +51,18 @@ export interface MethodologyAspect {
   name: string;
   title: string;
   default_diagram?: string;
+  /** Optional graph-drawing hint (COM-1104). */
+  visual?: {
+    graph?: {
+      nodes?: string[];
+      embed?: { child: string; rows: string[] };
+      edges?: { rel: string; label?: string }[];
+      flow?: string;
+      lanes?: string;
+      max_lanes?: number;
+      layout?: "layered" | "flow" | "er";
+    };
+  };
   element_types: MethodologyElementType[];
   relationship_types: MethodologyRelationshipType[];
 }
@@ -66,21 +78,39 @@ export interface MethodologyResult {
 
 /** `ElementStatus` enum values (`src/storage/models.py`) — mirrors
  * `STATUS_COLORS`'s keys in `src/styles/theme.ts`. */
-export type ElementStatusValue = "draft" | "reviewed" | "confirmed" | "deprecated";
+export type ElementStatusValue = "draft" | "reviewed" | "tested" | "confirmed" | "deprecated";
 
 export const ELEMENT_STATUSES: readonly ElementStatusValue[] = [
   "draft",
   "reviewed",
+  // @implements COM-2397
+  "tested",
   "confirmed",
   "deprecated",
 ];
 
 // ── Relationships (read_element's real wire shape) ───────────────────────
 
-/** One relationship entry — `RelationshipEntry.model_dump()`. */
+/** One relationship entry — `RelationshipEntry.model_dump()`, annotated
+ * with FIE-027's suspect-link state (`annotate_relationships`,
+ * `src/storage/relationships.py`) wherever `read_element`/`find_related`
+ * return it. The suspect flag/side/date are computed server-side from the
+ * stored content-fingerprint snapshots — this UI only displays them, per
+ * WID-063, never recomputes them.
+ *
+ * @implements WID-063 */
 export interface RelationshipEntry {
   role: string;
   target: string;
+  /** `null`/absent when the link predates FIE-027's snapshot fields and
+   * hasn't been lazily initialized yet (FIE-033) — treat as "not suspect". */
+  suspect?: boolean | null;
+  /** Recorded state of a `violates` link; `fix_verified` once the fix passed verify (REQ-217). */
+  state?: string | null;
+  changed_side?: "source" | "target" | "both" | null;
+  /** Best-effort ISO timestamp of the change that made this link suspect;
+   * `null` when the journal has no recorded history for the changed side. */
+  changed_at?: string | null;
 }
 
 /** `read_element`'s actual `relationships` shape: a dict keyed by
@@ -109,6 +139,10 @@ export interface EditableElementData {
   derived_from?: string[];
   tags?: string[];
   attributes?: Record<string, unknown>;
+  /** Plan projection state (draft / in plan / coding / verifying / released). */
+  delivery_state?: string;
+  updated_at?: string;
+  updated_by?: string;
 }
 
 /** `search_elements`'s per-result shape (a subset of `EditableElementData`
@@ -118,6 +152,10 @@ export interface ElementSearchResult {
   title: string;
   aspect: string;
   element_type: string;
+  /** REQ-023 — read to hide deprecated/archived results by default. */
+  status?: string;
+  archived?: boolean;
+  attributes?: Record<string, unknown>;
 }
 
 /** The minimal shape `nextIdFor` needs — `list_all_elements`'s per-element
@@ -137,6 +175,7 @@ export interface ElementIdish {
  * key, but an empty array is fine; nothing here hard-blocks submission on
  * an empty `derived_from`. */
 export interface WriteElementPayload {
+  intent: "create" | "update";
   aspect: string;
   element_type: string;
   id: string;

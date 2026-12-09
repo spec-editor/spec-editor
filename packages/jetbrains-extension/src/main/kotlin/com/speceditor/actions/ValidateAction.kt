@@ -8,6 +8,8 @@ import com.speceditor.mcp.McpClient
 
 /**
  * Runs specification validation via MCP server.
+ *
+ * @implements COM-620
  */
 class ValidateAction : AnAction() {
 
@@ -19,6 +21,8 @@ class ValidateAction : AnAction() {
             Messages.showInfoMessage(project, "No spec-editor project open.", "Spec Editor")
             return
         }
+
+        if (!ServerGuard.require(project, service.mcpPort)) return
 
         try {
             val client = McpClient("http://127.0.0.1:${service.mcpPort}/mcp")

@@ -1,0 +1,1374 @@
+# Migration 1.3 -> 1.4: next_step cardinality changed from 1-to-many to many-to-many (steps may merge as well as branch;
+# the branch label is the relationship role). Existing models stay valid: every 1-to-many chain is a many-to-many chain.
+# Waterfall methodology — translation of waterfall.yaml (pt). Structure is identical; only titles and descriptions are translated.
+name: waterfall
+version: '1.4'
+description: 'Metodologia clássica de desenvolvimento de requisitos em cascata. Inclui cinco aspectos:
+  módulos, cenários, interface, dados e requisitos não funcionais. Dois tipos de relacionamentos estruturais:
+  consists_of (composição ER) e refines (refinamento/detalhamento).'
+domain: software
+tags:
+- software
+- requirements
+- waterfall
+- generic
+- pt
+common_attributes:
+- name: operations
+  type: list
+  title: 'Operações deste elemento — cada item: name (verbo), inputs, outputs, errors, pre, post, trace'
+- name: operations_reason
+  type: string
+  title: 'Motivo pelo qual um elemento com código declara explicitamente operations: [] vazio (COM-540)'
+- name: trace
+  type: string
+  title: Nível de trace padrão deste elemento (COM-537); um registro de configuração do host (COM-569)
+    o sobrescreve — veja MOD-005.get_trace
+  values:
+  - error
+  - warn
+  - info
+  - debug
+  - trace
+- name: risk_level
+  type: string
+  title: 'Nível de risco deste requisito (opcional): low, medium, high, critical'
+  values:
+  - low
+  - medium
+  - high
+  - critical
+- name: verification_method
+  type: string
+  title: 'Como este requisito é verificado (opcional): analysis, inspection, demonstration, test'
+  values:
+  - analysis
+  - inspection
+  - demonstration
+  - test
+aspects:
+- name: sources
+  title: Requisitos de origem
+  description: 'Requisitos originais extraídos de fontes externas (documentos, chats, PDFs). Os elementos
+    de origem servem como âncoras de rastreabilidade: todo elemento da especificação referencia sua origem
+    via derived_from. As origens são imutáveis — não podem ser excluídas, apenas descontinuadas. Não participam
+    de relacionamentos estruturais.'
+  element_types:
+  - name: source
+    title: Requisito de origem
+    attributes:
+    # @implements COM-2331
+    - name: owner_rank
+      type: number
+      title: "Classificação do proprietário para a funcionalidade: uma classificação maior é despachada primeiro; sem classificação = não classificada"
+    - name: owner_paused
+      type: boolean
+      title: "O proprietário pausou a funcionalidade; as tarefas permanecem na fila, mas nenhuma fila as assume"
+    - name: analysis
+      type: object
+      title: "Registro de análise escrito pelo mecanismo: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Registro do trabalho adiado: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: source_file
+      type: string
+      title: Nome do arquivo de origem original
+    - name: priority
+      type: string
+      title: Prioridade (high, medium, low)
+    - name: environment
+      type: string
+      title: Id do elemento de ambiente onde o incidente foi observado
+    - name: signature
+      type: string
+      title: Assinatura de deduplicação de (módulo, nível, mensagem normalizada)
+    - name: occurrences
+      type: number
+      title: Número de vezes que este incidente ocorreu
+    - name: window
+      type: object
+      title: '{first_seen, last_seen}'
+    - name: trace_ids
+      type: list
+      title: IDs de trace associados a este incidente
+    - name: detected_by
+      type: string
+      title: loki | file | health_check | acceptance_test | manual
+    - name: kind
+      type: string
+      title: 'Tipo de origem: não definido para bugs legados, ''breakpoint'' para breakpoints de UI capturados
+        pelo proprietário (SRC-BP-*)'
+    - name: screen
+      type: string
+      title: Rota ou título da tela onde o breakpoint foi capturado
+    - name: widget
+      type: string
+      title: spec-id do elemento capturado (data-spec-id), quando o produto o marca
+    - name: element_path
+      type: string
+      title: Caminho DOM / de acessibilidade até o elemento capturado
+    - name: data_snapshot
+      type: string
+      title: sha256 do blob de snapshot de estado armazenado (journal/blobs)
+    - name: screenshot
+      type: string
+      title: sha256 do recurso de captura de tela armazenado (journal/assets), vazio se as capturas estiverem
+        desativadas
+    - name: reporter
+      type: string
+      title: Nome do proprietário que capturou este breakpoint (resolvido a partir do token do hook)
+    - name: captured_at
+      type: string
+      title: Carimbo de data/hora ISO-8601 da captura, conforme enviado pelo SDK
+    - name: app
+      type: string
+      title: Identificador do produto/aplicativo capturado
+    - name: app_version
+      type: string
+      title: Versão do aplicativo capturado
+    - name: note
+      type: string
+      title: Nota opcional de uma linha digitada pelo relator no momento da captura
+    - name: session_id
+      type: string
+      title: Agrupa capturas de uma mesma sessão de navegação na caixa de entrada
+    - name: dialogue_status
+      type: string
+      title: 'dialogue_status: captured | described | formulated | closed'
+    - name: captures
+      type: list
+      title: Histórico de capturas individuais mescladas neste breakpoint por assinatura
+    - name: binding_status
+      type: string
+      title: 'status de about-binding (8.2): exact | confirmed | pending'
+    - name: lifecycle_state
+      type: string
+      title: 'lifecycle_state do breakpoint (FIE-022): active | obsolete | removed (obrigatório, padrão
+        active na captura; `removed` é terminal e nunca aparece no quadro)'
+    - name: lifecycle
+      type: string
+      title: Nome legado de lifecycle_state — somente leitura, limpo na próxima transição
+  relationship_types:
+  - name: violates
+    title: O incidente viola o requisito
+    source_aspects:
+    - sources
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+  - name: about
+    title: O breakpoint trata de um elemento de UI ou de uma entidade de dados
+    source_aspects:
+    - sources
+    target_aspects:
+    - user_interface
+    - data_entities
+    cardinality: many-to-many
+  - name: depends_on
+    title: A origem ou o elemento depende de outra origem ou de outro elemento (COM-845, REQ-423, declare_source_dependency)
+    source_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - sources
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    cardinality: many-to-many
+- name: modules
+  title: Módulos do sistema de software
+  description: Decomposição arquitetural do sistema em módulos e componentes. Um módulo consiste em componentes
+    (consists_of). Os módulos podem depender uns dos outros (depends_on).
+  element_types:
+  - name: module
+    title: Módulo de software
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: responsibility
+      type: string
+      title: Área de responsabilidade do módulo
+    - name: technology
+      type: string
+      title: Pilha de tecnologia
+  - name: component
+    title: Componente do módulo
+    attributes:
+    - name: analysis
+      type: object
+      title: "Registro de análise escrito pelo mecanismo: analyst, ts, source_points, superseded (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Registro do trabalho adiado: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: interface
+      type: string
+      title: Interface pública do componente
+    - name: kind
+      type: string
+      title: "Tipo de regra de arquitetura (tag architecture-rule): access_layer, no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)"
+    - name: protects
+      type: list
+      title: "Componentes que uma regra de arquitetura protege, p. ex. COM-133, COM-194 (COM-2004)"
+    - name: check
+      type: string
+      title: "Verificação mecânica de uma regra de arquitetura de code_reviewer.CHECKS, vazia quando não há (COM-2004)"
+  relationship_types:
+  - name: consists_of
+    title: O módulo consiste em componentes
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    cardinality: 1-to-many
+  - name: depends_on
+    title: Dependência entre módulos
+    source_aspects:
+    - modules
+    target_aspects:
+    - modules
+    - implementation
+    cardinality: many-to-many
+  - name: operates_on
+    title: O módulo opera sobre uma entidade de dados (COM-2318)
+    source_aspects:
+    - modules
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+  - name: builds
+    title: O módulo constrói um artefato
+    source_aspects:
+    - modules
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+- name: user_scenarios
+  visual:
+    graph:
+      nodes:
+      - step
+      flow: next_step
+      lanes: interacts_with
+      layout: flow
+  title: Cenários de usuário
+  description: 'Hierarquia de cenários: metas/objetivos do usuário no nível superior, cenários detalhados
+    com passos específicos (cliques, entrada de dados) no inferior. Cadeia de refinamento: high_level_scenario
+    → refines → detailed_scenario → refines → step. Os passos são ligados sequencialmente (next_step)
+    e a elementos de UI (interacts_with).'
+  element_types:
+  - name: high_level_scenario
+    title: Cenário de alto nível (meta do usuário)
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: Papel do usuário
+    - name: goal
+      type: string
+      title: Meta do cenário
+    - name: preconditions
+      type: string
+      title: Pré-condições
+    - name: postconditions
+      type: string
+      title: Pós-condições
+  - name: detailed_scenario
+    title: Cenário detalhado
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Registro do trabalho adiado: by, reason, until, release, plan_id (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: actor
+      type: string
+      title: Papel do usuário
+    - name: media
+      type: object
+      title: Demo gravada (vídeo, pôster, capítulos)
+  - name: step
+    title: Passo do cenário
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: action
+      type: string
+      title: Ação do usuário
+    - name: expected_result
+      type: string
+      title: Resultado esperado
+    - name: ui_action
+      type: string
+      title: Ação de UI para uma gravação de demo
+    - name: read_only
+      type: boolean
+      title: Não altera dados (roda em produção)
+  relationship_types:
+  - name: refines
+    title: Refinamento do cenário (meta → detalhado → passo)
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: 1-to-many
+  - name: next_step
+    title: Próximo passo
+    source_aspects:
+    - user_scenarios
+    target_aspects:
+    - user_scenarios
+    cardinality: many-to-many
+  - name: interacts_with
+    title: Interage com elemento de UI
+    source_aspects:
+    - user_scenarios
+    - user_interface
+    target_aspects:
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+- name: user_interface
+  title: Interface do usuário
+  description: 'Composição da interface: a seção consiste em telas, a tela em widgets, o widget em controles
+    (consists_of). As telas podem referenciar umas às outras na navegação (navigates_to).'
+  element_types:
+  - name: section
+    title: Seção da interface
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: access_roles
+      type: string
+      title: Papéis com acesso à seção
+  - name: screen
+    title: Tela
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: route
+      type: string
+      title: URL/caminho da tela
+  - name: widget
+    title: Widget
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: data_source
+      type: string
+      title: Fonte de dados do widget
+  - name: control
+    title: Controle
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Registro do trabalho adiado: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: control_type
+      type: string
+      title: Tipo de controle (botão, campo de entrada, lista suspensa, ...)
+    - name: label
+      type: string
+      title: Texto/rótulo do elemento
+    - name: validation
+      type: string
+      title: Regras de validação
+  relationship_types:
+  - name: consists_of
+    title: Composição da interface (seção → tela → widget → controle)
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: 1-to-many
+  - name: navigates_to
+    title: Navegação entre telas
+    source_aspects:
+    - user_interface
+    target_aspects:
+    - user_interface
+    cardinality: many-to-many
+- name: data_entities
+  visual:
+    graph:
+      nodes:
+      - entity
+      embed:
+        child: field
+        rows:
+        - data_type
+        - required
+        - unique
+      edges:
+      - rel: references
+        label: cardinality
+      layout: er
+  title: Entidades de dados
+  description: 'Modelo de domínio: uma entidade consiste em campos (consists_of). As entidades podem referenciar
+    umas às outras (references).'
+  element_types:
+  - name: entity
+    title: Entidade de dados
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: table_name
+      type: string
+      title: Nome da tabela do banco de dados
+  - name: field
+    title: Campo da entidade
+    attributes:
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: data_type
+      type: string
+      title: Tipo de dado do campo
+    - name: required
+      type: boolean
+      title: Campo obrigatório
+    - name: unique
+      type: boolean
+      title: Valor único
+  relationship_types:
+  - name: consists_of
+    title: A entidade consiste em campos
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: 1-to-many
+  - name: references
+    title: Referência a outra entidade
+    source_aspects:
+    - data_entities
+    target_aspects:
+    - data_entities
+    cardinality: many-to-many
+- name: non_functional
+  title: Requisitos não funcionais
+  description: Requisitos não funcionais (desempenho, segurança, escalabilidade) aplicados a módulos e
+    elementos de interface por meio do relacionamento applies_to.
+  element_types:
+  - name: requirement
+    title: Requisito não funcional
+    attributes:
+    - name: draft_analysis
+      type: object
+      title: "Resposta do rascunho de análise: answer, fingerprint, settled, source_id (COM-2095)"
+    - name: parked
+      type: object
+      title: "Registro do trabalho adiado: by, reason, until, release, plan_id (COM-2095)"
+    - name: conflict_decisions
+      type: list
+      title: "Decisões sobre conflitos de análise: question_id, decided_by (COM-2095)"
+    - name: analysis_finished_by
+      type: object
+      title: "Registro de conclusão da análise: author, source_id, at, fingerprint (COM-2095)"
+    - name: observation
+      type: object
+      title: "Observação registrada ao aplicar a análise: text, source, added_at (COM-2095)"
+    - name: category
+      type: string
+      title: Categoria (desempenho, segurança, escalabilidade, ...)
+    - name: metric
+      type: string
+      title: Métrica mensurável
+    - name: target_value
+      type: string
+      title: Valor alvo
+  relationship_types:
+  - name: applies_to
+    title: Aplica-se a
+    source_aspects:
+    - non_functional
+    target_aspects:
+    - modules
+    - user_interface
+    cardinality: many-to-many
+- name: implementation
+  title: Implementação (código)
+  description: 'Rastreabilidade de requisitos para código: artefatos de código, endpoints de API, testes.
+    O código implementa requisitos (implements). Os testes verificam requisitos (tested_by).'
+  element_types:
+  - name: code_artifact
+    title: Artefato de código (classe, função, módulo)
+    parent: null
+    attributes:
+    - name: file_path
+      type: string
+      title: Caminho do arquivo
+    - name: language
+      type: string
+      title: Linguagem de programação
+    - name: change_request
+      type: object
+      title: origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan
+  - name: api_endpoint
+    title: Endpoint de API
+    parent: null
+    attributes:
+    - name: method
+      type: string
+      title: Método HTTP (GET, POST, ...)
+    - name: route
+      type: string
+      title: Rota (/api/sites)
+  - name: test_case
+    title: Caso de teste
+    parent: null
+    attributes:
+    - name: test_type
+      type: string
+      title: Tipo de teste (unit, integration, e2e)
+    - name: framework
+      type: string
+      title: Framework (pytest, jest, ...)
+    - name: kind
+      type: string
+      title: 'kind: deterministic | judge'
+    - name: command
+      type: string
+      title: Comando de shell que deve terminar com código 0 (pytest -k ..., npm test -- ...)
+    - name: judge_prompt
+      type: string
+      title: Instrução para o juiz LLM quando kind=judge
+    - name: expected
+      type: string
+      title: Resultado observável esperado
+  - name: build_artifact
+    title: Artefato de build
+    parent: null
+    attributes:
+    - name: build_command
+      type: string
+      title: 'Como compilar (ex.: make build-core, npm run package)'
+    - name: output
+      type: string
+      title: 'Artefato produzido (ex.: *.whl, *.vsix, imagem Docker)'
+    - name: tool
+      type: string
+      title: Ferramenta de build (docker, twine, vsce, npm, pip)
+    - name: inputs
+      type: string
+      title: 'Arquivos/diretórios de entrada (ex.: src/, packages/vscode-extension/)'
+  - name: host
+    title: Host (ambiente dev / test / prod)
+    parent: null
+    attributes:
+    - name: kind
+      type: string
+      required: true
+      values:
+      - dev
+      - test
+      - prod
+      title: 'Tipo: dev, test, prod'
+    - name: commit
+      type: string
+      title: Commit atual implantado no host
+    - name: deployed_at
+      type: string
+      title: Carimbo de data/hora ISO do último deploy
+    - name: plan_id
+      type: string
+      title: Plano de entrega atendido pelo host
+    - name: log_config
+      type: string
+      title: Configurações de log dos nós deste host
+    - name: log_channel
+      type: string
+      title: Nome do canal de log em local.yaml que observa este host
+    - name: base_url
+      type: string
+      title: URL base
+    - name: deploy_command
+      type: string
+      title: Comando de shell opcional que o devops executa para implantar neste host
+    - name: ui_port
+      type: number
+      title: Porta de UI do ambiente
+    - name: mcp_port
+      type: number
+      title: Porta MCP do ambiente
+    - name: mcp_url
+      type: string
+      title: URL MCP do ambiente
+    - name: build_root
+      type: string
+      title: Diretório em que o ambiente é compilado
+    - name: revisions_root
+      type: string
+      title: Diretório que guarda as revisões mantidas do ambiente
+    - name: keep_revisions
+      type: number
+      title: Quantas revisões manter
+    - name: current_revision
+      type: string
+      title: Revisão atualmente servida pelo ambiente
+    - name: last_build_inputs
+      type: string
+      title: Hash das entradas do último build
+    - name: owner_role
+      type: string
+      title: Papel que pode atribuir as portas do ambiente
+    - name: transport
+      type: string
+      values: [ssh, github-actions]
+      title: "Transporte até o host: ssh (padrão) ou github-actions"
+      when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
+    - name: repository
+      type: string
+      title: "Repositório GitHub do transporte github-actions"
+    - name: runner_labels
+      type: list
+      title: "Rótulos do runner auto-hospedado"
+    - name: workflow
+      type: string
+      title: "Arquivo de workflow do transporte github-actions"
+    - name: routing_default
+      type: boolean
+      title: "Direcionar por padrão as tarefas de devops e tester a este host após uma execução real registrada"
+    - name: onboarding
+      type: string
+      title: "Resultados de onboarding do host runner (ação=conclusão, separados por vírgula)"
+    - name: onboarding_queued_for
+      type: string
+      title: "Impressão (repositório|rótulos) para a qual as ações de onboarding foram enfileiradas"
+    - name: onboarded_for
+      type: string
+      title: "Impressão para a qual o host foi integrado"
+    - name: onboarding_round
+      type: number
+      title: "Onboarding round (queue identity of the gate actions)"
+    - name: onboarding_error
+      type: string
+      title: "Erro do passo de onboarding que falhou (passo: resultado)"
+    - name: onboarding_run
+      type: string
+      title: "Successful run to resume from (action:run_id:conclusion)"
+    - name: address
+      type: string
+      title: "Endereço do ambiente remoto (ssh user@host ou contexto docker)"
+      when_absent: "This machine (local host); no remote SSH address is needed"
+    - name: sync
+      type: string
+      values: [rsync, git]
+      title: "Como a árvore chega ao ambiente remoto: rsync ou git"
+    - name: runner_roles
+      type: list
+      title: "Papéis que podem executar neste host (devops, tester; nunca coding)"
+    - name: programs
+      type: list
+      title: "Programas disponíveis no host, lidos pela verificação prévia de critérios (COM-2336, COM-2359)"
+    - name: stands
+      type: boolean
+      title: "Whether release stands are allowed on this host; set false to explicitly refuse stands (only narrows, never required as a permission, REQ-488, REQ-511)"
+      when_absent: "Derived from host facts: this machine can run release stands; a remote host can when it has address and checkout_path (never leaves a host out)"
+    - name: local_stand
+      type: boolean
+      title: "The host runs the local stand of a task that needs it (read by the placement, REQ-488)"
+      when_absent: "Derived from host facts: true for this machine (no remote address and not a CI transport), false for a remote host; absent local_stand never leaves a host out"
+    - name: os
+      type: string
+      title: "Operating system of the host, matched against the operating system a task needs (REQ-488)"
+      when_absent: "Derived from host facts: this machine's OS for a local host, or unnarrowed when unknown on a remote host; absent os never leaves a host out"
+    - name: browsers
+      type: list
+      title: "Browsers installed on the host, matched against the browser a task needs (REQ-488)"
+      when_absent: "Derived from host facts: unnarrowed when not stated on the host element; absent browsers never leaves a host out"
+    - name: slots
+      type: number
+      title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
+      when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
+    - name: secret_ref
+      type: string
+      title: "Nome da chave ssh ou da entrada de token em local.yaml ou no chaveiro"
+    - name: checkout_path
+      type: string
+      title: "Caminho de checkout do projeto no ambiente remoto"
+      when_absent: "Current workspace checkout on this machine; a remote host with address needs checkout_path to start a stand"
+    - name: capacity
+      type: string
+      title: "Indicação de capacidade (cpu/memória)"
+  relationship_types:
+  - name: implements
+    title: Implementa o requisito
+    source_aspects:
+    - implementation
+    - modules
+    target_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - implementation
+    cardinality: many-to-many
+  - name: tested_by
+    title: Verificado pelo teste
+    source_aspects:
+    - modules
+    - user_scenarios
+    - user_interface
+    - data_entities
+    - non_functional
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: deployed_to
+    title: Implantado no ambiente
+    source_aspects:
+    - implementation
+    target_aspects:
+    - implementation
+    cardinality: many-to-many
+  - name: resolves
+    title: A mudança resolve o bug (IMP → SRC-BUG)
+    source_aspects:
+    - implementation
+    target_aspects:
+    - sources
+    cardinality: many-to-many
+- name: metrics
+  title: Métricas e eventos de negócio
+  description: Métricas de negócio (contadores, histogramas), eventos estruturados, dashboards do Grafana
+    e regras de alerta. Os gauges referenciam requisitos e entidades via measures. Os dashboards contêm
+    gauges (contains). Os alertas disparam sobre gauges (triggers_on).
+  element_types:
+  - name: gauge
+    title: Gauge (métrica do Prometheus)
+    parent: null
+    attributes:
+    - name: metric_type
+      type: string
+      title: 'Tipo: counter, gauge, histogram, summary'
+    - name: metric_name
+      type: string
+      title: Nome da métrica (genpanel_*)
+    - name: help
+      type: string
+      title: Descrição da métrica
+    - name: labels
+      type: string
+      title: Rótulos (separados por vírgula)
+    - name: buckets
+      type: string
+      title: Buckets do histograma (separados por vírgula)
+    - name: target
+      type: string
+      title: 'Valor alvo (ex.: de um SLO importado)'
+  - name: event
+    title: Evento de negócio
+    parent: gauge
+    attributes:
+    - name: fields
+      type: string
+      title: Campos do evento (separados por vírgula)
+    - name: level
+      type: string
+      title: 'Nível: info, warn, error'
+  - name: dashboard
+    title: Dashboard do Grafana
+    parent: event
+    attributes:
+    - name: grafana_uid
+      type: string
+      title: UID do dashboard no Grafana
+    - name: refresh
+      type: string
+      title: Intervalo de atualização (30s, 1m, 5m)
+  - name: alert
+    title: Regra de alerta
+    parent: dashboard
+    attributes:
+    - name: severity
+      type: string
+      title: 'Severidade: critical, warning, info'
+    - name: condition
+      type: string
+      title: Condição PromQL
+    - name: for_duration
+      type: string
+      title: Duração do disparo (5m, 15m)
+    - name: channel
+      type: string
+      title: 'Canal: slack, jira, email'
+  - name: kpi
+    title: KPI (indicador-chave de desempenho)
+    parent: null
+    attributes:
+    - name: formula
+      type: string
+      title: Expressão sobre as medidas do journal cost_usd(role?, kind?), stage_minutes(stage), count(kind,
+        filter), ratio(a, b), median(measure), p90(measure) com um sufixo de janela
+    - name: window
+      type: string
+      values:
+      - 1h
+      - 24h
+      - 7d
+      title: 'Janela: 1h, 24h, 7d'
+    - name: unit
+      type: string
+      title: Unidade do valor
+    - name: target
+      type: number
+      title: Valor alvo
+    - name: direction
+      type: string
+      values:
+      - min
+      - max
+      - range
+      title: 'Direção: min, max, range'
+    - name: tolerance
+      type: number
+      title: Tolerância, porcentagem
+    - name: owner_role
+      type: string
+      title: Papel responsável pelo KPI
+    - name: active_when
+      type: string
+      title: Optional formula enabling breach checks while work is active
+    - name: review_every
+      type: string
+      title: Período de revisão
+    - name: template
+      type: string
+      title: Modelo a partir do qual o KPI foi proposto (proveniência), vazio para KPIs escritos pelo
+        proprietário
+  relationship_types:
+  - name: derived_from
+    title: KPI derivado de um gauge ou evento
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+  - name: measures
+    title: Mede (gauge/evento → requisito/entidade/módulo)
+    source_aspects:
+    - metrics
+    target_aspects:
+    - modules
+    - data_entities
+    - non_functional
+    - user_scenarios
+    cardinality: many-to-many
+  - name: contains
+    title: O dashboard contém um gauge
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: 1-to-many
+  - name: triggers_on
+    title: O alerta dispara sobre um gauge
+    source_aspects:
+    - metrics
+    target_aspects:
+    - metrics
+    cardinality: many-to-many
+skills:
+- system_analyst
+roles:
+- name: analyst
+  title: Analista
+  description: Engenheiro de requisitos geral — cria elementos em todos os aspectos.
+  skills:
+  - system_analyst
+  aspects:
+  - sources
+  - modules
+  - user_interface
+  - data_entities
+  - non_functional
+  analysis: true
+- name: scenario_designer
+  title: Designer de cenários
+  description: Decompõe cenários de alto nível em passos e os vincula.
+  skills:
+  - scenario_decomposer
+  aspects:
+  - user_scenarios
+  analysis: true
+- name: ui_designer
+  title: Designer de UI
+  description: Modela a navegação entre telas de UI.
+  skills:
+  - ui_navigator
+  aspects:
+  - user_interface
+- name: metrics_engineer
+  title: Engenheiro de métricas
+  description: Vincula métricas a entidades/módulos, dashboards a métricas e alertas a métricas.
+  skills:
+  - metrics_linker
+  aspects:
+  - metrics
+- name: traceability_auditor
+  title: Auditor de rastreabilidade
+  description: Garante que todo elemento tenha derived_from e que não restem elementos órfãos.
+  skills:
+  - traceability_checker
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: project_manager
+  title: Gerente de projeto
+  description: Coordena o ciclo de feedback — coletar, analisar, ingerir, atualizar, codificar.
+  skills:
+  - project_manager
+  - delegate
+  aspects:
+  - sources
+  - modules
+  - user_scenarios
+  - user_interface
+  - data_entities
+  - non_functional
+  - implementation
+  - metrics
+- name: developer
+  title: Desenvolvedor
+  description: Implementa requisitos e corrige bugs no código.
+  skills:
+  - coding_agent
+  aspects:
+  - implementation
+- name: tester
+  title: Testador
+  description: Testa a implementação em relação aos requisitos.
+  aspects:
+  - implementation
+  - user_scenarios
+- name: devops
+  title: DevOps
+  description: Compila e implanta artefatos; diagnostica erros de build.
+  skills:
+  - devops
+  aspects:
+  - implementation
+  - non_functional
+- name: sre
+  title: SRE
+  description: De plantão; faz a triagem de lotes de incidentes com ferramentas somente leitura.
+  aspects:
+  - non_functional
+- name: reengineer
+  title: Reengenheiro
+  description: Faz engenharia reversa de uma base de código existente em elementos de especificação.
+  skills:
+  - reengineer
+  aspects:
+  - modules
+  - implementation
+requirement_form:
+  thresholds:
+    max_acceptance_criteria: 6
+    max_content_length: 1200
+  levels:
+    acceptance_expected_empty: error
+    parent_type_not_allowed: error
+    requirement_without_acceptance: warning
+    acceptance_count_over_threshold: warning
+    content_length_over_threshold: warning
+    legacy_test_case_element: warning
+    missing_code_reference: warning
+    operation_reference_unresolved: error
+    operation_naming: warning
+    operation_coverage_missing: warning
+    operation_entry_form: warning
+    implements_coverage_mismatch: warning
+    planned_operation_without_plan: warning
+    derivation_ring: error
+  requirement_element_types:
+  - modules.module
+  - modules.component
+  - user_scenarios.high_level_scenario
+  - user_scenarios.detailed_scenario
+  - user_interface.section
+  - user_interface.screen
+  - user_interface.widget
+  - user_interface.control
+  - data_entities.entity
+  - data_entities.field
+  - non_functional.requirement
+  - metrics.gauge
+  - metrics.event
+  - metrics.dashboard
+  - metrics.alert
+  - metrics.kpi
+  allowed_parents:
+    sources.source: []
+    modules.module:
+    - modules.module
+    modules.component:
+    - modules.module
+    user_scenarios.high_level_scenario: []
+    user_scenarios.detailed_scenario:
+    - user_scenarios.high_level_scenario
+    user_scenarios.step:
+    - user_scenarios.detailed_scenario
+    user_interface.section: []
+    user_interface.screen:
+    - user_interface.section
+    user_interface.widget:
+    - user_interface.screen
+    user_interface.control:
+    - user_interface.widget
+    data_entities.entity: []
+    data_entities.field:
+    - data_entities.entity
+    non_functional.requirement:
+    - non_functional.requirement
+    metrics.gauge: []
+    metrics.event:
+    - metrics.gauge
+    metrics.dashboard:
+    - metrics.event
+    metrics.alert:
+    - metrics.dashboard
+    metrics.kpi: []
+    implementation.code_artifact:
+    - modules.module
+    - modules.component
+    implementation.api_endpoint:
+    - implementation.code_artifact
+    implementation.test_case:
+    - implementation.code_artifact
+    - implementation.api_endpoint
+    implementation.build_artifact: []
+    implementation.host: []
+kpi_templates:
+- id: sources-open-bugs
+  aspect: sources
+  title: Origens de incidentes abertas
+  formula: count(source, open) over 7d
+  window: 7d
+  unit: sources
+  target: 0
+  direction: max
+  tolerance: 10
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: implementation-cost
+  aspect: implementation
+  title: Custo de codificação por dia
+  formula: cost_usd(coder) over 24h
+  window: 24h
+  unit: USD
+  target: 20
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: modules-stage-time
+  aspect: modules
+  title: Duração mediana da etapa
+  formula: median(stage_minutes(coding)) over 7d
+  window: 7d
+  unit: min
+  target: 30
+  direction: max
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: non-functional-validation-errors
+  aspect: non_functional
+  title: Taxa de erros de validação
+  formula: ratio(count(validation, error), count(validation, all)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.05
+  direction: max
+  tolerance: 20
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-deploy-success-ratio
+  aspect: metrics
+  title: Deploy success ratio
+  formula: ratio(count(deploy, pass), count(deploy, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 0.9
+  direction: max
+  tolerance: 10
+  owner_role: devops
+  review_every: 7d
+- id: start-deploy-consecutive-failures
+  aspect: metrics
+  title: Consecutive deploy failures
+  formula: streak(deploy_failures) over 1h
+  window: 1h
+  unit: deploys
+  target: 2
+  direction: min
+  tolerance: 0
+  owner_role: devops
+  review_every: 7d
+- id: start-verify-pass-ratio
+  aspect: metrics
+  title: Verify pass ratio
+  formula: ratio(count(fix_stats, verify/pass), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.8
+  direction: max
+  tolerance: 10
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-unverifiable-share
+  aspect: metrics
+  title: Unverifiable share
+  formula: ratio(count(fix_stats, verify/unverifiable), count(fix_stats, verify)) over 24h
+  window: 24h
+  unit: ratio
+  target: 0.1
+  direction: min
+  tolerance: 20
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-duplicates
+  aspect: metrics
+  title: Duplicate verifies
+  formula: count(verify_duplicates) over 24h
+  window: 24h
+  unit: verifies
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: tester
+  review_every: 7d
+- id: start-verify-queue-age
+  aspect: metrics
+  title: Verify queue age
+  formula: median(stage_minutes(verify_queue_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: tester
+  review_every: 7d
+- id: start-delivery-confirmations-per-hour
+  aspect: metrics
+  title: Confirmations per hour in flight
+  formula: count(task, confirmed) over 1h
+  active_when: count(work, in_flight) over 1h
+  window: 1h
+  unit: tasks
+  target: 1
+  direction: max
+  tolerance: 50
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-plans-without-next-step
+  aspect: metrics
+  title: Plans without a next step over 30 min
+  formula: count(plan, no_next_step_30m) over 1h
+  window: 1h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-parked-without-reason
+  aspect: metrics
+  title: Parked without reason
+  formula: count(plan, parked_no_reason) over 24h
+  window: 24h
+  unit: plans
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-delivery-cost-per-confirmed-source
+  aspect: metrics
+  title: $ per confirmed source
+  formula: ratio(cost_usd(), count(source, confirmed)) over 7d
+  window: 7d
+  unit: USD
+  target: 5
+  direction: min
+  tolerance: 25
+  owner_role: delivery-coordinator
+  review_every: 7d
+- id: start-analysis-validator-passes-per-source
+  aspect: metrics
+  title: Validator passes per source
+  formula: ratio(count(validation_rounds, round), count(validation_rounds, source)) over 7d
+  window: 7d
+  unit: passes
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-revise-share
+  aspect: metrics
+  title: Revise share
+  formula: ratio(count(validation_rounds, round/revise), count(validation_rounds, round)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: min
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-fast-lane-share
+  aspect: metrics
+  title: Fast-lane share
+  formula: ratio(count(analysis, fast_lane), count(analysis, all)) over 7d
+  window: 7d
+  unit: ratio
+  target: 0.3
+  direction: max
+  tolerance: 20
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-analysis-cost-per-source
+  aspect: metrics
+  title: Analysis cost per source
+  formula: ratio(cost_usd(analyst), count(source, analyzed)) over 7d
+  window: 7d
+  unit: USD
+  target: 2
+  direction: min
+  tolerance: 25
+  owner_role: analysis-coordinator
+  review_every: 7d
+- id: start-duty-sweep-age
+  aspect: metrics
+  title: Sweep age
+  formula: median(stage_minutes(sweep_age)) over 1h
+  window: 1h
+  unit: min
+  target: 30
+  direction: min
+  tolerance: 25
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-loop-heartbeat-age
+  aspect: metrics
+  title: Loop heartbeat age
+  formula: median(stage_minutes(heartbeat_age)) over 1h
+  window: 1h
+  unit: min
+  target: 5
+  direction: min
+  tolerance: 20
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-role-liveness
+  aspect: metrics
+  title: In-server role liveness
+  formula: ratio(count(role, alive), count(role, all)) over 1h
+  window: 1h
+  unit: ratio
+  target: 1
+  direction: max
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-fault-to-detection
+  aspect: metrics
+  title: Fault-to-detection time
+  formula: median(stage_minutes(fault_to_detection)) over 24h
+  window: 24h
+  unit: min
+  target: 10
+  direction: min
+  tolerance: 50
+  owner_role: duty-coordinator
+  review_every: 7d
+- id: start-duty-repeated-proposals
+  aspect: metrics
+  title: Repeated identical proposals
+  formula: count(duty, repeated_proposal) over 24h
+  window: 24h
+  unit: proposals
+  target: 0
+  direction: min
+  tolerance: 0
+  owner_role: duty-coordinator
+  review_every: 7d

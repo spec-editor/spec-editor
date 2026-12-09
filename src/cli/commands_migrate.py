@@ -18,27 +18,33 @@ package's current methodology templates and tooling conventions:
    ``roles:`` entries the template declares but the project lacks (see
    ``compute_missing_roles``), anchored after ``skills:`` or at the end
    of the file.
-2. Creates ``environment`` elements (aspect ``implementation``) for any
-   entries listed under ``environments:`` in ``local.yaml`` that don't
-   already exist.
+2. Renames ``ENV-*`` elements/ids to ``HOST-*`` and ``DEP-*`` to ``CA-*``
+   in the model, journal and ``local.yaml`` (REQ-086), and checks that every
+   host has a kind of dev, test or prod.
 3. Ensures the project's ``.gitignore`` excludes the runtime ``journal/``
    directory.
+4. Gives every plan task already stored in the journal a valid
+   ``ac_ref``/``path`` (REQ-053) — the one-off data migration REQ-010's
+   own exception names, journaled as ``plan/migrated``.
 
 Every step is idempotent: running the command again should report SKIP
 for everything already done.
 """
 
 import copy
+import json
 import re
 import shutil
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 
 import click
 import yaml
 
 from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
+from src.cli.options import json_output_option
 from src.config.engine import resolve_project_path
 from src.config.methodology import (
     _CORE_ELEMENT_FIELDS,
@@ -46,8 +52,11 @@ from src.config.methodology import (
     get_element_type,
     load_methodology,
 )
-from src.storage.filesystem import FilesystemStorage
-from src.storage.models import Element, ElementStatus
+from src.journal.native_streams import iter_events as _native_journal_iter
+from src.journal.native_streams import source_policy as _native_source_policy
+from src.storage.filesystem import shared_storage
+from src.storage.relationships import content_fingerprint
+from src.tracing import emit_op_event, implements
 
 EmitFn = Callable[[str, str], None]
 
@@ -300,7 +309,9 @@ def compute_missing_roles(template: dict, project: dict) -> list[dict]:
     rendered directly.
     """
     project_role_names = {
-        r["name"] for r in (project.get("roles") or []) if isinstance(r, dict) and r.get("name")
+        r["name"]
+        for r in (project.get("roles") or [])
+        if isinstance(r, dict) and r.get("name")
     }
     project_aspect_names = {
         a["name"] for a in (project.get("aspects") or []) if a.get("name")
@@ -577,7 +588,7 @@ def _insert_header_fields(lines: list[str], fields: dict[str, object]) -> int:
     if "domain" in fields:
         new_lines.append(f"domain: {fields['domain']}")
     if "tags" in fields:
-        tags = fields["tags"] or []
+        tags = cast(list, fields["tags"] or [])
         rendered = "[" + ", ".join(str(t) for t in tags) + "]"
         new_lines.append(f"tags: {rendered}")
 
@@ -760,9 +771,7 @@ def _apply_colliding_attribute_renames(
                 )
                 if not m:
                     break
-                lines[attr_start] = (
-                    f"{m.group('indent')}{new_name}{m.group('rest')}"
-                )
+                lines[attr_start] = f"{m.group('indent')}{new_name}{m.group('rest')}"
                 changes.append(
                     f"rename colliding attribute `{old_name}` → "
                     f"`{new_name}` on {type_name}"
@@ -820,9 +829,7 @@ def _insert_attribute_declarations(
                 n_added += len(new_attrs)
             else:
                 field_indent = et_item_indent + 2
-                anchor_idx = _find_own_title_line(
-                    lines, t_start, t_end, et_item_indent
-                )
+                anchor_idx = _find_own_title_line(lines, t_start, t_end, et_item_indent)
                 # `parent:` is an inline scalar field (e.g. `parent: null`),
                 # not a block-sequence key — `_find_key_line` only matches
                 # a key with nothing (or a comment) after the colon, so it
@@ -1013,9 +1020,7 @@ def insert_missing_methodology_blocks(
     if missing_roles:
         n_roles = _insert_roles_block(lines, missing_roles)
         if n_roles:
-            changes.append(
-                f"+roles {[r['name'] for r in missing_roles]}"
-            )
+            changes.append(f"+roles {[r['name'] for r in missing_roles]}")
 
     version_change = _bump_version(lines, template, project)
     if version_change:
@@ -1047,12 +1052,12 @@ def _template_dict_from_delta(project_data: dict, delta: dict) -> dict:
         aspect = aspects_by_name.get(net.get("aspect"))
         if aspect is None:
             continue
-        et: dict = {"name": net["name"], "title": net["title"]}
+        new_et: dict = {"name": net["name"], "title": net["title"]}
         if "parent" in net:
-            et["parent"] = net["parent"]
+            new_et["parent"] = net["parent"]
         attrs = net.get("attributes") or []
         if attrs:
-            et["attributes"] = [
+            new_et["attributes"] = [
                 {
                     "name": a["name"],
                     "type": a.get("type", "string"),
@@ -1060,7 +1065,7 @@ def _template_dict_from_delta(project_data: dict, delta: dict) -> dict:
                 }
                 for a in attrs
             ]
-        aspect.setdefault("element_types", []).append(et)
+        aspect.setdefault("element_types", []).append(new_et)
 
     for na in delta.get("new_attributes") or []:
         aspect = aspects_by_name.get(na.get("aspect"))
@@ -1246,24 +1251,22 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
                     raise ValueError(f"relationship_type '{rt['name']}' still missing")
         for aspect_name, additions in parent_additions.items():
             for type_name, parent_value in additions.items():
-                et = get_element_type(reloaded, aspect_name, type_name)
-                if et is None:
-                    raise ValueError(
-                        f"element_type '{type_name}' missing after write"
-                    )
-                if not et.has_declared_parent() or et.parent != parent_value:
+                etype = get_element_type(reloaded, aspect_name, type_name)
+                if etype is None:
+                    raise ValueError(f"element_type '{type_name}' missing after write")
+                if not etype.has_declared_parent() or etype.parent != parent_value:
                     raise ValueError(
                         f"parent declaration for '{type_name}' not applied "
                         f"(expected parent={parent_value!r}, got "
-                        f"declared={et.has_declared_parent()!r} "
-                        f"value={et.parent!r})"
+                        f"declared={etype.has_declared_parent()!r} "
+                        f"value={etype.parent!r})"
                     )
         for aspect_name, type_renames in renames.items():
             for type_name, (old_name, new_name) in type_renames.items():
-                et = get_element_type(reloaded, aspect_name, type_name)
-                if et is None:
+                etype = get_element_type(reloaded, aspect_name, type_name)
+                if etype is None:
                     raise ValueError(f"element_type '{type_name}' missing after write")
-                attr_names = {a.name for a in et.attributes}
+                attr_names = {a.name for a in etype.attributes}
                 if new_name not in attr_names:
                     raise ValueError(
                         f"renamed attribute '{new_name}' (from '{old_name}') "
@@ -1276,10 +1279,10 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
                     )
         for aspect_name, type_additions in attribute_additions.items():
             for type_name, new_attrs in type_additions.items():
-                et = get_element_type(reloaded, aspect_name, type_name)
-                if et is None:
+                etype = get_element_type(reloaded, aspect_name, type_name)
+                if etype is None:
                     raise ValueError(f"element_type '{type_name}' missing after write")
-                attr_names = {a.name for a in et.attributes}
+                attr_names = {a.name for a in etype.attributes}
                 for attr in new_attrs:
                     if attr["name"] not in attr_names:
                         raise ValueError(
@@ -1297,9 +1300,7 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
             role_names = {role.name for role in reloaded.roles}
             for role in missing_roles:
                 if role["name"] not in role_names:
-                    raise ValueError(
-                        f"role '{role['name']}' still missing after write"
-                    )
+                    raise ValueError(f"role '{role['name']}' still missing after write")
     except Exception as exc:
         shutil.copy2(backup_path, method_path)
         emit("FAIL", f"methodology — verification failed, restored backup: {exc}")
@@ -1309,80 +1310,96 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
 
 
 # ======================================================================
-# Step 2 — environments from local.yaml
+# Step 2 — environment/deployment ids -> host / code_artifact (REQ-086)
 # ======================================================================
 
+_OLD_ID_RE = re.compile(r"\b(ENV|DEP)-([A-Za-z0-9][A-Za-z0-9_-]*)")
+_HOST_KINDS = ("dev", "test", "prod")
 
-def _environment_content(env: dict) -> str:
-    title = env.get("title", env.get("id", ""))
-    kind = env.get("kind", "")
-    log_channel = env.get("log_channel", "")
-    base_url = env.get("base_url", "")
-    return (
-        f"# {title}\n\n"
-        "| Field | Value |\n"
-        "| --- | --- |\n"
-        f"| kind | {kind} |\n"
-        f"| log_channel | {log_channel} |\n"
-        f"| base_url | {base_url} |\n"
+
+def _old_id_files(project_path: Path) -> list[Path]:
+    files = [
+        f
+        for root in ("aspects", "journal")
+        for f in (project_path / root).rglob("*")
+        if f.is_file() and f.suffix in (".md", ".json", ".jsonl", ".yaml")
+    ]
+    local = project_path / "local.yaml"
+    return files + ([local] if local.exists() else [])
+
+
+@implements("REQ-086")
+def _migrate_hosts(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """One-off REQ-086 pass: ENV-* -> HOST-*, DEP-* -> CA-*, type environment -> host.
+
+
+
+    Rewrites every id mention (relationships, ``verified:`` tags, content,
+    journal events, local.yaml) and renames the element files; then checks
+    that every host has a kind of dev / test / prod.
+    """
+    texts = {}
+    for f in _old_id_files(project_path):
+        try:
+            text = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        if _OLD_ID_RE.search(text):
+            texts[f] = text
+    impl = project_path / "aspects" / "implementation"
+    old_element_files = sorted(
+        f for f in impl.glob("*.md") if _OLD_ID_RE.fullmatch(f.stem)
     )
-
-
-def _migrate_environments(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
-    local_path = project_path / "local.yaml"
-    if not local_path.exists():
-        emit("SKIP", "environments — local.yaml not found")
-        return
-
-    try:
-        local_data = yaml.safe_load(local_path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        emit("FAIL", f"environments — could not parse local.yaml: {exc}")
-        return
-
-    environments = local_data.get("environments")
-    if not environments:
-        emit(
-            "SKIP",
-            "environments — local.yaml has no `environments:` list "
-            "(expected schema: [{id: ENV-prod, title: Production, kind: prod, "
-            "log_channel: loki-prod, base_url: https://...}])",
-        )
-        return
-
-    storage = FilesystemStorage(project_path)
-    for env in environments:
-        env_id = env.get("id")
-        if not env_id:
-            emit("FAIL", f"environments — entry missing `id`: {env!r}")
-            continue
-        if storage.exists(env_id):
-            emit("SKIP", f"environments — {env_id} already exists")
-            continue
+    old_ids = sorted(
+        {m.group(0) for t in texts.values() for m in _OLD_ID_RE.finditer(t)}
+    )
+    if not old_ids and not old_element_files:
+        emit("SKIP", "hosts — no ENV-*/DEP-* ids left")
+    else:
         if dry_run:
-            title = env.get("title", env_id)
-            emit("WOULD", f"environments — create {env_id} ({title})")
-            continue
+            emit(
+                "WOULD", f"hosts — rewrite {len(old_ids)} old ids in {len(texts)} files"
+            )
+        else:
+            storage = shared_storage(project_path)
+            mapping = {}
+            for old in old_ids:
+                mapping[old] = (
+                    "HOST-" + old[4:]
+                    if old.startswith("ENV-")
+                    else storage.allocate_id("CA")
+                )
+            for f, text in texts.items():
+                text = _OLD_ID_RE.sub(lambda m: mapping[m.group(0)], text)
+                f.write_text(text, encoding="utf-8")
+            for f in old_element_files:
+                new = impl / f"{mapping[f.stem]}.md"
+                f.rename(new)
+                new.write_text(
+                    new.read_text(encoding="utf-8").replace(
+                        "element_type: environment", "element_type: host"
+                    ),
+                    encoding="utf-8",
+                )
+            emit_op_event(
+                "model/hosts_migrated",
+                "info",
+                "model/hosts_migrated",
+                {"mapping": mapping},
+                project_path=project_path,
+                delivery=True,
+                element_id="REQ-086",
+                operation="model/hosts_migrated",
+                outcome="ok",
+            )
+            emit("OK", f"hosts — renamed {len(mapping)} ids in {len(texts)} files")
 
-        element = Element(
-            aspect="implementation",
-            element_type="environment",
-            id=env_id,
-            title=env.get("title", env_id),
-            status=ElementStatus.REVIEWED,
-            content=_environment_content(env),
-            tags=["environment", env.get("kind", "")],
-            attributes={
-                "kind": env.get("kind", ""),
-                "log_channel": env.get("log_channel", ""),
-                "base_url": env.get("base_url", ""),
-            },
-        )
-        # dedupe_by_title=False: env_id is a caller-assigned unique id from
-        # local.yaml's `environments:` list — a title collision with an
-        # existing environment must create a new element, not merge away.
-        storage.write_element(element, dedupe_by_title=False)
-        emit("OK", f"environments — created {env_id}")
+    if dry_run:
+        return
+    for f in sorted(impl.glob("HOST-*.md")):
+        front = yaml.safe_load(f.read_text(encoding="utf-8").split("---")[1]) or {}
+        if front.get("kind") not in _HOST_KINDS:
+            emit("FAIL", f"hosts — {f.stem} has no valid kind (dev, test, prod)")
 
 
 # ======================================================================
@@ -1462,8 +1479,818 @@ def _migrate_gitignore(project_path: Path, *, dry_run: bool, emit: EmitFn) -> No
 
 
 # ======================================================================
+# Step 4 — relationship linked_at/version snapshots (FIE-027)
+# ======================================================================
+
+
+def _earliest_change_ts(project_path: Path, element_id: str) -> str | None:
+    """Best-effort timestamp of `element_id`'s EARLIEST recorded version
+    from the `element_versions` journal projection — used as a stand-in
+    for a relationship's missing `linked_at` when backfilling, since
+    elements themselves carry no creation timestamp and the journal is the
+    only place anything resembling one is recorded. None when the journal
+    is disabled or has no history for this element.
+    """
+    try:
+        from src.journal.projections import get_projection
+
+        state = get_projection(project_path, "element_versions")
+    except Exception:
+        return None
+    versions = state.get("elements", {}).get(element_id, {}).get("versions") or []
+    return versions[0]["ts"] if versions else None
+
+
+#: The journal event this migration records itself with, mirroring
+#: REQ-053's `plan/migrated` (REQ-010's own named exception: a one-off,
+#: explicit, journaled migration of already-stored project-model data).
+RELATIONSHIP_MIGRATED_KIND = "relationship/migrated"
+
+
+@implements("FIE-027")
+def _migrate_relationship_snapshots(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """Backfill `linked_at`/`source_version`/`target_version` on every
+    relationship entry that predates those fields (FIE-027,
+    @implements("FIE-033")): `linked_at` from the owning element's
+    earliest known journal timestamp (falling back to now when the journal
+    has no history for it), and the version snapshots from both endpoints'
+    CURRENT content fingerprints — there is no historical content to
+    recover, so a freshly migrated entry simply starts non-suspect.
+    Idempotent: an entry that already has `linked_at` is left untouched.
+
+    This is the one-off, explicit, journaled migration REQ-010's own
+    exception names — a relationship written before these fields existed
+    is never lazily upgraded as a side effect of reading it; it reads with
+    an explicit `has_snapshot=False` marker (never suspect, never an
+    error) until an operator runs `spec-editor migrate`, which records one
+    `relationship/migrated` event per element it backfills.
+    """
+    storage = shared_storage(project_path)
+    summaries = storage.list_all()
+
+    ids_needing_backfill = [
+        summary.id
+        for summary in summaries
+        if any(
+            entry.linked_at is None
+            for entries in summary.relationships.values()
+            for entry in entries
+        )
+    ]
+
+    if not ids_needing_backfill:
+        emit("SKIP", "relationships — all snapshots already backfilled")
+        return
+
+    if dry_run:
+        for element_id in ids_needing_backfill:
+            emit("WOULD", f"relationships — backfill snapshots on {element_id}")
+        return
+
+    for element_id in ids_needing_backfill:
+        try:
+            element = storage.read_element(element_id)
+        except Exception as exc:
+            emit("FAIL", f"relationships — {element_id}: {exc}")
+            continue
+
+        backfilled = 0
+        for entries in element.relationships.values():
+            for entry in entries:
+                if entry.linked_at is not None:
+                    continue
+                try:
+                    target = storage.read_element(entry.target)
+                except Exception:
+                    target = None
+                entry.linked_at = (
+                    _earliest_change_ts(project_path, element.id)
+                    or datetime.now().isoformat()
+                )
+                entry.source_version = content_fingerprint(element)
+                entry.target_version = (
+                    content_fingerprint(target) if target is not None else None
+                )
+                backfilled += 1
+
+        storage.write_element(element)
+        emit_op_event(
+            RELATIONSHIP_MIGRATED_KIND,
+            "info",
+            RELATIONSHIP_MIGRATED_KIND,
+            {"element_id": element_id, "backfilled": backfilled},
+            project_path=project_path,
+            elements=[element_id],
+            element_id="FIE-027",
+            delivery=True,
+            operation=RELATIONSHIP_MIGRATED_KIND,
+            outcome="ok",
+        )
+        emit("OK", f"relationships — backfilled snapshots on {element_id}")
+
+
+# ======================================================================
+# Step 5 — questions.counter initialization (REQ-051)
+# ======================================================================
+
+
+@implements("REQ-051")
+def _migrate_question_counter(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """Seed ``questions.counter`` from the high-water mark already in
+    ``questions.jsonl`` if the stored value doesn't cover it yet (REQ-051)
+    — makes the 2026-09-25 incident's manual counter fix (SRC-BUG-092)
+    unnecessary on both a brand-new deployment and one dropped onto an
+    existing ``questions.jsonl``. A no-op when the counter already covers
+    every id on disk (including a project with no ``questions.jsonl`` yet).
+    """
+    from data.question_ids import QuestionStore
+
+    result = QuestionStore(project_path).migrate(dry_run=dry_run)
+    if result["new_value"] == result["old_value"]:
+        emit("SKIP", f"questions.counter — already at {result['old_value']}")
+        return
+
+    verb = "WOULD" if dry_run else "OK"
+    emit(
+        verb,
+        f"questions.counter — {result['old_value']} -> {result['new_value']} "
+        f"({result['questions_considered']} questions considered)",
+    )
+
+
+@implements("COM-885")
+def migrate_question_element_links(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> int:
+    """One-time: give every open question that predates COM-885 its context
+    ``element_ids``, taken from the ``escalation/human`` journal event that
+    carries its id, and journal the run as ``question/migrated``.
+
+    Where no event names the question, the ``[team:delivery][ID,ID]`` prefix
+    of its text is read once, here, and nowhere else. The delivery_state
+    projection no longer stores a question_id, so there is nothing to read
+    from it. Returns the number of questions linked; a second run links none.
+    """
+    import re
+
+    from src.agents.questions import QuestionList
+    from src.journal.reader import JournalReader
+
+    questions = QuestionList(project_path)
+    open_unlinked = [
+        q for q in questions.list_open() if not q.context.get("element_ids")
+    ]
+    unlinked = {q.id for q in open_unlinked}
+    linked: dict[str, list[str]] = {}
+    if unlinked:
+        for event in _native_journal_iter(
+            JournalReader(project_path), kinds=["escalation/human"]
+        ):
+            payload = event.payload or {}
+            question_id = payload.get("question_id")
+            ids = [str(e) for e in (payload.get("element_ids") or event.elements or [])]
+            if question_id in unlinked and ids:
+                linked[question_id] = ids
+        prefix = re.compile(r"^\s*\[team:[^\]]*\]\[([^\]]+)\]")
+        for q in open_unlinked:
+            match = prefix.match(q.question)
+            if q.id not in linked and match:
+                ids = [i.strip() for i in match.group(1).split(",") if i.strip()]
+                if ids:
+                    linked[q.id] = ids
+    if not linked:
+        emit("SKIP", "question element links — no open question needs linking")
+        return 0
+    if dry_run:
+        emit("WOULD", f"question element links — {len(linked)} question(s) to link")
+        return len(linked)
+    for question_id, ids in linked.items():
+        questions.update_context(question_id, element_ids=ids)
+    emit_op_event(
+        "question/migrated",
+        "info",
+        "question/migrated",
+        {"migration": "question_element_links", "questions": linked},
+        project_path=str(project_path),
+        elements=sorted({e for ids in linked.values() for e in ids}),
+        element_id="COM-885",
+        delivery=True,
+        operation="question/migrated",
+        outcome="ok",
+    )
+    emit("OK", f"question element links — {len(linked)} question(s) linked")
+    return len(linked)
+
+
+@implements("COM-2001")
+def _migrate_stored_audience(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """One-off: stored open technical / ``[team:…]`` / team-routed questions
+    get audience ``team`` (``QuestionList.migrate_stored_audience``)."""
+    from src.agents.questions import QuestionList
+
+    changed = QuestionList(project_path).migrate_stored_audience(dry_run=dry_run)
+    if dry_run:
+        n = len(changed)
+        emit(
+            "WOULD" if n else "SKIP", f"question audience — {n} question(s) to correct"
+        )
+        return
+    if changed:
+        emit("OK", f"question audience — {len(changed)} question(s) set to team")
+    else:
+        emit("SKIP", "question audience — no stored question needs correcting")
+
+
+# ======================================================================
+# Step 6 — stored plan tasks: ac_ref/path (REQ-053)
+# ======================================================================
+
+
+@implements("REQ-053")
+def _migrate_plan_tasks(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Give every plan task already stored in the journal a valid
+    ``ac_ref`` and ``path`` (REQ-053), recording each repaired plan as a
+    ``plan/migrated`` event — the one-off migration REQ-010's own
+    exception names, without which the plans written before those fields
+    became required stay unreadable (SRC-BUG-081).
+
+    A step of the delivery cycle, so it only runs where that cycle is
+    installed: with the ``cycle`` plugin absent there are no plans in the
+    journal to migrate and the step reports SKIP. Idempotent, like every
+    other step — a second run finds nothing to fix.
+    """
+    from src.extensions.registry import get_extension
+
+    result = get_extension("delivery").migrate_plan_tasks(project_path, dry_run=dry_run)
+    if result is None:
+        emit("SKIP", "plan tasks — the delivery cycle is not installed")
+        return
+    if not result["migrated"]:
+        emit(
+            "SKIP",
+            f"plan tasks — {len(result['skipped'])} plan(s) already carry ac_ref/path",
+        )
+        return
+
+    verb = "WOULD" if dry_run else "OK"
+    for migrated in result["migrated"]:
+        emit(
+            verb,
+            f"plan tasks — {migrated['plan_id']}: "
+            f"{migrated['fixed_tasks']} task(s) given ac_ref/path",
+        )
+
+
+# ======================================================================
+# Step 8a — storage-written journal events onto the emit shape (COM-511)
+# ======================================================================
+
+JOURNAL_EVENTS_MIGRATED_KIND = "migrate/journal_events_completed"
+
+#: kind -> (fields every event has, optional fields only some actions carry)
+_STORAGE_EVENT_SHAPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "element/changed": (
+        (
+            "element_id",
+            "action",
+            "aspect",
+            "element_type",
+            "status",
+            "before_hash",
+            "after_hash",
+            "path",
+        ),
+        ("attempted_id", "attempted_title"),
+    ),
+    "status/transition": (("element_id", "old_status", "new_status", "by"), ()),
+}
+
+
+def _conform_storage_event(obj: dict) -> dict | None:
+    """Return ``obj`` rewritten into the ``emit`` shape, or None if it already is."""
+    shape = _STORAGE_EVENT_SHAPES.get(obj.get("kind", ""))
+    payload = obj.get("payload")
+    if shape is None or not isinstance(payload, dict):
+        return None
+    required, optional = shape
+    fixed = {k: payload.get(k) for k in required}
+    fixed.update({k: payload[k] for k in optional if k in payload})
+    elements = obj.get("elements")
+    element_id = fixed["element_id"]
+    if not isinstance(elements, list) or (element_id and element_id not in elements):
+        elements = [element_id] if element_id else []
+    if fixed == payload and elements == obj.get("elements"):
+        return None
+    return {**obj, "payload": fixed, "elements": elements}
+
+
+@implements("COM-511")
+def _migrate_journal_storage_events(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """Carry forward the events the removed storage journal wrapper stored (COM-511).
+
+    Checks every stored ``element/changed`` / ``status/transition`` event
+    against the shape ``emit`` produces and rewrites the ones that differ;
+    the run is journaled once as ``migrate/journal_events_completed``. A
+    re-run finds nothing to rewrite and records nothing.
+    """
+    from src.journal.rotation import journal_files
+    from src.storage.atomic_write import atomic_write_text
+
+    journal_dir = project_path / "journal"
+    rewrites: list[tuple[Path, list[str]]] = []
+    changed = 0
+    for jf in journal_files(journal_dir):
+        lines = jf.read_text(encoding="utf-8").splitlines()
+        file_changed = 0
+        for i, raw in enumerate(lines):
+            try:
+                obj = json.loads(raw)
+                fixed = _conform_storage_event(obj)
+            except (ValueError, AttributeError):
+                continue  # corrupt line: readers skip it too
+            if fixed is not None:
+                lines[i] = json.dumps(fixed, ensure_ascii=False)
+                file_changed += 1
+        if file_changed:
+            rewrites.append((jf, lines))
+            changed += file_changed
+    if not changed:
+        emit("SKIP", "journal events — storage events already in the emit shape")
+        return
+    if dry_run:
+        emit("WOULD", f"journal events — rewrite {changed} storage event(s)")
+        return
+    from src.journal.index import load_or_build_index
+
+    for jf, lines in rewrites:
+        atomic_write_text(jf, "\n".join(lines) + "\n")
+        load_or_build_index(journal_dir, jf)
+    emit_op_event(
+        JOURNAL_EVENTS_MIGRATED_KIND,
+        "info",
+        JOURNAL_EVENTS_MIGRATED_KIND,
+        {"rewritten": changed},
+        project_path=project_path,
+        element_id="COM-511",
+        delivery=True,
+        operation=JOURNAL_EVENTS_MIGRATED_KIND,
+        outcome="ok",
+    )
+    emit("OK", f"journal events — {changed} storage event(s) rewritten")
+
+
+# ======================================================================
+# Step 8b — trigger on stored task/queued events (COM-434)
+# ======================================================================
+
+TASK_TRIGGERS_MIGRATED_KIND = "migrate/task_triggers_completed"
+
+
+@implements("COM-434")
+def _migrate_task_triggers(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Give every stored ``task/queued`` event the trigger COM-434 requires.
+
+    Rewrites the events wherever the journal currently lives — the
+    tracestorage store once it is enabled, ``journal/*.jsonl`` before — and
+    journals the run once as ``migrate/task_triggers_completed``. A re-run
+    finds every event already carrying a trigger and records nothing.
+    """
+    from src.extensions.registry import get_extension
+
+    delivery = get_extension("delivery")
+    changed = _rewrite_stored_events(
+        project_path, "task/queued", delivery.backfill_trigger, dry_run=dry_run
+    )
+    if not changed:
+        emit(
+            "SKIP", "task triggers — every task/queued event already carries a trigger"
+        )
+        return
+    if dry_run:
+        emit(
+            "WOULD", f"task triggers — add a trigger to {changed} task/queued event(s)"
+        )
+        return
+    emit_op_event(
+        TASK_TRIGGERS_MIGRATED_KIND,
+        "info",
+        TASK_TRIGGERS_MIGRATED_KIND,
+        {"backfilled": changed},
+        project_path=project_path,
+        element_id="COM-434",
+        delivery=True,
+        operation=TASK_TRIGGERS_MIGRATED_KIND,
+        outcome="ok",
+    )
+    emit("OK", f"task triggers — {changed} task/queued event(s) given a trigger")
+
+
+@implements("COM-1454")
+def _migrate_profile_events(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Give every stored ``profile/recorded`` event the process, duration,
+    samples, revision and host COM-1454 requires, from its artefact, and
+    journal the run once as ``profile/migrated``. A re-run changes nothing.
+
+
+    """
+    from src.profiling import PROFILE_MIGRATED_KIND, upgrade_profile_event
+
+    changed = _rewrite_stored_events(
+        project_path,
+        "profile/recorded",
+        lambda record: upgrade_profile_event(project_path, record),
+        dry_run=dry_run,
+    )
+    if not changed:
+        emit("SKIP", "profile events — every profile/recorded event has its full shape")
+        return
+    if dry_run:
+        emit("WOULD", f"profile events — complete {changed} profile/recorded event(s)")
+        return
+    emit_op_event(
+        PROFILE_MIGRATED_KIND,
+        "info",
+        PROFILE_MIGRATED_KIND,
+        {"backfilled": changed},
+        project_path=project_path,
+        element_id="COM-1454",
+        delivery=True,
+        operation=PROFILE_MIGRATED_KIND,
+        outcome="ok",
+    )
+    emit("OK", f"profile events — {changed} profile/recorded event(s) completed")
+
+
+def _rewrite_stored_events(
+    project_path: Path,
+    kind: str,
+    fix: Callable[[dict[str, Any]], dict[str, Any] | None],
+    *,
+    dry_run: bool,
+) -> int:
+    """Replace every stored ``kind`` event for which ``fix`` returns a record —
+    wherever the journal currently lives: the tracestorage store once it is
+    enabled, ``journal/*.jsonl`` before. Returns how many were (or, on a dry
+    run, would be) rewritten.
+    """
+    from src.journal import store
+    from src.legacy_db import check
+
+    check(store.db_path(project_path), __name__)
+    if store.is_enabled(project_path):
+        conn = store.connect(project_path, create=False)
+        assert conn is not None
+        try:
+            rows = conn.execute(
+                "SELECT seq, data FROM journal_events WHERE data LIKE ?",
+                (f'%"kind":"{kind}"%',),
+            ).fetchall()
+            updates = []
+            for seq, data in rows:
+                fixed = fix(json.loads(data))
+                if fixed is not None:
+                    dumped = json.dumps(
+                        fixed, ensure_ascii=False, separators=(",", ":")
+                    )
+                    updates.append((dumped, seq))
+            changed = len(updates)
+            if changed and not dry_run:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.executemany(
+                    "UPDATE journal_events SET data = ? WHERE seq = ?", updates
+                )
+                conn.execute("COMMIT")
+        finally:
+            conn.close()
+    else:
+        from src.journal.index import load_or_build_index
+        from src.journal.rotation import journal_files
+        from src.storage.atomic_write import atomic_write_text
+
+        journal_dir = project_path / "journal"
+        rewrites: list[tuple[Path, list[str]]] = []
+        changed = 0
+        for jf in journal_files(journal_dir):
+            lines = jf.read_text(encoding="utf-8").splitlines()
+            file_changed = 0
+            for i, raw in enumerate(lines):
+                try:
+                    fixed = fix(json.loads(raw))
+                except (ValueError, AttributeError):
+                    continue  # corrupt line: readers skip it too
+                if fixed is not None:
+                    lines[i] = json.dumps(fixed, ensure_ascii=False)
+                    file_changed += 1
+            if file_changed:
+                rewrites.append((jf, lines))
+                changed += file_changed
+        if changed and not dry_run:
+            for jf, lines in rewrites:
+                atomic_write_text(jf, "\n".join(lines) + "\n")
+                load_or_build_index(journal_dir, jf)
+    return changed
+
+
+# ======================================================================
+# Step 8 — journal jsonl -> tracestorage (COM-602)
+# ======================================================================
+
+
+@implements("COM-602", "COM-2136", "COM-2172", note="(report_unimported_events)")
+def _migrate_journal_store(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Consolidate with rollback and measurements."""
+    from src.journal.consolidation import (
+        consolidate_journal_store,
+        is_consolidated,
+        pending_reason,
+    )
+
+    if is_consolidated(project_path):
+        emit("SKIP", "journal store — already consolidated")
+        return
+    if dry_run:
+        emit(
+            "WOULD",
+            "journal store — snapshot, consolidate, verify and measure reads"
+            f" ({pending_reason(project_path)})",
+        )
+
+        from src.journal.store import unimported_per_file
+
+        for name, count in unimported_per_file(project_path).items():
+            emit("NOTE", f"journal input {name}: {count} event(s) not in the store")
+        from src.journal.consolidation import expected_step_durations
+
+        for step, seconds in expected_step_durations(project_path).items():
+            emit("NOTE", f"journal step {step}: expected {seconds} s")
+        return
+    report = consolidate_journal_store(project_path)
+    emit("OK", "journal store — consolidated; rollback snapshot saved")
+    for phase in ("before", "after"):
+        data = report[phase]
+        emit(
+            "NOTE",
+            f"{phase}: disk={data['disk_bytes']} B, store={data['store_bytes']} B, FTS={data['fts_bytes']} B",
+        )
+        emit(
+            "NOTE",
+            f"{phase} read ms: "
+            + ", ".join(f"{name}={ms:.3f}" for name, ms in data["read_ms"].items()),
+        )
+
+
+# ======================================================================
+# Step 8c — op_events rows -> unified schema (COM-842)
+# ======================================================================
+
+OP_EVENTS_MIGRATED_KIND = "migrate/op_events_completed"
+
+
+@implements("COM-842")
+def _migrate_op_events(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Bring stored op_events rows to the unified events.db schema (COM-842).
+
+    Adds missing columns, fills empty level/message/host and archives rows
+    with an empty operation to ``runtime/events_archive.db``; journaled once
+    as ``migrate/op_events_completed``. A re-run changes nothing.
+    """
+    from src.journal import store
+
+    if dry_run:
+        emit("WOULD", "op events — migrate stored rows to the unified schema")
+        return
+    result = store.migrate_op_events(project_path)
+    if not any(result.values()):
+        emit("SKIP", "op events — stored rows already in the unified schema")
+        return
+    emit_op_event(
+        OP_EVENTS_MIGRATED_KIND,
+        "info",
+        OP_EVENTS_MIGRATED_KIND,
+        dict(result),
+        project_path=project_path,
+        element_id="COM-842",
+        delivery=True,
+        operation=OP_EVENTS_MIGRATED_KIND,
+        outcome="ok",
+    )
+    emit(
+        "OK",
+        f"op events — {result['columns']} column(s) added, {result['populated']} value(s) "
+        f"filled, {result['archived']} row(s) without operation archived",
+    )
+
+
+OP_TABLES_DROPPED_KIND = "migrate/op_tables_dropped_completed"
+
+
+@implements("MOD-004", "COM-842", "COM-2740")
+def _migrate_drop_op_tables(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Drop the dead op_events tables from runtime/events.db (COM-2740).
+
+    A run that drops something is journaled once as
+    ``migrate/op_tables_dropped_completed``; a re-run changes nothing and
+    records nothing.
+    """
+    from src.journal import store
+
+    if dry_run:
+        emit(
+            "WOULD",
+            "op tables — drop op_events, op_events_run, op_events_element from events.db",
+        )
+        return
+    dropped = store.drop_dead_op_tables(project_path)
+    if not dropped:
+        emit("SKIP", "op tables — none left in events.db")
+        return
+    emit_op_event(
+        OP_TABLES_DROPPED_KIND,
+        "info",
+        OP_TABLES_DROPPED_KIND,
+        {"dropped": dropped},
+        project_path=project_path,
+        element_id="COM-2740",
+        delivery=True,
+        operation=OP_TABLES_DROPPED_KIND,
+        outcome="ok",
+    )
+    emit("OK", f"op tables — dropped {', '.join(dropped)} from events.db")
+
+
+# ======================================================================
+# Step 9 — monthly journal files -> daily files + indexes (COM-383)
+# ======================================================================
+
+
+@implements("COM-383")
+def _migrate_journal_days(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Split ``journal/<YYYY-MM>.jsonl`` into day files and build their indexes."""
+    from src.journal.rotation import monthly_files, split_monthly_journal
+
+    files = monthly_files(project_path / "journal")
+    if not files:
+        emit("SKIP", "journal days — no monthly files")
+        return
+    if dry_run:
+        emit(
+            "WOULD",
+            f"journal days — split {len(files)} monthly file(s) into daily files and indexes",
+        )
+        return
+    result = split_monthly_journal(project_path)
+    emit(
+        "OK",
+        f"journal days — {result['events']} event(s) split into {result['days']} day file(s)",
+    )
+
+
+# ======================================================================
+# Step 10 — decision records out of the model (REQ-140)
+# ======================================================================
+
+
+@implements("REQ-140")
+def _decision_record_ids(project_path: Path) -> list[str]:
+    """Ids of the decision records under ``aspects/``: an element file in a
+    ``decisions`` folder, under the aspect ``decisions`` or of the type
+    ``decision``, whatever its id. Deleted copies are not records."""
+    from src.storage.queries import find_decision_record_ids
+
+    return find_decision_record_ids(project_path)
+
+
+@implements(
+    "REQ-140",
+    "REQ-010",
+    note="one explicit, journaled removal of the model's decision records",
+)
+def _migrate_decision_records(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """Delete every decision record and the ``aspects/decisions`` folder (REQ-140).
+
+    A decision in force is a rule on the element it governs; who decided
+    stays traceable through the deciding source and the journal. The
+    removal is journaled once as ``model/decision_records_removed``.
+    """
+    from src.storage.queries import aspect_dir_exists, remove_empty_aspect_dir
+
+    ids = _decision_record_ids(project_path)
+    if not ids and not aspect_dir_exists(project_path, "decisions"):
+        emit("SKIP", "decision records — none in the model")
+        return
+    if dry_run:
+        emit("WOULD", f"decision records — delete {len(ids)}: {', '.join(ids)}")
+        return
+    storage = shared_storage(project_path)
+    for element_id in ids:
+        try:
+            storage.delete_element(element_id)
+        except KeyError as exc:
+            emit("FAIL", f"decision records — {element_id}: {exc}")
+    left = _decision_record_ids(project_path)
+    if left:
+        emit("FAIL", f"decision records — still in the model: {', '.join(left)}")
+        return
+    remove_empty_aspect_dir(project_path, "decisions")
+    emit_op_event(
+        "model/decision_records_removed",
+        "info",
+        "model/decision_records_removed",
+        {"ids": ids},
+        project_path=project_path,
+        delivery=True,
+        element_id="REQ-140",
+        operation="model/decision_records_removed",
+        outcome="ok",
+    )
+    emit("OK", f"decision records — deleted {len(ids)}: {', '.join(ids)}")
+
+
+# ======================================================================
 # migrate command
 # ======================================================================
+
+
+@implements("COM-1240")
+@implements("COM-1288")
+def _migrate_project_identity(
+    project_path: Path, *, dry_run: bool, emit: EmitFn
+) -> None:
+    """Step: move the running project onto its key (COM-1240)."""
+    from src.cli.migrate_project_identity import migrate_project_identity
+
+    client = None
+    try:
+        import os
+
+        import redis
+
+        # The raw address, never get_queue_url: that reads project.yaml, which
+        # this step may have to create first (SRC-BUG-471).
+        url = os.environ.get("SPEC_EDITOR_QUEUE_URL", "")
+        if not url:
+            from src.config.layered_settings import load_settings
+
+            url = load_settings(project_path).get_str("queue_url")
+        if "redis" not in url:
+            raise ValueError("no redis queue address")
+        client = redis.Redis.from_url(url.split("?")[0])
+        client.ping()
+    except Exception:
+        # No derivable queue address: the manifest and registry are still
+        # written, the stream rename is reported as not done.
+        client = None
+        emit("NOTE", "project identity — stream rename not done: no queue address")
+
+    class _Store:
+        def keys(self, pattern: str) -> list[str]:
+            if client is None:
+                return []
+            return [k.decode() for k in client.scan_iter(pattern)]
+
+        def rename(self, old: str, new: str) -> None:
+            assert client is not None
+            client.rename(old, new)
+
+        def delete(self, key: str) -> None:
+            assert client is not None
+            client.delete(key)
+
+    from src.config.project_registry import registry_home
+
+    migrate_project_identity(
+        project_path,
+        _Store(),
+        home_dir=registry_home(),
+        dry_run=dry_run,
+        emit=emit,
+    )
+
+
+@implements("COM-1737")
+def _migrate_agents_config(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Step: convert or retire a v1 agents.yaml (COM-1737)."""
+    from src.agents.migrate_config import migrate_agents_config
+
+    try:
+        result = migrate_agents_config(project_path, dry_run=dry_run)
+    except Exception as exc:  # noqa: BLE001
+        emit("FAIL", f"agents.yaml: {exc}")
+        return
+    if result == "none":
+        emit("SKIP", "agents.yaml: nothing to migrate")
+    else:
+        emit("WOULD" if dry_run else "OK", f"agents.yaml: v1 {result}")
 
 
 @cli.command(name="migrate")
@@ -1485,21 +2312,182 @@ def _migrate_gitignore(project_path: Path, *, dry_run: bool, emit: EmitFn) -> No
     is_flag=True,
     help="Do not prompt for confirmation before writing",
 )
-def migrate_cmd(path: str, dry_run: bool, yes: bool) -> None:
+@click.argument(
+    "target",
+    required=False,
+    type=click.Choice(
+        [
+            "markers",
+            "live-evidence",
+            "settings",
+            "project-identity",
+            "violates-links",
+            "live-steps",
+            "journal-store",
+            "journal-store-rollback",
+            "decision-records",
+        ]
+    ),
+)
+@json_output_option
+@implements(
+    "COM-2554",
+    "COM-2553",
+    "REQ-010",
+    "COM-2136",
+    "COM-1240",
+    "COM-2042",
+    "COM-1809",
+    note="source roots belong to the supplied code tree.; model data changes only on explicit migration.; explicit maintenance with a reversible result.; one unwrapped line per step, so a long; explicit one-off, never a startup migration.; deliberately explicit, never a startup migration.",
+)
+def migrate_cmd(
+    path: str,
+    dry_run: bool,
+    yes: bool,
+    target: str | None = None,
+) -> None:
     """Idempotently migrate a project to the current methodology/tooling conventions.
 
     Steps: add methodology types the template gained since the project's
-    methodology.yaml was last touched, create local.yaml `environments:` as
-    `environment` elements, and make sure `journal/` is gitignored.
+    methodology.yaml was last touched, rename ENV-*/DEP-* ids to HOST-*/CA-*
+    (REQ-086), make sure `journal/` is gitignored, backfill
+    `linked_at`/version snapshots (FIE-027) on relationships that predate
+    them, seed `questions.counter` from `questions.jsonl` if it doesn't
+    already cover it (REQ-051), give every plan task stored in the
+    journal a valid `ac_ref`/`path` (REQ-053), give every stored
+    `task/queued` event a trigger (COM-434), and give every stored
+    `profile/recorded` event its process/duration/samples/revision/host
+    (COM-1454).
 
     \b
     Preview:  spec-editor migrate -p . --dry-run
     Apply:    spec-editor migrate -p . --yes
+    Violates preview: spec-editor migrate violates-links -p . --dry-run
+    Violates apply:   spec-editor migrate violates-links -p . --yes
+    Decision records: spec-editor migrate decision-records -p . (REQ-140)
     """
     project_path = Path(path).resolve()
+    if target == "markers":
+        from src.code_index.migrate_markers import migrate_markers
+
+        try:
+            preview = migrate_markers(project_path, dry_run=True, emit=console.print)
+            if (
+                not dry_run
+                and preview
+                and (yes or click.confirm("Rewrite source markers?", default=False))
+            ):
+                changed = migrate_markers(project_path, emit=console.print)
+                console.print(f"Rewrote {len(changed)} files")
+        except (SyntaxError, ValueError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        return
     resolved = resolve_project_path(project_path)
     if resolved is not None:
         project_path = resolved
+
+    if target == "live-evidence":
+        from src.config.live_signals import migrate_live_evidence
+
+        changed = migrate_live_evidence(project_path, dry_run=dry_run)
+        for relative in changed:
+            console.print(f"{'WOULD' if dry_run else 'OK'} {relative}")
+        return
+
+    if target in ("journal-store", "journal-store-rollback"):
+        from src.journal.consolidation import rollback_journal_store
+
+        if target == "journal-store-rollback":
+            if dry_run:
+                console.print("Would restore the journal store rollback snapshot")
+            else:
+                rollback_journal_store(project_path)
+                console.print("Journal store rollback restored")
+        else:
+            _migrate_journal_store(
+                project_path,
+                dry_run=dry_run,
+                emit=lambda status, msg: console.print(f"{status:<5} {msg}"),
+            )
+        return
+
+    if target == "settings":
+        from src.config.layered_settings import (
+            SettingsMigrationRefusedError,
+            migrate_settings,
+        )
+
+        try:
+            moved = migrate_settings(project_path, dry_run=dry_run)
+        except SettingsMigrationRefusedError as exc:
+            raise click.ClickException(str(exc)) from exc
+        console.print(f"machine keys -> host element: {moved['machine']}")
+        console.print(f"personal keys -> user.yaml: {moved['personal']}")
+        console.print(f"account records -> accounts.yaml: {moved.get('accounts', [])}")
+        return
+
+    if target == "project-identity":
+        # project path stays intact in narrow / non-tty output.
+        _migrate_project_identity(
+            project_path,
+            dry_run=dry_run,
+            emit=lambda status, msg: console.print(
+                f"{status:<5} {msg}", soft_wrap=True
+            ),
+        )
+        return
+
+    if target == "decision-records":
+        _migrate_decision_records(
+            project_path,
+            dry_run=dry_run,
+            emit=lambda status, msg: console.print(
+                f"{status:<5} {msg}", soft_wrap=True
+            ),
+        )
+        return
+
+    if target == "live-steps":
+        from src.cli.migrate_live_steps import migrate_live_steps
+
+        migrate_live_steps(
+            project_path,
+            dry_run=dry_run,
+            emit=lambda status, msg: console.print(f"{status:<5} {msg}"),
+        )
+        return
+
+    if target == "violates-links":
+        from src.extensions.registry import get_extension
+
+        delivery = get_extension("delivery")
+        preview = delivery.migrate_violates_links(project_path, dry_run=True)
+        if preview is None:
+            raise click.ClickException("The delivery cycle is not installed")
+
+        def by_state(counts: dict[str, int]) -> str:
+            return ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
+
+        console.print(
+            f"violates links: {len(preview['removed'])} to remove, "
+            f"{len(preview['fix_verified'])} to mark fix_verified; "
+            f"by state: {by_state(preview['before'])}",
+            soft_wrap=True,
+        )
+        if dry_run or not (preview["removed"] or preview["fix_verified"]):
+            return
+        if not yes and not click.confirm(
+            "Apply violates-link migration?", default=False
+        ):
+            return
+        result = delivery.migrate_violates_links(project_path, dry_run=False)
+        console.print(
+            f"violates links: {len(result['removed'])} removed, "
+            f"{len(result['fix_verified'])} marked fix_verified; "
+            f"before: {by_state(result['before'])}, after: {by_state(result['after'])}",
+            soft_wrap=True,
+        )
+        return
 
     console.print(f"[bold]Migrating project[/bold] at {project_path}")
     if dry_run:
@@ -1511,7 +2499,7 @@ def migrate_cmd(path: str, dry_run: bool, yes: bool) -> None:
         console.print("[yellow]Aborted — no changes made.[/yellow]")
         return
 
-    counts = {"OK": 0, "SKIP": 0, "WOULD": 0, "FAIL": 0}
+    counts = {"OK": 0, "SKIP": 0, "WOULD": 0, "FAIL": 0, "NOTE": 0}
 
     def emit(status: str, message: str) -> None:
         counts[status] += 1
@@ -1519,8 +2507,23 @@ def migrate_cmd(path: str, dry_run: bool, yes: bool) -> None:
         console.print(f"[{color}]{status:<5}[/{color}] {message}")
 
     _migrate_methodology(project_path, dry_run=dry_run, emit=emit)
-    _migrate_environments(project_path, dry_run=dry_run, emit=emit)
+    _migrate_hosts(project_path, dry_run=dry_run, emit=emit)
     _migrate_gitignore(project_path, dry_run=dry_run, emit=emit)
+    _migrate_relationship_snapshots(project_path, dry_run=dry_run, emit=emit)
+    _migrate_question_counter(project_path, dry_run=dry_run, emit=emit)
+    _migrate_plan_tasks(project_path, dry_run=dry_run, emit=emit)
+    migrate_question_element_links(project_path, dry_run=dry_run, emit=emit)
+    _migrate_stored_audience(project_path, dry_run=dry_run, emit=emit)
+    _migrate_journal_days(project_path, dry_run=dry_run, emit=emit)
+    _migrate_decision_records(project_path, dry_run=dry_run, emit=emit)
+    _migrate_journal_storage_events(project_path, dry_run=dry_run, emit=emit)
+    _migrate_task_triggers(project_path, dry_run=dry_run, emit=emit)
+    _migrate_profile_events(project_path, dry_run=dry_run, emit=emit)
+    _migrate_journal_store(project_path, dry_run=dry_run, emit=emit)
+    _migrate_op_events(project_path, dry_run=dry_run, emit=emit)
+    _migrate_drop_op_tables(project_path, dry_run=dry_run, emit=emit)
+    _migrate_project_identity(project_path, dry_run=dry_run, emit=emit)
+    _migrate_agents_config(project_path, dry_run=dry_run, emit=emit)
 
     console.print()
     console.print(
@@ -1530,3 +2533,11 @@ def migrate_cmd(path: str, dry_run: bool, yes: bool) -> None:
 
     if counts["FAIL"]:
         raise SystemExit(1)
+
+
+# Reviewed storage-read seams; policy remains in the functions above.
+_native_source_policy(
+    migrate_question_element_links,
+    "5db77d00932e0e10e1ecb9b9e698b82e357384b74340fbbb90c86857f0e17083",
+    "d1a68948aa3df538a30673663d34d06b9661865b4b15c619294f8c35e11d8e66",
+)

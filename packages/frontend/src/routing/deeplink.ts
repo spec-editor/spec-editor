@@ -17,9 +17,9 @@
  * validated against the live registry (`isValidViewMode`) at parse time,
  * dropped like an absent param when unrecognized. Since this parses on
  * mount — synchronously, before the async `shell/pluginLoader.ts` load
- * has any chance to have registered a Pro bundle's sections — that
+ * has any chance to have registered a plugin bundle's sections — that
  * silently swallowed every `?view=pipeline`/`?view=agents`/... link
- * (exactly the ids a Pro bundle registers) on a fresh load. A `?view=`
+ * (exactly the ids a plugin bundle registers) on a fresh load. A `?view=`
  * value is now trusted and passed through unvalidated; `pages/index.tsx`
  * shows a neutral "view-pending" placeholder until a matching view
  * registers (or, if plugin loading finishes and it still never does,
@@ -36,6 +36,25 @@ export interface DeepLinkParams {
 }
 
 const NONE: DeepLinkParams = { viewMode: null, elementId: null };
+
+/** Outcome of resolving a `?view=` value against the known view ids. */
+export type ViewParamResult =
+  | { kind: "absent" }
+  | { kind: "known"; viewMode: ViewMode }
+  | { kind: "unknown"; requested: string };
+
+/**
+ * @implements COM-224
+ *
+ * Resolve a raw `?view=` value into a known view id, an explicit
+ * `unknown` result (so the caller can show the "unknown view" message and
+ * go to the default section), or `absent`. `knownViewIds` must be read once
+ * plugin loading has settled, so a plugin view id isn't misreported as unknown.
+ */
+export function resolveViewParam(raw: string | null | undefined, knownViewIds: readonly string[]): ViewParamResult {
+  if (!raw) return { kind: "absent" };
+  return knownViewIds.includes(raw) ? { kind: "known", viewMode: raw } : { kind: "unknown", requested: raw };
+}
 
 /**
  * Parse `search` (e.g. `window.location.search`, `"?view=pipeline&element=

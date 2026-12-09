@@ -9,7 +9,6 @@ from pathlib import Path
 from src.config.methodology import MethodologyManager
 from src.config.methodology_catalog import (
     CatalogEntry,
-    Match,
     describe_catalog,
     select_methodology,
 )

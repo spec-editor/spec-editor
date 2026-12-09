@@ -17,3 +17,11 @@ if [ $? -ne 0 ]; then
 fi
 
 echo "✅ Specification valid"
+
+# Commit gate (COM-389): only the owner commits, and only with a clean
+# public-tree audit. Pipeline roles identify themselves via
+# SPEC_EDITOR_PIPELINE_ROLE; refusals are journaled with their reason.
+python3 scripts/commit_gate.py
+if [ $? -ne 0 ]; then
+    exit 1
+fi

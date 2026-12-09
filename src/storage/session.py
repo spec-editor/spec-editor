@@ -6,7 +6,7 @@ and supports `--since` filtering for incremental runs.
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -17,7 +17,7 @@ class SessionRecord(BaseModel):
 
     session_id: str
     methodology: str = "waterfall"
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
     files_processed: list[str] = Field(default_factory=list)
     elements_created: int = 0
@@ -74,7 +74,7 @@ class SessionManager:
         if self._current_session is None:
             return
 
-        self._current_session.finished_at = datetime.now(timezone.utc)
+        self._current_session.finished_at = datetime.now(UTC)
         self._current_session.summary = summary
 
         # Add processed files to global set
@@ -164,7 +164,7 @@ class SessionManager:
             if since is None:
                 files.append(str(f))
             else:
-                mtime = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
+                mtime = datetime.fromtimestamp(f.stat().st_mtime, tz=UTC)
                 if mtime >= since:
                     files.append(str(f))
 

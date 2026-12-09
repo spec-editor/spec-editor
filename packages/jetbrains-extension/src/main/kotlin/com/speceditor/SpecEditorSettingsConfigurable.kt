@@ -27,20 +27,34 @@ class SpecEditorSettingsConfigurable : Configurable {
     private var autoStartCheckbox = JBCheckBox("Auto-start MCP server on project open")
     private var apiKeyField = JBPasswordField()
 
+    companion object {
+        private val PROVIDERS = arrayOf(
+            "openai",
+            "anthropic",
+            "deepseek",
+            "google",
+            "groq",
+            "ollama",
+            "claude-code",
+            "chatgpt-subscription",
+            "gemini-subscription"
+        )
+    }
+
     // Agent 1
-    private var a1Provider = JComboBox(arrayOf("openai", "anthropic", "deepseek", "google", "groq", "ollama"))
+    private var a1Provider = JComboBox(PROVIDERS)
     private var a1Model = JBTextField("gpt-4o")
     private var a1Temp = JSpinner(SpinnerNumberModel(0.7, 0.0, 2.0, 0.1))
     private var a1MaxTokens = JSpinner(SpinnerNumberModel(4096, 256, 128000, 256))
 
     // Agent 2
-    private var a2Provider = JComboBox(arrayOf("openai", "anthropic", "deepseek", "google", "groq", "ollama"))
+    private var a2Provider = JComboBox(PROVIDERS)
     private var a2Model = JBTextField("gpt-4o")
     private var a2Temp = JSpinner(SpinnerNumberModel(0.7, 0.0, 2.0, 0.1))
     private var a2MaxTokens = JSpinner(SpinnerNumberModel(4096, 256, 128000, 256))
 
     // Orchestrator
-    private var orchProvider = JComboBox(arrayOf("openai", "anthropic", "deepseek", "google", "groq", "ollama"))
+    private var orchProvider = JComboBox(PROVIDERS)
     private var orchModel = JBTextField("gpt-4o")
     private var orchTemp = JSpinner(SpinnerNumberModel(0.7, 0.0, 2.0, 0.1))
     private var orchMaxTokens = JSpinner(SpinnerNumberModel(4096, 256, 128000, 256))
@@ -138,10 +152,31 @@ class SpecEditorSettingsConfigurable : Configurable {
 
     override fun isModified(): Boolean {
         val s = settings.state
+        fun agentModified(
+            provider: JComboBox<String>,
+            model: JBTextField,
+            temp: JSpinner,
+            maxTokens: JSpinner,
+            cfg: SpecEditorSettings.AgentConfig
+        ): Boolean =
+            (provider.selectedItem as? String ?: "openai") != cfg.provider ||
+                model.text != cfg.model ||
+                ((temp.value as? Double) ?: 0.7) != cfg.temperature ||
+                ((maxTokens.value as? Int) ?: 4096) != cfg.maxTokens
+
         return pythonPathField.text != s.pythonPath ||
             mcpPortField.text != s.mcpPort.toString() ||
             autoStartCheckbox.isSelected != s.autoStartMcp ||
-            String(apiKeyField.password) != (PasswordSafeUtil.getApiKey() ?: "")
+            String(apiKeyField.password) != (PasswordSafeUtil.getApiKey() ?: "") ||
+            agentModified(a1Provider, a1Model, a1Temp, a1MaxTokens, s.agent1) ||
+            agentModified(a2Provider, a2Model, a2Temp, a2MaxTokens, s.agent2) ||
+            agentModified(orchProvider, orchModel, orchTemp, orchMaxTokens, s.orchestrator) ||
+            ((maxRounds.value as? Int) ?: 20) != s.maxRounds ||
+            ((maxTimeMinutes.value as? Int) ?: 480) != s.maxTimeMinutes ||
+            ((maxLlmCalls.value as? Int) ?: 30) != s.maxLlmCalls ||
+            ((tokenBudget.value as? Int) ?: 50000) != s.tokenBudget ||
+            ((llmRequestTimeout.value as? Int) ?: 90) != s.llmRequestTimeout ||
+            restrictSourceCheckbox.isSelected != s.restrictSourceDeletion
     }
 
     override fun apply() {

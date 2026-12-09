@@ -1,13 +1,11 @@
 """Context builder — extracts spec elements for code files and task queries."""
 
-import re
 from collections import defaultdict
 from pathlib import Path
 
+from src.code_index.markers import scan_markers
 from src.storage.adapter import StorageAdapter
 from src.storage.models import Element
-
-_IMPLEMENTS_RE = re.compile(r'@implements\("([^"]+)"\)', re.IGNORECASE)
 
 TOKEN_CHARS_PER_TOKEN = 4
 
@@ -16,10 +14,12 @@ class ContextBuilder:
     """Build specification context for AI coding assistants.
 
     Modes: file (@implements), element (by ID), task (text search).
-    Pro: smart_context (hierarchical sub-graph), context_with_budget (token-limited).
+    Plugin: smart_context (hierarchical sub-graph), context_with_budget (token-limited).
     """
 
-    def __init__(self, storage: StorageAdapter, project_path: Path | None = None) -> None:
+    def __init__(
+        self, storage: StorageAdapter, project_path: Path | None = None
+    ) -> None:
         self._storage = storage
         self._project_path = project_path
 
@@ -57,11 +57,11 @@ class ContextBuilder:
             return f"Element not found: {element_id}"
         return self._build_context([element], title=f"Element: {element_id}")
 
-    # -- Public API (Pro) --
+    # -- Public API (plugin) --
 
     def smart_context(self, element_ids: list[str], depth: int = 2) -> str:
-        primary = [self._load_single(eid) for eid in element_ids]
-        primary = [p for p in primary if p is not None]
+        loaded = [self._load_single(eid) for eid in element_ids]
+        primary = [p for p in loaded if p is not None]
         if not primary:
             return "No spec elements found"
 
@@ -96,7 +96,9 @@ class ContextBuilder:
 
         level_names = {0: "Primary", 1: "Directly Related", 2: "Indirectly Related"}
         lines = ["## Spec Editor Context (Smart Assembly)", ""]
-        lines.append(f"**{len(element_ids)} roots, depth={depth}, {len(visited)} elements in sub-graph**")
+        lines.append(
+            f"**{len(element_ids)} roots, depth={depth}, {len(visited)} elements in sub-graph**"
+        )
         lines.append("")
 
         for d in range(depth + 1):
@@ -108,7 +110,9 @@ class ContextBuilder:
                 el = self._load_single(eid)
                 if el is None:
                     continue
-                lines.append(f"- **{el.id}**: {el.title} ({el.aspect}/{el.element_type})")
+                lines.append(
+                    f"- **{el.id}**: {el.title} ({el.aspect}/{el.element_type})"
+                )
                 if el.content and d < 2:
                     desc = el.content[:200].replace(chr(10), " ")
                     lines.append(f"  {desc}")
@@ -129,14 +133,16 @@ class ContextBuilder:
         if estimate(reduced) <= token_budget:
             return reduced
 
-        primary = [self._load_single(eid) for eid in element_ids]
-        primary = [p for p in primary if p is not None]
-        minimal = self._build_context(primary, title="Requirements (budget-constrained)")
+        loaded = [self._load_single(eid) for eid in element_ids]
+        primary = [p for p in loaded if p is not None]
+        minimal = self._build_context(
+            primary, title="Requirements (budget-constrained)"
+        )
         if estimate(minimal) <= token_budget:
             return minimal
 
         while estimate(minimal) > token_budget and len(minimal) > 100:
-            minimal = minimal[:len(minimal) * 3 // 4] + "..."
+            minimal = minimal[: len(minimal) * 3 // 4] + "..."
         return minimal
 
     # -- Internal --
@@ -145,7 +151,7 @@ class ContextBuilder:
         if not file_path.exists():
             return []
         text = file_path.read_text(encoding="utf-8", errors="ignore")
-        return list(set(_IMPLEMENTS_RE.findall(text)))
+        return list({m.element_id for m in scan_markers(text, str(file_path))})
 
     def _load_elements(self, req_ids: list[str]) -> list[Element]:
         elements = []
@@ -181,8 +187,8 @@ class ContextBuilder:
                     neighbour_ids.add(entry.target)
 
         neighbours_to_load = neighbour_ids - seen_ids
-        neighbours = [self._load_single(nid) for nid in neighbours_to_load]
-        neighbours = [n for n in neighbours if n is not None]
+        loaded = [self._load_single(nid) for nid in neighbours_to_load]
+        neighbours = [n for n in loaded if n is not None]
 
         lines.append("### Implemented Requirements")
         lines.append("")

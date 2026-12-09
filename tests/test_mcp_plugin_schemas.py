@@ -72,9 +72,7 @@ class TestPluginSchemasReachToolsList:
     """register_mcp_tool_schemas() output is appended to tools/list."""
 
     def test_plugin_schema_appears_in_rw_tools_list(self, monkeypatch):
-        monkeypatch.setattr(
-            "src.hooks.get_plugins", lambda: [_FakeWriteSchemaPlugin()]
-        )
+        monkeypatch.setattr("src.hooks.get_plugins", lambda: [_FakeWriteSchemaPlugin()])
         handler = MCPHandler(writable=True)
         result = handler.handle_request("tools/list")
         tools = _tools_by_name(result)
@@ -102,9 +100,7 @@ class TestPluginSchemasReachToolsList:
         tool and hidden when the server is read-only — matching the fact
         that build_read_only_handlers() never registers plugin handlers,
         so the tool wouldn't be callable anyway."""
-        monkeypatch.setattr(
-            "src.hooks.get_plugins", lambda: [_FakeWriteSchemaPlugin()]
-        )
+        monkeypatch.setattr("src.hooks.get_plugins", lambda: [_FakeWriteSchemaPlugin()])
         handler = MCPHandler(writable=False)
         result = handler.handle_request("tools/list")
         tools = _tools_by_name(result)

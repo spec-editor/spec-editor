@@ -13,10 +13,10 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from src.channels.models import ChannelConfig, LifecycleEvent
+from src.channels.models import LifecycleEvent
 
 # ──────────────────────────────────────────────────────────────────
 # Routing decision
@@ -27,10 +27,10 @@ from src.channels.models import ChannelConfig, LifecycleEvent
 class RoutingDecision:
     """A single routing decision: push this event to this channel (or skip)."""
 
-    channel_id: str          # "telegram:dev-team" or "jira:SPEC"
+    channel_id: str  # "telegram:dev-team" or "jira:SPEC"
     event: LifecycleEvent
-    action: str = "push"     # "push" | "skip"
-    reason: str = ""         # why this decision was made
+    action: str = "push"  # "push" | "skip"
+    reason: str = ""  # why this decision was made
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -81,74 +81,90 @@ class ChannelRouter:
 
             channel_type = raw.get("type", "unknown")
             channel_name = raw.get("name", "")
-            channel_id = f"{channel_type}:{channel_name}" if channel_name else channel_type
+            channel_id = (
+                f"{channel_type}:{channel_name}" if channel_name else channel_type
+            )
             response_cfg = raw.get("response", {})
             mode = response_cfg.get("mode", "silent")
 
             # ── Silent mode: never push ──
             if mode == "silent":
                 for evt in events:
-                    decisions.append(RoutingDecision(
-                        channel_id=channel_id,
-                        event=evt,
-                        action="skip",
-                        reason=f"Channel mode is 'silent'",
-                    ))
+                    decisions.append(
+                        RoutingDecision(
+                            channel_id=channel_id,
+                            event=evt,
+                            action="skip",
+                            reason="Channel mode is 'silent'",
+                        )
+                    )
                 continue
 
             # ── Severity filter ──
-            allowed_severities = response_cfg.get("include_severities", ["info", "warning", "error"])
+            allowed_severities = response_cfg.get(
+                "include_severities", ["info", "warning", "error"]
+            )
             # ── Event type filter (tracker channels) ──
             allowed_events = response_cfg.get("comment_on", [])
 
             for evt in events:
                 # Severity filter
                 if evt.severity not in allowed_severities:
-                    decisions.append(RoutingDecision(
-                        channel_id=channel_id,
-                        event=evt,
-                        action="skip",
-                        reason=f"Severity '{evt.severity}' not in {allowed_severities}",
-                    ))
+                    decisions.append(
+                        RoutingDecision(
+                            channel_id=channel_id,
+                            event=evt,
+                            action="skip",
+                            reason=f"Severity '{evt.severity}' not in {allowed_severities}",
+                        )
+                    )
                     continue
 
                 # Event type filter
                 if allowed_events and evt.event_type not in allowed_events:
-                    decisions.append(RoutingDecision(
-                        channel_id=channel_id,
-                        event=evt,
-                        action="skip",
-                        reason=f"Event type '{evt.event_type}' not in {allowed_events}",
-                    ))
+                    decisions.append(
+                        RoutingDecision(
+                            channel_id=channel_id,
+                            event=evt,
+                            action="skip",
+                            reason=f"Event type '{evt.event_type}' not in {allowed_events}",
+                        )
+                    )
                     continue
 
                 # ── Per-event mode: push immediately ──
                 if mode == "per_event":
-                    decisions.append(RoutingDecision(
-                        channel_id=channel_id,
-                        event=evt,
-                        action="push",
-                        reason=f"Mode is 'per_event'",
-                    ))
+                    decisions.append(
+                        RoutingDecision(
+                            channel_id=channel_id,
+                            event=evt,
+                            action="push",
+                            reason="Mode is 'per_event'",
+                        )
+                    )
                     continue
 
                 # ── Summary mode: batch decisions (push all, agent will summarise) ──
                 if mode == "summary":
-                    decisions.append(RoutingDecision(
-                        channel_id=channel_id,
-                        event=evt,
-                        action="push",
-                        reason=f"Mode is 'summary' — batched",
-                    ))
+                    decisions.append(
+                        RoutingDecision(
+                            channel_id=channel_id,
+                            event=evt,
+                            action="push",
+                            reason="Mode is 'summary' — batched",
+                        )
+                    )
                     continue
 
                 # Fallback: skip
-                decisions.append(RoutingDecision(
-                    channel_id=channel_id,
-                    event=evt,
-                    action="skip",
-                    reason=f"Unknown mode '{mode}'",
-                ))
+                decisions.append(
+                    RoutingDecision(
+                        channel_id=channel_id,
+                        event=evt,
+                        action="skip",
+                        reason=f"Unknown mode '{mode}'",
+                    )
+                )
 
         return decisions
 
@@ -241,10 +257,20 @@ class ChannelRouter:
             )
 
             messages = [
-                {"role": "system", "content": "You format notifications. Never hide errors."},
+                {
+                    "role": "system",
+                    "content": "You format notifications. Never hide errors.",
+                },
                 {"role": "user", "content": prompt},
             ]
-            response = await provider.complete(messages=messages)
+            from src.llm.gateway import gateway_complete
+
+            response = await gateway_complete(
+                "channel-router",
+                messages,
+                project_path=self._project_path,
+                provider=provider,
+            )
             return response.content.strip() or base
         except Exception:
             return base  # fallback to rule-based on LLM error

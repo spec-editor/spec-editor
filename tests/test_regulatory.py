@@ -1,9 +1,6 @@
 """Tests for regulatory methodology and compliance XLSX export."""
 
-import tempfile
 from pathlib import Path
-
-import yaml
 
 from src.config.methodology import Methodology, load_methodology
 from src.storage.models import Element, ElementStatus

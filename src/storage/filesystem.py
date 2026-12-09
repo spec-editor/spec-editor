@@ -1,36 +1,76 @@
 """Filesystem storage implementation (.md + YAML frontmatter)."""
 
+import atexit
 import concurrent.futures
+import contextlib
+import fcntl
 import functools
+import hashlib
+import inspect
 import os
-import tempfile
 import threading
+import time
+import uuid
+import weakref
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
 from src.agents.events import get_event_bus
 from src.config import get_logger
-from src.config.methodology import load_methodology
 from src.storage.adapter import StorageAdapter
-from src.storage.blobs import BlobStore
+from src.storage.atomic_write import atomic_write
+from src.storage.code_locations import check_write as check_code_locations
+from src.storage.content_store import ContentStore
+from src.storage.create_file import create_element_file_from_tmp
 from src.storage.models import (
+    ContentShrinkRefusedError,
+    DependencyCycleRefusedError,
+    DeprecateWithLiveChildrenError,
     Element,
+    ElementIdConflictError,
+    ElementNotFoundForUpdateError,
+    ElementPathConflictError,
     ElementStatus,
     ElementSummary,
+    NonElementIdError,
+    PointsOnConfirmedSourceRefusedError,
     RelationshipEntry,
+    StatusChangeActorMissingError,
+    WriteResult,
+    content_fingerprint,
     element_to_summary,
+    is_non_element_id,
+    merge_provenance,
 )
 from src.storage.parser import (
-    _FRONTMATTER_FIELDS,
     ParseSchema,
-    _is_attribute_key,
+    classify_frontmatter_keys,
     find_attribute_collisions,
     parse_md_file,
     write_md_file,
 )
-from src.tracing import implements
+
+# operator hotfix 20.10 (import cycle, Codex task 22): load_methodology is imported lazily at its use site (src.config.methodology imports src.journal, which imports this module).
+from src.tracing import (
+    _parent_span_id,
+    _span_id,
+    emit_op_event,
+    implements,
+    implements_module,
+)
+
+implements_module(
+    "COM-631",
+    "COM-1538",
+    "COM-1848",
+    "REQ-223",
+    note='with native_core "model" the bridge replaces the index build,; the cache is bounded; a dropped index closes its database,; xdist starts separate interpreters, so each worker',
+)
+
 
 if TYPE_CHECKING:
     from src.agents.events import EventBus
@@ -40,11 +80,98 @@ logger = get_logger(__name__)
 # Maximum worker threads for parallel index rebuild
 _REBUILD_MAX_WORKERS = 8
 
+# Operator hotfix 2026-09-28 (SRC-BUG-145/146): the C loader parses the 1089
+# frontmatters in 0.17 s instead of 1.9 s (identical output) — the index
+# rebuild that every element write triggers was the bulk of list_all_elements
+# / delivery_status latency under load.
+
+
+# fingerprint, refresh and read_element of FilesystemStorage (installed by
+# spec_editor_core_bridge.install_core, see src.tracing.resolve_native_core).
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 # Class-level cache: project_path -> EventBus
 # Avoids recreating Redis connections and reparsing YAML on every write.
 _event_bus_cache: dict[str, "EventBus"] = {}
 
 
+#: aspects dir -> {md file: (mtime_ns, size, schema token, parse result)} --
+#: see FilesystemStorage._rebuild_index (incremental rebuild).
+_PARSE_CACHE: dict[str, dict[Path, tuple[int, int, str, Any]]] = {}
+
+
+@functools.lru_cache(maxsize=1)
+@implements("COM-2370")
+def _kernel_attribute_schema() -> "ParseSchema | None":
+    """Parse schema of a project with no methodology.yaml: the attributes the
+    kernel (``data/methodologies/_kernel.yaml``) declares for its element
+    types, so e.g. a kpi's string ``formula``/``window``/``owner_role`` read
+    back as attributes, not relationship shorthand. No relationship types or
+    common attributes — undeclared keys keep the schema-less classification.
+
+    """
+    from src.config.methodology import load_kernel
+
+    kernel = load_kernel()
+    if kernel is None:
+        return None
+    full = ParseSchema.from_methodology(kernel)
+    return ParseSchema(
+        relationship_types=frozenset(),
+        attributes_by_type=full.attributes_by_type,
+    )
+
+
+def _schema_token(schema: "ParseSchema | None") -> str:
+    """A value that changes when the parse schema's content changes: two
+    instances built from the same methodology.yaml share parse results."""
+    if schema is None:
+        return "none"
+    try:
+        return repr(sorted(vars(schema).items(), key=lambda kv: kv[0]))
+    except TypeError:
+        return f"id:{id(schema)}"
+
+
+@implements("COM-1520")
+def derive_relationship_record_id(
+    source: str, rel_type: str, target: str, role: str | None, n: int
+) -> str:
+    """The id of a relationship record -- derived, never stored.
+
+    ``n`` is the ordinal among records with the same source, type, target and
+    role, in file order, so inserting or removing a record shifts only later
+    records of that same group. The single place record ids are made.
+
+
+    """
+    key = "\x1f".join((source, rel_type, target, role or "", str(n)))
+    return "rel-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+@implements("COM-1520")
+def relationship_record_ids(
+    element: "Element | ElementSummary",
+) -> dict[str, list[str]]:
+    """``{rel_type: [record id, ...]}`` aligned with ``element.relationships``."""
+    result: dict[str, list[str]] = {}
+    for rel_type, entries in element.relationships.items():
+        seen: dict[tuple[str, str | None], int] = {}
+        ids = []
+        for entry in entries:
+            group = (entry.target, entry.role)
+            n = seen.get(group, 0)
+            seen[group] = n + 1
+            ids.append(
+                derive_relationship_record_id(
+                    element.id, rel_type, entry.target, entry.role, n
+                )
+            )
+        result[rel_type] = ids
+    return result
+
+
+@implements("FIE-027", "COM-508")
 def _fast_parse_file(
     md_file: Path,
     schema: "ParseSchema | None" = None,
@@ -54,6 +181,20 @@ def _fast_parse_file(
     Uses direct YAML parsing instead of the heavier frontmatter library,
     and constructs ElementSummary directly without Pydantic validation.
     Returns (element_id, rel_path, aspect, title, summary, search_text) or None.
+
+    Carries each relationship entry's ``linked_at``/``source_version``/
+    ``target_version``/``confirmed_by``/``confirmed_at`` through to the
+    summary, and computes ``content_hash`` the same way
+    ``element_to_summary()`` does — both are required so that a summary
+    built by a freshly rebuilt index (a new process, before any
+    ``write_element()`` call has warmed the cache) still supports suspect-
+    link detection (FIE-027) instead of reading every relationship as
+    snapshot-less.
+
+
+    Frontmatter keys are classified by ``classify_frontmatter_keys`` — the
+    same rules ``frontmatter_to_element`` uses — so both paths yield the same
+    attributes and relationships for one file.
     """
     try:
         text = md_file.read_text(encoding="utf-8")
@@ -66,7 +207,7 @@ def _fast_parse_file(
         parts = text.split("---", 2)
         if len(parts) >= 3:
             try:
-                fm = yaml.safe_load(parts[1]) or {}
+                fm = yaml.load(parts[1], Loader=_YAML_LOADER) or {}
             except Exception:
                 pass
             content = (parts[2] or "").strip()
@@ -74,7 +215,7 @@ def _fast_parse_file(
         parts = text.split("+++", 2)
         if len(parts) >= 3:
             try:
-                fm = yaml.safe_load(parts[1]) or {}
+                fm = yaml.load(parts[1], Loader=_YAML_LOADER) or {}
             except Exception:
                 pass
             content = (parts[2] or "").strip()
@@ -91,19 +232,9 @@ def _fast_parse_file(
     children = fm.get("children", [])
     tags = fm.get("tags", [])
 
-    # Type-specific attributes: any top-level frontmatter key not otherwise
-    # recognized (core field or canonical `relationships` dict) that
-    # classifies as an attribute rather than a relationship shorthand — see
-    # src.storage.parser._is_attribute_key for the shared classification
-    # rules this mirrors.
-    attributes: dict = {}
-    for key, value in fm.items():
-        if key in _FRONTMATTER_FIELDS:
-            continue
-        if _is_attribute_key(key, value, aspect, element_type, schema):
-            attributes[key] = value
-
-    relationships_raw = fm.get("relationships", {})
+    # Key classification (attribute / relationship / shorthand relationship)
+    # comes from the parser — no key list of its own here (COM-508).
+    attributes, relationships_raw = classify_frontmatter_keys(fm, schema)
     relationships: dict[str, list[RelationshipEntry]] = {}
     if relationships_raw:
         for rel_type, entries in relationships_raw.items():
@@ -115,6 +246,14 @@ def _fast_parse_file(
                             RelationshipEntry.model_construct(
                                 role=entry.get("role", rel_type),
                                 target=entry.get("target", ""),
+                                linked_at=entry.get("linked_at"),
+                                source_version=entry.get("source_version"),
+                                target_version=entry.get("target_version"),
+                                confirmed_by=entry.get("confirmed_by"),
+                                confirmed_at=entry.get("confirmed_at"),
+                                state=entry.get("state"),
+                                resolved_at=entry.get("resolved_at"),
+                                resolved_by=entry.get("resolved_by"),
                             )
                         )
                     elif isinstance(entry, str):
@@ -140,8 +279,20 @@ def _fast_parse_file(
         parent=parent,
         children=children if isinstance(children, list) else [],
         relationships=relationships,
+        derived_from=fm.get("derived_from") or [],
+        covered_by=fm.get("covered_by") or [],
         tags=tags if isinstance(tags, list) else [],
         attributes=attributes,
+        # FIE-027: the join key suspect-link detection compares against
+        # (src.storage.relationships.build_version_map) — must be computed
+        # here too, not just by element_to_summary(), so a freshly rebuilt
+        # index (new process, no write_element() cache warm-up yet) still
+        # has it.
+        content_hash=content_fingerprint(
+            SimpleNamespace(
+                title=title, status=status, attributes=attributes, content=content
+            )
+        ),
     )
 
     search_text = " ".join([element_id, title or "", content]).lower()
@@ -177,48 +328,449 @@ def _get_cached_event_bus(project_path: str) -> "EventBus | None":
         return None
 
 
-def _journal_append(
-    project_path: str,
-    kind: str,
-    payload: dict,
-    elements: list[str] | None = None,
-) -> None:
-    """Best-effort append to the project's journal.
+#: The kind of the incident a storage backend that cannot open raises (COM-2243).
+BACKEND_UNAVAILABLE_INCIDENT_KIND = "incident/storage-backend-unavailable"
+# (backend, project path) of each backend whose incident is open: it failed to
+# open and has not opened since.
+_unavailable_backends: set[tuple[str, str]] = set()
+_unavailable_backends_lock = threading.Lock()
 
-    Mirrors the fire-and-forget ``_get_cached_event_bus`` + ``bus.publish``
-    pattern above: a journal failure must never break storage. Uses
-    ``get_journal`` directly (storage already knows its own project path)
-    but still stamps ids from the ambient journal run-context.
+
+@implements("COM-2243.report_backend_unavailable")
+def report_backend_unavailable(
+    backend: str, exc: BaseException, project_path: str | Path
+) -> bool:
+    """Raise one incident naming ``backend`` and the error it failed to open with.
+
+    Later failures add none while the backend stays unavailable; it is raised
+    again only after :func:`report_backend_opened`. Returns whether it was
+    raised. Never raises.
+
+
+    """
+    key = (backend, str(project_path))
+    with _unavailable_backends_lock:
+        if key in _unavailable_backends:
+            return False
+        _unavailable_backends.add(key)
+    error = f"{type(exc).__name__}: {exc}"
+    try:
+        emit_op_event(
+            BACKEND_UNAVAILABLE_INCIDENT_KIND,
+            "error",
+            f"storage backend {backend} cannot open: {error}",
+            {"backend": backend, "error": error},
+            element_id="COM-2243",
+            operation="report_backend_unavailable",
+            project_path=str(project_path),
+            delivery=True,
+            outcome="error",
+        )
+    except Exception:  # reporting never fails the call that hit the backend
+        logger.warning(
+            "backend_unavailable_incident_failed", backend=backend, exc_info=True
+        )
+    return True
+
+
+def report_backend_opened(backend: str, project_path: str | Path) -> None:
+    """``backend`` opened: a later failure to open raises a new incident (COM-2243)."""
+    with _unavailable_backends_lock:
+        _unavailable_backends.discard((backend, str(project_path)))
+
+
+@implements("COM-2447")
+def is_buffer_pool_exhausted(exc: BaseException) -> bool:
+    """Whether `exc` is the graph backend's buffer pool exhaustion failure."""
+    text = str(exc).lower()
+    return (
+        "buffer pool" in text
+        and any(
+            word in text
+            for word in ("full", "exhaust", "out of memory", "unable to allocate")
+        )
+    ) or ("buffer manager" in text and "unable to allocate memory" in text)
+
+
+# One warm FilesystemStorage per project path for the whole process: runs
+# share its index instead of each rebuilding it. Writes keep it current
+# (write_element / delete_element update the caches in place); changes by other processes
+# are picked up by the cheap fingerprint check in refresh_if_changed().
+
+# owns this cache and threading lock; no shared file lock or manager is used.
+_storage_instances: weakref.WeakSet = weakref.WeakSet()
+_shared_storage_cache: dict[str, "FilesystemStorage"] = {}
+_shared_storage_lock = threading.Lock()
+
+
+@implements("COM-2038", "COM-2038.run_continuous_validation", silent=True)
+def _shared_storage_after_fork_child() -> None:
+    """
+
+    Reset child locks without acquiring the registry lock before fork: the
+    thread-pool fork hook already holds its shutdown lock, while a parent
+    storage rebuild may hold the registry lock and be submitting pool work.
+    """
+    global _shared_storage_lock
+    _shared_storage_lock = threading.Lock()
+    for storage in _shared_storage_cache.values():  # a parent thread may hold these
+        if hasattr(storage, "_rebuild_lock"):
+            storage._rebuild_lock = threading.RLock()
+            storage._children_sync_lock = threading.RLock()
+            storage._background_refresh = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_shared_storage_after_fork_child)
+
+
+@implements("COM-565", "COM-1357")
+def shared_storage(
+    project_path: Path | str, *, refresh: bool = True
+) -> "FilesystemStorage":
+    """Return the process-wide warm storage for ``project_path`` (no per-run
+    full index rebuild; only a fingerprint check once it exists).
+
+    This is the per-(process, project) registry: every caller gets the one
+    storage of the project, keyed by its resolved path.
+
+    ``refresh=False`` returns the held storage as it is, without the
+    change-detection step (event emission, COM-1842).
+
+
+
+    """
+    key = str(Path(project_path).resolve())
+    with _shared_storage_lock:
+        storage = _shared_storage_cache.get(key)
+        if storage is None:
+            building = _shared_storage_building.__dict__.setdefault("keys", set())
+            building.add(key)
+            try:
+                # SRC-BUG-1792: a process that does not own the model reaches the
+                # owning server's storage; only the owner (or a process with no
+                # server running) holds a FilesystemStorage.
+                storage = _remote_storage_for(
+                    Path(project_path), key
+                ) or FilesystemStorage(Path(project_path))
+            finally:
+                building.discard(key)
+            _shared_storage_cache[key] = storage
+            return storage
+    if refresh:
+        storage.refresh_if_changed()
+    return storage
+
+
+#: Resolved project paths whose model storage this process owns (the control server).
+_STORAGE_OWNER: set[str] = set()
+
+
+def mark_storage_owner(project_path: Path | str) -> None:
+    """Declare this process the only writer of the project's model (SRC-BUG-1792).
+
+    Called by the blue control server before it opens any store; it also
+    creates the token other processes present with their storage calls.
+    """
+    from src.storage.remote import ensure_token
+
+    _STORAGE_OWNER.add(str(Path(project_path).resolve()))
+    ensure_token(project_path)
+
+
+def is_storage_owner(project_path: Path | str) -> bool:
+    return str(Path(project_path).resolve()) in _STORAGE_OWNER
+
+
+def _remote_storage_for(project_path: Path, key: str) -> Any:
+    """A RemoteStorage for a non-owner process when the switch is on and a server runs."""
+    if key in _STORAGE_OWNER:
+        return None
+    try:
+        from src.config.layered_settings import storage_client_settings
+
+        bound = storage_client_settings(project_path)
+        if not bound.get("storage_remote_clients"):
+            return None
+        from src.storage.remote import connect_remote
+
+        return connect_remote(project_path, retry_s=bound["storage_remote_retry_s"])
+    except Exception:
+        logger.warning(
+            "remote_storage_unavailable", project=str(project_path), exc_info=True
+        )
+        return None
+
+
+#: Per-thread keys whose shared storage this thread is constructing right now.
+_shared_storage_building = threading.local()
+
+
+@implements("COM-410")
+def relocate_summary(
+    storage: "FilesystemStorage", aspect: str | None = None, dry_run: bool = False
+) -> dict[str, Any]:
+    """Run ``relocate_misplaced`` and describe the result (``validate --fix``).
+
+    ``moved`` lists ``{id, from, to}``; ``skipped`` the conflicts left alone;
+    ``undo`` the ``(to, from)`` renames, children first, that revert the run.
+
+
+    """
+    skipped: list[tuple[str, str]] = []
+    moves = storage.relocate_misplaced(aspect=aspect, dry_run=dry_run, skipped=skipped)
+    return {
+        "status": "ok",
+        "dry_run": dry_run,
+        "moved": [{"id": i, "from": a, "to": b} for i, a, b in moves],
+        "skipped": [{"id": i, "reason": r} for i, r in skipped],
+        "undo": [{"from": b, "to": a} for _, a, b in reversed(moves)],
+    }
+
+
+@implements(
+    "COM-1540", "COM-1106", note="e2e global setup builds the fixture project from the"
+)
+def shared_storage_if_ready(
+    project_path: Path | str, *, refresh: bool = True
+) -> "FilesystemStorage | None":
+    """``shared_storage(project_path)``, or None while this very thread is
+    constructing a shared storage -- of this project or any other: the lock is
+    one for all projects, so a trace span opened during a methodology load
+    (whose trace lookup resolves the working directory's project) would
+    otherwise wait on the non-reentrant lock forever.
+
+
+
+    repo root; the nested lookup of the repo's own project deadlocked it.
+    """
+    if getattr(_shared_storage_building, "keys", ()):
+        return None
+    return shared_storage(project_path, refresh=refresh)
+
+
+@implements("COM-037")
+def _default_needs_vision(element: Element) -> Element:
+    """Give every acceptance criterion an explicit ``needs_vision`` (default False)."""
+    acceptance = (element.attributes or {}).get("acceptance")
+    if isinstance(acceptance, list):
+        for criterion in acceptance:
+            if isinstance(criterion, dict):
+                criterion.setdefault("needs_vision", False)
+    return element
+
+
+@implements("COM-447")
+def _caller_entry_path() -> str:
+    """Best-effort ``module:function`` of the first frame outside this module.
+
+    Used to name the entry point (agent tool, ingestion, interactive API, ...)
+    that reached ``write_element`` when a create is rejected — the same
+    rejection is journaled identically regardless of which caller triggered
+    it.
     """
     try:
-        from src.journal import get_journal
-        from src.journal.context import get_run_context
+        for frame_info in inspect.stack()[1:]:
+            module = frame_info.frame.f_globals.get("__name__", "")
+            if module != __name__:
+                return f"{module}:{frame_info.function}"
+        return "unknown"
+    except Exception:
+        return "unknown"
 
-        writer = get_journal(project_path)
-        if writer is None:
-            return
-        ctx = get_run_context()
-        writer.append(
-            kind,
-            payload,
-            run_id=ctx.get("run_id"),
-            parent_run_id=ctx.get("parent_run_id"),
-            agent=ctx.get("agent"),
-            elements=elements or [],
-            env=ctx.get("env"),
+
+# op/index_rebuilt is journalled at most once per this many seconds (COM-1715).
+_INDEX_REBUILT_JOURNAL_INTERVAL_S = 60.0
+
+_REBUILD_STATS: dict[str, float] = {"count": 0, "time_s": 0.0}
+_REBUILD_STATS_LOCK = threading.Lock()
+_REBUILD_DEPTH = threading.local()
+
+
+@implements("COM-1715", note="engine/sweep-profile carries the rebuild count and time.")
+def drain_index_rebuild_stats() -> dict[str, float]:
+    """Index rebuilds since the last drain: ``{"count", "time_s"}``; resets the tally."""
+    with _REBUILD_STATS_LOCK:
+        stats = {
+            "count": int(_REBUILD_STATS["count"]),
+            "time_s": round(_REBUILD_STATS["time_s"], 3),
+        }
+        _REBUILD_STATS.update(count=0, time_s=0.0)
+    return stats
+
+
+def _counted_rebuild(fn):
+    """Tally one rebuild and its time; a rebuild nested in another counts once."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        if getattr(_REBUILD_DEPTH, "n", 0):
+            return fn(self, *args, **kwargs)
+        _REBUILD_DEPTH.n = 1
+        start = time.monotonic()
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            _REBUILD_DEPTH.n = 0
+            with _REBUILD_STATS_LOCK:
+                _REBUILD_STATS["count"] += 1
+                _REBUILD_STATS["time_s"] += time.monotonic() - start
+
+    return wrapper
+
+
+@implements("COM-511", "COM-1595", "COM-897", "COM-1513")
+def _emit_event(kind: str, payload: dict | None = None, **fields):
+    """Write an element storage event through emit_op_event.
+
+    Skip unbound writes; revision writes without a span name their subject.
+
+    The append reaches the live journal through ``store.append_event`` and so
+    through ``guard_journal_owner``: only the owner writes it, with its
+    arguments unchanged (COM-1595).
+
+
+
+    """
+    from src import tracing
+
+    if tracing._process_project is None:
+        # No bound project (tests, CLI): the decorated write opened no span and
+        # there is no journal to record into, so the write goes on unrecorded.
+        return None
+    if (
+        tracing._current_element.get() is None
+        and "element_id" not in fields
+        and payload
+        and payload.get("element_id")
+    ):
+        fields["element_id"] = payload["element_id"]
+        fields["element_in_model"] = True
+    journal_kind = (
+        kind if "/" in kind else f"op/{kind}"
+    )  # journal kinds are <namespace>/<name>
+    return emit_op_event(
+        journal_kind,
+        "info",
+        kind,
+        payload,
+        delivery=True,
+        **fields,
+        operation=kind,
+    )
+
+
+@implements("COM-1602")
+def write_element_with_reason(
+    storage: Any,
+    element: Element,
+    reason: str,
+    caused_by: str | None = None,
+    **kwargs: Any,
+) -> Any:
+    """``storage.write_element`` labelled with a side-effect ``reason`` and
+    ``caused_by`` when the storage is a ``FilesystemStorage``; other adapters
+    get the plain write.
+
+
+    """
+    if isinstance(storage, FilesystemStorage):
+        return storage.write_element(
+            element, reason=reason, caused_by=caused_by, **kwargs
         )
-    except Exception as exc:
-        logger.debug("journal_emit_failed", kind=kind, error=str(exc))
+    return storage.write_element(element, **kwargs)
 
 
-def _journal_actor() -> str:
-    """Best-effort: the current agent id from the journal run-context, or 'unknown'."""
+@implements("COM-1294")
+def _actor_run(actor: str | None, run_id: str | None) -> tuple[str | None, str | None]:
+    """The write's actor and run: explicit, else the ambient journal run context."""
+    if actor and run_id:
+        return actor, run_id
     try:
         from src.journal.context import get_run_context
 
-        return get_run_context().get("agent") or "unknown"
+        ctx = get_run_context()
     except Exception:
-        return "unknown"
+        return actor, run_id
+    return actor or ctx.get("agent"), run_id or ctx.get("run_id")
+
+
+# element/path_conflict folded per (project, run, element) — COM-1295.
+_PATH_CONFLICT_FOLD_S = 60.0
+_path_conflicts_lock = threading.Lock()
+_path_conflicts_pending: dict[tuple[str, str | None, str], dict[str, Any]] = {}
+_path_conflicts_reported: set[tuple[str, str | None, str]] = set()
+_path_conflicts_timer: threading.Timer | None = None
+
+
+@implements("COM-1295")
+def _note_path_conflict(
+    project_path: str, run_id: str | None, payload: dict[str, Any]
+) -> None:
+    """Fold element/path_conflict of one element within one run into one record.
+
+    The first conflict of an element in a run opens a pending record; repeats
+    in that run raise its ``count``. Pending records are journaled together
+    ``_PATH_CONFLICT_FOLD_S`` after the first one, on ``flush_path_conflicts()``
+    or at exit; a repeat after its run's record was journaled is not reported
+    again.
+
+
+    """
+    global _path_conflicts_timer
+    key = (project_path, run_id, payload["element_id"])
+    with _path_conflicts_lock:
+        if key in _path_conflicts_reported:
+            return
+        pending = _path_conflicts_pending.get(key)
+        if pending is not None:
+            pending["count"] += 1
+            return
+        _path_conflicts_pending[key] = {**payload, "run_id": run_id, "count": 1}
+        if _path_conflicts_timer is None:
+            _path_conflicts_timer = threading.Timer(
+                _PATH_CONFLICT_FOLD_S, flush_path_conflicts
+            )
+            _path_conflicts_timer.daemon = True
+            _path_conflicts_timer.start()
+
+
+@implements("COM-1295")
+def flush_path_conflicts() -> int:
+    """Journal every pending folded element/path_conflict now; returns how many."""
+    global _path_conflicts_timer
+    with _path_conflicts_lock:
+        due = list(_path_conflicts_pending.items())
+        _path_conflicts_pending.clear()
+        _path_conflicts_reported.update(key for key, _ in due)
+        timer, _path_conflicts_timer = _path_conflicts_timer, None
+    if timer is not None and timer is not threading.current_thread():
+        timer.cancel()
+    for (project_path, run_id, element_id), payload in due:
+        _emit_event(
+            "element/path_conflict",
+            payload,
+            elements=[element_id],
+            project_path=project_path,
+            run_id=run_id,
+        )
+    return len(due)
+
+
+def _flush_path_conflicts_at_exit() -> None:
+    from src import tracing
+
+    if tracing._process_project is None:
+        # Nothing to journal into (COM-1371 refuses unbound emits): drop, don't raise at exit.
+        _path_conflicts_pending.clear()
+        return
+    try:
+        flush_path_conflicts()
+    except Exception:
+        # Best effort at exit: a thread pool can no longer start (REQ-223).
+        _path_conflicts_pending.clear()
+
+
+atexit.register(_flush_path_conflicts_at_exit)
 
 
 @implements("CA-002")
@@ -233,6 +785,8 @@ class FilesystemStorage(StorageAdapter):
         │       └── MOD-001-C1.md
         ├── user_scenarios/
         └── ...
+
+
     """
 
     def __init__(self, project_path: Path) -> None:
@@ -243,50 +797,170 @@ class FilesystemStorage(StorageAdapter):
         self._index: dict[str, Path] = {}
         # Cache: element id -> ElementSummary (avoids re-parsing files for lists)
         self._summary_cache: dict[str, ElementSummary] = {}
+        # Monotonic counter bumped on every in-process summary cache mutation.
+        self._summary_version: int = 0
         # Cache: element id -> full searchable text (id + title + content)
         self._search_cache: dict[str, str] = {}
         # Cache: aspect -> {lowercase_title: element_id} for O(1) dedup lookup
         self._title_cache: dict[str, dict[str, str]] = {}
         # Cache: aspect -> set of element_ids for O(1) aspect queries
         self._aspect_index: dict[str, set[str]] = {}
+        # (summary dict it was built from, {(aspect, type): ids}, {id: key}):
+        # kept in step by _cache_element/_uncache_element (COM-2127).
+        self._type_index: tuple[Any, dict[Any, set[str]], dict[str, Any]] | None = None
+        # Cache: element id -> every relative path it was found at, for ids
+        # with 2+ files on disk (see COM-410 / _rebuild_index) — populated
+        # only for genuine duplicates, empty in the normal one-file-per-id case.
+        self._duplicate_paths: dict[str, list[Path]] = {}
         # Guards the whole of _rebuild_index (so two concurrent rebuilds
         # can't interleave) and the in-place cache mutations performed by
         # writers (write_element / delete_element / parent-sync helpers) —
         # see _rebuild_index for why this makes concurrent readers safe
         # without themselves taking the lock.
         self._rebuild_lock = threading.RLock()
+        # Serialises the parent read-modify-write of children-sync (COM-515):
+        # concurrent child writes must not drop each other's entry.
+        self._children_sync_lock = threading.RLock()
+        self._batch = threading.local()
+        # ids allocated by _allocate_id but not yet visible in _index (write
+        # still in flight) — kept so two concurrent auto-id creations under
+        # the same lock never compute the same "max + 1" — see
+        # _allocate_id / COM-446.
+        self._reserved_ids: set[str] = set()
         # (file_count, max_mtime_ns) fingerprint of the aspects tree as of
         # the last successful _rebuild_index — see refresh_if_changed().
         self._last_fingerprint: tuple[int, int] = (-1, -1)
+        # (start monotonic_ns, fingerprint, stamps) of the last aspects walk,
+        # shared by threads that waited behind it — see _coalesced_fingerprint.
+        self._walk_cv = threading.Condition()
+        self._walking = False
+        self._walk_holder: str | None = None
+        self._walks_done = (
+            0  # walks finished; a caller that waited behind one shares it
+        )
+        self._last_walk: (
+            tuple[int, tuple[int, int], dict[str, tuple[int, int]]] | None
+        ) = None
+        # Held while the one background refresh runs (refresh_in_background).
+        self._background_refresh = threading.Lock()
+        # Token this instance left in the lock file on its last release, and
+        # whether the current holder found it still there (no other instance
+        # or process held the lock since) — see _interprocess_lock (COM-1296).
+        self._lock_token: str | None = None
+        self._lock_unchanged = False
+        # md file -> (mtime_ns, size) as of the last parse that this index
+        # holds — refresh_if_changed applies only files that differ (COM-1136).
+        self._stamps: dict[str, tuple[int, int]] = {}
+        self._files_parsed = 0
+        # Monotonic time of the last journalled index_rebuilt; the event is
+        # written at most once per _INDEX_REBUILT_JOURNAL_INTERVAL_S (COM-1715).
+        self._last_index_rebuilt_emit: float | None = None
         # Methodology-derived schema used to classify frontmatter keys as
-        # core fields / declared attributes / relationships (None when the
-        # project has no methodology.yaml — e.g. bare tmp_path in tests).
+        # core fields / declared attributes / relationships (the kernel's
+        # attributes when the project has no methodology.yaml — e.g. bare
+        # tmp_path in tests).
         self._schema: ParseSchema | None = None
         self.reload_schema()
         # Content-addressed store for element/changed before/after version
         # text (Phase 6.1a) — honors the same SPEC_EDITOR_JOURNAL=0 kill
         # switch as the journal itself.
-        self._blobs = BlobStore(self._project_path)
+        self._blobs = ContentStore(self._project_path, subdir="blobs")
+        # reason/caused_by of the running write_element call (COM-1602).
+        self._write_reason = threading.local()
         self._rebuild_index()
+        _storage_instances.add(self)
 
     def reload_schema(self) -> None:
         """(Re)load the parse schema from ``<project>/methodology.yaml``.
 
-        Best-effort: a missing or unparsable methodology.yaml falls back to
-        ``schema=None`` (legacy frontmatter classification only) rather than
-        raising, since many callers build a FilesystemStorage on a bare
-        directory with no methodology.yaml at all.
+        A missing methodology.yaml (a bare directory, e.g. tmp_path in tests)
+        uses the kernel's declared attributes (``_kernel_attribute_schema``);
+        an unparsable one yields ``schema=None`` rather than raising.
         """
         methodology_path = self._project_path / "methodology.yaml"
         if not methodology_path.is_file():
-            self._schema = None
+            self._schema = _kernel_attribute_schema()
             return
         try:
+            from src.config.methodology import (
+                load_methodology,  # operator hotfix 20.10 (import cycle, Codex task 22)
+            )
+
             methodology = load_methodology(methodology_path)
             self._schema = ParseSchema.from_methodology(methodology)
         except Exception as exc:
             logger.debug("schema_load_failed", error=str(exc))
             self._schema = None
+
+    @contextlib.contextmanager
+    @implements("COM-446", "COM-447", "COM-1296")
+    def _interprocess_lock(self):
+        """Hold the one interprocess lock over this project's element writes.
+
+        Two ``FilesystemStorage`` instances on the same project — one per
+        analysis-manager task run, each with its own in-memory index built
+        at task start — race on id issuance and creation unless they
+        serialize around it: the in-process ``_rebuild_lock`` /
+        ``_reserved_ids`` above only protect threads sharing one instance,
+        not two separate processes (or two separate instances in the same
+        process). The lock file lives at ``.spec-editor/storage.lock``
+        under the project root — created on demand — and ``fcntl.flock``
+        blocks the calling thread until the previous holder releases it,
+        rather than failing, so a busy writer is waited for instead of
+        racing it.
+
+        Every release writes a fresh token into the lock file; a holder that
+        finds its own instance's last token there sets ``_lock_unchanged``:
+        nobody else wrote under the lock since, so this index already holds
+        every locked write and needs no tree re-scan under the lock.
+
+
+
+
+        """
+        lock_dir = self._project_path / ".spec-editor"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / "storage.lock"
+        with open(lock_path, "a+", encoding="utf-8") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                handle.seek(0)
+                self._lock_unchanged = handle.read() == self._lock_token
+                yield
+            finally:
+                self._lock_unchanged = False
+                self._lock_token = token = uuid.uuid4().hex
+                handle.seek(0)
+                handle.truncate()
+                handle.write(token)
+                handle.flush()
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    @contextlib.contextmanager
+    @implements("COM-923")
+    def batch_write(self):
+        """Hold the interprocess lock and refresh the index once for a batch.
+
+        Every ``write_element`` made by this thread inside the block skips its
+        own lock + refresh and updates the index only for the element it
+        writes — no rebuild, no re-read of unchanged files.
+
+
+        """
+        if getattr(self._batch, "active", False):
+            yield
+            return
+        # The long refresh runs OUTSIDE the interprocess lock; under it only
+        # the cheap re-check (a no-op when nothing changed) — SRC-BUG-507:
+        # a batch held the lock for minutes and blocked every other process.
+        self.refresh_if_changed()
+        with self._interprocess_lock():
+            self.refresh_if_changed()
+            self._batch.active = True
+            try:
+                yield
+            finally:
+                self._batch.active = False
 
     @property
     def schema(self) -> ParseSchema | None:
@@ -303,24 +977,77 @@ class FilesystemStorage(StorageAdapter):
     # Public interface
     # ------------------------------------------------------------------
 
-    @implements("REQ-003")
+    @implements("REQ-003", "COM-551", "COM-2685")
+    @implements("MOD-004.read_element", storage_level=True)  # COM-1060
     def read_element(self, element_id: str) -> Element:
         """Read a full element by ID.
 
         Raises:
+            NonElementIdError: the id cannot be an element id by form (COM-2685)
             KeyError: element not found
-        """
-        path = self._resolve_path(element_id)
-        return parse_md_file(path, schema=self._schema)
 
-    @implements("REQ-003")
-    def write_element(
+
+        """
+        if is_non_element_id(element_id):
+            raise NonElementIdError(element_id)
+        try:
+            path = self._resolve_path(element_id)
+        except KeyError:
+            # COM-120: exact-id reads resolve transparently through the archive
+            from src.storage.archive import read_archived
+
+            return _default_needs_vision(
+                read_archived(self._project_path, element_id, schema=self._schema)
+            )
+        return _default_needs_vision(parse_md_file(path, schema=self._schema))
+
+    @implements(
+        "REQ-003",
+        "COM-793",
+        "COM-794",
+        "COM-551",
+        "COM-519",
+        "COM-521",
+        "COM-1014",
+        "EVE-001",
+        "COM-1294",
+        "COM-1602",
+    )
+    @implements("MOD-004.write_element", silent=True)
+    def write_element(  # type: ignore[override]  # adds strict_refs/refuse_shrink/reason/caused_by to the adapter signature
         self,
         element: Element,
         strict_refs: bool = False,
         dedupe_by_title: bool = True,
-    ) -> None:
+        id_prefix: str | None = None,
+        intent: Literal["create", "update"] | None = None,
+        actor: str | None = None,
+        run_id: str | None = None,
+        refuse_shrink: bool = False,
+        reason: str | None = None,
+        caused_by: str | None = None,
+    ) -> WriteResult:
         """Create or update an element.
+
+        An update replaces content with any non-empty incoming text; empty
+        incoming keeps the stored text (reported in ``WriteResult.kept_fields``).
+        With ``refuse_shrink=True`` a shorter incoming text raises
+        :class:`ContentShrinkRefusedError` (both lengths) and nothing is written.
+        Keep-the-longer applies only to the create-by-title merge.
+
+
+
+        A write that changes an existing element's status must name an
+        ``actor`` (``run_id`` is journaled with it); otherwise it raises
+        :class:`StatusChangeActorMissingError` and writes nothing.
+
+        ``intent`` declares which one the caller means; storage executes it
+        and does not infer it from its index. ``"create"`` never becomes an
+        update: a taken id raises :class:`ElementIdConflictError`.
+        ``"update"`` of an id no element answers to raises
+        :class:`ElementNotFoundForUpdateError` and creates nothing.
+        ``id_prefix`` implies ``"create"``. A create merged by title returns
+        the existing element's id with ``merged=True`` (COM-521).
 
         When updating an existing element (same ID), only the fields explicitly
         set in the incoming element are updated — existing relationships,
@@ -333,10 +1060,598 @@ class FilesystemStorage(StorageAdapter):
         caller-assigned ids (e.g. plugin-owned element kinds), where
         merging away a same-titled sibling would silently drop data that
         was never actually written to disk.
+
+        ``id_prefix``: when given, this is a new element whose id storage
+        itself assigns (any ``element.id`` the caller passed is ignored) —
+        the single point of "max + 1" id issuance for the whole model, used
+        by every element-creation path (interactive writes, source ingest).
+        The number is computed from the current index and reserved under
+        the same lock as the rest of this call, so two concurrent creations
+        never get the same id. See ``_allocate_id`` / COM-446.
+
+        A call that means to create an element (``id_prefix`` given, or
+        ``intent="create"``) runs under the project's interprocess lock
+        (``_interprocess_lock``), and the in-memory index is refreshed from
+        disk right after that lock is acquired — so id issuance and the
+        occupied-id check see the same, current-as-of-this-write state, no
+        matter how stale this ``FilesystemStorage`` instance's own index
+        was when the call started, or whether another process holds a
+        different instance on the same project. See COM-446 / COM-447.
+        Plain updates (neither flag set) are unaffected — they keep
+        today's uncontended, no-reread path.
+
+        An update replaces the element file atomically in place (temp file in
+        the same folder + ``os.replace``); the parent's folder and sibling
+        files are never removed, renamed or rewritten.
+
+
+
+
+
+
+
+
+        ``reason`` (one of ``SIDE_EFFECT_REASONS``) and ``caused_by`` label a
+        helper's front-matter write (status, deploy-record, approval) on its
+        element/changed event; a status change without a reason is labelled
+        ``status``.
+
         """
+        if reason is not None and reason not in self.SIDE_EFFECT_REASONS:
+            raise ValueError(f"unknown side-effect reason: {reason}")
+        start = time.monotonic()
+        outer = getattr(self._write_reason, "value", (None, None))
+        self._write_reason.value = (reason, caused_by or run_id or actor)
+        is_new_source = (
+            element.aspect == "sources"
+            and element.element_type == "source"
+            and (id_prefix is not None or not (element.id and self.exists(element.id)))
+        )
+        try:
+            result = self._write_element_op(
+                element,
+                strict_refs,
+                dedupe_by_title,
+                id_prefix,
+                intent,
+                actor,
+                run_id,
+                refuse_shrink,
+            )
+            if is_new_source and not result.merged:
+                # COM-2391: every intake path ends in this write
+                from src.agents.open_core_analysis import auto_start_analysis
+
+                auto_start_analysis(self, result.element_id, str(self._project_path))
+            return result
+        finally:
+            self._write_reason.value = outer
+            self._emit_write_op_event(element, actor, run_id, start)
+
+    @implements("COM-1513")
+    def current_revision(self) -> str:
+        """The model's current revision: a token of the aspects tree state."""
+        # Operator change 2026-11-20 (owner decision 1b): through the coalesced fingerprint (COM-1842)
+        # like every other read-side caller. A raw walk of all element files on every
+        # read_element / search_elements call ran in parallel request threads under the GIL.
+        count, mtime_ns = self.bound_model_fingerprint()
+        return f"{count}-{mtime_ns}"
+
+    @implements("COM-1513")
+    def apply_with_revision(
+        self,
+        expected_revision: str,
+        element: Element,
+        intent: Literal["create", "update"],
+        actor: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[WriteResult, str]:
+        """Apply a write only if ``expected_revision`` is the current revision.
+
+        Compare, apply and the new revision all happen under one interprocess
+        write lock. On a mismatch raises :class:`StaleRevisionError` naming
+        the current revision and changes nothing; a stale client is refused,
+        never merged (no title merge). Returns ``(result, new_revision)``.
+
+
+        """
+
+        def _apply() -> WriteResult:
+            return self._write_element_tracked(
+                element, False, False, None, intent, actor, run_id, False
+            )
+
+        return self._under_revision(expected_revision, _apply, [element.id])
+
+    @implements("COM-1513")
+    def changed_since(
+        self, expected_revision: str, element_ids: list[str]
+    ) -> list[str]:
+        """The ``element_ids`` that changed after ``expected_revision``.
+
+        A revision is ``<count>-<max mtime_ns>``: an element changed after it
+        when its file is newer than that mtime. An unreadable revision counts
+        every existing touched element as changed.
+
+
+        """
+        try:
+            limit = int(expected_revision.split("-", 1)[1])
+        except (IndexError, ValueError):
+            limit = -1
+        changed = []
+        for eid in element_ids:
+            rel = self._index.get(eid)
+            if rel is None:
+                continue
+            try:
+                mtime = (self._aspects_path / rel).stat().st_mtime_ns
+            except OSError:
+                continue
+            if mtime > limit:
+                changed.append(eid)
+        return changed
+
+    @implements("COM-1513")
+    def delete_with_revision(
+        self, expected_revision: str, element_id: str
+    ) -> tuple[None, str]:
+        """Delete an element (storage cascade) only if ``expected_revision``
+        is the current revision; same compare-and-apply as
+        :meth:`apply_with_revision`.
+
+
+        """
+
+        def _delete() -> None:
+            self.delete_element(element_id)
+
+        return self._under_revision(expected_revision, _delete, [element_id])
+
+    @implements("COM-1513")
+    def _under_revision(
+        self,
+        expected_revision: str,
+        op: Callable[[], Any],
+        touched: list[str] | None = None,
+    ) -> Any:
+        """Run ``op`` under the write lock unless an element in ``touched``
+        changed after ``expected_revision``; returns ``(op result, new
+        revision)``. A write elsewhere in the model never refuses it.
+
+
+        """
+        from src.storage.models import StaleRevisionError
+
+        def _apply() -> tuple[Any, str]:
+            current = self.current_revision()
+            if expected_revision != current:
+                changed = self.changed_since(expected_revision, touched or [])
+                if changed:
+                    raise StaleRevisionError(expected_revision, current, changed)
+            result = op()
+            return result, self.current_revision()
+
+        if getattr(self._batch, "active", False):
+            return _apply()
+        self.refresh_if_changed()
+        with self._interprocess_lock():
+            if (
+                not self._lock_unchanged
+                and self._fingerprint_aspects() != self._last_fingerprint
+            ):
+                self.refresh_if_changed()
+            return _apply()
+
+    @implements("COM-1294", "COM-1296", "COM-1595", "COM-897")
+    def _emit_write_op_event(
+        self, element: Element, actor: str | None, run_id: str | None, start: float
+    ) -> None:
+        """One op event naming the written element, actor run and duration.
+
+        Skip automatic events when the process has no project bound.
+
+        The record's element is the written element and its parent span the
+        caller's (the actor run's) span, never MOD-004 or the write's own span.
+        The element was just written to this storage's model, so the event
+        skips the model lookup (a tree glob per new id, COM-1296).
+
+        The append goes through the journal writer -> ``store.append_event`` ->
+        ``guard_journal_owner``: only the owner reaches the live journal, and
+        the arguments below are unchanged (COM-1595).
+
+
+
+
+        """
+        from src import tracing
+
+        if tracing._process_project is None:
+            return
+        duration_ms = round((time.monotonic() - start) * 1000, 2)
+        if not element.id:
+            return  # a create refused before its id was issued wrote nothing
+        actor, run_id = _actor_run(actor, run_id)
+        try:
+            emit_op_event(
+                "op/write_element",
+                "info",
+                f"write_element {element.id} by {actor or 'unknown'} "
+                f"run {run_id or '-'} {duration_ms} ms",
+                {"actor": actor, "run_id": run_id},
+                element_id=element.id,
+                operation="write_element",
+                element_in_model=True,
+                run_id=run_id,
+                span_id=_span_id.get(),
+                parent_span_id=_parent_span_id.get(),
+                duration_ms=duration_ms,
+                trace_level="trace",
+                outcome="ok",
+            )
+        except ValueError:
+            pass  # a refused event never undoes the write
+
+    @implements("COM-1136")
+    def _write_element_op(
+        self,
+        element: Element,
+        strict_refs: bool,
+        dedupe_by_title: bool,
+        id_prefix: str | None,
+        intent: Literal["create", "update"] | None,
+        actor: str | None,
+        run_id: str | None,
+        refuse_shrink: bool,
+    ) -> WriteResult:
+        if id_prefix:
+            intent = "create"
+        # Refresh the index before every write when the aspects tree changed
+        # (logged as index_rebuilt) — COM-1136.
+
+        if not getattr(self._batch, "active", False):
+            # Parse outside the lock (the cold or large refresh); under it a
+            # cheap fingerprint re-check, and when other writers got in
+            # between, only their few files are re-read there — retrying
+            # outside the lock would let 4 writers keep invalidating each
+            # other's refresh and stall for seconds (COM-1296). The re-check
+            # is skipped when no other instance held the lock since this one.
+            self.refresh_if_changed()
+            with self._interprocess_lock():
+                if (
+                    not self._lock_unchanged
+                    and self._fingerprint_aspects() != self._last_fingerprint
+                ):
+                    self.refresh_if_changed()
+                return self._write_element_tracked(
+                    element,
+                    strict_refs,
+                    dedupe_by_title,
+                    id_prefix,
+                    intent,
+                    actor,
+                    run_id,
+                    refuse_shrink,
+                )
+        return self._write_element_tracked(
+            element,
+            strict_refs,
+            dedupe_by_title,
+            id_prefix,
+            intent,
+            actor,
+            run_id,
+            refuse_shrink,
+        )
+
+    @implements("COM-1296")
+    def _write_element_tracked(self, element: Element, *args: Any) -> WriteResult:
+        """Write under the held interprocess lock, then advance the aspects
+        fingerprint of this index past this write, so
+        the next write or validation does not rebuild it from scratch.
+
+
+        """
+        before = self._last_fingerprint
+        try:
+            return self._write_element_locked(element, *args)
+        finally:
+            rel = self._index.get(element.id)
+            path = self._aspects_path / rel if rel is not None else None
+            existed = path is not None and str(path) in self._stamps
+            stamp = self._record_stamp(path) if path is not None else None
+            if stamp is not None:
+                # The written file moves the fingerprint by itself: no tree
+                # rescan under the lock. A write that touched more files
+                # leaves the fingerprint behind, and the next refresh finds
+                # them by their stamps.
+                after = (
+                    before[0] + (1 - existed),
+                    max(before[1], stamp[0]),
+                )
+            else:
+                after = self._fingerprint_aspects()
+            if self._last_fingerprint == before:
+                self._last_fingerprint = after
+                walk = self._last_walk
+                if walk is not None and walk[1] == before:
+                    # a walk reused within the interval must not read as a foreign change
+                    self._last_walk = (walk[0], after, walk[2])
+
+    @implements("COM-410")
+    def _raise_path_conflict(self, element_id: str, paths: list[str]) -> None:
+        """Report one incident naming every path, then raise; no file is touched."""
+        emit_op_event(
+            "element/path_conflict_incident",
+            "error",
+            f"Element '{element_id}' has {len(paths)} files: {', '.join(paths)}",
+            {"element_id": element_id, "paths": list(paths)},
+            element_id="COM-410",
+            operation="write_element",
+            project_path=self._project_path,
+            elements=[element_id],
+            delivery=True,
+            outcome="error",
+        )
+        raise ElementPathConflictError(element_id, paths)
+
+    @implements("COM-409", "COM-2131")
+    def _move_with_subtree(
+        self,
+        element_id: str,
+        old: Path,
+        target: Path,
+        moved_out: list[tuple[Path, Path]] | None = None,
+    ) -> Path:
+        """Move an element file and its ``<ID>/`` subtree to ``target``.
+
+        Parents go before children, each file by its own atomic replace;
+        folders left empty are removed. Refuses with a path-conflict incident
+        (nothing moved) when any destination exists. Moved descendant
+        ``(from, to)`` pairs are appended to ``moved_out``.
+
+
+
+        """
+        old_sub = old.parent / element_id
+        new_sub = target.parent / element_id
+        files: list[tuple[Path, Path]] = []
+        if old_sub.is_dir():
+            for src in sorted(
+                (p for p in old_sub.rglob("*") if p.is_file()),
+                key=lambda p: (len(p.relative_to(old_sub).parts), str(p)),
+            ):
+                files.append((src, new_sub / src.relative_to(old_sub)))
+        occupied = [str(p) for p in (target, new_sub) if p.exists()]
+        occupied += [str(dst) for _, dst in files if dst.exists()]
+        if occupied:
+            self._raise_path_conflict(element_id, [str(old), *occupied])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(old, target)
+        for src, dst in files:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(src, dst)
+            if moved_out is not None:
+                moved_out.append((src, dst))
+        # remove folders the move emptied, deepest first, never aspects/ itself
+        if old_sub.is_dir():
+            for d in sorted(
+                (p for p in old_sub.rglob("*") if p.is_dir()), reverse=True
+            ):
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+        # emptied parent folders, but keep aspects/ and each aspect's own dir
+        cur = old_sub if old_sub.exists() else old_sub.parent
+        while len(cur.relative_to(self._aspects_path).parts) > 1:
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
+        return target
+
+    @implements("COM-410")
+    def relocate_misplaced(
+        self,
+        aspect: str | None = None,
+        dry_run: bool = False,
+        skipped: list[tuple[str, str]] | None = None,
+    ) -> list[tuple[str, str, str]]:
+        """Move element files onto their parent-chain paths (``validate --fix``).
+
+        Returns ``(id, from, to)`` relative to ``aspects/`` for every element
+        whose single file is not at its ``_make_path`` place. ``aspect`` limits
+        the elements considered. Parents move before their children, so a
+        child follows its parent's new folder; descendants carried along are
+        listed too. An id with two or more files, or whose target is
+        occupied, is skipped (``(id, reason)`` appended to ``skipped``) and
+        never overwritten. Each move is journaled as ``element/moved``.
+
+
+        """
+        with self._interprocess_lock():
+            self.refresh_if_changed()
+            moved: list[tuple[str, str, str]] = []
+            elements: dict[str, Element] = {}
+            for eid in list(self._index):
+                try:
+                    elements[eid] = self.read_element(eid)
+                except Exception:
+                    continue
+
+            def depth(eid: str) -> int:
+                n, seen = 0, {eid}
+                parent = elements[eid].parent
+                while parent and parent in elements and parent not in seen:
+                    seen.add(parent)
+                    n += 1
+                    parent = elements[parent].parent
+                return n
+
+            for eid in sorted(elements, key=lambda i: (depth(i), i)):
+                element = elements[eid]
+                if aspect is not None and element.aspect != aspect:
+                    continue
+                if len(self._duplicate_paths.get(eid, ())) > 1:
+                    if skipped is not None:
+                        skipped.append((eid, "two or more files"))
+                    continue
+                old_rel = self._index[eid]
+                old = self._aspects_path / old_rel
+                target = self._make_path(element)
+                if target == old:
+                    continue
+                if target.exists() or (target.parent / eid).exists():
+                    if skipped is not None:
+                        skipped.append((eid, "target occupied"))
+                    continue
+                rel = target.relative_to(self._aspects_path)
+                moved.append((eid, str(old_rel), str(rel)))
+                if dry_run:
+                    continue
+                carried: list[tuple[Path, Path]] = []
+                self._move_with_subtree(eid, old, target, carried)
+                self._cache_path(eid, rel)
+                _emit_event(
+                    "element/moved",
+                    {
+                        "element_id": eid,
+                        "from_path": str(old_rel),
+                        "to_path": str(rel),
+                        "reason": "validate --fix",
+                    },
+                    elements=[eid],
+                    project_path=str(self._project_path),
+                )
+                for src, dst in carried:
+                    if dst.suffix != ".md" or dst.stem not in elements:
+                        continue
+                    src_rel = str(src.relative_to(self._aspects_path))
+                    dst_rel = dst.relative_to(self._aspects_path)
+                    self._cache_path(dst.stem, dst_rel)
+                    moved.append((dst.stem, src_rel, str(dst_rel)))
+                    _emit_event(
+                        "element/moved",
+                        {
+                            "element_id": dst.stem,
+                            "from_path": src_rel,
+                            "to_path": str(dst_rel),
+                            "reason": "validate --fix",
+                        },
+                        elements=[dst.stem],
+                        project_path=str(self._project_path),
+                    )
+            if moved and not dry_run:
+                self._rebuild_index()
+            return moved
+
+    @implements(
+        "COM-446",
+        "COM-1803",
+        "COM-410",
+        "COM-447",
+        "COM-519",
+        "COM-1135",
+        "COM-1964",
+        "REQ-004",
+        "COM-793",
+        "COM-2088",
+        "COM-2039",
+        "COM-702",
+        "COM-2553",
+        "COM-2131",
+        "COM-409",
+        "COM-520",
+        "COM-2199",
+        note="validate addresses before persisting a write.; COM-1946 -- count human plan/task status interventions.; drop_removed_attribute: a removed attribute is",
+    )
+    @implements("COM-447", "COM-2902")
+    def _write_element_locked(
+        self,
+        element: Element,
+        strict_refs: bool = False,
+        dedupe_by_title: bool = True,
+        id_prefix: str | None = None,
+        intent: Literal["create", "update"] | None = None,
+        actor: str | None = None,
+        run_id: str | None = None,
+        refuse_shrink: bool = False,
+    ) -> WriteResult:
+        """The actual create/update, run under ``write_element``'s interprocess
+        lock with a just-reread-from-disk index. See ``write_element``.
+        """
+
+        check_code_locations(element, self._project_path)
+        _default_needs_vision(element)
+        if id_prefix:
+            element.id = self._allocate_id(id_prefix)
+            intent = "create"
+
         old_path = self._index.get(element.id)
+
+        # Resolve this id from disk before trusting the cached location: a
+        # refresh may have coalesced a newly added or misplaced copy. Include
+        # indexed paths as well, for files whose names differ from their ids.
+
+        candidates = set(self._aspects_path.rglob(f"{element.id}.md"))
+        candidates.update(
+            self._aspects_path / p for p in self._duplicate_paths.get(element.id, ())
+        )
+        if old_path is not None:
+            candidates.add(self._aspects_path / old_path)
+        found = sorted(p for p in candidates if p.is_file())
+        if len(found) > 1:
+            self._raise_path_conflict(element.id, [str(p) for p in found])
+        old_path = found[0].relative_to(self._aspects_path) if found else None
+        if old_path is not None and self._index.get(element.id) != old_path:
+            self._cache_path(element.id, old_path)
+
+        # Creation was requested explicitly (not an update) but the id is
+        # already taken by another element — reject immediately rather than
+        # silently merging into it. Checked against the id index, not by
+        # comparing file paths, so this fires even when the new element's
+        # canonical path would land under a different parent.
+        # Rejected at this write, not the next one — the occupying element's
+        # path and the caller that reached this point are journaled right
+        # here so the refusal itself is traceable, not just its cause.
+
+        if intent == "create" and old_path is not None:
+            _emit_event(
+                "element/create_rejected",
+                {
+                    "element_id": element.id,
+                    "occupied_by_path": str(old_path),
+                    "entry": _caller_entry_path(),
+                    "reason": "id already taken",
+                },
+                elements=[element.id],
+                project_path=str(self._project_path),
+            )
+            raise ElementIdConflictError(element.id)
+
+        # Update declared for an id nothing answers to: refuse, never create.
+
+        # Disk resolution above searches all of aspects/, including other
+        # aspects and nested parent folders, for both plain and explicit writes.
+
+        if intent == "update" and old_path is None:
+            raise ElementNotFoundForUpdateError(element.id)
+
+        # An element whose file already exists at its own path is updated in
+        # place, never created or renamed onto that path (an index that has
+        # not seen the file yet must not turn the write into a create).
+
+        if old_path is None and intent != "create":
+            existing_file = self._make_path(element)
+            if existing_file.is_file():
+                old_path = existing_file.relative_to(self._aspects_path)
+                self._cache_path(element.id, old_path)
+
         old_parent: str | None = None
         old_status: ElementStatus | None = None
+        existing: Element | None = None
 
         # Raw on-disk text of the element being updated, captured before any
         # merge/write touches it — this is the "before" version for the
@@ -352,6 +1667,9 @@ class FilesystemStorage(StorageAdapter):
                 before_text = None
 
         # Merge with existing element if updating
+
+        kept_fields: list[str] = []
+        shrink: tuple[int, int] | None = None
         if old_path is not None:
             try:
                 existing = parse_md_file(
@@ -366,32 +1684,106 @@ class FilesystemStorage(StorageAdapter):
                     pass  # use incoming as-is
                 elif existing.relationships:
                     element.relationships = existing.relationships
+                    kept_fields.append("relationships")
                 # Preserve children if incoming has none (None); overwrite if provided
                 if element.children is not None:
                     pass  # use incoming as-is (even if empty [])
                 elif existing.children:
                     element.children = existing.children
+                    kept_fields.append("children")
                 # Preserve parent if incoming has none, but respect explicit parent=null
                 if not element.parent and existing.parent:
                     element.parent = existing.parent
-                # Preserve content if incoming is empty, else prefer longer
-                if not element.content and existing.content:
-                    element.content = existing.content
-                elif (
-                    element.content
+                    kept_fields.append("parent")
+                # Any non-empty incoming content replaces the stored one
+                # (shorter or longer); only empty incoming keeps it.
+
+                if (
+                    refuse_shrink
+                    and element.content
                     and existing.content
-                    and len(existing.content) > len(element.content)
+                    and len(element.content) < len(existing.content)
                 ):
+                    shrink = (len(existing.content), len(element.content))
+                elif not element.content and existing.content:
                     element.content = existing.content
+                    kept_fields.append("content")
                 # Preserve title if incoming is empty
                 if not element.title and existing.title:
                     element.title = existing.title
+                    kept_fields.append("title")
                 # Merge attributes: incoming keys win, existing keys not
                 # touched by the incoming write are preserved. A caller
                 # clears an attribute explicitly by setting it to None.
                 element.attributes = {**existing.attributes, **element.attributes}
+                # Merge provenance: preserve existing and union source files.
+                if existing.provenance is not None or element.provenance is not None:
+                    if element.provenance is None and existing.provenance is not None:
+                        kept_fields.append("provenance")
+                    element.provenance = merge_provenance(
+                        existing.provenance, element.provenance
+                    )
             except Exception:
                 pass  # If we can't read existing, write the new one as-is
+            if shrink is not None:
+                raise ContentShrinkRefusedError(element.id, shrink[0], shrink[1])
+
+            # operation refuse_points_on_confirmed_source: a point is a
+            # non-empty line of the text; a confirmed source gains none.
+            if (
+                existing is not None
+                and element.id.startswith("SRC-")
+                and old_status == ElementStatus.CONFIRMED
+            ):
+                stored_points = {
+                    ln.strip() for ln in (existing.content or "").splitlines()
+                }
+                added = [
+                    ln.strip()
+                    for ln in (element.content or "").splitlines()
+                    if ln.strip() and ln.strip() not in stored_points
+                ]
+                if added:
+                    raise PointsOnConfirmedSourceRefusedError(element.id, added)
+
+        # A status change must name who made it; refused before anything is
+        # written.
+        if old_status is not None and old_status != element.status and not actor:
+            raise StatusChangeActorMissingError(
+                element.id, old_status.value, element.status.value
+            )
+
+        # A deprecation is refused while a child still points at the element;
+        # a split parent (COM-2555) is retired with its children live.
+        if (
+            old_status is not None
+            and old_status != ElementStatus.DEPRECATED
+            and element.status == ElementStatus.DEPRECATED
+            and "split_into_children" not in (element.tags or [])
+        ):
+            live = [
+                s.id
+                for s in self._summary_cache.values()
+                if s.parent == element.id and s.status != ElementStatus.DEPRECATED
+            ]
+            if live:
+                raise DeprecateWithLiveChildrenError(element.id, live)
+
+        # The engine deprecates a source only through close_released_source
+        # (E8, COM-119); its rule id travels as ``caused_by``.
+        if (
+            old_status is not None
+            and old_status != element.status
+            and element.status == ElementStatus.DEPRECATED
+            and element.id.startswith("SRC-")
+            and actor == "engine"
+            and getattr(self._write_reason, "value", (None, None))[1]
+            != "close_released_source"
+        ):
+            raise ValueError(
+                f"Cannot deprecate source '{element.id}' as engine: only the "
+                f"rule close_released_source may (pass caused_by=)."
+            )
 
         # Drop explicit-clear (None) attribute values now that the merge is
         # resolved — they must not leak into caches/summaries as "cleared".
@@ -403,6 +1795,53 @@ class FilesystemStorage(StorageAdapter):
         # Attribute names must not collide with a core field or (when the
         # methodology schema is known) a declared relationship type — such
         # a collision would silently corrupt that other key on write.
+
+        # dropped from the written file and the drop is journalled once.
+        if "live_signal" in element.attributes:
+            element.attributes = {
+                k: v for k, v in element.attributes.items() if k != "live_signal"
+            }
+            from src.journal import get_journal  # noqa: PLC0415
+
+            journal = get_journal(self._project_path)
+            if journal is not None:
+                journal.append(
+                    "model/attribute-dropped",
+                    {"element_id": element.id, "attributes": ["live_signal"]},
+                    elements=[element.id],
+                )
+        if element.element_type == "kpi":
+            targets = element.attributes.get("targets") or []
+            target = element.attributes.get("target")
+            declarations = [element.attributes]
+            declarations += targets if isinstance(targets, list) else [targets]
+            if isinstance(target, dict):
+                declarations.append(target)
+            for declaration in declarations:
+                address = (
+                    declaration.get("operation")
+                    if isinstance(declaration, dict)
+                    else None
+                )
+                if not address:
+                    continue
+                owner, dot, operation = address.partition(".")
+                from src.mcp.operation_list import (  # noqa: PLC0415
+                    code_operation_addresses,
+                    operation_names,
+                )
+
+                try:
+                    names = operation_names(
+                        self.read_element(owner),
+                        code_operation_addresses(self._project_path),
+                    )
+                except KeyError:
+                    names = set()
+                if not dot or operation not in names:
+                    raise ValueError(
+                        f"{element.id}: KPI target names unknown operation address {address!r}"
+                    )
         collisions = find_attribute_collisions(element.attributes, self._schema)
         if collisions:
             raise ValueError(
@@ -411,17 +1850,15 @@ class FilesystemStorage(StorageAdapter):
                 f"as attributes."
             )
 
-        # Check: cannot create an element with an ID that is already taken by another file
-        if old_path is None and self.exists(element.id):
-            raise ValueError(
-                f"Element with ID '{element.id}' already exists. "
-                f"Use a different ID or delete the existing one."
-            )
-
         # Deduplication: if creating a new element (no old_path), check for existing
         # element with same title in same aspect (case-insensitive). If found, merge.
         if old_path is None and dedupe_by_title:
-            existing_id = self._find_by_title(element.aspect, element.title)
+            existing_id = self._find_by_title(
+                element.aspect,
+                element.title,
+                element_type=element.element_type,
+                parent=element.parent,
+            )
             if existing_id and existing_id != element.id:
                 try:
                     dup_old_path = self._aspects_path / self._index[existing_id]
@@ -462,26 +1899,24 @@ class FilesystemStorage(StorageAdapter):
                         dup.derived_from = sorted(
                             set(dup.derived_from or []) | set(element.derived_from)
                         )
+                    if element.provenance is not None:
+                        dup.provenance = merge_provenance(
+                            dup.provenance, element.provenance
+                        )
+                    self._refuse_dependency_cycle(dup)
                     with self._rebuild_lock:
-                        self._index.pop(dup.id, None)
+                        self._discard_index_path(dup.id)
                     path = self._aspects_path / self._index.get(
                         dup.id, self._make_path(dup)
                     )
                     # Use atomic write for the merged element
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    fd, tmp_path = tempfile.mkstemp(
-                        suffix=".md", prefix="spec-", dir=str(path.parent)
-                    )
-                    try:
-                        write_md_file(Path(tmp_path), dup, schema=self._schema)
-                    finally:
-                        os.close(fd)
-                    # Blob written before os.replace (Phase 6.1b): a crash
-                    # between the two never leaves an element/changed event
-                    # without a durable version to point at.
-                    dup_after_text = Path(tmp_path).read_text(encoding="utf-8")
-                    dup_after_hash = self._blobs.put(dup_after_text)
-                    os.replace(tmp_path, path)
+                    with atomic_write(path, prefix="spec-", suffix=".md") as tmp_path:
+                        write_md_file(tmp_path, dup, schema=self._schema)
+                        # Blob written before os.replace (Phase 6.1b): a crash
+                        # between the two never leaves an element/changed event
+                        # without a durable version to point at.
+                        dup_after_text = tmp_path.read_text(encoding="utf-8")
+                        dup_after_hash = self._blobs.put(dup_after_text)
                     dup_before_hash = (
                         self._blobs.put(dup_before_text)
                         if dup_before_text is not None
@@ -491,19 +1926,7 @@ class FilesystemStorage(StorageAdapter):
                     # concurrent _rebuild_index swap can't clobber this
                     # in-flight write (see _rebuild_index docstring).
                     with self._rebuild_lock:
-                        self._index[dup.id] = self._make_path(dup).relative_to(
-                            self._aspects_path
-                        )
-                        self._summary_cache[dup.id] = element_to_summary(dup)
-                        self._aspect_index.setdefault(dup.aspect, set()).add(dup.id)
-                        self._search_cache[dup.id] = " ".join(
-                            [
-                                dup.id or "",
-                                dup.title or "",
-                                dup.content or "",
-                            ]
-                        ).lower()
-                        self._update_title_cache(dup.id, dup.aspect, dup.title)
+                        self._cache_element(dup, path)
                     # Visible by default (not just debug) — a same-titled
                     # write silently disappearing into an existing element
                     # is exactly the kind of data loss this needs to
@@ -516,8 +1939,7 @@ class FilesystemStorage(StorageAdapter):
                         into=dup.id,
                         aspect=element.aspect,
                     )
-                    _journal_append(
-                        str(self._project_path),
+                    _emit_event(
                         "element/changed",
                         {
                             "element_id": dup.id,
@@ -532,6 +1954,7 @@ class FilesystemStorage(StorageAdapter):
                             "path": str(path.relative_to(self._aspects_path)),
                         },
                         elements=[dup.id],
+                        project_path=str(self._project_path),
                     )
                     # Fire-and-forget event publish
                     try:
@@ -547,13 +1970,12 @@ class FilesystemStorage(StorageAdapter):
                             )
                     except Exception:
                         pass
-                    return  # Merged — don't create duplicate
+                    return WriteResult(element_id=dup.id, merged=True)
+                except DependencyCycleRefusedError:
+                    raise
                 except Exception as exc:
                     logger.warning("dedup_merge_error", error=str(exc))
                     # Fall through to create new element
-
-        with self._rebuild_lock:
-            self._index.pop(element.id, None)
 
         # Reference validation
         self._validate_references(element, strict=strict_refs)
@@ -564,36 +1986,61 @@ class FilesystemStorage(StorageAdapter):
             if cycle_msg:
                 raise ValueError(cycle_msg)
 
+        self._refuse_dependency_cycle(element)
+
+        moved_from: Path | None = None
+        moved_descendants: list[tuple[Path, Path]] = []
         if old_path:
             path = self._aspects_path / old_path
+            # Compute the target after merging an omitted parent. Keep the
+            # committed index intact if the move's preflight refuses it.
+
+            target = self._make_path(element)
+            if (old_parent or None) != (element.parent or None):
+                # Parent change: the file and its subtree folder move to the
+                # new nested place before the write (COM-409).
+
+                if target != path:
+                    moved_from = path
+                    path = self._move_with_subtree(
+                        element.id, path, target, moved_descendants
+                    )
+            elif target != path:
+                # A single misplaced file remains its location, with one
+                # folded conflict per element and run (COM-1295).
+
+                _note_path_conflict(
+                    str(self._project_path),
+                    _actor_run(actor, run_id)[1],
+                    {
+                        "element_id": element.id,
+                        "found_path": str(old_path),
+                        "canonical_path": str(target.relative_to(self._aspects_path)),
+                        "handled": "kept existing path; element lies outside its logical (parent-nested) place — analysts relocate it with its relationships (owner 2026-09-28, SRC-BUG-156)",
+                    },
+                )
         else:
             # _make_path returns relative path from _aspects_path
             path = self._make_path(element)
 
-        # Atomic write: temp file + rename
-        path.parent.mkdir(parents=True, exist_ok=True)
         after_hash: str | None = None
-        try:
-            fd, tmp_path = tempfile.mkstemp(
-                suffix=".md",
-                prefix="spec-",
-                dir=str(path.parent),
-            )
-            try:
-                write_md_file(Path(tmp_path), element, schema=self._schema)
-            finally:
-                os.close(fd)
-            # Blob written before os.replace (Phase 6.1b): a crash between
-            # the two never leaves an element/changed event without a
-            # durable version to point at.
-            after_text = Path(tmp_path).read_text(encoding="utf-8")
+        with atomic_write(
+            path, prefix="spec-", suffix=".md", replace=False
+        ) as tmp_path:
+            write_md_file(tmp_path, element, schema=self._schema)
+            # Blob written before the file lands at its final path (Phase
+            # 6.1b): a crash between the two never leaves an element/changed
+            # event without a durable version to point at.
+            after_text = tmp_path.read_text(encoding="utf-8")
             after_hash = self._blobs.put(after_text)
-            os.replace(tmp_path, path)
-        except Exception:
-            # On error, delete temp file
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
-            raise
+            if old_path is None:
+                # New element: land the file with an operation that cannot
+                # replace an existing one (os.link — COM-520). Updating an
+                # existing element keeps the atomic os.replace below.
+
+                create_element_file_from_tmp(str(tmp_path), path)
+            else:
+                os.replace(tmp_path, path)
 
         before_hash = self._blobs.put(before_text) if before_text is not None else None
 
@@ -602,17 +2049,7 @@ class FilesystemStorage(StorageAdapter):
         # docstring); the section is kept to pure in-memory mutations, no
         # file I/O, so it stays short.
         with self._rebuild_lock:
-            self._index[element.id] = path.relative_to(self._aspects_path)
-            self._summary_cache[element.id] = element_to_summary(element)
-            self._aspect_index.setdefault(element.aspect, set()).add(element.id)
-            self._search_cache[element.id] = " ".join(
-                [
-                    element.id or "",
-                    element.title or "",
-                    element.content or "",
-                ]
-            ).lower()
-            self._update_title_cache(element.id, element.aspect, element.title)
+            self._cache_element(element, path)
 
         # Sync parent: remove from old parent if parent changed, add to new parent
         # Note: old_parent was captured during merge phase (before file write)
@@ -620,34 +2057,97 @@ class FilesystemStorage(StorageAdapter):
             self._sync_parent_children(element.id, element.parent)
         if old_parent and old_parent != element.parent:
             self._remove_from_parent_children(element.id, old_parent)
+        if moved_from is not None:
+            # descendants moved with the subtree folder: re-index their paths
+            self._rebuild_index()
+            _emit_event(
+                "element/moved",
+                {
+                    "element_id": element.id,
+                    "from_path": str(moved_from.relative_to(self._aspects_path)),
+                    "to_path": str(path.relative_to(self._aspects_path)),
+                    "old_parent": old_parent,
+                    "new_parent": element.parent,
+                },
+                elements=[element.id],
+                project_path=str(self._project_path),
+            )
+            for src, dst in moved_descendants:
+                if dst.suffix != ".md":
+                    continue
+                _emit_event(
+                    "element/moved",
+                    {
+                        "element_id": dst.stem,
+                        "from_path": str(src.relative_to(self._aspects_path)),
+                        "to_path": str(dst.relative_to(self._aspects_path)),
+                    },
+                    elements=[dst.stem],
+                    project_path=str(self._project_path),
+                )
 
         # Fire-and-forget journal events: status transition (if any) + write
         if old_status is not None and old_status != element.status:
-            _journal_append(
-                str(self._project_path),
+            if (
+                element.element_type in {"plan", "task"}
+                and actor
+                and (
+                    actor in {"operator", "owner", "human"}
+                    or actor.startswith("human:")
+                )
+            ):
+                from src.agents.operator_on_duty import journal_subject_intervention
+                from src.agents.questions import QuestionList
+
+                journal_subject_intervention(
+                    QuestionList(self._project_path),
+                    element.id,
+                    old_status.value,
+                    element.status.value,
+                    "status_change",
+                    actor=actor,
+                )
+            _emit_event(
                 "status/transition",
                 {
                     "element_id": element.id,
                     "old_status": old_status.value,
                     "new_status": element.status.value,
-                    "by": _journal_actor(),
+                    "by": actor,
+                    "run_id": run_id,
                 },
                 elements=[element.id],
+                project_path=str(self._project_path),
             )
-        _journal_append(
-            str(self._project_path),
+        _emit_event(
             "element/changed",
             {
                 "element_id": element.id,
-                "action": "created" if old_path is None else "updated",
+                "action": (
+                    {"create": "created", "update": "updated"}[intent]
+                    if intent
+                    else ("created" if old_path is None else "updated")
+                ),
                 "aspect": element.aspect,
                 "element_type": element.element_type,
                 "status": element.status.value,
                 "before_hash": before_hash,
                 "after_hash": after_hash,
                 "path": str(path.relative_to(self._aspects_path)),
+                # COM-702: a status change journals who made it (agent/human,
+                # or an engine rule id) and the run that caused it.
+                **(
+                    {"by": actor, "run_id": run_id}
+                    if old_status is not None and old_status != element.status
+                    else {}
+                ),
+                # COM-1602: a helper's front-matter write names its reason.
+                **self._write_reason_fields(
+                    old_status is not None and old_status != element.status
+                ),
             },
             elements=[element.id],
+            project_path=str(self._project_path),
         )
 
         # Fire-and-forget event publish
@@ -666,7 +2166,9 @@ class FilesystemStorage(StorageAdapter):
             pass
 
         logger.debug("write_element", element_id=element.id, path=str(path))
+        return WriteResult(element_id=element.id, kept_fields=kept_fields)
 
+    @implements("MOD-004.delete_element", "COM-551")
     def delete_element(self, element_id: str) -> None:
         """Delete an element by ID."""
         path = self._resolve_path(element_id)
@@ -694,14 +2196,7 @@ class FilesystemStorage(StorageAdapter):
         # Cache cleanup — locked so a concurrent _rebuild_index swap can't
         # clobber this in-flight delete (see _rebuild_index docstring).
         with self._rebuild_lock:
-            self._index.pop(element_id, None)
-            self._summary_cache.pop(element_id, None)
-            self._search_cache.pop(element_id, None)
-            if element:
-                self._remove_title_cache(element.id, element.aspect, element.title)
-                aspect_set = self._aspect_index.get(element.aspect)
-                if aspect_set:
-                    aspect_set.discard(element_id)
+            self._uncache_element(element_id, path, element)
 
         # Remove empty parent directories
         self._cleanup_empty_dirs(path.parent)
@@ -718,8 +2213,7 @@ class FilesystemStorage(StorageAdapter):
                 )
 
         # Fire-and-forget journal event
-        _journal_append(
-            str(self._project_path),
+        _emit_event(
             "element/changed",
             {
                 "element_id": element_id,
@@ -732,6 +2226,7 @@ class FilesystemStorage(StorageAdapter):
                 "path": str(path.relative_to(self._aspects_path)),
             },
             elements=[element_id],
+            project_path=str(self._project_path),
         )
 
         # Fire-and-forget event publish
@@ -752,6 +2247,49 @@ class FilesystemStorage(StorageAdapter):
 
         logger.debug("delete_element", element_id=element_id)
 
+    def _retype(self, element_id: str) -> None:
+        """Move ``element_id`` to its current (aspect, type) bucket, if the
+        type index exists."""
+        built = self._type_index
+        if built is None or built[0] is not self._summary_cache:
+            return
+        _, buckets, keys = built
+        old = keys.pop(element_id, None)
+        if old is not None:
+            buckets[old].discard(element_id)
+        summary = self._summary_cache.get(element_id)
+        if summary is not None:
+            key = (summary.aspect, summary.element_type)
+            buckets.setdefault(key, set()).add(element_id)
+            keys[element_id] = key
+
+    @implements("COM-2127")
+    def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
+        """Summaries of one aspect's elements of one type, from an index kept
+        up to date by writes (no walk over the aspect)."""
+        built = self._type_index
+        cache = self._summary_cache
+        if built is None or built[0] is not cache:
+            buckets: dict[Any, set[str]] = {}
+            keys: dict[str, Any] = {}
+            for eid, summary in list(cache.items()):
+                key = (summary.aspect, summary.element_type)
+                buckets.setdefault(key, set()).add(eid)
+                keys[eid] = key
+            built = self._type_index = (cache, buckets, keys)
+        ids = built[1].get((aspect_name, element_type), ())
+        return [cache[eid] for eid in sorted(ids) if eid in cache]
+
+    @property
+    def project_path(self) -> Path:
+        return self._project_path
+
+    @implements("COM-2127")
+    def get_summaries(self, element_ids: Any) -> dict[str, ElementSummary]:
+        """The summaries of the given ids only, looked up by key."""
+        cache = self._summary_cache
+        return {eid: cache[eid] for eid in element_ids if eid in cache}
+
     @implements("REQ-003")
     def count_aspect(self, aspect_name: str) -> int:
         """Get element count for a specific aspect in O(1)."""
@@ -765,9 +2303,8 @@ class FilesystemStorage(StorageAdapter):
         aspect_ids = self._aspect_index.get(aspect_name)
         if aspect_ids is None:
             return []
-        result = [
-            self._summary_cache[eid] for eid in aspect_ids if eid in self._summary_cache
-        ]
+        # list_all order (not set order), so both backends list alike (COM-2669)
+        result = [s for eid, s in self._summary_cache.items() if eid in aspect_ids]
         if offset:
             result = result[offset:]
         if limit:
@@ -775,6 +2312,7 @@ class FilesystemStorage(StorageAdapter):
         return result
 
     @implements("REQ-003")
+    @implements("COM-1715")
     def list_all(self, offset: int = 0, limit: int = 0) -> list[ElementSummary]:
         """List all project elements (summary form)."""
         result = list(self._summary_cache.values())
@@ -784,33 +2322,28 @@ class FilesystemStorage(StorageAdapter):
             result = result[:limit]
         return result
 
+    @implements("COM-568", "COM-2670")
     def find_related(self, element_id: str) -> list[ElementSummary]:
-        """Find all elements related to this one."""
+        """Find all elements related to this one: its parent, children and
+        typed relationships (``operation_ref`` links excluded)."""
         try:
             element = self.read_element(element_id)
         except KeyError:
             return []
 
         related_ids: set[str] = set()
-
-        # Parent
         if element.parent:
             related_ids.add(element.parent)
-
-        # Children
-        related_ids.update(element.children)
-
-        # Typed relationships
-        for entries in element.relationships.values():
-            for entry in entries:
-                related_ids.add(entry.target)
-
-        # derived_from / covered_by
-        related_ids.update(element.derived_from)
-        related_ids.update(element.covered_by)
+        related_ids.update(element.children or [])
+        for entries in (element.relationships or {}).values():
+            related_ids.update(entry.target for entry in entries)
+        related_ids.update(element.derived_from or [])
+        related_ids.update(element.covered_by or [])
+        related_ids.discard(element_id)
 
         result: list[ElementSummary] = []
-        for rid in related_ids:
+        # sorted by id, as GraphStorage returns it (read parity, COM-2669)
+        for rid in sorted(related_ids):
             summary = self._summary_cache.get(rid)
             if summary is not None:
                 result.append(summary)
@@ -850,6 +2383,17 @@ class FilesystemStorage(StorageAdapter):
         path = self._index.get(element_id)
         return str(path) if path else None
 
+    @implements("WID-136", note="resolved against the aspects directory, so the")
+    def get_element_paths(self) -> dict[str, str]:
+        """All element file paths from the in-memory index (COM-2128).
+
+
+        paths stat correctly whatever the server's working directory is.
+        """
+        return {
+            eid: str(self._aspects_path / path) for eid, path in self._index.items()
+        }
+
     @implements("REQ-003")
     def count_all(self) -> int:
         """Get total element count without loading summaries (scalability)."""
@@ -859,6 +2403,165 @@ class FilesystemStorage(StorageAdapter):
     def exists(self, element_id: str) -> bool:
         """Check if an element exists."""
         return element_id in self._index
+
+    @implements("COM-446")
+    def allocate_id(self, prefix: str) -> str:
+        """Public entry point for :meth:`_allocate_id` (see ``StorageAdapter.allocate_id``).
+
+        Takes the same interprocess lock and rereads the index from disk
+        first — a caller that only wants the id (not a full write) gets the
+        same cross-process guarantee ``write_element(id_prefix=...)`` does.
+        """
+        with self._interprocess_lock():
+            self.refresh_if_changed()
+            return self._allocate_id(prefix)
+
+    @implements("COM-446")
+    def _allocate_id(self, prefix: str) -> str:
+        """Compute and reserve the next free id for ``prefix``.
+
+        Single point of "max + 1" issuance for the whole model: scans the
+        current index (plus any ids reserved by writes still in flight),
+        under the same lock writers use, and immediately reserves the
+        result so a concurrent call never computes the same number.
+        """
+        with self._rebuild_lock:
+            nums = [
+                int(eid.split("-")[-1])
+                for eid in set(self._index) | self._reserved_ids
+                if eid.startswith(f"{prefix}-") and eid.split("-")[-1].isdigit()
+            ]
+            next_num = max(nums) + 1 if nums else 1
+            new_id = f"{prefix}-{next_num:03d}"
+            self._reserved_ids.add(new_id)
+            return new_id
+
+    @implements("REQ-099")
+    def duplicate_ids(self) -> set[str]:
+        """The ids currently backed by 2+ files, read from the index alone
+        (no file is parsed) -- the hygiene sweep's per-sweep budget.
+
+
+        """
+        return {eid for eid, paths in self._duplicate_paths.items() if len(paths) > 1}
+
+    @implements("REQ-053")
+    def duplicate_id_report(self) -> dict[str, list[dict[str, object]]]:
+        """Every id currently backed by 2+ files on disk, with enough detail
+        to tell the files apart: absolute path, title and creation time of
+        each.
+
+
+        """
+        report: dict[str, list[dict[str, object]]] = {}
+        for element_id, rel_paths in self._duplicate_paths.items():
+            if len(rel_paths) < 2:
+                continue
+            entries: list[dict[str, object]] = []
+            for rel_path in rel_paths:
+                abs_path = self._aspects_path / rel_path
+                title = ""
+                try:
+                    title = parse_md_file(abs_path, schema=self._schema).title
+                except Exception:
+                    pass
+                try:
+                    stat = abs_path.stat()
+                    created_ts = getattr(stat, "st_birthtime", stat.st_mtime)
+                except OSError:
+                    created_ts = 0.0
+                entries.append(
+                    {
+                        "path": str(abs_path),
+                        "title": title,
+                        "created_at": created_ts,
+                    }
+                )
+            report[element_id] = entries
+        return report
+
+    @implements("REQ-054", "COM-448")
+    def reissue_duplicate_ids(self) -> dict[str, dict[str, str]]:
+        """Split every duplicated id: the file already served by the index
+        keeps the id; every other file backing that same id is re-issued a
+        fresh id through :meth:`_allocate_id` (the single "max + 1"
+        issuance point, COM-446), keeping its own content, parent,
+        relationships, status and acceptance criteria intact — only its id
+        changes. The kept id's own file is untouched.
+
+        Every relationship elsewhere in the model that targets the old id
+        and whose ``target_version`` fingerprint (content_fingerprint,
+        captured at link time) matches the re-issued copy's own content is
+        a reference to that specific copy — not to whichever file happened
+        to keep the id — and is rewritten to the new id (COM-448). Links
+        recorded before ``target_version`` existed, or that fingerprint-
+        match the kept copy instead, are left pointing at the unchanged id.
+
+        Returns ``{old_id: {stray_path: new_id}}`` for every id that had to
+        be split (empty if nothing was duplicated).
+
+
+
+        """
+        remap: dict[str, dict[str, str]] = {}
+        duplicates = {
+            eid: paths for eid, paths in self._duplicate_paths.items() if len(paths) > 1
+        }
+        for old_id, rel_paths in duplicates.items():
+            kept_rel_path = self._index.get(old_id)
+            strays = [p for p in rel_paths if p != kept_rel_path]
+            id_map: dict[str, str] = {}
+            for stray_rel_path in strays:
+                stray_abs_path = self._aspects_path / stray_rel_path
+                element = parse_md_file(stray_abs_path, schema=self._schema)
+                stray_fingerprint = content_fingerprint(element)
+                prefix = old_id.rsplit("-", 1)[0]
+                new_id = self.allocate_id(prefix)
+                element.id = new_id
+                self.write_element(
+                    element, dedupe_by_title=False, id_prefix=None, intent="create"
+                )
+                stray_abs_path.unlink()
+                id_map[str(stray_abs_path)] = new_id
+                self._rewrite_references_to_reissued_id(
+                    old_id, new_id, stray_fingerprint
+                )
+            if id_map:
+                remap[old_id] = id_map
+        self._rebuild_index()
+
+        return remap
+
+    def _rewrite_references_to_reissued_id(
+        self, old_id: str, new_id: str, stray_fingerprint: str
+    ) -> None:
+        """Point every relationship that targeted ``old_id`` on behalf of
+        the copy now re-issued as ``new_id`` at the new id instead,
+        identifying "on behalf of" by comparing each link's
+        ``target_version`` fingerprint (captured at link time) to
+        ``stray_fingerprint`` — the only way to tell, after the fact, which
+        of the two same-id copies a given link actually meant.
+        """
+        for element_id in list(self._index):
+            if element_id in (old_id, new_id):
+                continue
+            try:
+                element = self.read_element(element_id)
+            except Exception:
+                continue
+            if not element.relationships:
+                continue
+            changed = False
+            for entries in element.relationships.values():
+                for entry in entries:
+                    if (
+                        entry.target == old_id
+                        and entry.target_version == stray_fingerprint
+                    ):
+                        entry.target = new_id
+                        changed = True
+            if changed:
+                self.write_element(element, dedupe_by_title=False)
 
     # ------------------------------------------------------------------
     # Internal methods
@@ -903,6 +2606,7 @@ class FilesystemStorage(StorageAdapter):
                         },
                     )
 
+    @implements("COM-1715", note="a miss refreshes the index only when the")
     def _resolve_path(self, element_id: str) -> Path:
         """Get the absolute path to the element's .md file.
 
@@ -911,9 +2615,10 @@ class FilesystemStorage(StorageAdapter):
         """
         rel_path = self._index.get(element_id)
         if rel_path is None:
-            # Possibly the index is stale — rebuild
-            self._rebuild_index()
-            rel_path = self._index.get(element_id)
+            # model fingerprint (bound by fingerprint_reuse_ms, COM-1842) changed
+            # since the last rebuild; an unchanged model raises KeyError.
+            if self.refresh_if_changed():
+                rel_path = self._index.get(element_id)
             if rel_path is None:
                 raise KeyError(
                     f"Element not found: {element_id}. "
@@ -921,43 +2626,116 @@ class FilesystemStorage(StorageAdapter):
                 )
         return self._aspects_path / rel_path
 
+    @implements("COM-409")
     def _make_path(self, element: Element) -> Path:
-        """Determine the absolute path for a new element based on aspect and parent.
+        """Determine the absolute path for an element (COM-409).
 
-        When the element has a parent in the index, derives the aspect directory
-        from the parent's path — this prevents LLM agents from accidentally using
-        a parent ID as the aspect directory (e.g. aspect="SCR-001" → aspect="scenarios").
+        The one rule for read and write: an element with an indexed parent is
+        nested under it (``aspects/<parent aspect>/<PARENT>/<ID>.md``, aspect
+        taken from the parent's location); otherwise it lives at
+        ``aspects/<aspect>/<ID>.md``.
+        ``write_element`` overwrites a single existing file where it is and
+        journals ``element/path_conflict`` when that differs from this path;
+        two files for one id raise ``ElementPathConflictError`` (COM-410).
+
+
         """
         if element.parent and element.parent in self._index:
-            # Place inside parent's subfolder, deriving aspect from parent's location
             parent_rel = self._index[element.parent]
-            # parent_rel is like "scenarios/SCR-001.md" → parent dir = "scenarios"
-            aspect_dir = parent_rel.parent  # "scenarios"
             if parent_rel.stem == element.parent:
-                base = self._aspects_path / aspect_dir / element.parent
+                base = self._aspects_path / parent_rel.parent / element.parent
             else:
-                base = self._aspects_path / aspect_dir
+                base = self._aspects_path / parent_rel.parent
         else:
             base = self._aspects_path / element.aspect
-
         return base / f"{element.id}.md"
 
-    def _find_by_title(self, aspect: str, title: str) -> str | None:
+    def _cache_path(self, element_id: str, path: Path) -> None:
+        if getattr(self, "_native_model", None) is not None:
+            self.apply_changed_files([self._aspects_path / path])
+        else:
+            self._index[element_id] = path
+
+    def _discard_index_path(self, element_id: str) -> None:
+        # Python writers temporarily remove a path before deciding its location.
+        # Rust publishes only committed file changes, keeping readers coherent.
+        if getattr(self, "_native_model", None) is None:
+            self._index.pop(element_id, None)
+
+    @implements("COM-1999.select_single_element_store")
+    def _cache_element(self, element: Element, path: Path) -> None:
+        """Publish a committed write to the selected element store."""
+        if getattr(self, "_native_model", None) is not None:
+            self.apply_changed_files([path])
+            return
+        self._index[element.id] = path.relative_to(self._aspects_path)
+        self._summary_cache[element.id] = element_to_summary(element)
+        self._aspect_index.setdefault(element.aspect, set()).add(element.id)
+        self._retype(element.id)
+        self._search_cache[element.id] = " ".join(
+            [element.id or "", element.title or "", element.content or ""]
+        ).lower()
+        self._update_title_cache(element.id, element.aspect, element.title)
+        self._summary_version += 1
+
+    def _uncache_element(
+        self, element_id: str, path: Path, element: Element | None
+    ) -> None:
+        if getattr(self, "_native_model", None) is not None:
+            self.apply_changed_files([path])
+            return
+        self._index.pop(element_id, None)
+        self._summary_cache.pop(element_id, None)
+        self._retype(element_id)
+        self._search_cache.pop(element_id, None)
+        if element:
+            self._remove_title_cache(element.id, element.aspect, element.title)
+            aspect_set = self._aspect_index.get(element.aspect)
+            if aspect_set:
+                aspect_set.discard(element_id)
+        self._summary_version += 1
+
+    @implements("COM-521")
+    def _find_by_title(
+        self,
+        aspect: str,
+        title: str,
+        *,
+        element_type: str | None = None,
+        parent: str | None = None,
+        scoped: bool = True,
+    ) -> str | None:
         """Find element ID by title within an aspect. Case-insensitive.
 
-        Uses the title cache for O(1) lookup.
+        With ``scoped`` (default) a match must also have ``element_type`` and
+        ``parent`` equal to the given ones: a same-titled element of another
+        type or under another parent is not a duplicate. The title cache
+        answers first; only on a scope mismatch the aspect is scanned.
         Returns the ID of the first matching element, or None if not found.
         Used for deduplication when two agents create elements with the same title.
+
+
         """
         if not title:
             return None
         title_lower = title.strip().lower()
+        want_parent = parent or None
+        # Cache holds one id per title; absent there means no match at all.
+
+        def in_scope(summary: ElementSummary) -> bool:
+            return not scoped or (
+                summary.element_type == element_type
+                and (summary.parent or None) == want_parent
+            )
+
         aspect_cache = self._title_cache.get(aspect)
         if aspect_cache is not None:
-            return aspect_cache.get(title_lower)
-        # Fallback: scan (should not happen if caches are maintained)
+            cached = aspect_cache.get(title_lower)
+            if cached is None or not scoped:
+                return cached
+        # Cache holds one id per title; scan for one inside the scope.
         for summary in self.list_aspect(aspect):
-            if summary.title.strip().lower() == title_lower:
+            if summary.title.strip().lower() == title_lower and in_scope(summary):
                 return summary.id
         return None
 
@@ -979,12 +2757,16 @@ class FilesystemStorage(StorageAdapter):
         if aspect_cache and aspect_cache.get(title_lower) == element_id:
             del aspect_cache[title_lower]
 
-    def _fingerprint_aspects(self) -> tuple[int, int]:
+    def _fingerprint_aspects(
+        self, stamps: dict[str, tuple[int, int]] | None = None
+    ) -> tuple[int, int]:
         """Cheap fingerprint of the aspects tree: (md_file_count, max_mtime_ns).
 
         Uses ``os.scandir`` recursion (an explicit stack, not ``rglob``) so
         it stays fast — well under 20ms — for 1000+ files. Used by
         ``refresh_if_changed`` to decide whether a real rebuild is needed.
+        With ``stamps`` given, every md file's (mtime_ns, size) is stored in
+        it; no file content is read.
         """
         count = 0
         max_mtime_ns = 0
@@ -1003,15 +2785,144 @@ class FilesystemStorage(StorageAdapter):
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             stack.append(entry.path)
-                        elif entry.name.endswith(".md"):
+                        elif entry.name.endswith(".md") and not entry.name.startswith(
+                            "spec-"
+                        ):
+                            # "spec-*.md" is a write_element temp file (see
+                            # atomic_write): indexing it would shadow the
+                            # element id and force a full rebuild (COM-1296).
                             count += 1
-                            mtime_ns = entry.stat(follow_symlinks=False).st_mtime_ns
+                            st = entry.stat(follow_symlinks=False)
+                            mtime_ns = st.st_mtime_ns
+                            if stamps is not None:
+                                stamps[entry.path] = (mtime_ns, st.st_size)
                             if mtime_ns > max_mtime_ns:
                                 max_mtime_ns = mtime_ns
                     except OSError:
                         continue
         return (count, max_mtime_ns)
 
+    def _fingerprint_reuse_ms(self) -> float:
+        """SPEC_EDITOR_FINGERPRINT_REUSE_MS: env, else local.yaml, else the built-in default."""
+        cached = getattr(self, "_reuse_ms", None)
+        if cached is None:
+            from src.config.layered_settings import walk_bound_settings
+
+            cached = self._reuse_ms = walk_bound_settings(self._project_path)[
+                "fingerprint_reuse_ms"
+            ]
+        return cached
+
+    @implements("COM-1842", silent=True)  # operator 20.11 per-call, no event
+    def bound_model_fingerprint(self) -> tuple[int, int]:
+        """Fingerprint of the aspects tree, walked at most once per
+        SPEC_EDITOR_FINGERPRINT_REUSE_MS per process: a caller arriving within
+        the interval reuses the last walk. Every read-side caller asks here.
+
+
+        """
+        return self._coalesced_fingerprint()[0]
+
+    @implements(
+        "COM-1296",
+        "COM-1842.bound_model_fingerprint",
+        "COM-2694",
+        "COM-2694.serve_fingerprint_waiters",
+        silent=True,
+    )  # operator 20.11
+    def _coalesced_fingerprint(
+        self,
+    ) -> tuple[tuple[int, int], dict[str, tuple[int, int]]]:
+        """Fingerprint and stamps of the aspects tree, one walk for many threads.
+
+        Concurrent callers on this instance share one walk: a caller that
+        waited behind a walk which started after it arrived takes that walk's
+        result instead of walking the 3 000 files again. The lock covers only
+        the stat walk, never a parse, so a reader waits at most one walk.
+        The returned stamps dict is shared and must not be mutated.
+
+
+
+        """
+        arrived = time.monotonic_ns()
+        reuse_ns = int(self._fingerprint_reuse_ms() * 1_000_000)
+        # A caller arriving while a walk runs waits on the condition, never
+        # on a walk lock: the first walk that ends after it arrived serves it,
+        # so it waits at most that walk however many threads loop.
+        with self._walk_cv:
+            seen = self._walks_done
+            while True:
+                cached = self._last_walk
+                if cached is not None and (
+                    self._walks_done != seen
+                    or (reuse_ns and arrived - cached[0] < reuse_ns)
+                ):
+                    return cached[1], cached[2]
+                if not self._walking:
+                    self._walking = True
+                    self._walk_holder = threading.current_thread().name
+                    break
+                self._walk_cv.wait()
+        started = time.monotonic_ns()
+        stamps: dict[str, tuple[int, int]] = {}
+        try:
+            fingerprint = self._fingerprint_aspects(stamps=stamps)
+        except BaseException:
+            with self._walk_cv:
+                self._walking = False
+                self._walk_cv.notify_all()
+            raise
+        with self._walk_cv:
+            self._last_walk = (started, fingerprint, stamps)
+            self._walks_done += 1
+            self._walking = False
+            self._walk_cv.notify_all()
+        return fingerprint, stamps
+
+    @implements("COM-2877", silent=True)
+    def refresh_in_background(self) -> None:
+        """Start :meth:`refresh_if_changed` on a daemon thread and return.
+
+        The caller never waits for a fingerprint walk or the rebuild lock and
+        keeps reading the held index. While one such refresh runs, further
+        calls start none.
+        """
+        running = self._background_refresh
+        if not running.acquire(blocking=False):
+            return
+
+        def refresh() -> None:
+            try:
+                self.refresh_if_changed()
+            except Exception:
+                logger.warning("background_refresh_failed", exc_info=True)
+            finally:
+                running.release()
+
+        try:
+            threading.Thread(target=refresh, name="model-refresh", daemon=True).start()
+        except BaseException:
+            running.release()
+            raise
+
+    @implements("COM-2877", silent=True)
+    def held_revision(self) -> str:
+        """The revision of the held index, in the form of
+        :meth:`current_revision`, read without walking the aspects tree."""
+        count, mtime_ns = self._last_fingerprint
+        return f"{count}-{mtime_ns}"
+
+    @implements("REQ-409", silent=True)
+    def summary_generation(self) -> tuple[int, int, int, int]:
+        """O(1) revision token that advances on every change to the held summary cache."""
+        return (
+            self._summary_version,
+            getattr(self, "_native_generation", 0) or 0,
+            self._last_fingerprint[0],
+            self._last_fingerprint[1],
+        )
+
+    @implements("COM-1136", "COM-1715")
     def refresh_if_changed(self) -> bool:
         """Rebuild the index only if the on-disk aspects tree actually changed.
 
@@ -1025,15 +2936,184 @@ class FilesystemStorage(StorageAdapter):
         Returns:
             True if a rebuild was performed, False if the fingerprint was
             unchanged (index left as-is).
+
+
+
+        The op/index_rebuilt event is journalled at most once a minute.
+        Incremental: only files whose (mtime_ns, size) differ from the ones
+        this index was built from are parsed, and only their index and
+        summary/search/title cache entries are replaced; deleted files are
+        dropped.
         """
-        fingerprint = self._fingerprint_aspects()
-        if fingerprint == self._last_fingerprint:
+        last = self._last_fingerprint
+        fingerprint, stamps = self._coalesced_fingerprint()
+        if fingerprint == last:
             logger.debug("index_refresh_skipped", count=len(self._index))
             return False
-        self._rebuild_index()
+        start = time.monotonic()
+        self._files_parsed = 0
+        try:
+            self._refresh_changed(last, fingerprint, stamps)
+        finally:
+            now = time.monotonic()
+            last_emit = self._last_index_rebuilt_emit
+            if (
+                last_emit is None
+                or now - last_emit >= _INDEX_REBUILT_JOURNAL_INTERVAL_S
+            ):
+                self._last_index_rebuilt_emit = now
+                _emit_event(
+                    "index_rebuilt",
+                    {
+                        "duration_ms": round((now - start) * 1000, 2),
+                        "files_parsed": self._files_parsed,
+                        "entry": _caller_entry_path(),
+                    },
+                    # A caller without an @implements span (a plugin helper
+                    # calling shared_storage) has no element in context.
+                    element_id="COM-1715",
+                )
         return True
 
+    @_counted_rebuild
+    def _refresh_changed(
+        self,
+        last: tuple[int, int],
+        fingerprint: tuple[int, int],
+        stamps: dict[str, tuple[int, int]],
+    ) -> None:
+        # Apply only the files changed, added or gone since this index was
+        # built (another writer's elements), not a full rebuild (COM-1136,
+        # COM-1296). A file that would add or drop a second copy of an id
+        # goes through _rebuild_index, which alone tracks duplicates (COM-410)
+        # and still re-parses only changed files via the parse cache (COM-631).
+        known = self._stamps
+        changed = [Path(p) for p, stamp in stamps.items() if known.get(p) != stamp]
+        gone = [Path(p) for p in known if p not in stamps]
+        if (
+            last == (-1, -1)
+            or any(
+                p.stem in self._index and self._aspects_path / self._index[p.stem] != p
+                for p in changed
+            )
+            or any(p.stem in self._duplicate_paths for p in gone)
+        ):
+            self._rebuild_index()
+            return
+        self._files_parsed = self.apply_changed_files(
+            changed + gone, fingerprint=fingerprint
+        )
+
+    def _record_stamp(self, path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            self._stamps.pop(str(path), None)
+            return None
+        self._stamps[str(path)] = stamp = (st.st_mtime_ns, st.st_size)
+        return stamp
+
+    @implements("COM-922", note="copy-on-write: the batch is applied to copies")
+    def apply_changed_files(
+        self, paths: list[Path], fingerprint: tuple[int, int] | None = None
+    ) -> int:
+        """Re-read only ``paths`` and apply them to the index as one batch.
+
+
+        of the index dicts which are then swapped in with one rebinding per
+        attribute, so readers keep the previous state until the batch is
+        applied. A vanished or unparsable file drops its element.
+
+        A file whose (mtime_ns, size) matches the process-wide parse cache
+        reuses that result (COM-631). Returns the number of files parsed.
+        """
+        with self._rebuild_lock:
+            index = dict(self._index)
+            summary = dict(self._summary_cache)
+            search = dict(self._search_cache)
+            titles = {a: dict(t) for a, t in self._title_cache.items()}
+            aspects = {a: set(ids) for a, ids in self._aspect_index.items()}
+            stamps = dict(self._stamps)
+            by_path = {p: eid for eid, p in index.items()}
+            cache_key = str(self._aspects_path.resolve())
+            parse_cache = _PARSE_CACHE.setdefault(cache_key, {})
+            schema_token = _schema_token(self._schema)
+            parsed = 0
+
+            def drop(element_id: str) -> None:
+                index.pop(element_id, None)
+                old = summary.pop(element_id, None)
+                search.pop(element_id, None)
+                for ids in aspects.values():
+                    ids.discard(element_id)
+                if old is not None:
+                    for tmap in titles.values():
+                        for key in [k for k, v in tmap.items() if v == element_id]:
+                            del tmap[key]
+
+            for path in paths:
+                path = Path(path)
+                try:
+                    rel = path.relative_to(self._aspects_path)
+                except ValueError:
+                    continue
+                old_id = by_path.pop(rel, None)
+                if old_id is not None:
+                    drop(old_id)
+                # Stat before parsing: a change racing the parse leaves an
+                # older stamp, so the next refresh picks the file up again.
+                try:
+                    st = path.stat()
+                except OSError:
+                    stamps.pop(str(path), None)
+                    parse_cache.pop(path, None)
+                    continue
+                stamps[str(path)] = (st.st_mtime_ns, st.st_size)
+                hit = parse_cache.get(path)
+                if hit is not None and hit[:3] == (
+                    st.st_mtime_ns,
+                    st.st_size,
+                    schema_token,
+                ):
+                    result = hit[3]
+                else:
+                    result = _fast_parse_file_with_base(
+                        (path, self._aspects_path), schema=self._schema
+                    )
+                    parsed += 1
+                if result is None:
+                    parse_cache.pop(path, None)
+                    continue
+                element_id, rel_path, aspect, title, entry, search_text = result
+                index[element_id] = rel_path
+                summary[element_id] = entry
+                search[element_id] = search_text
+                by_path[rel_path] = element_id
+                if title:
+                    titles.setdefault(aspect, {})[title.strip().lower()] = element_id
+                if aspect:
+                    aspects.setdefault(aspect, set()).add(element_id)
+                parse_cache[path] = (
+                    st.st_mtime_ns,
+                    st.st_size,
+                    schema_token,
+                    result,
+                )
+
+            self._index = index
+            self._summary_cache = summary
+            self._search_cache = search
+            self._title_cache = titles
+            self._aspect_index = aspects
+            self._stamps = stamps
+            self._last_fingerprint = (
+                fingerprint if fingerprint is not None else self._fingerprint_aspects()
+            )
+            self._summary_version += 1
+        return parsed
+
     @implements("REQ-003")
+    @_counted_rebuild
     def _rebuild_index(self) -> None:
         """Rebuild the id -> relative path index and caches.
 
@@ -1053,30 +3133,81 @@ class FilesystemStorage(StorageAdapter):
                 self._search_cache = {}
                 self._title_cache = {}
                 self._aspect_index = {}
+                self._stamps = {}
                 self._last_fingerprint = (0, 0)
+                self._summary_version += 1
                 return
 
             md_files = list(self._aspects_path.rglob("*.md"))
+            # Incremental rebuild: a file whose (mtime_ns, size) and parse
+            # schema are unchanged since it was last parsed reuses that
+            # parse result, so a rebuild after one element write parses one
+            # file instead of all of them (~1 s of CPU per rebuild per
+            # process on 1400 elements). The dict/set assembly below still
+            # runs over every result, exactly as before.
+            # Process-wide per aspects tree: every task builds its own
+            # FilesystemStorage, and a per-instance cache would re-parse the
+            # whole model on each construction.
+            cache_key = str(self._aspects_path.resolve())
+            previous = _PARSE_CACHE.get(cache_key) or {}
+            schema_token = _schema_token(self._schema)
+            results: list[Any] = [None] * len(md_files)
+            stamps: list[tuple[int, int] | None] = [None] * len(md_files)
+            to_parse: list[int] = []
+            for i, md_file in enumerate(md_files):
+                try:
+                    st = md_file.stat()
+                except OSError:
+                    to_parse.append(i)
+                    continue
+                stamps[i] = (st.st_mtime_ns, st.st_size)
+                hit = previous.get(md_file)
+                if hit is not None and hit[:3] == (
+                    st.st_mtime_ns,
+                    st.st_size,
+                    schema_token,
+                ):
+                    results[i] = hit[3]
+                else:
+                    to_parse.append(i)
             # Pass (file, base_path) tuples so relative paths are computed correctly
-            args = [(f, self._aspects_path) for f in md_files]
+            args = [(md_files[i], self._aspects_path) for i in to_parse]
+            self._files_parsed = len(args)
             parse_with_schema = functools.partial(
                 _fast_parse_file_with_base, schema=self._schema
             )
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=_REBUILD_MAX_WORKERS
-            ) as executor:
-                results = list(executor.map(parse_with_schema, args))
+            if len(args) > 8:
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=_REBUILD_MAX_WORKERS
+                ) as executor:
+                    parsed = list(executor.map(parse_with_schema, args))
+            else:
+                parsed = [parse_with_schema(a) for a in args]
+            for i, result in zip(to_parse, parsed):
+                results[i] = result
+            parse_cache: dict[Path, tuple[int, int, str, Any]] = {}
+            for i, md_file in enumerate(md_files):
+                stamp = stamps[i]
+                if stamp is not None and results[i] is not None:
+                    parse_cache[md_file] = (
+                        stamp[0],
+                        stamp[1],
+                        schema_token,
+                        results[i],
+                    )
 
             new_index: dict[str, Path] = {}
             new_summary_cache: dict[str, ElementSummary] = {}
             new_search_cache: dict[str, str] = {}
             new_title_cache: dict[str, dict[str, str]] = {}
             new_aspect_index: dict[str, set[str]] = {}
+            new_all_paths: dict[str, list[Path]] = {}
 
             for result in results:
                 if result is None:
                     continue
                 element_id, rel_path, aspect, title, summary, search_text = result
+                new_all_paths.setdefault(element_id, []).append(rel_path)
                 new_index[element_id] = rel_path
                 new_summary_cache[element_id] = summary
                 new_search_cache[element_id] = search_text
@@ -1086,6 +3217,14 @@ class FilesystemStorage(StorageAdapter):
                 if aspect:
                     new_aspect_index.setdefault(aspect, set()).add(element_id)
 
+            # An id found in 2+ files on disk (e.g. a canonical file plus a
+            # stray leftover from a pre-migration layout) — see COM-410:
+            # remembered so write_element() can refuse rather than silently
+            # picking whichever file this scan happened to process last.
+            new_duplicate_paths = {
+                eid: paths for eid, paths in new_all_paths.items() if len(paths) > 1
+            }
+
             # Atomic swap: each attribute is rebound in a single assignment
             # (dict/set object replaced wholesale, not mutated in place), so
             # readers see either the pre-rebuild or post-rebuild snapshot.
@@ -1094,9 +3233,52 @@ class FilesystemStorage(StorageAdapter):
             self._search_cache = new_search_cache
             self._title_cache = new_title_cache
             self._aspect_index = new_aspect_index
-            self._last_fingerprint = self._fingerprint_aspects()
+            self._duplicate_paths = new_duplicate_paths
+            self._stamps = {
+                str(md_file): stamp
+                for md_file, stamp in zip(md_files, stamps)
+                if stamp is not None
+            }
+            _PARSE_CACHE[cache_key] = parse_cache
+            started = time.monotonic_ns()
+            stamps: dict[str, tuple[int, int]] = {}
+            self._last_fingerprint = self._fingerprint_aspects(stamps=stamps)
+            self._last_walk = (started, self._last_fingerprint, stamps)
+            self._summary_version += 1
 
             logger.debug("index_rebuilt", count=len(self._index))
+
+    @implements("COM-2857", "COM-2857.refuse_dependency_cycle")
+    def _refuse_dependency_cycle(self, element: Element) -> None:
+        """Refuse new dependency links that return to this non-source element."""
+        if element.aspect == "sources":
+            return
+        stored = self._summary_cache.get(element.id)
+        stored_targets = {
+            link.target
+            for link in (stored.relationships if stored else {}).get("depends_on", [])
+        }
+        added_targets = {
+            link.target for link in (element.relationships or {}).get("depends_on", [])
+        } - stored_targets
+        for target in sorted(added_targets):
+            paths = [[element.id, target]]
+            seen: set[str] = set()
+            while paths:
+                path = paths.pop()
+                node = path[-1]
+                if node == element.id:
+                    raise DependencyCycleRefusedError(path)
+                if node in seen:
+                    continue
+                seen.add(node)
+                summary = self._summary_cache.get(node)
+                if summary is None or summary.aspect == "sources":
+                    continue
+                targets = sorted(
+                    link.target for link in summary.relationships.get("depends_on", [])
+                )
+                paths.extend([*path, following] for following in reversed(targets))
 
     def _check_parent_cycle(self, element_id: str, parent_id: str | None) -> str | None:
         """Check if setting element_id.parent = parent_id would create a cycle.
@@ -1110,7 +3292,7 @@ class FilesystemStorage(StorageAdapter):
             return f"Cannot set parent to self: '{element_id}' → '{parent_id}'"
 
         visited = {element_id}
-        current = parent_id
+        current: str | None = parent_id
         while current:
             if current in visited:
                 chain = " → ".join(visited | {current})
@@ -1122,62 +3304,112 @@ class FilesystemStorage(StorageAdapter):
             current = summary.parent
         return None
 
+    SIDE_EFFECT_REASONS = (
+        "children-sync",
+        "reference-cleanup",
+        "status",
+        "deploy-record",
+        "approval",
+    )
+
+    def _write_reason_fields(self, status_changed: bool) -> dict[str, Any]:
+        """``reason``/``caused_by`` of the running ``write_element`` call."""
+        reason, caused_by = getattr(self._write_reason, "value", (None, None))
+        if reason is None and status_changed:
+            reason = "status"
+        return {"reason": reason, "caused_by": caused_by} if reason else {}
+
+    @implements("COM-1602")
+    def write_element_side_effect(
+        self, element: Element, reason: str, caused_by: str | None
+    ) -> None:
+        """The one write path for a modification of an existing element file
+        that is a side effect: stores the new text in the ContentStore and
+        emits element/changed (action updated) with a reason and caused_by.
+        The before_hash is the hash of the file text just before this write.
+
+
+        """
+        if reason not in self.SIDE_EFFECT_REASONS:
+            raise ValueError(f"unknown side-effect reason: {reason}")
+        path = self._resolve_path(element.id)
+        try:
+            before_text: str | None = path.read_text(encoding="utf-8")
+        except OSError:
+            before_text = None
+        with atomic_write(path, prefix="spec-", suffix=".md") as tmp_path:
+            write_md_file(tmp_path, element, schema=self._schema)
+            after_text = tmp_path.read_text(encoding="utf-8")
+            after_hash = self._blobs.put(after_text)
+        before_hash = self._blobs.put(before_text) if before_text is not None else None
+        with self._rebuild_lock:
+            self._cache_element(element, path)
+        _emit_event(
+            "element/changed",
+            {
+                "element_id": element.id,
+                "action": "updated",
+                "aspect": element.aspect,
+                "element_type": element.element_type,
+                "status": element.status.value,
+                "before_hash": before_hash,
+                "after_hash": after_hash,
+                "path": str(path.relative_to(self._aspects_path)),
+                "reason": reason,
+                "caused_by": caused_by,
+            },
+            elements=[element.id],
+            project_path=str(self._project_path),
+        )
+
+    @contextlib.contextmanager
+    @implements("COM-2145")
+    def parent_update_lock(self):
+        """Hold the project lock, then the children lock, for a parent
+        read-modify-write. Every write path (``_write_element_op`` ->
+        ``_sync_parent_children``) takes the project lock first and the
+        children lock second; taking them in this order here means a parent
+        update and a child creation can never wait for each other.
+
+
+        """
+        with self.batch_write():
+            with self._children_sync_lock:
+                yield
+
     def _sync_parent_children(self, child_id: str, parent_id: str) -> None:
         """Add child_id to parent's children (if not already there)."""
-        # Check summary cache first to avoid unnecessary file I/O
-        parent_summary = self._summary_cache.get(parent_id)
-        if parent_summary and child_id in parent_summary.children:
-            return
+        with self._children_sync_lock:
+            # Check summary cache first to avoid unnecessary file I/O
+            parent_summary = self._summary_cache.get(parent_id)
+            if parent_summary and child_id in parent_summary.children:
+                return
 
-        try:
-            parent = self.read_element(parent_id)
-        except KeyError:
-            return  # parent not yet created — ok
-
-        if child_id not in parent.children:
-            parent.children.append(child_id)
-            # Atomic write
-            parent_path = self._resolve_path(parent_id)
-            parent_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(
-                suffix=".md", prefix="spec-", dir=str(parent_path.parent)
-            )
             try:
-                write_md_file(Path(tmp_path), parent, schema=self._schema)
-            finally:
-                os.close(fd)
-            os.replace(tmp_path, parent_path)
-            # Update cache (locked — see _rebuild_index docstring)
-            with self._rebuild_lock:
-                self._summary_cache[parent_id] = element_to_summary(parent)
+                parent = self.read_element(parent_id)
+            except KeyError:
+                return  # parent not yet created — ok
+
+            if child_id not in parent.children:
+                parent.children.append(child_id)
+                self.write_element_side_effect(parent, "children-sync", child_id)
 
     def _remove_from_parent_children(self, child_id: str, parent_id: str) -> None:
         """Remove child_id from parent's children."""
-        # Check summary cache first to avoid unnecessary file I/O
-        parent_summary = self._summary_cache.get(parent_id)
-        if parent_summary and child_id not in parent_summary.children:
-            return
+        with self._children_sync_lock:
+            # Check summary cache first to avoid unnecessary file I/O
+            parent_summary = self._summary_cache.get(parent_id)
+            if parent_summary and child_id not in parent_summary.children:
+                return
 
-        try:
-            parent = self.read_element(parent_id)
-        except KeyError:
-            return
-
-        if child_id in parent.children:
-            parent.children.remove(child_id)
-            parent_path = self._resolve_path(parent_id)
-            parent_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(
-                suffix=".md", prefix="spec-", dir=str(parent_path.parent)
-            )
             try:
-                write_md_file(Path(tmp_path), parent, schema=self._schema)
-            finally:
-                os.close(fd)
-            os.replace(tmp_path, parent_path)
-            # Update cache (locked — see _rebuild_index docstring)
-            with self._rebuild_lock:
-                self._summary_cache[parent_id] = element_to_summary(parent)
+                parent = self.read_element(parent_id)
+            except KeyError:
+                return
+
+            if child_id in parent.children:
+                parent.children.remove(child_id)
+                self.write_element_side_effect(parent, "children-sync", child_id)
 
     def _cleanup_dangling_references(self, deleted_id: str) -> int:
         """Remove all references to *deleted_id* from other elements.
@@ -1211,9 +3443,7 @@ class FilesystemStorage(StorageAdapter):
             # Check relationships (all types)
             if summary.relationships:
                 for rel_type, entries in list(summary.relationships.items()):
-                    new_entries = [
-                        e for e in entries if e.target != deleted_id
-                    ]
+                    new_entries = [e for e in entries if e.target != deleted_id]
                     if len(new_entries) != len(entries):
                         if element is None:
                             try:
@@ -1230,32 +3460,11 @@ class FilesystemStorage(StorageAdapter):
                         element = self.read_element(eid)
                     except KeyError:
                         continue
-                element.children = [
-                    c for c in element.children if c != deleted_id
-                ]
+                element.children = [c for c in element.children if c != deleted_id]
                 needs_update = True
 
             if needs_update and element is not None:
-                parent_path = self._resolve_path(eid)
-                parent_path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_path = tempfile.mkstemp(
-                    suffix=".md", prefix="spec-", dir=str(parent_path.parent)
-                )
-                try:
-                    write_md_file(Path(tmp_path), element, schema=self._schema)
-                finally:
-                    os.close(fd)
-                os.replace(tmp_path, parent_path)
-                # Update caches (locked — see _rebuild_index docstring)
-                with self._rebuild_lock:
-                    self._summary_cache[eid] = element_to_summary(element)
-                    self._search_cache[eid] = " ".join(
-                        [
-                            element.id or "",
-                            element.title or "",
-                            element.content or "",
-                        ]
-                    ).lower()
+                self.write_element_side_effect(element, "reference-cleanup", deleted_id)
                 updated_count += 1
 
         return updated_count
@@ -1273,3 +3482,108 @@ class FilesystemStorage(StorageAdapter):
                 directory = directory.parent
             except OSError:
                 break
+
+
+def rebase_model_history(storage, *, caused_by=None):
+    """Explicit owner repair: files win, one normal journal append lists all ids.
+
+    The drift guard itself never calls this. No file is rewritten. Missing
+    files become verified deletion tombstones; restored files start a new chain.
+    Blob puts may precede a failed append and safely deduplicate on retry.
+    """
+    from spec_editor_core_bridge import activation, history
+    from spec_editor_core_bridge.model import _index
+
+    from src.journal import get_journal
+
+    if not history.enabled():
+        raise RuntimeError("model-history is disabled")
+    activation.require_access(storage._project_path)
+    journal = get_journal(storage._project_path)
+    if journal is None or not storage._blobs.enabled:
+        raise RuntimeError("Journal is disabled; refusing history repair")
+    with storage._interprocess_lock(), storage._rebuild_lock:
+        activation.require_access(storage._project_path)
+        storage.refresh_if_changed()
+        native = _index(storage)
+        base = storage._aspects_path.resolve()
+        files = native.file_hashes()
+        drift = history.reader(storage._project_path).drift(files, [], True)
+        if not drift:
+            storage._history_drift = []
+            return {"rebased": 0, "seq": None, "remaining": []}
+        prepared = []
+        for item in drift:
+            relative = Path(item["path"])
+            if relative.is_absolute() or ".." in relative.parts:
+                raise RuntimeError("Invalid history path")
+            path = base / relative
+            raw = None if item["file_hash"] is None else path.read_bytes()
+            if raw is not None and storage._blobs.hash_of(raw) != item["file_hash"]:
+                raise RuntimeError(
+                    "File changed during history repair; refresh and retry"
+                )
+            if raw is None and path.exists():
+                raise RuntimeError("Deleted file was restored during history repair")
+            before = item["last_version_hash"]
+            if before is not None and not storage._blobs.exists(before):
+                raise RuntimeError("Previous version text is missing; refusing repair")
+            prepared.append((item, path, raw))
+        activation.require_access(storage._project_path)
+        from src.storage.content_store import _native_content
+
+        after_hashes = iter(
+            _native_content.put_many(
+                storage._blobs,
+                [raw.decode("utf-8") for _, _, raw in prepared if raw is not None],
+            )
+        )
+        changes = []
+        for item, path, raw in prepared:
+            after = next(after_hashes) if raw is not None else None
+            summary = storage._summary_cache.get(item["element_id"])
+            changes.append(
+                {
+                    "element_id": item["element_id"],
+                    "action": "deleted"
+                    if raw is None
+                    else ("created" if item["previously_deleted"] else "updated"),
+                    "before_hash": item["last_version_hash"],
+                    "after_hash": after,
+                    "path": item["path"],
+                    "status": summary.status.value if summary else item.get("status"),
+                    "aspect": summary.aspect if summary else None,
+                    "element_type": summary.element_type if summary else None,
+                    "reason": "rebased",
+                    "caused_by": caused_by,
+                }
+            )
+        # Preflight once more before the sole append. Do not publish a stale read.
+        for item, path, raw in prepared:
+            if (path.read_bytes() if path.exists() else None) != raw:
+                raise RuntimeError(
+                    "File changed during history repair; refresh and retry"
+                )
+        ids = [item["element_id"] for item in changes]
+        event = journal.append(
+            "element/changed",
+            {
+                "action": "updated",
+                "reason": "rebased",
+                "element_ids": ids,
+                "changes": changes,
+                "caused_by": caused_by,
+            },
+            elements=ids,
+        )
+        storage._history_drift = history.reader(storage._project_path).drift(
+            files, [], True
+        )
+        return {
+            "rebased": len(changes),
+            "seq": event.seq,
+            "remaining": storage._history_drift,
+            "projection_error": history.model_history_status(storage._project_path).get(
+                "projection_error"
+            ),
+        }

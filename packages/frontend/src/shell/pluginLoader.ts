@@ -14,7 +14,7 @@
  * absolute manifest URLs *before* the shell bootstraps, to point the
  * loader at a manifest server other than the MCP server's own
  * `/capabilities` — e.g. a plugin's own built UI output directory served
- * by a throwaway `python3 -m http.server`, for exercising the Pro path
+ * by a throwaway `python3 -m http.server`, for exercising the plugin path
  * before the backend agent's `/capabilities`/manifest serving lands.
  * Documented here as exactly that: a manual override for local testing,
  * never read by production code paths otherwise.
@@ -59,10 +59,64 @@ declare global {
   }
 }
 
+/** Client budget for each network step of the load (`/capabilities`, a
+ * manifest, a bundle's `import()`). A step that misses it counts as failed,
+ * so a slow or hung MCP server can never hold `pluginsState.status` at
+ * `"loading"` — and every view waiting on it at an endless spinner.
+ *
+ * @implements COM-510 */
+const PLUGIN_STEP_BUDGET_MS = 10_000;
+
+function withinBudget<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${what} did not answer within ${PLUGIN_STEP_BUDGET_MS / 1000} s`)),
+      PLUGIN_STEP_BUDGET_MS,
+    );
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
+/** A manifest or entry-import step that misses its budget or fails on the
+ * network is retried (PLUGIN_STEP_ATTEMPTS in all, so at least twice again)
+ * with a growing pause before the plugin counts as not loaded. While it
+ * retries `pluginsState.status` stays `"loading"`, so views stay pending.
+ *
+ * @implements COM-880 */
+const PLUGIN_STEP_ATTEMPTS = 3;
+const PLUGIN_RETRY_PAUSE_MS = 500;
+
+async function withRetry<T>(step: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step();
+    } catch (e) {
+      if (attempt >= PLUGIN_STEP_ATTEMPTS) throw e;
+      await new Promise((r) => setTimeout(r, PLUGIN_RETRY_PAUSE_MS * 2 ** (attempt - 1)));
+    }
+  }
+}
+
+/** Plugins that loaded once; a later slow or failed request never demotes them. */
+const loadedPlugins = new Map<string, PluginLoadResult>();
+
+/** Test hook: forget which plugins loaded. */
+export function resetLoadedPluginsForTests(): void {
+  loadedPlugins.clear();
+}
+
+interface ManifestDiscovery {
+  urls: string[];
+  error?: string;
+  capabilitiesUrl?: string;
+}
+
 /** Absolute manifest URLs to fetch — the dev override if set, else derived
- * from `/capabilities`. Returns `[]` when neither is available (VSCode/
- * JetBrains webview, where `getMcpBaseUrl()` is `null` and there's no dev
- * override — Pro isn't loadable there yet, same as other Pro-only UI).
+ * from `/capabilities`, including embedded editors using the host's injected
+ * HTTP endpoint. Returns `{ urls: [] }` when no endpoint or override is
+ * available, or `{ urls: [], error, capabilitiesUrl }` when `/capabilities`
+ * fails after retries (e.g. during an MCP server restart).
  *
  * Any ARRAY (including `[]`) set for the override is authoritative and
  * skips `/capabilities` entirely — an explicit `[]` is how a manual
@@ -70,26 +124,37 @@ declare global {
  * real MCP server that DOES report one (e.g. this repo's own plugin, used
  * for internal development) — only `undefined` (never set) falls through
  * to the real discovery call. */
-async function resolveManifestUrls(): Promise<string[]> {
-  if (typeof window === "undefined") return [];
+async function resolveManifestUrls(): Promise<ManifestDiscovery> {
+  if (typeof window === "undefined") return { urls: [] };
   const override = window.__SPEC_EDITOR_PLUGIN_MANIFESTS__;
-  if (Array.isArray(override)) return override;
+  if (Array.isArray(override)) return { urls: override };
 
   const base = getMcpBaseUrl();
-  if (!base) return [];
+  if (!base) return { urls: [] };
 
+  const capabilitiesUrl = `${base}/capabilities`;
   let caps: CapabilitiesResponse;
   try {
-    const res = await fetch(`${base}/capabilities`);
-    if (!res.ok) return [];
-    caps = await res.json();
-  } catch {
-    return [];
+    caps = await withRetry(() =>
+      withinBudget(
+        fetch(capabilitiesUrl).then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${capabilitiesUrl}`);
+          return res.json();
+        }),
+        capabilitiesUrl,
+      ),
+    );
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    // eslint-disable-next-line no-console
+    console.error(`[spec-editor] plugin discovery failed (${capabilitiesUrl}): ${message}`);
+    return { urls: [], error: message, capabilitiesUrl };
   }
 
-  return (caps.plugins ?? [])
+  const urls = (caps.plugins ?? [])
     .filter((p): p is CapabilitiesPlugin & { ui: { manifest_url: string } } => !!p.ui?.manifest_url)
     .map((p) => absoluteUrlFromBase(base, p.ui.manifest_url));
+  return { urls };
 }
 
 /** True when `value` already has a URL scheme of its own (`http:`,
@@ -148,14 +213,29 @@ function injectStylesheet(href: string): void {
  * effect); returns per-plugin results for logging/notices. Never throws —
  * a single plugin's failure is captured in its own result entry. */
 export async function loadPlugins(shell: ShellGlobal): Promise<PluginLoadResult[]> {
-  const manifestUrls = await resolveManifestUrls();
+  const discovery = await resolveManifestUrls();
   const results: PluginLoadResult[] = [];
+  if (discovery.error && discovery.capabilitiesUrl) {
+    results.push({ manifestUrl: discovery.capabilitiesUrl, error: discovery.error });
+  }
+  const manifestUrls = discovery.urls;
 
   for (const manifestUrl of manifestUrls) {
+    const previous = loadedPlugins.get(manifestUrl);
+    if (previous) {
+      results.push(previous);
+      continue;
+    }
     try {
-      const res = await fetch(manifestUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${manifestUrl}`);
-      const manifest: PluginManifest = await res.json();
+      const manifest: PluginManifest = await withRetry(() =>
+        withinBudget(
+          fetch(manifestUrl).then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${manifestUrl}`);
+            return res.json();
+          }),
+          manifestUrl,
+        ),
+      );
 
       for (const styleHref of manifest.styles ?? []) {
         injectStylesheet(resolveFromManifestOrigin(manifestUrl, styleHref));
@@ -165,7 +245,9 @@ export async function loadPlugins(shell: ShellGlobal): Promise<PluginLoadResult[
       // `webpackIgnore` — Next's bundler must not try to statically resolve
       // this at build time; the URL only exists at runtime, served by the
       // MCP server (or, in dev, the throwaway manifest server above).
-      const mod: unknown = await import(/* webpackIgnore: true */ entryUrl);
+      const mod: unknown = await withRetry(() =>
+        withinBudget(import(/* webpackIgnore: true */ entryUrl), entryUrl),
+      );
       const register = (mod as { default?: unknown })?.default;
       if (typeof register !== "function") {
         throw new Error(`plugin "${manifest.name}" entry has no default export register(shell)`);
@@ -178,12 +260,14 @@ export async function loadPlugins(shell: ShellGlobal): Promise<PluginLoadResult[
       } finally {
         setRegisteringPlugin(null);
       }
-      results.push({ manifestUrl, manifest });
+      const ok = { manifestUrl, manifest };
+      loadedPlugins.set(manifestUrl, ok);
+      results.push(ok);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       results.push({ manifestUrl, error: message });
       // eslint-disable-next-line no-console
-      console.error(`[spec-editor] Pro UI failed to load (${manifestUrl}): ${message}`);
+      console.error(`[spec-editor] plugin UI failed to load (${manifestUrl}): ${message}`);
     }
   }
 
@@ -263,6 +347,11 @@ export const pluginsState: PluginsState = {
 };
 
 let started: Promise<PluginLoadResult[]> | null = null;
+const resultsListeners = new Set<() => void>();
+
+function notifyResults(): void {
+  for (const listener of resultsListeners) listener();
+}
 
 /**
  * Kick off plugin discovery + load (`loadPlugins`, above), updating
@@ -277,11 +366,27 @@ export function startPluginLoad(shell: ShellGlobal): Promise<PluginLoadResult[]>
     started = loadPlugins(shell).then((results) => {
       pluginsState.results = results;
       pluginsState.status = "ready";
+      notifyResults();
       resolvePluginsReady();
       return results;
     });
   }
   return started;
+}
+
+/**
+ * Re-run plugin discovery/loading after an initial failure (for example when
+ * the page loaded during an MCP restart). Already-loaded plugins are preserved
+ * via `loadedPlugins`, while missing plugins (such as Atlas's Graph views)
+ * register live as soon as the server answers.
+ */
+export async function retryPluginLoad(shell: ShellGlobal): Promise<PluginLoadResult[]> {
+  const results = await loadPlugins(shell);
+  pluginsState.results = results;
+  pluginsState.status = "ready";
+  notifyResults();
+  resolvePluginsReady();
+  return results;
 }
 
 /**
@@ -309,4 +414,30 @@ export function usePluginsReady(): boolean {
     };
   }, []);
   return ready;
+}
+
+/**
+ * True once plugin discovery finished and at least one plugin loaded.
+ * Paid delivery UI (pipeline state in the header, the card's Delivery section)
+ * renders only then; without a plugin the open core shows none of it.
+ *
+ * @implements REQ-200
+ * @implements REQ-201
+ */
+export function useHasPlugins(): boolean {
+  const ready = usePluginsReady();
+  const [hasLoaded, setHasLoaded] = useState(
+    () => pluginsState.results.some((r) => r.manifest !== undefined && !r.error),
+  );
+  useEffect(() => {
+    const sync = () => {
+      setHasLoaded(pluginsState.results.some((r) => r.manifest !== undefined && !r.error));
+    };
+    sync();
+    resultsListeners.add(sync);
+    return () => {
+      resultsListeners.delete(sync);
+    };
+  }, [ready]);
+  return ready && hasLoaded;
 }

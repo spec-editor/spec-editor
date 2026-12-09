@@ -1,14 +1,23 @@
 {
   "name": "spec-editor-frontend",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Spec Editor — interactive requirements specification browser",
   "scripts": {
     "dev": "next dev -p 3000",
+    "prebuild": "npm run check:test-placement",
     "build": "next build",
-    "export": "STATIC_EXPORT=true next build",
+    "postbuild": "node ../../scripts/stamp-frontend-revision.mjs",
+    "preexport": "npm run check:test-placement",
+    "export": "STATIC_EXPORT=true node ../../scripts/with-frontend-build-lock.mjs next build",
+    "postexport": "node ../../scripts/stamp-frontend-revision.mjs",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "npm run check:spec-markup && npm run check:no-stub-controls && npm run check:no-auto-validate && npm run check:no-cyrillic-ui && npm run check:test-placement",
+    "check:spec-markup": "node ../../scripts/check-spec-id-markup.mjs",
+    "check:no-stub-controls": "node ../../scripts/check-no-stub-controls.mjs",
+    "check:no-auto-validate": "node ../../scripts/check-no-auto-validate.mjs",
+    "check:no-cyrillic-ui": "node ../../scripts/check-no-cyrillic-ui.mjs",
+    "check:test-placement": "node ../../scripts/check-frontend-test-placement.mjs",
     "test": "vitest run"
   },
   "dependencies": {
@@ -16,10 +25,12 @@
     "@xyflow/react": "^12.11.6",
     "mermaid": "^10.9.0",
     "next": "^15.0.0",
+    "qrcode-generator": "2.0.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "file:../e2e/node_modules/@playwright/test",
     "@types/node": "^20.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

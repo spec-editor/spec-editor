@@ -1,0 +1,1297 @@
+{
+  "$defs": {
+    "Aspect": {
+      "properties": {
+        "defaultDiagram": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "elementCount": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "elementTypes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kernelAdded": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "elementTypes",
+        "elementCount",
+        "kernelAdded"
+      ],
+      "type": "object"
+    },
+    "AttributeDefinition": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-atlas-views": [
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "required": {
+          "default": false,
+          "type": "boolean",
+          "x-atlas-views": [
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "x-atlas-views": [
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "type": {
+          "default": "string",
+          "type": "string",
+          "x-atlas-views": [
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "values": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "title"
+      ],
+      "type": "object"
+    },
+    "CaptureInfo": {
+      "properties": {
+        "consistency": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        },
+        "files": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        },
+        "operationReferences": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        },
+        "parallelWorkers": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        },
+        "sourceKind": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas"
+          ]
+        }
+      },
+      "required": [
+        "durationMs",
+        "files",
+        "parallelWorkers",
+        "consistency",
+        "operationReferences",
+        "sourceKind"
+      ],
+      "type": "object"
+    },
+    "CodeAvailability": {
+      "enum": [
+        "present",
+        "missing",
+        "unverified"
+      ],
+      "type": "string"
+    },
+    "CodeLocation": {
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/CodeAvailability",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "endLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "inferred": {
+          "type": "boolean",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "origin": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "startLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "origin",
+        "inferred",
+        "availability"
+      ],
+      "type": "object"
+    },
+    "Diagnostic": {
+      "properties": {
+        "code": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "sourcePath": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "sourcePath",
+        "message"
+      ],
+      "type": "object"
+    },
+    "EffectiveMethodology": {
+      "additionalProperties": true,
+      "properties": {
+        "aspects": {
+          "items": {
+            "$ref": "#/$defs/MethodologyAspect"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "common_attributes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttributeDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "relationship_types": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RelationshipDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "aspects"
+      ],
+      "type": "object"
+    },
+    "ElementSummary": {
+      "properties": {
+        "aspect": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "children": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "elementType": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "sourcePath": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "aspect",
+        "elementType",
+        "title",
+        "status",
+        "children",
+        "tags",
+        "sourcePath"
+      ],
+      "type": "object"
+    },
+    "ElementTypeDefinition": {
+      "additionalProperties": true,
+      "properties": {
+        "attributes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttributeDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "parent": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "relationship_types": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RelationshipDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "title"
+      ],
+      "type": "object"
+    },
+    "EmbeddingElement": {
+      "additionalProperties": false,
+      "properties": {
+        "codeLocations": {
+          "description": "Structured host evidence; an omitted list explicitly declares none loaded.",
+          "items": {
+            "$ref": "#/$defs/CodeLocation"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "coverage",
+            "traces"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "ER",
+            "editing"
+          ]
+        },
+        "projection": {
+          "$ref": "#/$defs/ProjectionInputs",
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MethodologyAspect": {
+      "additionalProperties": true,
+      "properties": {
+        "default_diagram": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "element_types": {
+          "items": {
+            "$ref": "#/$defs/ElementTypeDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "relationship_types": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RelationshipDefinition"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "visual": {
+          "default": null,
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "element_types"
+      ],
+      "type": "object"
+    },
+    "NodeRule": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/UmlKind",
+          "x-atlas-views": [
+            "UML"
+          ]
+        },
+        "stereotype": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-atlas-views": [
+            "UML"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "NotationProfile": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER"
+          ]
+        },
+        "methodologyNames": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER"
+          ]
+        },
+        "nodeKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeRule"
+          },
+          "default": {},
+          "type": "object",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER"
+          ]
+        },
+        "standard": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "standard"
+      ],
+      "type": "object"
+    },
+    "ProjectionInputs": {
+      "additionalProperties": false,
+      "description": "Only inputs consumed by notation compilers. Complete source data is loaded\nseparately through loadElement; unknown attributes never cross this boundary.",
+      "properties": {
+        "change_request": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "data_type": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "foreignKey": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "operations": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "primaryKey": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "required": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "table_name": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        },
+        "unique": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "UML",
+            "ER"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Relationship": {
+      "properties": {
+        "id": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "metadata": {
+          "allOf": [
+            true
+          ],
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "origin": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "relationshipType": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "sourceRef": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "unresolved": {
+          "type": "boolean",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "relationshipType",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "RelationshipDefinition": {
+      "additionalProperties": true,
+      "properties": {
+        "cardinality": {
+          "default": "many-to-many",
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "required": {
+          "default": false,
+          "type": "boolean",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "source_aspects": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "source_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "target_aspects": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "target_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "source_aspects",
+        "target_aspects"
+      ],
+      "type": "object"
+    },
+    "Snapshot": {
+      "properties": {
+        "aspects": {
+          "items": {
+            "$ref": "#/$defs/Aspect"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "capture": {
+          "$ref": "#/$defs/CaptureInfo",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "elements": {
+          "items": {
+            "$ref": "#/$defs/ElementSummary"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "methodology": {
+          "$ref": "#/$defs/EffectiveMethodology",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "editing"
+          ]
+        },
+        "methodologyName": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "projectName": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "relationships": {
+          "items": {
+            "$ref": "#/$defs/Relationship"
+          },
+          "type": "array",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "schemaVersion": {
+          "const": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        },
+        "sourcePath": {
+          "type": "string",
+          "x-atlas-views": [
+            "atlas",
+            "UML",
+            "BPMN",
+            "ER",
+            "coverage",
+            "traces",
+            "editing"
+          ]
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "projectName",
+        "sourcePath",
+        "revision",
+        "methodologyName",
+        "methodology",
+        "aspects",
+        "elements",
+        "relationships",
+        "diagnostics",
+        "capture"
+      ],
+      "type": "object"
+    },
+    "UmlKind": {
+      "enum": [
+        "package",
+        "component",
+        "class",
+        "property",
+        "useCase",
+        "activity",
+        "action",
+        "artifact",
+        "interface",
+        "node"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://spec-editor.local/contracts/atlas/snapshot-v2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "elements": {
+      "items": {
+        "$ref": "#/$defs/EmbeddingElement"
+      },
+      "type": "array",
+      "x-atlas-views": [
+        "atlas",
+        "UML",
+        "ER",
+        "editing"
+      ]
+    },
+    "notationProfile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotationProfile"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-atlas-views": [
+        "atlas",
+        "UML",
+        "BPMN",
+        "ER"
+      ]
+    },
+    "schemaVersion": {
+      "format": "uint32",
+      "maximum": 2,
+      "minimum": 2,
+      "type": "integer",
+      "x-atlas-views": [
+        "atlas",
+        "UML",
+        "BPMN",
+        "ER",
+        "coverage",
+        "traces",
+        "editing"
+      ]
+    },
+    "snapshot": {
+      "$ref": "#/$defs/Snapshot",
+      "x-atlas-views": [
+        "atlas",
+        "UML",
+        "BPMN",
+        "ER",
+        "coverage",
+        "traces",
+        "editing"
+      ]
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "snapshot",
+    "elements"
+  ],
+  "title": "HostSnapshot",
+  "type": "object"
+}

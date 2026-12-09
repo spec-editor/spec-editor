@@ -28,6 +28,17 @@
  * is still there when it fires, a small dark popover renders below the
  * element (flipped above if there's no room), clamped to the viewport.
  *
+ * @implements CON-004 — the sidebar's truncated-label tooltip is this same
+ * layer, not a second mechanism: its clauses 2 (`TOOLTIP_DELAY_MS`), 4
+ * (dismissal, including `hideTooltip()` for a row that unmounts under the
+ * pointer), 5 (one viewport-fixed layer at the app root, `computeTooltipPosition`)
+ * and 7 (`role="tooltip"` + `aria-describedby`) are implemented here, with
+ * `TruncatedLabel.tsx` deciding which labels are clipped enough to get one.
+ *
+ * @implements CON-052 — a tap (touch pointerdown) on a `data-tip` element
+ * opens its tooltip at once, so dashboard figures explain themselves on
+ * touch as well as on hover and focus; a tap elsewhere closes it.
+ *
  * Hides immediately (no delay) on: mouseout/blur off the target, Escape,
  * any scroll (capture phase, so it also catches scrolling inside a nested
  * panel, not just the window), and mousedown (so clicking a control doesn't
@@ -42,6 +53,26 @@ export const TOOLTIP_DELAY_MS = 1000;
  * `closest`) tooltippable. Read this constant rather than the literal
  * string when adding new call sites. */
 export const TOOLTIP_ATTR = "data-tip";
+
+/** Event a tooltippable element dispatches when it is about to disappear
+ * while it may still be the pending/shown target — see `hideTooltip()`. */
+export const TOOLTIP_HIDE_EVENT = "spec-editor:tooltip-hide";
+
+/**
+ * Ask the layer to drop any pending/shown tooltip.
+ *
+ * The layer hides on mouseout/blur/scroll/mousedown/Escape, but a target
+ * can also simply STOP EXISTING — a tree row unmounted by a background
+ * refresh while the pointer rests on it never fires `mouseout`, which
+ * would leave its tooltip floating over whatever re-rendered in its
+ * place. Components that own such rows call this from their unmount
+ * cleanup, passing their own element so an unrelated row's tooltip is
+ * left alone (omit it to hide unconditionally).
+ */
+export function hideTooltip(el?: HTMLElement | null) {
+  if (typeof document === "undefined") return;
+  document.dispatchEvent(new CustomEvent(TOOLTIP_HIDE_EVENT, { detail: el ?? null }));
+}
 
 const VIEWPORT_MARGIN = 8;
 const TARGET_GAP = 8;
@@ -131,6 +162,9 @@ export function TooltipLayer() {
   const describedElRef = useRef<HTMLElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const tooltipId = useId();
+  // Set by a touch tap that opened a tooltip, so the compatibility
+  // mousedown the browser fires right after it does not close it again.
+  const tapRef = useRef(false);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -225,7 +259,27 @@ export function TooltipLayer() {
     function onScroll() {
       hideNow();
     }
+    function onPointerDown(e: PointerEvent) {
+      if (e.pointerType !== "touch") return;
+      const el = findTipTarget(e.target);
+      if (!el) return hideNow();
+      clearTimer();
+      activeElRef.current = el;
+      tapRef.current = true;
+      showFor(el);
+    }
     function onMouseDown() {
+      if (tapRef.current) {
+        tapRef.current = false;
+        return;
+      }
+      hideNow();
+    }
+    // `hideTooltip(el)` — only acts when `el` is the element this layer is
+    // actually pending/showing for (a detail-less event hides either way).
+    function onHideRequest(e: Event) {
+      const detail = (e as CustomEvent<HTMLElement | null>).detail;
+      if (detail && detail !== activeElRef.current) return;
       hideNow();
     }
 
@@ -235,7 +289,9 @@ export function TooltipLayer() {
     document.addEventListener("focusout", onFocusOut);
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener(TOOLTIP_HIDE_EVENT, onHideRequest);
     return () => {
       clearTimer();
       document.removeEventListener("mouseover", onMouseOver);
@@ -244,9 +300,11 @@ export function TooltipLayer() {
       document.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener(TOOLTIP_HIDE_EVENT, onHideRequest);
     };
-  }, [clearTimer, hideNow, scheduleFor]);
+  }, [clearTimer, hideNow, scheduleFor, showFor]);
 
   if (!state.visible) return null;
 

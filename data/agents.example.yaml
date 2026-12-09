@@ -6,19 +6,10 @@
 # <project>/agents.yaml) to override the built-in default teams/agents.
 # It is loaded by src.agents.registry.AgentRegistry.load(project_path).
 #
-# Detection rule (how spec-editor tells this apart from the legacy format
-# below): a file is treated as v2 if ANY of the following is true:
-#   - top-level `version: 2` is present, OR
-#   - there is a top-level `teams:` list, OR
-#   - `agents:` is a mapping whose values contain a `role:` key.
-# Otherwise the file is treated as the legacy (v1) format and every agent
-# and team falls back to spec-editor's hardcoded defaults (only the legacy
-# `agent_1` / `agent_2` / `orchestrator` model settings are applied on top
-# of the matching default agents — see "Legacy format" at the bottom of
-# this file).
-#
-# A missing agents.yaml is equivalent to legacy/default: every team, agent,
-# skill and aspect defined here is optional to override.
+# The supported schema is v2. Use `version: 2`, a top-level `teams:` list,
+# or agent entries with non-empty `role:` values. An explicit version must be 2.
+# Unsupported configuration shapes raise a validation error (REQ-010).
+# A missing or empty agents.yaml uses the built-in default teams and agents.
 # ============================================================================
 
 version: 2
@@ -41,7 +32,7 @@ version: 2
 #   window_s        — sliding window (seconds) over which failures are counted
 #   suspend_s       — how long (seconds) a suspended route stays suspended
 #                      before one recovery attempt is admitted
-#   first_output_s  — deadline (seconds) for a route's call; exceeding it
+#   first_output_s  — deadline (seconds) for a route's first output (600 fits a ~900k-token reengineer start); exceeding it
 #                      abandons that attempt and counts as one failure
 # ----------------------------------------------------------------------
 llm_profiles:
@@ -49,7 +40,7 @@ llm_profiles:
     chain:
       - {provider: deepseek, model: deepseek/deepseek-reasoner}
       - {provider: openai, model: gpt-5}
-    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 30}
+    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 600}
   cheap:
     chain:
       - {provider: deepseek, model: deepseek/deepseek-chat, temperature: 0.3}
@@ -65,7 +56,7 @@ llm_profiles:
     chain:
       - {provider: claude-code, model: opus}
       - {provider: deepseek, model: deepseek/deepseek-reasoner}
-    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 60}
+    suspension: {enabled: true, failures: 3, window_s: 300, suspend_s: 300, first_output_s: 600}
 
 # ----------------------------------------------------------------------
 # teams — named, ordered groups of agent keys (agent keys must be defined
@@ -91,6 +82,16 @@ teams:
 #                   it may define them later; not an error either way)
 #   aspects       — methodology aspects this role focuses on
 #   llm_profile   — name of an entry in `llm_profiles` above
+#   llm           — {model, effort} this role's LLM calls run at (COM-059,
+#                   COM-195). `model` is an id declared in
+#                   config/llm.models.yaml (ENT-008), not a raw provider
+#                   model name. Overridden entry-by-entry by the same
+#                   `roles:` section in local.yaml; a role with no entry in
+#                   either file resolves to the cheapest model the registry
+#                   allows it, and that resolution is logged as a fallback.
+#                   analyst-author and analyst-validator must NOT resolve to
+#                   an identical {model, effort} — that pair is a startup
+#                   configuration error.
 #   analysis      — participates in the analytical supervisor's rounds
 #                   when no team with analytic members is running
 #   tools         — tool names this role is restricted to (empty = all)
@@ -104,16 +105,23 @@ roles:
   security_reviewer:
     title: Security Reviewer
     description: Reviews code changes for security issues before promotion.
-    skills: [security_review]
     aspects: [implementation, non_functional]
     llm_profile: reasoning
+
+  # Per-role model/effort routing. An entry carrying `llm:` and nothing else
+  # only routes: it does NOT define (or replace) a role of that name, so a
+  # methodology/plugin role keeps its own title, skills and aspects.
+  coding:
+    llm: {model: subscription-fast, effort: medium}
+  delivery-coordinator:
+    llm: {model: subscription-fast, effort: medium}
 
 # ----------------------------------------------------------------------
 # agents — one entry per agent key.
 #
 #   name          — display name (Agents tree / Settings panel)
 #   role          — backend queue role (coding, tester, devops,
-#                   project-manager, analyst-manager, agent-1, agent-2, ...)
+#                   delivery-coordinator, analysis-coordinator, agent-1, agent-2, ...)
 #                   — same vocabulary as the hardcoded defaults
 #   role_ref      — name of an entry in `roles:` (this file, the
 #                   methodology's `roles:`, or a plugin's) this agent was
@@ -164,8 +172,14 @@ roles:
 agents:
   project-mgr:
     name: Project Manager
-    role: project-manager
-    skills: [manager, project_manager]
+    role: delivery-coordinator
+    # `delegate` is a manager's default skill (MOD-015) — a role named
+    # delivery-coordinator/analysis-coordinator gets it even when it is not listed here.
+    # `software_architect` (COM-237) is the delivery manager's own skill:
+    # its only decision is the automation carrier (CI/deploy check, tester
+    # gate, engine rule, learned SOUL rule) for a proposal COM-236 already
+    # filed the rest of.
+    skills: [project_manager, delegate, software_architect]
     llm_profile: reasoning
     delegation:
       may_delegate_to: ["coder-*", "qa-*", devops]
@@ -176,7 +190,7 @@ agents:
   coder-1:
     name: Coder 1
     role: coding
-    skills: [coding, refactor]
+    skills: [coding_agent, refactor]
     aspects: [implementation]
     llm_profile: reasoning
     budget: {calls: 200, cost_usd: 5.0, time_min: 30}
@@ -188,7 +202,7 @@ agents:
   coder-2:
     name: Coder 2
     role: coding
-    skills: [coding]
+    skills: [coding_agent]
     aspects: [implementation]
     llm_profile: cheap
     budget: {calls: 200, cost_usd: 5.0, time_min: 30}
@@ -196,7 +210,6 @@ agents:
   qa-1:
     name: QA 1
     role: tester
-    skills: [tester]
     aspects: [implementation, user_scenarios]
     llm_profile: cheap
 
@@ -206,47 +219,19 @@ agents:
     skills: [devops]
     aspects: [implementation, non_functional]
     llm_profile: cheap
+  # SRE on duty (COM-959): cheapest tier, low effort, one call per batch,
+  # $0.20/hour cap, read-only model tools.
+  sre:
+    name: SRE
+    role: sre
+    skills: []
+    aspects: [non_functional]
+    llm_profile: cheap
+    effort: low
+    budget_usd_per_hour: 0.20
 
 # ----------------------------------------------------------------------
-# Dialogue limits (apply across the whole run, same as the legacy format).
+# Dialogue limits (apply across the whole run).
 # ----------------------------------------------------------------------
 max_rounds: 20
 max_time_minutes: 30
-
-# ============================================================================
-# Legacy format (still accepted)
-# ============================================================================
-#
-# spec-editor also accepts the original, simpler agents.yaml shape used
-# before this data-driven registry existed. It is NOT a v2 file (no
-# `version: 2`, no top-level `teams:`, and none of its `agents:` entries
-# has a `role:` key), so it is parsed as legacy:
-#
-#   agents:
-#     agent_1:
-#       provider: deepseek
-#       model: deepseek/deepseek-v4-pro
-#       temperature: 0.7
-#       max_tokens: 4096
-#     agent_2:
-#       provider: deepseek
-#       model: deepseek/deepseek-v4-pro
-#       temperature: 0.7
-#       max_tokens: 4096
-#     orchestrator:
-#       provider: deepseek
-#       model: deepseek/deepseek-v4-pro
-#       temperature: 0.7
-#       max_tokens: 4096
-#   max_rounds: 20
-#   max_time_minutes: 30
-#
-# When a legacy file (or no agents.yaml at all) is found, spec-editor uses
-# its hardcoded default teams/agents (product/project/vscode teams; see
-# src/agents/registry.py: DEFAULT_TEAMS, DEFAULT_AGENTS), and — for a
-# legacy file only — overlays the legacy per-slot model settings onto the
-# matching default agent:
-#   agent_1      -> analytic-1   (role "agent-1")
-#   agent_2      -> analytic-2   (role "agent-2")
-#   orchestrator -> product-mgr  (role "analyst-manager")
-# ============================================================================

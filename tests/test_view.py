@@ -1,6 +1,5 @@
 """Tests for spec-editor view — renders spec graph as HTML/Mermaid."""
 
-import tempfile
 from pathlib import Path
 
 import pytest

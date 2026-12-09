@@ -1,7 +1,8 @@
 """Multilingual prompt loader.
 
 Loads LLM agent prompts from YAML language files in prompts/.
-Falls back to English when a key or language is missing.
+Falls back to English when a key or language file is missing; refuses
+language codes outside the ten supported ones (COM-1546).
 """
 
 from pathlib import Path
@@ -10,6 +11,8 @@ import yaml
 
 from src.config import get_logger
 from src.config._data_path import data_path
+from src.config.translation_parity import require_supported
+from src.tracing import implements
 
 logger = get_logger(__name__)
 
@@ -37,7 +40,7 @@ class PromptLoader:
         if prompts_dir is None:
             prompts_dir = data_path("prompts")
         self._prompts_dir = Path(prompts_dir)
-        self._language = language
+        self._language = require_supported(language)
         self._cache: dict[str, dict[str, str]] = {}
 
         # English is always required
@@ -63,6 +66,7 @@ class PromptLoader:
 
     def set_language(self, language: str) -> None:
         """Switch to a different language at runtime."""
+        require_supported(language)
         if language != self._language:
             self._language = language
             self._load_language(language)
@@ -92,6 +96,13 @@ class PromptLoader:
         if kwargs:
             return template.format(**kwargs)
         return template
+
+    @implements("DSC-015", note="feeds the MCP server's ``prompts/list``.")
+    def list_keys(self) -> list[str]:
+        """List prompt keys available in the current language (with en fallback)."""
+        keys = dict.fromkeys(self._cache.get("en", {}))
+        keys.update(dict.fromkeys(self._cache.get(self._language, {})))
+        return list(keys)
 
     def list_languages(self) -> list[str]:
         """List all available language codes."""

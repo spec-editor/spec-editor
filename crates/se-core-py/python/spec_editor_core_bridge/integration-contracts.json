@@ -1,0 +1,1265 @@
+{
+  "schemaVersion": 1,
+  "declarations": [
+    {
+      "module": "src.cli.commands_migrate",
+      "qualname": "migrate_question_element_links",
+      "file": "src/cli/commands_migrate.py",
+      "expected_hash": "7426deafe15b391844e030782ce546d3b7242b19fbac9e2f551e0d65a750da8d",
+      "baseline_hash": "5db77d00932e0e10e1ecb9b9e698b82e357384b74340fbbb90c86857f0e17083",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[null,null],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"dry_run\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"EmitFn\",\"node\":\"Name\"},\"arg\":\"emit\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-885\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.config.methodology",
+      "qualname": "_journal_kernel_items",
+      "file": "src/config/methodology.py",
+      "expected_hash": "04c04d65737c192fdffd7456b0ea17edcecd59b0545ee5946329e6d757a9e2ca",
+      "baseline_hash": "07ba0c07361ec945b41fc96a6ca172a33072a43517332852276390feec41592e",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Methodology\",\"node\":\"Name\"},\"arg\":\"methodology\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"added\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.journal.continuity",
+      "qualname": "check_journal_continuity",
+      "file": "src/journal/continuity.py",
+      "expected_hash": "53262d7ef884a02b791dbafd6e4aa700a67ae9950262c586edd5828a87edf88c",
+      "baseline_hash": "f1428f143a1c021c4b7e4959b29487275ca1837fc99ec6501a72c0a95bd566d3",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-603\"},{\"node\":\"Constant\",\"value\":\"COM-906\"},{\"node\":\"Constant\",\"value\":\"COM-1401\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.continuity",
+      "qualname": "journal_matches_marker",
+      "file": "src/journal/continuity.py",
+      "expected_hash": "8246031bf41283d790c4f25883067bd333ec3bc73a4f5f29f56c5bc5e09a178f",
+      "baseline_hash": "476ddbe8159baf7a87d185b8556950b2e061b10c6b601985f2dd76b3c1d5143e",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1401\"},{\"node\":\"Constant\",\"value\":\"COM-2383\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.continuity",
+      "qualname": "journal_size",
+      "file": "src/journal/continuity.py",
+      "expected_hash": "20cdd2c141183fa3aaea9ef6379a8a94f7f1e724aa980e9b18444190385b497b",
+      "baseline_hash": "062282ceb178c92835219ab3d0c7256cceacf2d862b6a4cad90da90f36efec53",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-603\"},{\"node\":\"Constant\",\"value\":\"COM-2137\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"continuity uses the same store reader.\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.continuity",
+      "qualname": "record_write",
+      "file": "src/journal/continuity.py",
+      "expected_hash": "76ed65cec3d82a4696abbfad214f55a1b875cb57e0867933080f50e477541380",
+      "baseline_hash": "012e60fa059c5d7816f7fdb6c17f70b4dd1778db35205ad106cee6c2b3c9927a",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"seq\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-727\"},{\"node\":\"Constant\",\"value\":\"COM-2383\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.continuity",
+      "qualname": "save_marker",
+      "file": "src/journal/continuity.py",
+      "expected_hash": "e31187fff6beee74e52b8e0f8c627abe12aa4cf6b73af11e4017cf4ede403744",
+      "baseline_hash": "1d4e9dbe7eb51f294f518596e210ad6bee4451ee6cc72ac90f7df1cf942d7857",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-727\"},{\"node\":\"Constant\",\"value\":\"COM-2383\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.manager_policy_simulation",
+      "qualname": "simulate_day",
+      "file": "src/journal/manager_policy_simulation.py",
+      "expected_hash": "193119fe18b8ea7a7f966fd1dfbb6e2433a14572c80d52f3595619e19039ede4",
+      "baseline_hash": "e90bac86258bb75d5fd5b86e4822273363beed900f906528820d5a9a8deaa027",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"date\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"policy_version\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-351\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.journal.projections.cache",
+      "qualname": "ProjectionCache.get",
+      "file": "src/journal/projections/cache.py",
+      "expected_hash": "aa4dcc43eadb7a561d254381e60a77044d1381a3597693732c0450b573bc9a10",
+      "baseline_hash": "a8f9b0d69ddbe160c60d7640732e2d1bbd02e2d13a6fd782e2c17970b6ec16db",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Projection\",\"node\":\"Name\"},\"arg\":\"projection\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalReader\",\"node\":\"Name\"},\"arg\":\"reader\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\",\"value\":true}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"cold_since_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"cold_min_seq\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"save\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-377\"},{\"node\":\"Constant\",\"value\":\"COM-2221\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"refresh_projection: an unchanged journal; an up-to-date live state is returned without any lock,\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "folds",
+      "captured": false
+    },
+    {
+      "module": "src.journal.reader",
+      "qualname": "JournalReader.events_by_seqs",
+      "file": "src/journal/reader.py",
+      "expected_hash": "52c128f0c2fff7564915f5b9e1978f7460afceed302493889fb01df97487dadf",
+      "baseline_hash": "b2ebce1d08d068b28425847e001c1c2a7487edb96bdff55f82ff38300a91100c",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"arg\":\"seqs\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-463\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.reader",
+      "qualname": "JournalReader.iter_events",
+      "file": "src/journal/reader.py",
+      "expected_hash": "3faf3e1f06b9d1fb0d91c1811bec235a3337f6997ffd9e04404d5ae90b5c636a",
+      "baseline_hash": "934b3ff6e86ef7300a4e3ce3ca2d8377ca5b73d7e05cc601ebb4d4ee1b0e93c7",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"kinds\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"run_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"agent\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"since_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"until_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"min_seq\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterator\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-734\"},{\"node\":\"Constant\",\"value\":\"COM-2137\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.reader",
+      "qualname": "JournalReader.last_seq",
+      "file": "src/journal/reader.py",
+      "expected_hash": "15f4f7930a2110d1b4f6d46802108aa9486ecc7fa9b677d0f7f287066632692b",
+      "baseline_hash": "fa61274e8ba894203a855233160fae28a16fa9c5be8a8267e034b17f4d7191a3",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.reader",
+      "qualname": "JournalReader.tail",
+      "file": "src/journal/reader.py",
+      "expected_hash": "17c2ec94180fbed8ab0f51d474c0219240c4064207c8db4592b01f99a7078e67",
+      "baseline_hash": "02db4d672d5749365a5bc46b53c26ee25b94127eb69c690249b40bf4bb24f47b",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"n\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.reader",
+      "qualname": "JournalReader.window",
+      "file": "src/journal/reader.py",
+      "expected_hash": "fe628648488a6d74d813379524f5b62bb44b2b0b6e2140453885cb9e89eacc92",
+      "baseline_hash": "e5dc93d49f7e5052fb9178ce377f247e7574642d82d705384e15c711190d607c",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"kwarg\":{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"arg\":\"filters\",\"node\":\"arg\"},\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-099\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "_append_event",
+      "file": "src/journal/store.py",
+      "expected_hash": "7e1f733021717e2b8cc1323c33af9570d16c7e2a69e5344d8a0dadc24fa45df1",
+      "baseline_hash": "06fc3a18796d3eef318839fd66a72b6d5fb624eb8f211d41542da2526bca3a8d",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"arg\":\"event\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "add_pending",
+      "file": "src/journal/store.py",
+      "expected_hash": "83fba34fe87f7b18bf25a427307f2862a0f58d490400816ea712cfe82e27ae93",
+      "baseline_hash": "2cb3af2e96bd0e667d765af92ce66e26185b964a1a5fed44a596746291991754",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"arg\":\"event\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\",\"value\":true}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"wait_on_read\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-844\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "append_event",
+      "file": "src/journal/store.py",
+      "expected_hash": "d286eb5f7e788014760ebd70a466d12fffeb6ed103c61ca9d07e0efa5e28b1c4",
+      "baseline_hash": "7ba53566744a47b9f0259345855c6274068f16f8e068aebc9903c9eddee5c61a",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"arg\":\"event\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-308\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\").\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "append_op_event",
+      "file": "src/journal/store.py",
+      "expected_hash": "eb60dcefc469fbe99c82cdabd40c04cdc33493cb652029438cd1867baa12798f",
+      "baseline_hash": "63f043e626fbc635105c2d24362fa47884c231bf2fe766ef010554a670dac539",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"arg\":\"record\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-842.append_op_event\"},{\"node\":\"Constant\",\"value\":\"COM-844\"},{\"node\":\"Constant\",\"value\":\"COM-1058\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "append_op_events",
+      "file": "src/journal/store.py",
+      "expected_hash": "a5a441eb24d9bce530499912b8b7dfccf59bd00c136b94bd79ad3492f284f2cd",
+      "baseline_hash": "ce412f4285ff2cb8ac60d5403803eab94b834dd25396cf0e9ddc1566c0c71aec",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"records\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1059\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "archive_hot_events",
+      "file": "src/journal/store.py",
+      "expected_hash": "2fac12693d954870fdc023b269f311099cef95fbb0fac63232b1e516d0778223",
+      "baseline_hash": "950933ccbff8f9824f19217294dc0bbf400e24d9cd478cf1a2456407d2cdad14",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"float\",\"node\":\"Name\"},\"arg\":\"hours\",\"node\":\"arg\"}],\"defaults\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"HOT_EVENT_HOURS\",\"node\":\"Name\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1388\"},{\"node\":\"Constant\",\"value\":\"COM-1400\"},{\"node\":\"Constant\",\"value\":\"COM-842\"},{\"node\":\"Constant\",\"value\":\"COM-944\"},{\"node\":\"Constant\",\"value\":\"COM-1058\"},{\"node\":\"Constant\",\"value\":\"COM-1062\"},{\"node\":\"Constant\",\"value\":\"MOD-004.archive_hot_events\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "claim_journal_writer",
+      "file": "src/journal/store.py",
+      "expected_hash": "2595d7ab9632602e66cac68281554bb315ce9cf2629e7fa2a58a310154397653",
+      "baseline_hash": "f365e3444155f79f2805b9ecfb521ea601282b090db7ea5bd39267c36a46cb7b",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1148\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "drain_journal_spill",
+      "file": "src/journal/store.py",
+      "expected_hash": "46fb55e702d076dd3991961550e7317204b61532de806d754cf4e5c27089ef02",
+      "baseline_hash": "dfa0f20df9320e252655317ca88ec65f7ddb7d08b095b8b5a7380bc032c672d8",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-844\"},{\"node\":\"Constant\",\"value\":\"COM-1146\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "is_enabled",
+      "file": "src/journal/store.py",
+      "expected_hash": "20d0344140d726bee4a2de1550148905c1bbc27303f4a47718e219f87dae7449",
+      "baseline_hash": "20d0344140d726bee4a2de1550148905c1bbc27303f4a47718e219f87dae7449",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "journal_owner_pid",
+      "file": "src/journal/store.py",
+      "expected_hash": "49ca8611a1c2d101d247c1ccd1b2d6075835ca36133d3b2c9401795ea5ad80f3",
+      "baseline_hash": "49ca8611a1c2d101d247c1ccd1b2d6075835ca36133d3b2c9401795ea5ad80f3",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "last_seq",
+      "file": "src/journal/store.py",
+      "expected_hash": "45f5631a84ff96c6a0211e015e1d172fbb34280de7ee828aace1f8727431e706",
+      "baseline_hash": "8e26ad9f4337f7b47ef0c2148c1b781813975ec18431f9a83f0841ef697936fd",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "load_archived_events",
+      "file": "src/journal/store.py",
+      "expected_hash": "6662e385a7310e78e830b74579c951172e6142ecbe8945cc1dad4630e1cf7601",
+      "baseline_hash": "91fd76c11430bfea0da969550efd491686858a2ba43b653fabc4d71d7b23b727",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\",\"value\":false}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"min_seq\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"since_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"until_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"kinds\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"seqs\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"tail\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"head\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"run_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"agent\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"as_dicts\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1402\"},{\"node\":\"Constant\",\"value\":\"COM-2136\"},{\"node\":\"Constant\",\"value\":\"COM-2137\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "load_events",
+      "file": "src/journal/store.py",
+      "expected_hash": "abfaa4f5d5ad59e4096f33bce05cba4e9a8bb51e229abecc8e8f9d104bc8a612",
+      "baseline_hash": "bd6d0c013a31c7c6e81a8055c02dec139de004bba71146465547bf5734e80295",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\",\"value\":false}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"min_seq\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"since_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"until_ts\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"kinds\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"seqs\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"tail\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"head\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"run_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"agent\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"as_dicts\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-088\"},{\"node\":\"Constant\",\"value\":\"COM-844\"},{\"node\":\"Constant\",\"value\":\"COM-1429\"},{\"node\":\"Constant\",\"value\":\"COM-2689\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "migrate_journal_store",
+      "file": "src/journal/store.py",
+      "expected_hash": "02cb9f46a349012f1af36a5649850f0e63a06c10ca93c1060caf666aafc0936b",
+      "baseline_hash": "aaebbe8ad316fa3cf172e6602c63f47dfcbff327247254dacd95fa417f4ace3c",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"object\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-602\"},{\"node\":\"Constant\",\"value\":\"COM-2136\"},{\"node\":\"Constant\",\"value\":\"COM-2137\"},{\"node\":\"Constant\",\"value\":\"COM-2168\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"(import_duplicate_seq): a seq already taken by a\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "migrate_op_events",
+      "file": "src/journal/store.py",
+      "expected_hash": "26b4ad6e03ae2398fdf877a0bb3b2600d1decf1dba346d43226d68e5e4bb7ecf",
+      "baseline_hash": "0bb705ffd569baea9fc7a89ce26edd815da8d952f57baa761b296a1fdf42cd84",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-842\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "migrate_schema",
+      "file": "src/journal/store.py",
+      "expected_hash": "c3a93a72f889f8ac708d429475620c47c669e91956db92299f278c389b4bd2d9",
+      "baseline_hash": "8e8c882dcd87243ef87600fd1729171dce5818a8a24e1c0f128eaeb4f18d333f",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"attr\":\"Connection\",\"ctx\":{\"node\":\"Load\"},\"node\":\"Attribute\",\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"sqlite3\",\"node\":\"Name\"}},\"arg\":\"conn\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-978\"},{\"node\":\"Constant\",\"value\":\"MOD-004.migrate_schema\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "spill_event",
+      "file": "src/journal/store.py",
+      "expected_hash": "c660ff79c5a3b17fd3d2e090eab0e85bf9cfc949d21babe9aa609eca154c1ae8",
+      "baseline_hash": "7f4d00ab2e326aff06e43a8d1230c7cac4920f3b5c7a08ba7bb953e59b56d104",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"JournalEvent\",\"node\":\"Name\"},\"arg\":\"event\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-844\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.store",
+      "qualname": "take_store_ownership",
+      "file": "src/journal/store.py",
+      "expected_hash": "adb757346b83ae3e349ee7fc0ba98389d25de21ef0bd944ca8632f3c2d9b1d9f",
+      "baseline_hash": "2cf26002ede0344d5ed3c8d9914fc995adcfb9bd3741d5ad9a55cb42b72acd7b",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1148\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.journal.writer",
+      "qualname": "JournalWriter._ensure_continuity",
+      "file": "src/journal/writer.py",
+      "expected_hash": "2fb62a39da9affcc3352b65cf73cdd942a0694915ae76d118f97852f2e7514ef",
+      "baseline_hash": "0d2bdb69fe29b91c0e5ec9e920d3e35da8e6a7f57acc725488dc5869cf9e34a4",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-603\"},{\"node\":\"Constant\",\"value\":\"COM-1401\"},{\"node\":\"Constant\",\"value\":\"COM-2384\"},{\"node\":\"Constant\",\"value\":\"COM-728\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"a journal that is behind its marker may\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.mcp.journal_tools",
+      "qualname": "_deploy_failing",
+      "file": "src/mcp/journal_tools.py",
+      "expected_hash": "36f476f43bdcccd6486163bee6b1da66c85ffb382bb665b48d24c869b084ad6d",
+      "baseline_hash": "0e301839dec7fe3996e0ecc382ac2e56b90d506af795a20ee4d100a26e43b19c",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"CON-073\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.journal_tools",
+      "qualname": "_stand_state",
+      "file": "src/mcp/journal_tools.py",
+      "expected_hash": "5688743222fb60844bab243caac06b2a0896267c73c4947bc4f2bd951b3eb05a",
+      "baseline_hash": "8b9757f8a11952f6925d7a076b64b9c3bcc9a7c850c9fc6dc8ec66d98eb51c59",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-045\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_blue_revision_age",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "76d0d13cbf04849695781150f580153c525f7aa0c50914e507aac375445c8592",
+      "baseline_hash": "35108f218c3a5812df2b2481a4ea023bd4b9f5e7fac4d6b11527e2eea75345b8",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"},\"arg\":\"now\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1021\"},{\"node\":\"Constant\",\"value\":\"COM-1037\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_dropped_log_records_by_process",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "08fa00d38004571fe579f55281e87c5cda91c1404967f40beedcfaf45f9d30dd",
+      "baseline_hash": "8bf51c49ddb81b61526d9484f2729b887107aa996e37b63322348a257808485d",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"},\"arg\":\"now\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-955\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_fold_profile_decisions",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "36e5241a1b1e8ac4d6541f58c6e8a0b9340bcdba5031ad15b10c3a13162016ac",
+      "baseline_hash": "2beabcaf7ad003e40048fcb0aa0fbb8570d1f11a6d307e75f90fe8ebd6f74044",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-037\"},{\"node\":\"Constant\",\"value\":\"COM-915\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_hosts_health",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "3db80c9eae905d41ab8a2c5751c606d6c5ebec243b880a6616d60a2601e2d8dd",
+      "baseline_hash": "170feb1a4da3a11d49565a4e23507bc7a900485e5dca8d1070cc6819ace6f8ac",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-112\"},{\"node\":\"Constant\",\"value\":\"REQ-113\"},{\"node\":\"Constant\",\"value\":\"REQ-124\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"consecutive failed deploys per host; a success resets.; criteria started on a host and not finished yet.\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_last_promotion_failure",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "570791ce2efd6fc2f06990c619306309f291ad44ca6d394f9917e6a10ffc1de5",
+      "baseline_hash": "72a4878eb7bece2531f3034d361917bdc426daa873ca0df9195a15e854db5bea",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1037\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_role_slots_view",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "3831be069bbf95e25d8a688e471465b9e1fe1d7d168c8516bfac530fc533a252",
+      "baseline_hash": "e0caba919e14dc801ad25595738aa508bd1a85ee70988da505af0f13179e630d",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"},\"arg\":\"now\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-595\"},{\"node\":\"Constant\",\"value\":\"COM-1131\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "_worker_permits_view",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "e390eb27eed8631c957529443ac17f6d213ab1e18734148e2d2a930047dc79cf",
+      "baseline_hash": "2e9d16acc96c898c49b644a09483bd29eeccf891c1c1208994aba20fe18c0c14",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"},\"arg\":\"now\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1057\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "agent_health",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "02ce37b5661ccd909f09bf1a73da5f6c281b48418ddf0c89082ae4c4f45e3ceb",
+      "baseline_hash": "46ad64977979f12aa83b510cb0122a879f80a4d3130201a0489871f81300900f",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-955\"},{\"node\":\"Constant\",\"value\":\"COM-976\"},{\"node\":\"Constant\",\"value\":\"COM-1005\"},{\"node\":\"Constant\",\"value\":\"COM-915\"},{\"node\":\"Constant\",\"value\":\"COM-954\"},{\"node\":\"Constant\",\"value\":\"COM-1072\"},{\"node\":\"Constant\",\"value\":\"COM-378\"},{\"node\":\"Constant\",\"value\":\"COM-1010\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\").; projections come from the shared loaded copy; .\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "dropped_log_kinds_by_process",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "c08f9533815133dd9aa5b0564a57cbb58856f004e2931b092a7f34866b785f69",
+      "baseline_hash": "e68198993882ac905d54956c054045280eaadddd6ed3d4fc6e9bd6143392e48f",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"},\"arg\":\"now\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-955\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.registry_tools",
+      "qualname": "pipeline_status",
+      "file": "src/mcp/registry_tools.py",
+      "expected_hash": "3bf679e7c4ac612bf4922dbcc3802a40d809de41b819cc0400df17e0ed549815",
+      "baseline_hash": "66eb51a95ef1f8ad63dd70d60fc7c7344172e2297a92dbeb669e641957864123",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"WID-102\"},{\"node\":\"Constant\",\"value\":\"WID-091\"},{\"node\":\"Constant\",\"value\":\"COM-941\"},{\"node\":\"Constant\",\"value\":\"COM-1113\"},{\"node\":\"Constant\",\"value\":\"COM-1383\"},{\"node\":\"Constant\",\"value\":\"COM-1854\"},{\"node\":\"Constant\",\"value\":\"COM-1855\"},{\"node\":\"Constant\",\"value\":\"COM-2266\"},{\"node\":\"Constant\",\"value\":\"REQ-190\"},{\"node\":\"Constant\",\"value\":\"COM-921\"},{\"node\":\"Constant\",\"value\":\"COM-2621\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"preserve the cause instead of presenting a pause as a stop.; the newest beat by time, not the last one stored.; a task failed at the provider and not re-queued; .\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.runtime_tools",
+      "qualname": "_fetch",
+      "file": "src/mcp/runtime_tools.py",
+      "expected_hash": "d567267372b82ee9ae1bb2776b73dc49232bd122beb4dcf6c1a945c8ee267e8a",
+      "baseline_hash": "a44435f54259f0695592c30e52a33c7a12e0d0a7e9da4b601baeacc053b648c5",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"clauses\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"params\",\"node\":\"arg\"}],\"kw_defaults\":[null,{\"node\":\"Constant\"}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"limit\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"before\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.mcp.runtime_tools",
+      "qualname": "query_runtime",
+      "file": "src/mcp/runtime_tools.py",
+      "expected_hash": "53f3ba8c2774f30ce405f520e07b9838cc60213f345ec1d94611fd2140a9d56c",
+      "baseline_hash": "65b4c0b218de1063a6b84f3cd32eb5d30b64baca260bd7dbe5253f460fd75675",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"_DEFAULT_LIMIT\",\"node\":\"Name\"},{\"node\":\"Constant\"}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"operation\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"outcome\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"run_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"level\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"since\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"until\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"exclude_events\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"event\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"signature\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"limit\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"cursor\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-843.query_runtime\"},{\"node\":\"Constant\",\"value\":\"COM-985\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.mcp.runtime_tools",
+      "qualname": "summarize_runtime",
+      "file": "src/mcp/runtime_tools.py",
+      "expected_hash": "ccf2388037320160e5284541cca3dff4478f854479ce70610708cb34a2dfbfeb",
+      "baseline_hash": "b23eeee65756b7b0b7be923e2beaef4695f8a3256b5d2b893d297aee82b3b853",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"_DEFAULT_BIN_SECONDS\",\"node\":\"Name\"}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"run_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"since\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"until\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"bin_seconds\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-555.summarize_runtime\"},{\"node\":\"Constant\",\"value\":\"WID-100\"},{\"node\":\"Constant\",\"value\":\"COM-915\"},{\"node\":\"Constant\",\"value\":\"COM-985\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.mcp.sse_journal",
+      "qualname": "JournalSseBridge._poll_once",
+      "file": "src/mcp/sse_journal.py",
+      "expected_hash": "20bd6843fc7cbe4e909a4b03db61da958a23177c5a637ba4d59eacd0c104a37b",
+      "baseline_hash": "795ac8719dda4f1d0d16ffc8ad3e63fabfc04e37c7fc8b6600bd21c71359e0da",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.mcp.validator",
+      "qualname": "_check_planner_prompt_cost",
+      "file": "src/mcp/validator.py",
+      "expected_hash": "cc41914e1d0e46e899408bceb1e83ecc393dc9d9ee41274e50ba147b170a38d0",
+      "baseline_hash": "a92a587160033f52f4e12b05e068b79b35065129b2261d596e6aa67a2117f97b",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"ValidationReport\",\"node\":\"Name\"},\"arg\":\"report\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"arg\":\"project_path\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-809\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.memory.episodic",
+      "qualname": "EpisodicProvider.index_new",
+      "file": "src/memory/episodic.py",
+      "expected_hash": "82dd95efcfc1b4a7c9ffb61d004911778fc202cf96edb742c5624fbad8c74ed6",
+      "baseline_hash": "618721c792de0211a843e4b67ece0f6c704c7cf65e175dae31a12b3707424ea8",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1851\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.memory.episodic",
+      "qualname": "EpisodicProvider.search",
+      "file": "src/memory/episodic.py",
+      "expected_hash": "60f720d9def61052e60f466f9d6692e93852170f624a6f70b23a04150506423e",
+      "baseline_hash": "60f720d9def61052e60f466f9d6692e93852170f624a6f70b23a04150506423e",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"query\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"arg\":\"k\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\",\"value\":5}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.memory.episodic",
+      "qualname": "EpisodicProvider.seqs_for_elements",
+      "file": "src/memory/episodic.py",
+      "expected_hash": "1fd6dceddab5a5b36e672e5aeb42e99f984f9a7cc57263ce4c95e40edd1bef7f",
+      "baseline_hash": "1fd6dceddab5a5b36e672e5aeb42e99f984f9a7cc57263ce4c95e40edd1bef7f",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Iterable\",\"node\":\"Name\"}},\"arg\":\"elements\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"set\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.methodology.gate_review",
+      "qualname": "read_rounds",
+      "file": "src/methodology/gate_review.py",
+      "expected_hash": "61e3f332ccd6eb96fc3acf7a79756c1d80d7a7295ad766019d39701a2f7df884",
+      "baseline_hash": "0b6c167b51269d3835863a68f53cd4146f53cdc52365454e97938f8d8b42e736",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"GateDecisionJournal\",\"node\":\"Name\"},\"arg\":\"journal\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\"}],\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"target\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"MediationRound\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-146\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "policies",
+      "captured": true
+    },
+    {
+      "module": "src.storage.archive",
+      "qualname": "_deprecated_at",
+      "file": "src/storage/archive.py",
+      "expected_hash": "670608ad7d7d381f383035cd309a5fd29d1553104cb12a381dcef31518c14b8b",
+      "baseline_hash": "5b0b1b459a264b2b566561b2df918ea2ef0b18d0e74952a8036b28b8284bbdba",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element_id\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"fallback\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"datetime\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": false,
+      "component": "model",
+      "captured": true
+    },
+    {
+      "module": "src.storage.content_store",
+      "qualname": "ContentStore.exists",
+      "file": "src/storage/content_store.py",
+      "expected_hash": "318ed618dccc7c4bc00fac1528c8360acf6d96b7cd53cb1935bbfd13c3bd6b46",
+      "baseline_hash": "318ed618dccc7c4bc00fac1528c8360acf6d96b7cd53cb1935bbfd13c3bd6b46",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"sha\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\",\"value\":\"text\"},{\"node\":\"Constant\",\"value\":\".md\"}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Mode\",\"node\":\"Name\"},\"arg\":\"mode\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"suffix\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.content_store",
+      "qualname": "ContentStore.get",
+      "file": "src/storage/content_store.py",
+      "expected_hash": "0def152bb6d27cdeb7249e368b8f8784fa302a439b973b95b840e32afd242e2a",
+      "baseline_hash": "0def152bb6d27cdeb7249e368b8f8784fa302a439b973b95b840e32afd242e2a",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"sha\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\",\"value\":\"text\"},{\"node\":\"Constant\",\"value\":\".md\"}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Mode\",\"node\":\"Name\"},\"arg\":\"mode\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"suffix\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bytes\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.content_store",
+      "qualname": "ContentStore.get_ext",
+      "file": "src/storage/content_store.py",
+      "expected_hash": "fa299750877bf3937956bda06a6f2444b59e3e7f05e28821033281e87270d350",
+      "baseline_hash": "fa299750877bf3937956bda06a6f2444b59e3e7f05e28821033281e87270d350",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"sha\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.content_store",
+      "qualname": "ContentStore.put",
+      "file": "src/storage/content_store.py",
+      "expected_hash": "7d753b675af26e4640615d297e7e32ef13ce16620c4a1170d7e37aaa6c93cf60",
+      "baseline_hash": "7d753b675af26e4640615d297e7e32ef13ce16620c4a1170d7e37aaa6c93cf60",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bytes\",\"node\":\"Name\"}},\"arg\":\"data\",\"node\":\"arg\"}],\"kw_defaults\":[{\"node\":\"Constant\",\"value\":\".md\"},{\"node\":\"Constant\",\"value\":\"bin\"}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"suffix\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"ext\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "FilesystemStorage._fingerprint_aspects",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "7d032dfb261fae13be9979740c3d5fede3734c0178eca659d98754aa388e67a4",
+      "baseline_hash": "7d032dfb261fae13be9979740c3d5fede3734c0178eca659d98754aa388e67a4",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"stamps\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "FilesystemStorage._rebuild_index",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "5dcf7f3c8db017dfc0fdfcbafae89da8de114217f889594bf5f2a4f1217b8014",
+      "baseline_hash": "5dcf7f3c8db017dfc0fdfcbafae89da8de114217f889594bf5f2a4f1217b8014",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+          "{\"ctx\":{\"node\":\"Load\"},\"id\":\"_counted_rebuild\",\"node\":\"Name\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "FilesystemStorage.apply_changed_files",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "a6e566d538a9cc623a5d50989227af02e1d01300d3136ef1873323729aa352cd",
+      "baseline_hash": "de00dd85d8e5f9ae79f656de1a7d6bf4522effdb5b292f7707618931967e8a23",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"paths\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"fingerprint\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-922\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"copy-on-write: the batch is applied to copies\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "FilesystemStorage.read_element",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "a5bb9c5b3e548bbccb559443c1ae3eb23cac79b921d2255a5bb85284eb5b283f",
+      "baseline_hash": "79647951d11dfc5ac2d8b74f7cbc7406befa025363b2bf59e2187a720960c41e",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element_id\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"Element\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"},{\"node\":\"Constant\",\"value\":\"COM-551\"},{\"node\":\"Constant\",\"value\":\"COM-2685\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"MOD-004.read_element\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"storage_level\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "FilesystemStorage.refresh_if_changed",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "10753d1915389bcb5030731ae2a521bc671db90d0d7da8e870f0eed97d994a5b",
+      "baseline_hash": "3771a644b2d0366a62e24529fa8d71ea835ccbd62b16f92d844dc2545d15b69a",
+      "signature": {
+        "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1136\"},{\"node\":\"Constant\",\"value\":\"COM-1715\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "_fast_parse_file",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "d7efd1da0a1fc3d8e946f574459b9e930a692fea39386b7d302c438dbfae5092",
+      "baseline_hash": "23af66fb1b707fc11c61bee556e9c01f8bdea30d06717ea1c2bc34d54af27b77",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"md_file\",\"node\":\"arg\"},{\"annotation\":{\"node\":\"Constant\",\"value\":\"ParseSchema | None\"},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"ElementSummary\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"FIE-027\"},{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.filesystem",
+      "qualname": "_fast_parse_file_with_base",
+      "file": "src/storage/filesystem.py",
+      "expected_hash": "3dce22875a0a697b9cd99bb10ceeabe10ef5df512cd79df384d8cbeaf674c570",
+      "baseline_hash": "3dce22875a0a697b9cd99bb10ceeabe10ef5df512cd79df384d8cbeaf674c570",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"arg\":\"args\",\"node\":\"arg\"},{\"annotation\":{\"node\":\"Constant\",\"value\":\"ParseSchema | None\"},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"ElementSummary\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.parser",
+      "qualname": "classify_frontmatter_keys",
+      "file": "src/storage/parser.py",
+      "expected_hash": "cc6dc2ce28dbe85cfa8f8e05296cdf804e768cc70e8cd1a0a842c5198ee38a9c",
+      "baseline_hash": "78ac84ca29ea3d3bdc4bcfa7047e92760908f091d85a10b000dc5edfdc5b4740",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"},\"arg\":\"fm\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"ParseSchema\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": false,
+      "component": "model",
+      "captured": false
+    },
+    {
+      "module": "src.storage.trace_config",
+      "qualname": "get_trace",
+      "file": "src/storage/trace_config.py",
+      "expected_hash": "5e5144bd68459dab6309d8c9ce6c587bcc5374a18af520deac711c3e0b31ea95",
+      "baseline_hash": "87eabc015bf56701180e59034529bc33c3ec24bb8b72be422bfb00bbbe2f9e13",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[null,null],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"host\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-569\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.trace_config",
+      "qualname": "list_trace",
+      "file": "src/storage/trace_config.py",
+      "expected_hash": "91763a022c33849345551697d0fb3dcf65722ff47d10faf895c3dcae36a3e147",
+      "baseline_hash": "7b879889b15cb23014f318e7658bf953704d091be39c57404dcb720a8b83aaa3",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"host\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1327\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.storage.trace_config",
+      "qualname": "set_trace",
+      "file": "src/storage/trace_config.py",
+      "expected_hash": "037cfb4e3660c86db384ad96a2eda73f37ee4f9c8117f89cce3afc0712c65bc9",
+      "baseline_hash": "34b81a9f352912d37549a258937e7d5f3dee57813acdcb3a997548ce3c71f950",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}},\"arg\":\"project_path\",\"node\":\"arg\"}],\"kw_defaults\":[null,null,null,{\"node\":\"Constant\",\"value\":true},{\"node\":\"Constant\"}],\"kwonlyargs\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"host\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"level\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"flag\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"float\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"ttl\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-569\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.tracing",
+      "qualname": "_log_writer_outcome",
+      "file": "src/tracing.py",
+      "expected_hash": "9b69016c3ac2f8c1c6efb38089200fa2aa4ff192477e112446c341637d4da6d5",
+      "baseline_hash": "b83abe9ae4c604f154f48bedade4f11b3c33aa607381c6cca832bf60765d9627",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"arg\":\"item\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"outcome\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"BaseException\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"exc\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"node\":\"Constant\"}",
+        "async": false,
+        "decorators": []
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    },
+    {
+      "module": "src.tracing",
+      "qualname": "emit_op_event",
+      "file": "src/tracing.py",
+      "expected_hash": "3313b54591b593b388e8955940b5fad55b59c2ae43bd28b57a4f8095036db92e",
+      "baseline_hash": "7bef2844e33e1b70c60efc0bd7645a168f0d06b0bd2ad9cb2aff9147f4bc5c32",
+      "signature": {
+        "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"event\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"level\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"message\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"arg\":\"payload\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"kw_defaults\":[{\"node\":\"Constant\"},{\"node\":\"Constant\"},{\"node\":\"Constant\",\"value\":false}],\"kwarg\":{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"},\"arg\":\"fields\",\"node\":\"arg\"},\"kwonlyargs\":[{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"element_id\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"operation\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"},\"arg\":\"element_in_model\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
+        "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}",
+        "async": false,
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-547.emit_op_event\"},{\"node\":\"Constant\",\"value\":\"COM-954\"},{\"node\":\"Constant\",\"value\":\"COM-844\"},{\"node\":\"Constant\",\"value\":\"COM-1147\"},{\"node\":\"Constant\",\"value\":\"COM-1047\"},{\"node\":\"Constant\",\"value\":\"COM-758\"},{\"node\":\"Constant\",\"value\":\"COM-758.emit_op_event\"},{\"node\":\"Constant\",\"value\":\"COM-897\"},{\"node\":\"Constant\",\"value\":\"REQ-088\"},{\"node\":\"Constant\",\"value\":\"COM-900\"},{\"node\":\"Constant\",\"value\":\"COM-1371\"},{\"node\":\"Constant\",\"value\":\"COM-1296\"},{\"node\":\"Constant\",\"value\":\"COM-1446\"},{\"node\":\"Constant\",\"value\":\"COM-2029\"},{\"node\":\"Constant\",\"value\":\"COM-2085\"},{\"node\":\"Constant\",\"value\":\"COM-2168\"},{\"node\":\"Constant\",\"value\":\"COM-642\"},{\"node\":\"Constant\",\"value\":\"REQ-218\"},{\"node\":\"Constant\",\"value\":\"COM-2523\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}},{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"filtered events skip host discovery.\"}}],\"node\":\"Call\"}"
+        ]
+      },
+      "critical": true,
+      "component": "tracestorage",
+      "captured": false
+    }
+  ]
+}

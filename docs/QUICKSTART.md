@@ -2,16 +2,69 @@
 
 Get from zero to a structured specification in 5 minutes.
 
+<!-- @implements COM-2053 -->
+> **Beta.** This is a beta version. Feedback and problems can be discussed at info@radianceteam.com. Active testers receive the commercial plugin free of charge.
+
 ## 1. Install
 
 ```bash
 pip install spec-editor
 ```
 
+Type `spec-editor` in a terminal and pick an action from the menu (arrows and
+Enter, a number shortcut, Esc or `q` to leave). Without a TTY, or with
+`--no-menu`, it prints the usage text. On Windows terminals, or wherever cursor
+control is unavailable, the menu switches to numbered prompts with the same
+actions. Actions that need arguments (for example `source add`) print the exact
+command line instead of running it, so you can copy it.
+
+### Release check
+
+<!-- @implements COM-2851 -->
+
+Spec Editor looks for a newer final release in the background, at most once per
+interval per machine (one hour by default). It reads only
+`https://pypi.org/pypi/spec-editor/json`, also for a repository install, and the
+request sends only the package name. The result is kept in
+`~/.spec-editor/release_check.json` (`SPEC_EDITOR_HOME` moves that directory).
+
+To turn the check off, set `release_check: false` in the project's `local.yaml`,
+or set the environment variable `SPEC_EDITOR_RELEASE_CHECK=0` (it overrides
+`local.yaml`). No request is then made and no newer version is reported.
+`release_check_interval_s` in `local.yaml` changes the interval, in seconds.
+
+### Update
+
+<!-- @implements COM-2853 -->
+
+```bash
+spec-editor update
+```
+
+It updates only the spec-editor package, to the newer version the release check
+found, in the environment it is installed in:
+
+- installed from PyPI (pip, uv, pipx or `uv tool`): exactly that version;
+- installed from the repository: it fetches the tags, moves fast-forward to the
+  tag `v<version>` and reinstalls the tree. With local changes (untracked files
+  included) it refuses and shows the commands.
+
+Before the update counts, a new process imports the new version and checks the
+version it reports; otherwise the previous version is restored or kept. In a
+container, without write access, or while a server of the project is bound to
+another address than localhost, it only shows the commands to run. Restart
+running servers after `spec-editor update`.
+
+The local web server of `spec-editor ui` offers the same update on
+`/api/update`, to its own page only. It lists running work and waits for it
+unless you choose to update now, then restarts the project's HTTP servers and
+itself on the same port. A failed or refused update returns its output and the
+old version keeps running. A server run by a supervisor is not updated this way.
+
 ## 2. Create a project
 
 ```bash
-spec-editor init my-project --with-example
+spec-editor init -p my-project --with-example
 cd my-project
 ```
 
@@ -24,19 +77,51 @@ template does), `init` also proposes a starter `agents.yaml` instantiated
 from those roles instead of the generic two-agent default — see
 [MIGRATION-1.4.md](MIGRATION-1.4.md) §3.
 
-## 3. Run the agents
+## 3. Open the web interface
 
 ```bash
-spec-editor run
+spec-editor ui
 ```
 
-Two AI agents (DeepSeek Reasoner) discuss the requirements and produce
-a structured specification in `aspects/`. They create modules, scenarios,
-data models, UI, metrics, and non-functional requirements.
+`spec-editor ui` serves the web interface, prints its address from the
+project's registry record and opens your browser.
 
-> **Requires API key.** Set `DEEPSEEK_API_KEY` in `.env` or environment.
-> Have a Claude Code subscription instead? Set `provider: claude-code` in
-> `agents.yaml` and skip the API key — see [FAQ.md](FAQ.md).
+### Analyse a source
+
+<!-- @implements COM-613 -->
+<!-- @implements COM-2391 -->
+<!-- @implements COM-598 -->
+
+Configure your own provider in `local.yaml` (see
+[Configuration](../README.md#configuration)), then add and analyse a source:
+
+```bash
+spec-editor source add --file source/readme.md
+spec-editor source list
+```
+
+This open-source path writes elements and links to the model and puts questions
+in the Inbox. Every added source is analysed on its own once a provider is
+configured; there is no per-source command or MCP tool.
+
+With the [commercial plugin](https://spec-editor.com), configure accounts in
+the project's `local.yaml`, log in with that account and run
+`spec-editor agents start`.
+
+### Putting spec-editor on an existing code project
+
+<!-- @implements COM-2018 -->
+Already have code but no spec? Reengineering of an existing code project is part
+of the free version. In the folder with your code, `spec-editor init` creates the
+project, then `spec-editor reengineer` builds the model from the code:
+
+```bash
+spec-editor init
+spec-editor reengineer
+```
+
+`spec-editor init` gives you a valid empty model, so you can also fill it by hand
+(`spec-editor validate` checks it as you go).
 
 ## 4. See the result
 
@@ -48,11 +133,8 @@ spec-editor validate # Check for errors
 
 `spec-editor view` renders a static Mermaid page of the graph and opens it in
 the browser. The full web UI described in the
-[README](../README.md#web-ui-experimental) — a left sidebar (Reqs/Agents),
-a grouped view switcher (Spec/Agents), a pannable/zoomable diagram, a
-Chat tab to talk to an agent from the browser, and create/edit/delete for
-elements — is served with `make web` on the fixed port
-http://127.0.0.1:3080 next to the MCP server on 8088.
+[README](../README.md#web-ui) is served by `spec-editor ui`;
+use the address it prints.
 
 ## 5. Try the demo (no API key needed)
 
@@ -61,7 +143,7 @@ spec-editor demo
 ```
 
 Opens a pre-generated bookstore specification in your browser.
-See what the output looks like before you run the agents.
+See what the output looks like before you build your own.
 
 ## 6. Connect to your AI coding agent
 
@@ -69,7 +151,7 @@ See what the output looks like before you run the agents.
 spec-editor mcp &    # Start MCP server in background
 ```
 
-Add to your agent's MCP config (`.mcp.json`):
+Add to the workspace-root `.mcp.json` (git-ignored; the VS Code extension writes it for you):
 
 ```json
 {
@@ -109,8 +191,8 @@ open a run's inspector for a before/after per element, right next to the
 tree.
 
 A commercial plugin can extend this same `--run`/`--change`/`--element`
-scope further — see the "Pro plugin" section in the
-[README](../README.md#pro-plugin).
+scope further — see the "plugin" section in the
+[README](../README.md#commercial-plugin).
 
 ## What's next
 

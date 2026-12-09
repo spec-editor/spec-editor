@@ -1,14 +1,24 @@
 """Parser for .md files with YAML frontmatter for requirements elements."""
 
+from __future__ import (
+    annotations,  # operator hotfix 20.10 (import cycle, Codex task 22)
+)
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import (
+    TYPE_CHECKING,  # operator hotfix 20.10 (import cycle, Codex task 22)
+    Any,
+)
 
 import frontmatter
 
 from src.config import get_logger
-from src.config.methodology import Methodology
+from src.tracing import implements
+
+if TYPE_CHECKING:  # operator hotfix 20.10 (import cycle, Codex task 22): Methodology is only an annotation here; a runtime import closes a cycle via src.journal
+    from src.config.methodology import Methodology
 from src.storage.models import (
     Element,
     ElementStatus,
@@ -47,13 +57,17 @@ class ParseSchema:
       ``get_relationship_type``).
     - ``attributes_by_type``: ``(aspect, element_type) -> {declared attribute
       names}``, used to recognize methodology-declared attributes.
+    - ``common_attribute_names``: attribute names declared once in
+      ``common_attributes`` (COM-537) and available on every element
+      regardless of its aspect/element_type — e.g. ``operations``, ``trace``.
     """
 
     relationship_types: frozenset[str]
     attributes_by_type: Mapping[tuple[str, str], frozenset[str]]
+    common_attribute_names: frozenset[str] = frozenset()
 
     @staticmethod
-    def from_methodology(methodology: Methodology) -> "ParseSchema":
+    def from_methodology(methodology: Methodology) -> ParseSchema:
         relationship_types: set[str] = set()
         attributes_by_type: dict[tuple[str, str], frozenset[str]] = {}
         for aspect in methodology.aspects:
@@ -63,14 +77,18 @@ class ParseSchema:
                 attributes_by_type[(aspect.name, et.name)] = frozenset(
                     attr.name for attr in et.attributes
                 )
+        common_attribute_names = frozenset(
+            attr.name for attr in methodology.common_attributes
+        )
         return ParseSchema(
             relationship_types=frozenset(relationship_types),
             attributes_by_type=attributes_by_type,
+            common_attribute_names=common_attribute_names,
         )
 
 
 def find_attribute_collisions(
-    attributes: Mapping[str, Any], schema: "ParseSchema | None" = None
+    attributes: Mapping[str, Any], schema: ParseSchema | None = None
 ) -> list[str]:
     """Return the `attributes` keys that would corrupt another top-level
     frontmatter key if written flat: names that collide with a core Element
@@ -81,27 +99,35 @@ def find_attribute_collisions(
     return [key for key in attributes if key in core_fields or key in rel_types]
 
 
+#: Frontmatter key of the element verification time (COM-2397); always an attribute.
+TESTED_AT_ATTR = "tested_at"
+
+
 def _is_attribute_key(
     key: str,
     value: Any,
     aspect: str,
     element_type: str,
-    schema: "ParseSchema | None",
+    schema: ParseSchema | None,
 ) -> bool:
     """Classify a top-level frontmatter key (already known not to be a core
     field) as an attribute (True) or a relationship (False).
 
     Order:
-    1. If `schema` declares `key` as an attribute of (aspect, element_type):
-       attribute.
-    2. Else if `schema` declares `key` as a relationship type name:
+    1. If `schema` declares `key` as a common attribute (COM-537, available
+       on every element regardless of aspect/element_type): attribute.
+    2. Else if `schema` declares `key` as an attribute of (aspect,
+       element_type): attribute.
+    3. Else if `schema` declares `key` as a relationship type name:
        relationship.
-    3. Otherwise (no schema, or an unclassified key): legacy shorthand — a
+    4. Otherwise (no schema, or an unclassified key): legacy shorthand — a
        ``str`` or a ``list`` whose items are all ``str`` is a relationship
        (unchanged behavior for existing files); anything else (int, float,
        bool, dict, list with non-str items, None) is an attribute.
     """
     if schema is not None:
+        if key in schema.common_attribute_names:
+            return True
         declared = schema.attributes_by_type.get((aspect, element_type), frozenset())
         if key in declared:
             return True
@@ -113,7 +139,7 @@ def _is_attribute_key(
     return not (isinstance(value, list) and all(isinstance(v, str) for v in value))
 
 
-def parse_md_file(path: Path, schema: "ParseSchema | None" = None) -> Element:
+def parse_md_file(path: Path, schema: ParseSchema | None = None) -> Element:
     """Read a .md file and return an Element.
 
     Raises:
@@ -132,7 +158,7 @@ def parse_md_file(path: Path, schema: "ParseSchema | None" = None) -> Element:
     return frontmatter_to_element(fm, content, schema=schema)
 
 
-def parse_md_text(text: str, schema: "ParseSchema | None" = None) -> Element:
+def parse_md_text(text: str, schema: ParseSchema | None = None) -> Element:
     """Like :func:`parse_md_file`, but parses from an in-memory string.
 
     Used by ``src.diff`` to reconstruct an :class:`Element` from a stored
@@ -148,7 +174,7 @@ def parse_md_text(text: str, schema: "ParseSchema | None" = None) -> Element:
 
 
 def write_md_file(
-    path: Path, element: Element, schema: "ParseSchema | None" = None
+    path: Path, element: Element, schema: ParseSchema | None = None
 ) -> None:
     """Write an Element to a .md file with YAML frontmatter.
 
@@ -163,9 +189,8 @@ def write_md_file(
         f.write(frontmatter.dumps(post))
 
 
-def element_to_frontmatter(
-    element: Element, schema: "ParseSchema | None" = None
-) -> dict:
+@implements("COM-2902")
+def element_to_frontmatter(element: Element, schema: ParseSchema | None = None) -> dict:
     """Convert an Element to a dict for YAML frontmatter.
 
     Core model fields are written first (unchanged format). Any type-specific
@@ -175,7 +200,7 @@ def element_to_frontmatter(
     available) a declared relationship type is dropped — with a warning —
     rather than silently corrupting that other key on the next read.
     """
-    data = {}
+    data: dict[str, Any] = {}
 
     data["aspect"] = element.aspect
     data["element_type"] = element.element_type
@@ -200,7 +225,10 @@ def element_to_frontmatter(
         data["tags"] = element.tags
 
     if element.provenance is not None:
-        data["provenance"] = element.provenance.model_dump()
+        prov_data = element.provenance.model_dump()
+        if not prov_data.get("sources"):
+            prov_data.pop("sources", None)
+        data["provenance"] = prov_data
 
     if element.derived_from:
         data["derived_from"] = element.derived_from
@@ -228,13 +256,17 @@ def element_to_frontmatter(
     return data
 
 
-def frontmatter_to_element(
-    fm: dict, content: str, schema: "ParseSchema | None" = None
-) -> Element:
-    """Create an Element from a frontmatter dict and markdown body."""
+@implements("COM-508")
+def classify_frontmatter_keys(
+    fm: dict, schema: ParseSchema | None = None
+) -> tuple[dict[str, Any], dict]:
+    """Classify frontmatter keys: attribute / relationship / shorthand relationship.
 
-    _KNOWN_FIELDS = set(_FRONTMATTER_FIELDS)
 
+    Single rule set shared by ``frontmatter_to_element`` and the index fast
+    path. Returns ``(attributes, relationships_raw)`` where relationships_raw
+    maps rel type -> list of entry dicts (shorthand keys already normalized).
+    """
     aspect = fm.get("aspect", "")
     element_type = fm.get("element_type", "")
 
@@ -244,22 +276,57 @@ def frontmatter_to_element(
     relationships_raw: dict = dict(fm.get("relationships", {}) or {})
     attributes: dict[str, Any] = {}
 
+    # SRC-BUG-1631: the verification time is an attribute, never a relationship;
+    # a legacy ``relationships: {tested_at: [{target: <ts>}]}`` record becomes one.
+    legacy_tested_at = relationships_raw.pop(TESTED_AT_ATTR, None)
+    if legacy_tested_at:
+        first = (
+            legacy_tested_at[0]
+            if isinstance(legacy_tested_at, list)
+            else legacy_tested_at
+        )
+        stamp = first.get("target") if isinstance(first, dict) else first
+        if stamp:
+            attributes[TESTED_AT_ATTR] = stamp
+
     for key, value in fm.items():
-        if key in _KNOWN_FIELDS:
+        if key in _FRONTMATTER_FIELDS:
+            continue
+        if key == TESTED_AT_ATTR:
+            attributes[key] = value
             continue
         if _is_attribute_key(key, value, aspect, element_type, schema):
             attributes[key] = value
             continue
-        # Relationship shorthand — normalize to entry-dict list form.
+        # Relationship shorthand — normalize to entry-dict list form; the
+        # role defaults to the key so both parse paths build the same entry.
         if isinstance(value, dict):
-            relationships_raw[key] = [value]
+            relationships_raw[key] = [{"role": key, **value}]
         elif isinstance(value, list):
             relationships_raw[key] = [
-                v if isinstance(v, dict) else {"role": key, "target": v}
+                {"role": key, **v}
+                if isinstance(v, dict)
+                else {"role": key, "target": v}
                 for v in value
             ]
         elif isinstance(value, str):
             relationships_raw[key] = [{"role": key, "target": value}]
+    return attributes, relationships_raw
+
+
+@implements("COM-2348", "COM-2902")
+def frontmatter_to_element(
+    fm: dict, content: str, schema: ParseSchema | None = None
+) -> Element:
+    """Create an Element from a frontmatter dict and markdown body.
+
+
+    An empty list key written without a value (YAML null) reads as [].
+    """
+
+    aspect = fm.get("aspect", "")
+    element_type = fm.get("element_type", "")
+    attributes, relationships_raw = classify_frontmatter_keys(fm, schema)
 
     relationships: dict[str, list[RelationshipEntry]] = {}
     if relationships_raw:
@@ -272,7 +339,16 @@ def frontmatter_to_element(
 
     # Parse provenance
     provenance_raw = fm.get("provenance")
-    provenance = Provenance(**provenance_raw) if provenance_raw else None
+    if provenance_raw:
+        if (
+            isinstance(provenance_raw, dict)
+            and "sources" in provenance_raw
+            and provenance_raw.get("sources") is None
+        ):
+            provenance_raw = {**provenance_raw, "sources": []}
+        provenance = Provenance(**provenance_raw)
+    else:
+        provenance = None
 
     # Parse implementation_architect decisions (optional structured block)
     impl_architect = fm.get("implementation_architect")
@@ -284,12 +360,12 @@ def frontmatter_to_element(
         title=fm.get("title", ""),
         status=ElementStatus(fm.get("status", "draft")),
         parent=fm.get("parent"),
-        children=fm.get("children", []),
+        children=fm.get("children") or [],
         relationships=relationships,
-        tags=fm.get("tags", []),
+        tags=fm.get("tags") or [],
         provenance=provenance,
-        derived_from=fm.get("derived_from", []),
-        covered_by=fm.get("covered_by", []),
+        derived_from=fm.get("derived_from") or [],
+        covered_by=fm.get("covered_by") or [],
         implementation_architect=impl_architect,
         attributes=attributes,
         content=content.strip(),

@@ -10,7 +10,6 @@ References:
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -21,7 +20,6 @@ from src.ui.adapters.base import (
     GitCommit,
     IEditorAdapter,
     ProjectInfo,
-    SCMFileState,
 )
 
 

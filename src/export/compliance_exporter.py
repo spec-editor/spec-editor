@@ -176,13 +176,13 @@ class ComplianceExporter:
         """Return a text summary of the compliance matrix."""
         stats = self.compute_coverage(controls, evidences)
         lines = [
-            f"Compliance Traceability Matrix",
-            f"",
+            "Compliance Traceability Matrix",
+            "",
             f"Regulations: {len(regulations)}",
             f"Controls: {len(controls)}",
             f"Evidence items: {len(evidences)}",
             f"Coverage: {stats['coverage_ratio']:.0%} ({stats['covered_controls']}/{stats['total_controls']})",
-            f"",
+            "",
         ]
         for reg in regulations:
             lines.append(f"  {reg.id}: {reg.title}")

@@ -1,0 +1,11 @@
+{
+  "name": "spec-editor",
+  "version": "2.0.0",
+  "description": "Specification-driven development: read, write and trace the project model from Claude Code over MCP.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/spec-editor/spec-editor",
+  "repository": "https://github.com/spec-editor/spec-editor",
+  "documentation": "https://github.com/spec-editor/spec-editor/blob/main/docs/QUICKSTART.md",
+  "support": "https://github.com/spec-editor/spec-editor/issues",
+  "skills": "./plugin-skills"
+}

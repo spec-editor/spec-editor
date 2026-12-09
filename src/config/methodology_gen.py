@@ -22,8 +22,8 @@ invariant part spec-editor's own code depends on by name). This module
    aspects instead, since a generated methodology has none of the
    catalog's own domain aspects.
 4. Restricts every role's ``skills`` to the package's own offered skill
-   list (``data/skills.yaml``) — an invented skill name is silently
-   dropped, never trusted.
+   list (the ``data/skills/`` SKILL.md catalog) — an invented skill name
+   is silently dropped, never trusted.
 5. Validates the merged result via ``Methodology.model_validate`` (every
    existing validator runs: declared parents, role-aspect references,
    core-field collisions) and :func:`~src.config.methodology.check_kernel`
@@ -41,8 +41,7 @@ run without ``--generate-methodology --yes``.
 
 from __future__ import annotations
 
-import time
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -54,8 +53,9 @@ from src.config.methodology import (
     check_kernel,
     load_kernel,
 )
-from src.journal.llm_calls import emit_llm_call
+from src.llm.gateway import gateway_complete
 from src.providers.base import LLMProvider, Message, MessageRole
+from src.tracing import implements
 from src.utils.yaml_repair import safe_load_lenient
 
 _MAX_ATTEMPTS = 2
@@ -83,26 +83,32 @@ class GeneratedMethodology(BaseModel):
 
 
 # ======================================================================
-# Offered skills (from the package's own data/skills.yaml — never
+# Offered skills (from the package's own data/skills/ catalog — never
 # hardcoded, so this module names no methodology-specific vocabulary)
 # ======================================================================
 
 
+@implements("COM-051")
 def _offered_skills() -> list[str]:
-    from src.config._data_path import data_path
+    """The shipped catalog's skill names, read from its ``SKILL.md`` files.
 
-    path = data_path("skills.yaml")
-    if not path.is_file():
+    Front matter only (:func:`~skills_memory.skill_md.load_skill_metadata`)
+    — the offered list needs names, never prompt bodies.
+
+
+    """
+    from src.config._data_path import data_path
+    from src.delegation.skill_md import SKILL_MD_FILENAME, load_skill_metadata
+
+    catalog = data_path("skills")
+    if not catalog.is_dir():
         return []
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
-        return []
-    return [
-        s["name"]
-        for s in (data.get("skills") or [])
-        if isinstance(s, dict) and s.get("name")
-    ]
+    names: list[str] = []
+    for skill_md in sorted(catalog.glob(f"*/{SKILL_MD_FILENAME}")):
+        name = load_skill_metadata(skill_md).get("name")
+        if name:
+            names.append(name)
+    return names
 
 
 # ======================================================================
@@ -135,6 +141,8 @@ aspects:
   - name: <slug, e.g. "compliance_rules">
     title: <human title>
     description: <string>
+    visual:                      # OPTIONAL graph-drawing hint; omit unless useful
+      graph: {nodes: [<element_type>], layout: <string>}
     element_types:
       - name: <slug>
         title: <human title>
@@ -168,7 +176,10 @@ own relationships to your aspects automatically).
 
 
 def _render_prompt(
-    domain_text: str, language: str, kernel_aspect_names: list[str], offered_skills: list[str]
+    domain_text: str,
+    language: str,
+    kernel_aspect_names: list[str],
+    offered_skills: list[str],
 ) -> list[Message]:
     system = _SYSTEM_PROMPT
     system += (
@@ -244,7 +255,9 @@ def _rewired_kernel_aspect_dict(
     rewired = aspect.model_copy(
         update={
             "relationship_types": [
-                _rewire_relationship_type(rt, kernel_aspect_names, generated_aspect_names)
+                _rewire_relationship_type(
+                    rt, kernel_aspect_names, generated_aspect_names
+                )
                 for rt in aspect.relationship_types
             ]
         }
@@ -264,9 +277,15 @@ def _merge_aspects(
     """
     kernel_aspect_names = {a.name for a in kernel.aspects}
     kernel_dicts = [
-        _rewired_kernel_aspect_dict(a, kernel_aspect_names, [
-            g.get("name") for g in generated_aspects_raw if isinstance(g, dict) and g.get("name")
-        ])
+        _rewired_kernel_aspect_dict(
+            a,
+            kernel_aspect_names,
+            [
+                cast(str, g.get("name"))
+                for g in generated_aspects_raw
+                if isinstance(g, dict) and g.get("name")
+            ],
+        )
         for a in kernel.aspects
     ]
     if not kernel_dicts:
@@ -275,8 +294,13 @@ def _merge_aspects(
     return [first, *generated_aspects_raw, *rest]
 
 
-def _build_methodology_dict(parsed: dict[str, Any], kernel: Methodology) -> dict[str, Any]:
-    generated_aspects_raw = [a for a in (parsed.get("aspects") or []) if isinstance(a, dict)]
+@implements("COM-537", note="the kernel's common_attributes (e.g.")
+def _build_methodology_dict(
+    parsed: dict[str, Any], kernel: Methodology
+) -> dict[str, Any]:
+    generated_aspects_raw = [
+        a for a in (parsed.get("aspects") or []) if isinstance(a, dict)
+    ]
     merged_aspects = _merge_aspects(kernel, generated_aspects_raw)
 
     offered = set(_offered_skills())
@@ -301,10 +325,12 @@ def _build_methodology_dict(parsed: dict[str, Any], kernel: Methodology) -> dict
         "domain": parsed.get("domain", ""),
         "tags": list(parsed.get("tags") or []),
         "aspects": merged_aspects,
+        # `operations`) are merged in verbatim, same as its aspects, so
+        # check_kernel() below always comes back empty by construction.
+        "common_attributes": [a.model_dump() for a in kernel.common_attributes],
         "skills": skills_union,
         "roles": filtered_roles,
     }
-
 
 
 # ======================================================================
@@ -350,12 +376,16 @@ def _normalize_roles(
         skills = [s for s in (role.get("skills") or []) if isinstance(s, str)]
         unknown_skills = [s for s in skills if s not in offered]
         if unknown_skills:
-            notes.append(f"role '{role['name']}': dropped unknown skills {unknown_skills}")
+            notes.append(
+                f"role '{role['name']}': dropped unknown skills {unknown_skills}"
+            )
         role["skills"] = [s for s in skills if s in offered]
         aspects = [a for a in (role.get("aspects") or []) if isinstance(a, str)]
         unknown_aspects = [a for a in aspects if a not in known_aspects]
         if unknown_aspects:
-            notes.append(f"role '{role['name']}': dropped unknown aspects {unknown_aspects}")
+            notes.append(
+                f"role '{role['name']}': dropped unknown aspects {unknown_aspects}"
+            )
         role["aspects"] = [a for a in aspects if a in known_aspects]
         roles.append(role)
     return roles
@@ -374,6 +404,7 @@ def _fallback_role(generated_aspects: list[str]) -> dict[str, Any]:
         "aspects": list(generated_aspects),
         "analysis": True,
     }
+
 
 def _parse_and_validate(
     raw_text: str,
@@ -401,8 +432,10 @@ def _parse_and_validate(
     if not isinstance(generated_aspects_raw, list) or not generated_aspects_raw:
         return None, "Missing or empty 'aspects' list."
 
-    generated_names = [
-        a.get("name") for a in generated_aspects_raw if isinstance(a, dict) and a.get("name")
+    generated_names: list[str] = [
+        cast(str, a.get("name"))
+        for a in generated_aspects_raw
+        if isinstance(a, dict) and a.get("name")
     ]
     kernel_aspect_names = {a.name for a in kernel.aspects}
     collisions = sorted(set(generated_names) & kernel_aspect_names)
@@ -477,7 +510,9 @@ class MethodologyGenerator:
             never gets a write tool, only ``complete()``.
     """
 
-    def __init__(self, provider: LLMProvider, *, project_path: str | None = None) -> None:
+    def __init__(
+        self, provider: LLMProvider, *, project_path: str | None = None
+    ) -> None:
         self._provider = provider
         # Optional: when a project exists, its journal records the calls.
         self._project_path = project_path
@@ -521,18 +556,14 @@ class MethodologyGenerator:
                         ),
                     )
                 )
-            _t0 = time.monotonic()
-            response = await self._provider.complete(
-                messages, temperature=_TEMPERATURE, max_tokens=_MAX_TOKENS
+            response = await gateway_complete(
+                "methodology-generator",
+                messages,
+                project_path=self._project_path or None,
+                provider=self._provider,
+                temperature=_TEMPERATURE,
+                max_tokens=_MAX_TOKENS,
             )
-            if self._project_path:
-                emit_llm_call(
-                    self._project_path,
-                    agent="methodology-generator",
-                    provider=self._provider,
-                    response=response,
-                    duration_ms=round((time.monotonic() - _t0) * 1000),
-                )
             notes = []
             if _looks_truncated(response):
                 error_text = (
@@ -544,7 +575,10 @@ class MethodologyGenerator:
                 methodology = None
                 continue
             methodology, error_text = _parse_and_validate(
-                response.content or "", kernel, notes, final_attempt=_attempt == _MAX_ATTEMPTS
+                response.content or "",
+                kernel,
+                notes,
+                final_attempt=_attempt == _MAX_ATTEMPTS,
             )
             if methodology is not None:
                 break

@@ -1,0 +1,73 @@
+{
+  "localSpeechService": "passed",
+  "measuredAt": "2026-10-18T09:36:22.000Z",
+  "machine": {
+    "platform": "darwin",
+    "release": "25.6.0",
+    "architecture": "arm64",
+    "cpu": "Apple M1 Max",
+    "logicalCpus": 10,
+    "totalMemoryBytes": 68719476736,
+    "node": "v24.14.0"
+  },
+  "binary": {
+    "path": "/Users/dmitry/Documents/Droid/spec-editor-viz/target/release/viz-speech",
+    "bytes": 3128096,
+    "sha256": "936594cd5f0db63253022760c9b1eacdab0d09a80a7ae2bd6bf01caa4503b356",
+    "build": "release"
+  },
+  "model": {
+    "path": "/Users/dmitry/Documents/Droid/spec-editor-viz/.local/models/ggml-base.bin",
+    "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+  },
+  "speechMetricsPath": "/Users/dmitry/Documents/Droid/spec-editor-viz/.local/task4-speech-metrics.json",
+  "logPath": "/Users/dmitry/Documents/Droid/spec-editor-viz/.local/task4-speech-service.log",
+  "memoryMeasurement": {
+    "unit": "KiB",
+    "method": "ps -o rss= -p <owned service pid>",
+    "sampleIntervalMs": 100,
+    "limitation": "Sampled resident process memory, including model and decoder; maximum is an observed sample, not a guaranteed peak. ps scheduling and sampling add overhead."
+  },
+  "recognitionAndIdleShutdown": {
+    "startupMs": 531.5082080000001,
+    "readyRssKiB": 158688,
+    "idleRssKiB": 201664,
+    "sampleCount": 87,
+    "maximumRssKiB": 325936,
+    "health": {
+      "runtime": "rust",
+      "service": "viz-speech",
+      "status": "ok"
+    },
+    "shutdown": {
+      "shutdownMs": 9.276832999999897,
+      "exitCode": 0,
+      "exitSignal": null,
+      "portClosed": true
+    }
+  },
+  "activeDecodeShutdown": {
+    "startupMs": 167.19245899999987,
+    "readyRssKiB": 158688,
+    "sampleCount": 7,
+    "maximumRssKiB": 316304,
+    "audioSeconds": 30,
+    "audioBytes": 960044,
+    "concurrentStatus": 429,
+    "activeRssKiB": 204448,
+    "elapsedMs": 467.53195900000173,
+    "response": {
+      "status": 422,
+      "body": {
+        "error": "Speech decoding stopped. Try a shorter recording."
+      }
+    },
+    "shutdown": {
+      "shutdownMs": 433.00108400000136,
+      "exitCode": 0,
+      "exitSignal": null,
+      "portClosed": true
+    }
+  },
+  "timingScope": "Startup includes checksum verification and CPU model loading before readiness. Recognition timings are recorded separately by check-local-speech.mjs. SIGTERM timings end at successful process exit; each service port is then verified closed."
+}

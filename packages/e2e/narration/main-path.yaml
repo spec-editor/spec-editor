@@ -1,0 +1,71 @@
+# Voice-over of screencast 1, the main path (REQ-284).
+#
+# One line per caption of demos/main-path.spec.ts, in film order.
+#   caption: the caption text exactly as the spec presents it
+#   say:     what the narrator reads; spoken form, so ids such as REQ-003
+#            stay on screen and are not read out
+#
+# narrate.py synth main-path   synthesizes the lines (cached by text)
+# ./run.sh --demo --narrate --grep @release-demo-main-path
+#                              records the film paced by the lines and writes
+#                              runs/<run>/voiceover/main-path.mp4
+
+voice: cjVigY5qzO86Huf0OWal   # ElevenLabs premade "Eric" (provisional)
+model: eleven_v4
+# Background track under the voice (path relative to this file, or null).
+# It is looped or cut to the film's length and ducked while the voice speaks.
+music: null
+
+lines:
+  - caption: "Specs get lost between the model, the diagrams and the code: follow one requirement through them"
+    say: "Specs get lost between the model, the diagrams and the code. Let's follow one requirement through all three."
+  - caption: "Aspect diagram: open the Modules aspect"
+    say: "Each aspect of the system has its own diagram. Open the Modules aspect."
+  - caption: "Zoom into module MOD-001: its sub-modules"
+    say: "Zoom into the first module: it is built from sub-modules."
+  - caption: "Zoom into one sub-module until its components are readable"
+    say: "Zoom into one of them until its components are readable."
+  - caption: "User scenarios aspect: the use-case diagram"
+    say: "Now the user scenarios, as a use-case diagram."
+  - caption: "Zoom into the sub-scenarios of one high-level scenario"
+    say: "Zoom into one high-level scenario to see its sub-scenarios."
+  - caption: "Find a requirement by search: REQ-003"
+    say: "Search finds any requirement by its id."
+  - caption: "Open REQ-003"
+    say: "Open it."
+  - caption: "Design × Text: the requirement as written"
+    say: "The Design by Text view shows the requirement as written."
+  - caption: "Its wording"
+    say: "Its wording: what the system must do."
+  - caption: "Its acceptance criteria"
+    say: "Its acceptance criteria: how we know it is done."
+  - caption: "Code panel: the files that @implements REQ-003"
+    say: "And the code panel: every file that implements this requirement."
+  - caption: "Delivery: what is being built now"
+    say: "Delivery shows what is being built now."
+  - caption: "Features: one row per open feature"
+    say: "Features: one row per open feature."
+  - caption: "Its stage, progress and what it waits for"
+    say: "Each row shows its stage, progress and what it waits for."
+  - caption: "Click a row to see its elements"
+    say: "Click a row to see its elements."
+  - caption: "Filters: open or done, features or bugs, search"
+    say: "Filters narrow the list."
+  - caption: "Backlog: not started yet, each with a Start action"
+    say: "The backlog holds work not started yet, each with a Start action."
+  - caption: "Select a feature to see its path"
+    say: "Select a feature to see its path."
+  - caption: "Path tab"
+    say: "The Path tab."
+  - caption: "The steps from now to Done; the current step is marked"
+    say: "The steps from now to Done, with the current step marked."
+  - caption: "Raise priority from the row menu"
+    say: "The owner can raise priority from the row menu."
+  - caption: "Raise one step"
+    say: "Raise one step."
+  - caption: "The notice keeps an Undo"
+    say: "A notice confirms it and keeps an Undo."
+  - caption: "Board: the card shows the new priority"
+    say: "On the Board, the card shows the new priority."
+  - caption: "Card priority: rank and queue"
+    say: "Its rank and queue position."

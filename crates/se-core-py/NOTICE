@@ -1,0 +1,30 @@
+Spec Editor Viz
+
+The methodology-aware Markdown classification and additive kernel composition
+in crates/viz-source-spec-editor/src/lib.rs are adapted from the Apache-2.0
+licensed sibling Spec Editor project, specifically src/storage/parser.py and
+src/config/methodology.py, inspected on 17 October 2026.
+
+Dependency notices are recorded in THIRD_PARTY_NOTICES.md.
+
+The standalone kernel resource in crates/viz-source-spec-editor/resources/kernel.yaml
+is copied from Spec Editor data/methodologies/_kernel.yaml (Apache-2.0), inspected
+on 18 October 2026. Embedded Atlas receives the already composed host methodology.
+
+The YAML 1.1 resolver patterns and scalar-construction rules in
+crates/viz-source-spec-editor/src/python_yaml.rs are adapted from PyYAML 6.0.3
+(yaml/resolver.py and yaml/constructor.py), Copyright (c) 2017-2021 Ingy döt Net,
+Copyright (c) 2006-2016 Kirill Simonov. Its MIT license is reproduced in
+crates/se-core-py/licenses/PyYAML.txt and included with native wheels.
+
+Files under adapters/cycle are integration material for Spec Editor's separately
+licensed delivery plugin. They are excluded from the native core wheel.
+
+The native storage module statically links Zstandard through zstd 0.14.3,
+zstd-safe 8.2.0 and zstd-sys 2.1.2 (libzstd 1.5.7). Their BSD-3-Clause terms are
+reproduced in licenses/zstd-rs.txt and licenses/Zstandard-BSD.txt and included
+with native wheels. The permissive BSD option is used for libzstd.
+
+The native model classification/summary conventions and core bridge hooks are
+adapted from Apache-2.0 licensed Spec Editor src/storage/parser.py,
+src/storage/filesystem.py and src/journal, inspected on 18 October 2026.

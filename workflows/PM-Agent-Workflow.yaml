@@ -18,7 +18,7 @@ workflow:
   steps:
     # ── Sync external channels (pull + push) ──
     - id: sync_channels_in
-      tool: sync_external_channels
+      tool: sync_channel
       description: "Pull cards/issues from Planka, Jira, Trello → publish to event bridge. Push pending lifecycle events back."
 
     # ── Ingest production incidents (log channels → SRC-BUG-*) ──
@@ -92,7 +92,7 @@ workflow:
 
     # ── Sync channels: push all lifecycle events back ──
     - id: sync_channels_out
-      tool: sync_external_channels
+      tool: sync_channel
       description: "Push status changes back to Planka, Jira, Trello. Pull any new cards."
 
     # ── Promoter: close incidents by observation once promoted (stage 6) ──

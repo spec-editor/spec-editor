@@ -27,12 +27,11 @@ import { defaultViewForSection, sectionOfView, getRegisteredSectionIds, type Vie
 export type SidebarTab = ViewSection;
 
 export const SIDEBAR_TAB_STORAGE_KEY = "specEditor.sidebarTab";
-export const SIDEBAR_VISIBLE_STORAGE_KEY = "specEditor.sidebarVisible";
 export const TREE_FILTER_STORAGE_KEY = "specEditor.treeFilter";
 
 /** Resolve a raw `localStorage` value into a `SidebarTab`, defaulting to
  * `"spec"` for anything unrecognized (including `null`/absent storage, or
- * a Pro section id from a session where that plugin isn't loaded).
+ * a plugin section id from a session where that plugin isn't loaded).
  * `"reqs"` — the tab id's name before the 2026-09-20 rename — is treated
  * as `"spec"` rather than falling through to "unrecognized". */
 export function resolveStoredSidebarTab(raw: string | null): SidebarTab {
@@ -62,33 +61,6 @@ export function saveSidebarTab(tab: SidebarTab): void {
   }
 }
 
-/** SSR-safe read of the persisted sidebar visibility toggle. `fallback` is
- * the caller's own default (index.tsx passes `!isVscodeWebView` — visible
- * by default on the web, hidden by default in the VSCode webview) used
- * both for SSR and when nothing has been persisted yet. */
-export function loadSidebarVisible(fallback: boolean): boolean {
-  if (typeof window === "undefined") return fallback;
-  try {
-    const raw = window.localStorage.getItem(SIDEBAR_VISIBLE_STORAGE_KEY);
-    if (raw === "1") return true;
-    if (raw === "0") return false;
-    return fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-/** SSR-safe persist of the sidebar visibility toggle; silently no-ops if
- * storage is unavailable. */
-export function saveSidebarVisible(visible: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SIDEBAR_VISIBLE_STORAGE_KEY, visible ? "1" : "0");
-  } catch {
-    // no-op
-  }
-}
-
 /** SSR-safe read of the persisted Spec-tree text filter (task 9.2: "the text
  * filter is persisted"). Empty string (not `null`) when nothing's
  * persisted, so callers can feed it straight into `useState` as-is. */
@@ -110,6 +82,14 @@ export function saveTreeFilter(filter: string): void {
   } catch {
     // no-op
   }
+  window.dispatchEvent(new Event(TREE_FILTER_EVENT));
+}
+
+/** @implements WID-126 — views that follow the tree filter (Traces) listen here. */
+export const TREE_FILTER_EVENT = "specEditor:treeFilter";
+export function subscribeTreeFilter(listener: () => void): () => void {
+  window.addEventListener(TREE_FILTER_EVENT, listener);
+  return () => window.removeEventListener(TREE_FILTER_EVENT, listener);
 }
 
 // ──────────────────────────────────────────────────────────────────────

@@ -7,8 +7,8 @@ not reachable.
 License file format (JSON):
 {
     "license_key": "XXXX-XXXX-XXXX-XXXX",
-    "product": "pro",
-    "tier": "pro",
+    "product": "paid",
+    "tier": "paid",
     "issued_to": "acme-corp",
     "issued_at": "2026-07-01T00:00:00Z",
     "expires_at": "2027-07-01T00:00:00Z",
@@ -28,8 +28,7 @@ import hashlib
 import json
 import logging
 import platform
-import socket
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from src.licensing.models import LicenseStatus, ProductTier
@@ -57,7 +56,7 @@ class FileLicenseProvider:
     async def validate_key(
         self,
         license_key: str,
-        product: str = "pro",
+        product: str = "paid",
     ) -> LicenseStatus:
         """Read and validate the .license file."""
         if not self._path.exists():
@@ -96,7 +95,7 @@ class FileLicenseProvider:
                 # Handle 'Z' suffix (Python <3.11 doesn't support it)
                 normalized = expires_at.replace("Z", "+00:00")
                 expiry = datetime.fromisoformat(normalized)
-                if datetime.now(timezone.utc) > expiry:
+                if datetime.now(UTC) > expiry:
                     return LicenseStatus(
                         valid=False,
                         tier=ProductTier.FREE,
@@ -132,11 +131,11 @@ class FileLicenseProvider:
                 )
 
         # 5. Build status
-        tier_str = data.get("tier", "pro")
+        tier_str = data.get("tier", "paid")
         try:
             tier = ProductTier(tier_str)
         except ValueError:
-            tier = ProductTier.PRO
+            tier = ProductTier.PAID
 
         return LicenseStatus(
             valid=True,
@@ -162,7 +161,9 @@ class FileLicenseProvider:
         'signature' itself.
         """
         try:
-            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives import (
+                serialization,  # noqa: F401 - availability probe
+            )
             from cryptography.hazmat.primitives.asymmetric import ed25519
         except ImportError:
             logger.warning(

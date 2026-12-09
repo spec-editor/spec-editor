@@ -1,0 +1,19 @@
+Use case: ui-mockup.
+Edit target: the attached Spec Editor Viz entire-project overview screenshot.
+Create STATE 2 of the SAME application's interaction storyboard: the user has double-clicked Orders inside Modules and zoomed into that group.
+Preserve the exact visual language, screen aspect ratio, typography, chrome, tool positions, thin dividers, category colors, teal selection, minimap world topology, and right-inspector width from the input. Preserve the project and its underlying knowledge; change the camera, visible level of detail, current selection, and inspector. Do not create a separate dashboard or apply a filter.
+Fixed header still says "Spec Editor Viz", "Example project", search "Ask or find knowledge", and "Scope: Entire project". Structure remains the active lens. Keep the left select/hand toolbar and bottom microphone/speaker controls. Back is enabled. Change the location breadcrumb to "Project / Modules / Orders".
+The camera is now inside the upper-center Modules world region. Modules has 1,600 total elements. The large Orders subregion has 420 elements and occupies most of the canvas. Neighboring module groups remain partially visible as small cropped contextual areas at the map edges: Accounts 280, Payments 260, Catalog 240. Other ontology aspects are outside the current viewport. This must look like zooming into a stable nested map, not switching to a new page.
+Inside Orders, show four irregular nested subgroup regions: "Checkout 128", "Pricing 74", "Payment 96", and "Fulfillment 122", whose counts sum to 420. Checkout is expanded locally and is the largest subgroup. The other three groups display aggregate cluster silhouettes and counts.
+Inside Checkout, reveal six readable individual component cards, arranged as a spatial cluster with breathing room and a few containment/dependency connectors, not as a table or flat list:
+"COM-101  Create order"
+"COM-102  Cancel order"
+"COM-103  Validate cart"
+"COM-104  Calculate total"
+"COM-105  Apply discount"
+"COM-106  Submit payment".
+COM-102 Cancel order is selected with a strong teal border; COM-106 may have a small WIP badge. Include one compact collapsed cluster labelled "122 grouped elements" so six visible cards plus the remaining 122 account for Checkout's 128 members. Show a quiet "6 shown · 122 grouped" caption. Do not draw hundreds of tiny unreadable labels.
+From selected COM-102 a teal relationship bundle leads to a boundary navigation marker near the lower-right canvas edge. The marker is NOT a second aspect panel; it is an off-screen destination portal labelled "Implementation", "3 related symbols", with a clear "Follow →" action. The bundle can have a small label "implemented by". Do not display the destination symbols yet.
+Right inspector now shows "Selection", ID "COM-102", title "Cancel order", "Modules / component", and a Reviewed badge. Section "Related knowledge" lists "Implementation · 3 symbols", "UI · 2 elements", and "Sources · 1 element". Primary action "Follow to Implementation". Secondary "Open content". A short footer reads "Selection preserves project scope".
+The minimap retains exactly the overview's eight region positions. Its viewport rectangle is now small and located inside Modules at the upper-center, visibly different from state 1. Set zoom to "68%". The bottom status retains "3,200 elements" and "18,400 relationships" and can say "Detail view". All counts refer to the same fictional project.
+Key invariants: navigation changed the viewport and detail level, not scope or filtering; hundreds of elements stay represented by aggregate groups; the source element remains inside its visible hierarchy; off-screen relationships offer an explicit destination. No scenario focus, no ER diagram, no matrix, no real screen captures, no dense web of edges, no external annotation arrows outside the UI, no watermark.

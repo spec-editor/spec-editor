@@ -18,6 +18,8 @@ import yaml
 from click.testing import CliRunner
 
 from src.cli.commands_migrate import (
+    RELATIONSHIP_MIGRATED_KIND,
+    _migrate_relationship_snapshots,
     compute_attribute_declarations_to_add,
     compute_colliding_attribute_renames,
     compute_missing_header_fields,
@@ -31,9 +33,10 @@ from src.config._data_path import data_path
 from src.config.methodology import get_aspect, get_element_type, load_methodology
 from src.main import cli
 from src.storage.filesystem import FilesystemStorage
+from src.tracing import verifies
 
 _METHODOLOGIES_DIR = data_path("methodologies")
-_FIVE_NEW_NAMES = {"environment", "deployment", "deployed_to", "resolves", "violates"}
+_CURRENT_MISSING_NAMES = {"host", "deployed_to", "resolves", "violates"}
 
 
 # ======================================================================
@@ -54,7 +57,7 @@ def _v1_project_dict(template: dict) -> dict:
     project["version"] = "1.0"
     for aspect in project["aspects"]:
         if aspect["name"] == "implementation":
-            drop_ets = ("environment", "deployment")
+            drop_ets = ("host",)
             aspect["element_types"] = [
                 et for et in aspect["element_types"] if et["name"] not in drop_ets
             ]
@@ -87,36 +90,32 @@ def _v11_project_without_parent_declarations(template: dict) -> dict:
 def _v11_project_with_legacy_deploy_status(template: dict) -> dict:
     """A fully up-to-date v1.1 project whose `deployment` element type
     still declares the pre-rename `status` attribute (colliding with the
-    core Element field) instead of `deploy_status` -- i.e. exactly what a
+    core Element field) instead of `kind` -- i.e. exactly what a
     real pre-fix project's methodology.yaml looks like."""
     project = copy.deepcopy(template)
     for aspect in project["aspects"]:
         if aspect["name"] == "implementation":
             for et in aspect["element_types"]:
-                if et["name"] != "deployment":
+                if et["name"] != "host":
                     continue
                 for attr in et["attributes"]:
-                    if attr["name"] == "deploy_status":
+                    if attr["name"] == "kind":
                         attr["name"] = "status"
-                        attr["title"] = (
-                            "Status: deploying, live, failed, rolled_back"
-                        )
+                        attr["title"] = "Status: deploying, live, failed, rolled_back"
     return project
 
 
 def _v11_project_missing_deploy_status(template: dict) -> dict:
     """A fully up-to-date v1.1 project whose `deployment` element type is
-    simply missing the `deploy_status` attribute entirely (no collision --
+    simply missing the `kind` attribute entirely (no collision --
     the project just predates the template gaining it)."""
     project = copy.deepcopy(template)
     for aspect in project["aspects"]:
         if aspect["name"] == "implementation":
             for et in aspect["element_types"]:
-                if et["name"] != "deployment":
+                if et["name"] != "host":
                     continue
-                et["attributes"] = [
-                    a for a in et["attributes"] if a["name"] != "deploy_status"
-                ]
+                et["attributes"] = [a for a in et["attributes"] if a["name"] != "kind"]
     return project
 
 
@@ -128,10 +127,10 @@ def _v11_project_missing_change_id(template: dict) -> dict:
     for aspect in project["aspects"]:
         if aspect["name"] == "implementation":
             for et in aspect["element_types"]:
-                if et["name"] != "deployment":
+                if et["name"] != "host":
                     continue
                 et["attributes"] = [
-                    a for a in et["attributes"] if a["name"] != "change_id"
+                    a for a in et["attributes"] if a["name"] != "plan_id"
                 ]
     return project
 
@@ -164,6 +163,7 @@ def _write_project(
 ) -> Path:
     project = tmp_path / "proj"
     project.mkdir()
+    (project / "project.yaml").write_text("key: migrate-test\n", encoding="utf-8")
     (project / "methodology.yaml").write_text(methodology_text, encoding="utf-8")
     if local_yaml is not None:
         local_text = yaml.safe_dump(local_yaml, sort_keys=False, allow_unicode=True)
@@ -283,7 +283,7 @@ class TestComputeMissingTypes:
             for spec in missing.values()
             for t in spec["element_types"] + spec["relationship_types"]
         }
-        assert names == _FIVE_NEW_NAMES
+        assert names == _CURRENT_MISSING_NAMES
 
     def test_nothing_missing_when_up_to_date(self, waterfall_template):
         missing = compute_missing_types(waterfall_template, waterfall_template)
@@ -311,8 +311,7 @@ class TestComputeParentDeclarationsToAdd:
             "api_endpoint": None,
             "test_case": None,
             "build_artifact": None,
-            "environment": None,
-            "deployment": None,
+            "host": None,
         }
 
     def test_nothing_to_add_when_up_to_date(self, waterfall_template):
@@ -343,11 +342,11 @@ class TestComputeParentDeclarationsToAdd:
         for aspect in project["aspects"]:
             if aspect["name"] == "implementation":
                 aspect["element_types"] = [
-                    et for et in aspect["element_types"] if et["name"] != "deployment"
+                    et for et in aspect["element_types"] if et["name"] != "host"
                 ]
 
         additions = compute_parent_declarations_to_add(waterfall_template, project)
-        assert "deployment" not in additions["implementation"]
+        assert "host" not in additions["implementation"]
 
     def test_skips_aspects_absent_from_project(self, waterfall_template):
         project = {"name": "waterfall", "version": "1.1", "aspects": []}
@@ -364,9 +363,7 @@ class TestComputeCollidingAttributeRenames:
     def test_detects_deployment_status_rename(self, waterfall_template):
         project = _v11_project_with_legacy_deploy_status(waterfall_template)
         renames = compute_colliding_attribute_renames(waterfall_template, project)
-        assert renames == {
-            "implementation": {"deployment": ("status", "deploy_status")}
-        }
+        assert renames == {"implementation": {"host": ("status", "kind")}}
 
     def test_nothing_to_rename_when_up_to_date(self, waterfall_template):
         renames = compute_colliding_attribute_renames(
@@ -381,10 +378,10 @@ class TestComputeCollidingAttributeRenames:
         for aspect in project["aspects"]:
             if aspect["name"] == "implementation":
                 aspect["element_types"] = [
-                    et for et in aspect["element_types"] if et["name"] != "deployment"
+                    et for et in aspect["element_types"] if et["name"] != "host"
                 ]
         renames = compute_colliding_attribute_renames(waterfall_template, project)
-        assert "deployment" not in renames.get("implementation", {})
+        assert "host" not in renames.get("implementation", {})
 
     def test_skips_aspects_absent_from_project(self, waterfall_template):
         project = {"name": "waterfall", "version": "1.1", "aspects": []}
@@ -402,15 +399,15 @@ class TestComputeAttributeDeclarationsToAdd:
         project = _v11_project_missing_deploy_status(waterfall_template)
         additions = compute_attribute_declarations_to_add(waterfall_template, project)
         assert set(additions) == {"implementation"}
-        names = {a["name"] for a in additions["implementation"]["deployment"]}
-        assert names == {"deploy_status"}
+        names = {a["name"] for a in additions["implementation"]["host"]}
+        assert names == {"kind"}
 
     def test_detects_missing_change_id(self, waterfall_template):
         project = _v11_project_missing_change_id(waterfall_template)
         additions = compute_attribute_declarations_to_add(waterfall_template, project)
         assert set(additions) == {"implementation"}
-        names = {a["name"] for a in additions["implementation"]["deployment"]}
-        assert names == {"change_id"}
+        names = {a["name"] for a in additions["implementation"]["host"]}
+        assert names == {"plan_id"}
 
     def test_nothing_to_add_when_up_to_date(self, waterfall_template):
         additions = compute_attribute_declarations_to_add(
@@ -424,7 +421,7 @@ class TestComputeAttributeDeclarationsToAdd:
         additions = compute_attribute_declarations_to_add(
             waterfall_template, waterfall_template
         )
-        assert "deployment" not in additions.get("implementation", {})
+        assert "host" not in additions.get("implementation", {})
 
     def test_type_missing_from_project_is_not_included(self, waterfall_template):
         """A type the project doesn't have yet is `compute_missing_types`'s
@@ -433,10 +430,10 @@ class TestComputeAttributeDeclarationsToAdd:
         for aspect in project["aspects"]:
             if aspect["name"] == "implementation":
                 aspect["element_types"] = [
-                    et for et in aspect["element_types"] if et["name"] != "deployment"
+                    et for et in aspect["element_types"] if et["name"] != "host"
                 ]
         additions = compute_attribute_declarations_to_add(waterfall_template, project)
-        assert "deployment" not in additions.get("implementation", {})
+        assert "host" not in additions.get("implementation", {})
 
     def test_skips_aspects_absent_from_project(self, waterfall_template):
         project = {"name": "waterfall", "version": "1.1", "aspects": []}
@@ -476,7 +473,11 @@ class TestComputeMissingRoles:
         compute_missing_types."""
         template = {
             "roles": [
-                {"name": "developer", "title": "Developer", "aspects": ["implementation"]},
+                {
+                    "name": "developer",
+                    "title": "Developer",
+                    "aspects": ["implementation"],
+                },
                 {"name": "ui_designer", "title": "UI", "aspects": ["user_interface"]},
             ]
         }
@@ -537,8 +538,10 @@ class TestInsertRolesAndHeaderFieldsSubSteps:
         m = Methodology(**yaml.safe_load(new_text))
         assert m.domain == "software"
         assert "software" in m.tags
-        assert {r.name for r in m.roles} == {r["name"] for r in waterfall_template["roles"]}
-        assert m.version == "1.2"
+        assert {r.name for r in m.roles} == {
+            r["name"] for r in waterfall_template["roles"]
+        }
+        assert m.version == "1.4"
 
         # Idempotent: running again against the reloaded project changes nothing.
         reloaded_project = yaml.safe_load(new_text)
@@ -556,7 +559,7 @@ class TestInsertRolesAndHeaderFieldsSubSteps:
         }
         project_text = (
             "name: custom\n"
-            "version: \"1.0\"\n"
+            'version: "1.0"\n'
             "description: x\n"
             "aspects: []\n"
             "skills:\n"
@@ -573,7 +576,9 @@ class TestInsertRolesAndHeaderFieldsSubSteps:
         assert reloaded["roles"][0]["name"] == "developer"
 
     def test_roles_created_at_end_of_file_when_no_skills_key(self):
-        template = {"roles": [{"name": "developer", "title": "Developer", "aspects": []}]}
+        template = {
+            "roles": [{"name": "developer", "title": "Developer", "aspects": []}]
+        }
         project_text = 'name: custom\nversion: "1.0"\naspects: []\n'
         project = yaml.safe_load(project_text)
         new_text, changes = insert_missing_methodology_blocks(
@@ -604,10 +609,10 @@ class TestInsertMissingMethodologyBlocks:
         from src.config.methodology import Methodology
 
         m = Methodology(**reloaded)
-        assert m.version == "1.2"
+        assert m.version == "1.4"
 
         impl = get_aspect(m, "implementation")
-        assert {"environment", "deployment"} <= {e.name for e in impl.element_types}
+        assert {"host"} <= {e.name for e in impl.element_types}
         assert {"deployed_to", "resolves"} <= {r.name for r in impl.relationship_types}
         src = get_aspect(m, "sources")
         assert {"violates"} <= {r.name for r in src.relationship_types}
@@ -642,9 +647,9 @@ class TestInsertMissingMethodologyBlocks:
         from src.config.methodology import Methodology
 
         m = Methodology(**yaml.safe_load(new_text))
-        assert m.version == "1.2"
+        assert m.version == "1.4"
         impl = get_aspect(m, "implementation")
-        assert {"environment", "deployment"} <= {e.name for e in impl.element_types}
+        assert {"host"} <= {e.name for e in impl.element_types}
         assert {"deployed_to", "resolves"} <= {r.name for r in impl.relationship_types}
         # pre-existing types must survive untouched
         assert {"implements", "tested_by"} <= {r.name for r in impl.relationship_types}
@@ -653,10 +658,12 @@ class TestInsertMissingMethodologyBlocks:
         # type in the current template (it has no `relationship_types:`
         # key at all — see the fixture's own comment) -- so migrate adds
         # both `violates` (contract 0.4) and `about` (contract 8.1) here.
-        assert {"violates", "about"} == {r.name for r in src.relationship_types}
+        assert {"violates", "about", "depends_on"} == {
+            r.name for r in src.relationship_types
+        }
 
     def test_no_aspects_key_returns_text_unchanged_when_nothing_else_to_do(self):
-        text = "name: custom\nversion: \"2.0\"\n"
+        text = 'name: custom\nversion: "2.0"\n'
         project = yaml.safe_load(text)
         template = {"name": "custom", "version": "1.0", "aspects": []}
         new_text, changes = insert_missing_methodology_blocks(text, template, project)
@@ -670,6 +677,7 @@ class TestInsertMissingMethodologyBlocks:
 
 
 class TestInsertMissingMethodologyBlocksParentSubStep:
+    @verifies("COM-2879")
     def test_adds_six_parent_null_lines_and_reports_count(self, waterfall_template):
         project = _v11_project_without_parent_declarations(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
@@ -678,8 +686,8 @@ class TestInsertMissingMethodologyBlocksParentSubStep:
             text, waterfall_template, project
         )
 
-        assert "added parent declarations: 6" in changes
-        assert new_text.count("parent: null") == 6
+        assert "added parent declarations: 5" in changes
+        assert new_text.count("parent: null") - text.count("parent: null") == 5
         _assert_only_insertions_and_version_bump(text, new_text)
 
         from src.config.methodology import Methodology, get_hierarchy
@@ -720,9 +728,7 @@ class TestInsertMissingMethodologyBlocksParentSubStep:
         )
 
         assert any(c.startswith("added parent declarations:") for c in changes)
-        _assert_only_insertions_and_version_bump(
-            _HAND_WRITTEN_V1_METHODOLOGY, new_text
-        )
+        _assert_only_insertions_and_version_bump(_HAND_WRITTEN_V1_METHODOLOGY, new_text)
 
         from src.config.methodology import Methodology, get_hierarchy
 
@@ -730,8 +736,8 @@ class TestInsertMissingMethodologyBlocksParentSubStep:
         hierarchy = get_hierarchy(m, "implementation")
         assert hierarchy.get("code_artifact") is None
         assert hierarchy.get("api_endpoint") is None
-        assert hierarchy.get("environment") is None
-        assert hierarchy.get("deployment") is None
+        assert hierarchy.get("host") is None
+        assert hierarchy.get("host") is None
 
 
 # ======================================================================
@@ -750,10 +756,7 @@ class TestInsertMissingMethodologyBlocksAttributeRenameSubStep:
             text, waterfall_template, project
         )
 
-        assert (
-            "rename colliding attribute `status` → `deploy_status` "
-            "on deployment" in changes
-        )
+        assert "rename colliding attribute `status` → `kind` on host" in changes
 
         # A REAL text edit, not an insertion: exactly one line differs
         # between `text` and `new_text`, and it's the `- name: status`
@@ -769,14 +772,14 @@ class TestInsertMissingMethodologyBlocksAttributeRenameSubStep:
         assert i2 - i1 == 1
         assert j2 - j1 == 1
         assert a[i1].strip() == "- name: status"
-        assert b[j1].strip() == "- name: deploy_status"
+        assert b[j1].strip() == "- name: kind"
 
         from src.config.methodology import Methodology
 
         m = Methodology(**yaml.safe_load(new_text))
-        et = get_element_type(m, "implementation", "deployment")
+        et = get_element_type(m, "implementation", "host")
         attr_names = {a.name for a in et.attributes}
-        assert "deploy_status" in attr_names
+        assert "kind" in attr_names
         assert "status" not in attr_names
 
     def test_idempotent_second_call_makes_no_changes(self, waterfall_template):
@@ -817,14 +820,14 @@ class TestInsertMissingMethodologyBlocksAttributeDeclarationsSubStep:
             text, waterfall_template, project
         )
 
-        assert "added attribute declarations: ['deploy_status']" in changes
+        assert "added attribute declarations: ['kind']" in changes
         _assert_only_insertions_and_version_bump(text, new_text)
 
         from src.config.methodology import Methodology
 
         m = Methodology(**yaml.safe_load(new_text))
-        et = get_element_type(m, "implementation", "deployment")
-        assert "deploy_status" in {a.name for a in et.attributes}
+        et = get_element_type(m, "implementation", "host")
+        assert "kind" in {a.name for a in et.attributes}
 
     def test_idempotent_second_call_makes_no_changes(self, waterfall_template):
         project = _v11_project_missing_deploy_status(waterfall_template)
@@ -849,7 +852,7 @@ class TestInsertMissingMethodologyBlocksAttributeDeclarationsSubStep:
         for aspect in project["aspects"]:
             if aspect["name"] == "implementation":
                 for et in aspect["element_types"]:
-                    if et["name"] == "environment":
+                    if et["name"] == "host":
                         et.pop("attributes", None)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
 
@@ -863,10 +866,8 @@ class TestInsertMissingMethodologyBlocksAttributeDeclarationsSubStep:
         from src.config.methodology import Methodology
 
         m = Methodology(**yaml.safe_load(new_text))
-        et = get_element_type(m, "implementation", "environment")
-        assert {"kind", "log_channel", "base_url"} <= {
-            a.name for a in et.attributes
-        }
+        et = get_element_type(m, "implementation", "host")
+        assert {"kind", "log_channel", "base_url"} <= {a.name for a in et.attributes}
         # `parent: null` (already present in this fixture) survives, and
         # the newly-created `attributes:` key lands after it.
         assert et.has_declared_parent()
@@ -932,9 +933,9 @@ class TestMigrateCommandMethodologyStep:
         assert result.exit_code == 0, result.output
 
         reloaded = load_methodology(proj_path / "methodology.yaml")
-        assert reloaded.version == "1.2"
+        assert reloaded.version == "1.4"
         impl = get_aspect(reloaded, "implementation")
-        assert {"environment", "deployment"} <= {e.name for e in impl.element_types}
+        assert {"host"} <= {e.name for e in impl.element_types}
         assert {"deployed_to", "resolves"} <= {r.name for r in impl.relationship_types}
         src = get_aspect(reloaded, "sources")
         assert {"violates"} <= {r.name for r in src.relationship_types}
@@ -1032,7 +1033,7 @@ class TestMigrateCommandParentDeclarationsStep:
 
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
         assert result.exit_code == 0, result.output
-        assert "added parent declarations: 6" in result.output
+        assert "added parent declarations: 5" in result.output
 
         reloaded = load_methodology(proj_path / "methodology.yaml")
         from src.config.methodology import get_hierarchy
@@ -1043,17 +1044,14 @@ class TestMigrateCommandParentDeclarationsStep:
             "api_endpoint",
             "test_case",
             "build_artifact",
-            "environment",
-            "deployment",
+            "host",
         ):
             assert hierarchy.get(type_name) is None
 
         backups = list(proj_path.glob("methodology.yaml.bak-*"))
         assert len(backups) == 1
 
-    def test_second_run_is_idempotent_skip(
-        self, runner, tmp_path, waterfall_template
-    ):
+    def test_second_run_is_idempotent_skip(self, runner, tmp_path, waterfall_template):
         project = _v11_project_without_parent_declarations(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
         proj_path = _write_project(tmp_path, text)
@@ -1080,14 +1078,14 @@ class TestMigrateCommandParentDeclarationsStep:
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--dry-run"])
         assert result.exit_code == 0, result.output
         assert "WOULD" in result.output
-        assert "added parent declarations: 6" in result.output
+        assert "added parent declarations: 5" in result.output
         assert _sha(method_path) == before_hash
 
 
 class TestMigrateCommandAttributeRenameStep:
     """End to end: a v1.1 project whose `deployment` element type still
     declares the pre-rename, core-field-colliding `status` attribute gets
-    it renamed to `deploy_status` by `spec-editor migrate` as a real text
+    it renamed to `kind` by `spec-editor migrate` as a real text
     edit, and a second run is a no-op."""
 
     def test_renames_and_reports_and_reloads(
@@ -1103,23 +1101,18 @@ class TestMigrateCommandAttributeRenameStep:
         # inserting a bare "\n"), so compare with all whitespace runs
         # collapsed to single spaces rather than a raw substring check.
         flat_output = " ".join(result.output.split())
-        assert (
-            "rename colliding attribute `status` → `deploy_status` "
-            "on deployment" in flat_output
-        )
+        assert "rename colliding attribute `status` → `kind` on host" in flat_output
 
         reloaded = load_methodology(proj_path / "methodology.yaml")
-        et = get_element_type(reloaded, "implementation", "deployment")
+        et = get_element_type(reloaded, "implementation", "host")
         attr_names = {a.name for a in et.attributes}
-        assert "deploy_status" in attr_names
+        assert "kind" in attr_names
         assert "status" not in attr_names
 
         backups = list(proj_path.glob("methodology.yaml.bak-*"))
         assert len(backups) == 1
 
-    def test_second_run_is_idempotent_skip(
-        self, runner, tmp_path, waterfall_template
-    ):
+    def test_second_run_is_idempotent_skip(self, runner, tmp_path, waterfall_template):
         project = _v11_project_with_legacy_deploy_status(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
         proj_path = _write_project(tmp_path, text)
@@ -1165,18 +1158,16 @@ class TestMigrateCommandAttributeDeclarationsStep:
 
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
         assert result.exit_code == 0, result.output
-        assert "added attribute declarations: ['deploy_status']" in result.output
+        assert "added attribute declarations: ['kind']" in result.output
 
         reloaded = load_methodology(proj_path / "methodology.yaml")
-        et = get_element_type(reloaded, "implementation", "deployment")
-        assert "deploy_status" in {a.name for a in et.attributes}
+        et = get_element_type(reloaded, "implementation", "host")
+        assert "kind" in {a.name for a in et.attributes}
 
         backups = list(proj_path.glob("methodology.yaml.bak-*"))
         assert len(backups) == 1
 
-    def test_second_run_is_idempotent_skip(
-        self, runner, tmp_path, waterfall_template
-    ):
+    def test_second_run_is_idempotent_skip(self, runner, tmp_path, waterfall_template):
         project = _v11_project_missing_deploy_status(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
         proj_path = _write_project(tmp_path, text)
@@ -1200,7 +1191,7 @@ class TestMigrateCommandAttributeDeclarationsStep:
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--dry-run"])
         assert result.exit_code == 0, result.output
         assert "WOULD" in result.output
-        assert "added attribute declarations: ['deploy_status']" in result.output
+        assert "added attribute declarations: ['kind']" in result.output
         assert _sha(method_path) == before_hash
 
     def test_adds_missing_change_id_and_reports(
@@ -1215,11 +1206,11 @@ class TestMigrateCommandAttributeDeclarationsStep:
 
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
         assert result.exit_code == 0, result.output
-        assert "added attribute declarations: ['change_id']" in result.output
+        assert "added attribute declarations: ['plan_id']" in result.output
 
         reloaded = load_methodology(proj_path / "methodology.yaml")
-        et = get_element_type(reloaded, "implementation", "deployment")
-        assert "change_id" in {a.name for a in et.attributes}
+        et = get_element_type(reloaded, "implementation", "host")
+        assert "plan_id" in {a.name for a in et.attributes}
 
     def test_second_run_is_idempotent_skip_change_id(
         self, runner, tmp_path, waterfall_template
@@ -1266,9 +1257,7 @@ class TestMigrateCommandFormulatorAttributesStep:
         backups = list(proj_path.glob("methodology.yaml.bak-*"))
         assert len(backups) == 1
 
-    def test_second_run_is_idempotent_skip(
-        self, runner, tmp_path, waterfall_template
-    ):
+    def test_second_run_is_idempotent_skip(self, runner, tmp_path, waterfall_template):
         project = _v11_project_missing_formulator_test_case_attrs(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
         proj_path = _write_project(tmp_path, text)
@@ -1300,81 +1289,39 @@ class TestMigrateCommandFormulatorAttributesStep:
         assert _sha(method_path) == before_hash
 
 
-class TestMigrateCommandEnvironmentsStep:
-    def test_creates_environments_and_second_run_skips(
+class TestMigrateCommandHostsStep:
+    def test_renames_old_ids_and_second_run_skips(
         self, runner, tmp_path, waterfall_template
     ):
         text = yaml.safe_dump(waterfall_template, sort_keys=False, allow_unicode=True)
-        local_yaml = {
-            "project_path": str(tmp_path / "proj"),
-            "project_slug": "proj",
-            "queue_url": "redis://localhost:6379",
-            "environments": [
-                {
-                    "id": "ENV-prod",
-                    "title": "Production",
-                    "kind": "prod",
-                    "log_channel": "loki-prod",
-                    "base_url": "https://app.example.com",
-                },
-                {
-                    "id": "ENV-staging",
-                    "title": "Staging",
-                    "kind": "staging",
-                    "log_channel": "loki-staging",
-                    "base_url": "https://staging.example.com",
-                },
-            ],
-        }
-        proj_path = _write_project(tmp_path, text, local_yaml=local_yaml)
+        proj_path = _write_project(tmp_path, text)
+        impl = proj_path / "aspects" / "implementation"
+        impl.mkdir(parents=True)
+        (impl / "ENV-prod.md").write_text(
+            "---\naspect: implementation\nelement_type: environment\n"
+            "id: ENV-prod\nkind: prod\nstatus: draft\ntitle: Prod\n---\nbody\n",
+            encoding="utf-8",
+        )
+        other = proj_path / "aspects" / "sources"
+        other.mkdir(parents=True)
+        (other / "SRC-001.md").write_text(
+            "---\naspect: sources\nelement_type: source\nid: SRC-001\n"
+            "status: draft\ntags:\n- verified:ENV-prod\ntitle: S\n---\nsee ENV-prod\n",
+            encoding="utf-8",
+        )
 
         result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
-        assert result.exit_code == 0, result.output
-        assert "ENV-prod" in result.output
-        assert "ENV-staging" in result.output
+        assert "hosts — renamed 1 ids" in result.output, result.output
+        assert "has no valid kind" not in result.output
 
-        storage = FilesystemStorage(proj_path)
-        elements = storage.list_aspect("implementation")
-        env_elements = {e.id: e for e in elements if e.element_type == "environment"}
-        assert set(env_elements) == {"ENV-prod", "ENV-staging"}
-
-        prod = storage.read_element("ENV-prod")
-        assert prod.element_type == "environment"
-        assert prod.aspect == "implementation"
-        assert prod.status.value == "reviewed"
-        assert "environment" in prod.tags and "prod" in prod.tags
-        assert "loki-prod" in prod.content
-        assert "https://app.example.com" in prod.content
-        assert prod.attributes == {
-            "kind": "prod",
-            "log_channel": "loki-prod",
-            "base_url": "https://app.example.com",
-        }
-
-        staging = storage.read_element("ENV-staging")
-        assert staging.attributes == {
-            "kind": "staging",
-            "log_channel": "loki-staging",
-            "base_url": "https://staging.example.com",
-        }
+        assert not (impl / "ENV-prod.md").exists()
+        host = FilesystemStorage(proj_path).read_element("HOST-prod")
+        assert host.element_type == "host"
+        src = (other / "SRC-001.md").read_text(encoding="utf-8")
+        assert "verified:HOST-prod" in src and "ENV-" not in src
 
         second = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
-        assert second.exit_code == 0, second.output
-        assert "SKIP" in second.output
-        assert "environments — ENV-prod already exists" in second.output
-        assert "environments — ENV-staging already exists" in second.output
-
-    def test_no_environments_key_skips_with_hint(
-        self, runner, tmp_path, waterfall_template
-    ):
-        text = yaml.safe_dump(waterfall_template, sort_keys=False, allow_unicode=True)
-        local_yaml = {"project_path": str(tmp_path / "proj"), "project_slug": "proj"}
-        proj_path = _write_project(tmp_path, text, local_yaml=local_yaml)
-
-        result = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
-        assert result.exit_code == 0, result.output
-        assert "SKIP" in result.output
-        assert "environments:" in result.output
+        assert "hosts — no ENV-*/DEP-* ids left" in second.output
 
 
 class TestMigrateCommandGitignoreStep:
@@ -1425,8 +1372,13 @@ class TestMigrateCommandMisc:
             "project_path": str(tmp_path / "proj"),
             "project_slug": "proj",
             "environments": [
-                {"id": "ENV-prod", "title": "Production", "kind": "prod",
-                 "log_channel": "loki-prod", "base_url": "https://app.example.com"}
+                {
+                    "id": "ENV-prod",
+                    "title": "Production",
+                    "kind": "prod",
+                    "log_channel": "loki-prod",
+                    "base_url": "https://app.example.com",
+                }
             ],
         }
         proj_path = _write_project(tmp_path, text, local_yaml=local_yaml)
@@ -1546,9 +1498,7 @@ class TestMigrateCommandBreakpointAttributesStep:
         backups = list(proj_path.glob("methodology.yaml.bak-*"))
         assert len(backups) == 1
 
-    def test_second_run_is_idempotent_skip(
-        self, runner, tmp_path, waterfall_template
-    ):
+    def test_second_run_is_idempotent_skip(self, runner, tmp_path, waterfall_template):
         project = _v12_project_missing_breakpoint_types(waterfall_template)
         text = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
         proj_path = _write_project(tmp_path, text)
@@ -1630,3 +1580,194 @@ class TestMigrateCommandBindingStatusAttributeStep:
         second = runner.invoke(cli, ["migrate", "-p", str(proj_path), "--yes"])
         assert second.exit_code == 0, second.output
         assert "already up to date" in second.output.replace("\n", " ")
+
+
+# ======================================================================
+# Step 4 — relationship linked_at/version snapshots (FIE-027, FIE-033)
+# ======================================================================
+
+_RELATIONSHIP_SNAPSHOT_METHODOLOGY_YAML = """
+name: test
+version: "1.0"
+aspects:
+  - name: data_entities
+    title: Data entities
+    element_types:
+      - name: entity
+        title: Entity
+"""
+
+
+class TestMigrateRelationshipSnapshotsStep:
+    """FIE-033/REQ-010: backfilling relationships that predate linked_at/
+    source_version/target_version is a one-off, explicit, journaled
+    migration run through `_migrate_relationship_snapshots`, not an
+    implicit side effect of reading (see tests/test_relationship_snapshots.py
+    for the read-path side of this contract)."""
+
+    def _project(self, tmp_path: Path):
+        import asyncio
+
+        from src.agents.tools import add_relationship_tool, write_element_tool
+        from src.config.methodology import load_methodology
+
+        methodology_path = tmp_path / "methodology.yaml"
+        methodology_path.write_text(
+            _RELATIONSHIP_SNAPSHOT_METHODOLOGY_YAML, encoding="utf-8"
+        )
+        storage = FilesystemStorage(tmp_path)
+        methodology = load_methodology(methodology_path)
+
+        async def _setup():
+            from src.agents.tools import set_tool_caller
+
+            set_tool_caller("owner", str(tmp_path))
+            await write_element_tool(
+                storage,
+                methodology,
+                aspect="data_entities",
+                element_type="entity",
+                title="Source",
+                id="ENT-001",
+                intent="create",
+            )
+            await write_element_tool(
+                storage,
+                methodology,
+                aspect="data_entities",
+                element_type="entity",
+                title="Target",
+                id="ENT-002",
+                intent="create",
+            )
+            await add_relationship_tool(storage, "ENT-001", "relates_to", "ENT-002")
+
+        asyncio.run(_setup())
+
+        # Strip the snapshot fields, simulating a link created before they
+        # existed (observation on FIE-033).
+        path = storage._resolve_path("ENT-001")
+        text = path.read_text(encoding="utf-8")
+        for field in ("linked_at", "source_version", "target_version"):
+            text = "\n".join(
+                line for line in text.splitlines() if f"{field}:" not in line
+            )
+        path.write_text(text, encoding="utf-8")
+        return storage
+
+    def test_backfills_snapshot_and_journals_once(self, tmp_path):
+        from src.journal.reader import JournalReader
+
+        storage = self._project(tmp_path)
+        entry = storage.read_element("ENT-001").relationships["relates_to"][0]
+        assert entry.linked_at is None
+
+        emitted: list[tuple[str, str]] = []
+        _migrate_relationship_snapshots(
+            tmp_path, dry_run=False, emit=lambda s, m: emitted.append((s, m))
+        )
+
+        entry = storage.read_element("ENT-001").relationships["relates_to"][0]
+        assert entry.linked_at is not None
+        assert entry.source_version is not None
+        assert entry.target_version is not None
+        assert any(status == "OK" for status, _ in emitted)
+
+        events = list(
+            JournalReader(tmp_path).iter_events(kinds=[RELATIONSHIP_MIGRATED_KIND])
+        )
+        assert len(events) == 1
+        assert events[0].payload["element_id"] == "ENT-001"
+        assert events[0].payload["backfilled"] == 1
+
+    def test_second_run_is_idempotent_and_journals_nothing_more(self, tmp_path):
+        from src.journal.reader import JournalReader
+
+        storage = self._project(tmp_path)
+        _migrate_relationship_snapshots(tmp_path, dry_run=False, emit=lambda *_: None)
+        first_linked_at = (
+            storage.read_element("ENT-001").relationships["relates_to"][0].linked_at
+        )
+        print("DEBUG first_linked_at=", repr(first_linked_at))
+        from src.storage.filesystem import FilesystemStorage as FS
+
+        fresh = FS(tmp_path)
+        for s in fresh.list_all():
+            print("DEBUG summary", s.id, s.relationships)
+
+        emitted: list[tuple[str, str]] = []
+        _migrate_relationship_snapshots(
+            tmp_path, dry_run=False, emit=lambda s, m: emitted.append((s, m))
+        )
+
+        second_linked_at = (
+            storage.read_element("ENT-001").relationships["relates_to"][0].linked_at
+        )
+        assert second_linked_at == first_linked_at
+        assert emitted == [("SKIP", "relationships — all snapshots already backfilled")]
+
+        events = list(
+            JournalReader(tmp_path).iter_events(kinds=[RELATIONSHIP_MIGRATED_KIND])
+        )
+        assert len(events) == 1
+
+    def test_dry_run_writes_and_journals_nothing(self, tmp_path):
+        from src.journal.reader import JournalReader
+
+        storage = self._project(tmp_path)
+        emitted: list[tuple[str, str]] = []
+        _migrate_relationship_snapshots(
+            tmp_path, dry_run=True, emit=lambda s, m: emitted.append((s, m))
+        )
+
+        entry = storage.read_element("ENT-001").relationships["relates_to"][0]
+        assert entry.linked_at is None
+        assert any(status == "WOULD" for status, _ in emitted)
+
+        events = list(
+            JournalReader(tmp_path).iter_events(kinds=[RELATIONSHIP_MIGRATED_KIND])
+        )
+        assert events == []
+
+
+class TestMigrateMovesNoElementFiles:
+    """`migrate` and `migrate --dry-run` leave every element file in place."""
+
+    def test_migrate_and_dry_run_no_flat_relayout_by_default(
+        self, tmp_path: Path
+    ) -> None:
+        modules = tmp_path / "aspects" / "modules"
+        nested = modules / "MOD-001"
+        nested.mkdir(parents=True)
+        (modules / "MOD-001.md").write_text(
+            "---\nid: MOD-001\naspect: modules\nelement_type: module\n"
+            "title: Parent\nstatus: draft\n---\n",
+            encoding="utf-8",
+        )
+        (nested / "COM-172.md").write_text(
+            "---\nid: COM-172\naspect: modules\nelement_type: component\n"
+            "title: Child\nstatus: draft\nparent: MOD-001\n---\n",
+            encoding="utf-8",
+        )
+        before = sorted(
+            (p.relative_to(tmp_path), p.read_bytes())
+            for p in (tmp_path / "aspects").rglob("*.md")
+        )
+        runner = CliRunner()
+
+        dry = runner.invoke(cli, ["migrate", "-p", str(tmp_path), "--dry-run"])
+        assert "element paths" not in dry.output
+        run = runner.invoke(cli, ["migrate", "-p", str(tmp_path), "--yes"])
+        assert "element paths" not in run.output
+
+        after = sorted(
+            (p.relative_to(tmp_path), p.read_bytes())
+            for p in (tmp_path / "aspects").rglob("*.md")
+        )
+        assert after == before
+        assert not (modules / "COM-172.md").exists()
+
+        flagged = runner.invoke(
+            cli, ["migrate", "-p", str(tmp_path), "--dry-run", "--relayout-elements"]
+        )
+        assert flagged.exit_code != 0

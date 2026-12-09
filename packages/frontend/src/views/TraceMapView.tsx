@@ -9,37 +9,58 @@
  * graph canvas foundation (GraphCanvas/GraphToolbar/GraphInspector plus the
  * pure src/graph/* modules) is reusable by future views.
  *
- * Phase 11.3a (modular shell + Pro UI package): the Swarm/Changes and
+ * Phase 11.3a (modular shell + plugin UI package): the Swarm/Changes and
  * other overlays this view used to compute and render directly are all
- * Pro (runtime activity plus other Pro-only capabilities). This file now
- * has zero imports from anything Pro — it renders whatever `DiagramOverlay`s
+ * in a plugin (runtime activity plus other plugin-only capabilities). This file now
+ * has zero imports from any plugin — it renders whatever `DiagramOverlay`s
  * are registered via `shell/registry.ts`'s `registerDiagramOverlay`
  * (Trace Map's own overlay toolbar row + inspector-column extras come
  * from THEIR `toolbar`/`inspector` output, not from markup here) through
- * `shell/diagramOverlays.tsx`'s `useDiagramOverlays`. With no Pro bundle
+ * `shell/diagramOverlays.tsx`'s `useDiagramOverlays`. With no plugin bundle
  * loaded, `useDiagramOverlays` simply returns nothing to render — the
  * overlay toolbar row is omitted entirely (see the `hasOverlays` check
  * below), and the map behaves exactly like the pre-11.3a "no overlay
  * toggled on" state.
+ *
+ * @implements REQ-178 — this old view is NOT reachable from Design × Graph
+ * (that cell opens the embedded Atlas, `view=trace`/`view=atlas`); it stays
+ * registered only for Run × image (via `RunImageView`) until Atlas run views
+ * exist.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactFlowInstance } from "@xyflow/react";
 import { useMcp } from "@/mcp/McpContext";
+import { fetchElementList, reloadElementList } from "@/mcp/elementList";
 import { LoadingState, ErrorBanner } from "@/components/ui";
+import { ViewLegend } from "@/components/ViewLegend";
 import { GraphCanvas, type FlowNode, type FlowEdge } from "@/components/graph/GraphCanvas";
 import { GraphToolbar } from "@/components/graph/GraphToolbar";
 import { GraphInspector } from "@/components/graph/GraphInspector";
+import { TraceMapBudgetBar } from "./TraceMapBudgetBar";
+import { AspectOverview } from "./AspectOverview";
+import { AspectTreemap } from "./AspectTreemap";
+import { isTraceElement as isInScope, TRACE_REL_TYPES } from "./traceScope";
 import { buildGraph } from "@/graph/model";
 import { computeHealth, applyHealth, REQUIREMENT_ASPECTS } from "@/graph/health";
 import { applyFilters } from "@/graph/filters";
+import { readSharedFilters, writeSharedFilters } from "./traceSharedFilters";
+import { applyStartBudget, type TraceMapScope } from "@/graph/startBudget";
+import { traceMapLegendKeys } from "@/graph/legendKeys";
 import { layeredLayout, type Point } from "@/graph/layout";
 import type { ElementSummary, GraphModel } from "@/graph/types";
+import { TRACE_MAP_BUDGET, uiText } from "@/config/uiPresentation";
 import { useDiagramOverlays } from "@/shell/diagramOverlays";
+import { useGraphProfiles } from "@/shell/registry";
+import { GraphProfileCanvas, GraphProfileSwitch } from "./GraphProfileView";
+import { hasRunSign, ALL_RUN_SIGNS, type RunFacts, type RunSign } from "./runFacts";
 
 export interface TraceMapViewProps {
   selectedId: string | null;
   onSelect: (id: string) => void;
   className?: string;
+  /** Run-time facts of the observation window; null while its journal pages load. */
+  runFacts?: RunFacts | null;
+  runSigns?: ReadonlySet<RunSign>;
 }
 
 const DEFAULT_ASPECTS = new Set<string>([
@@ -47,34 +68,12 @@ const DEFAULT_ASPECTS = new Set<string>([
   "implementation",
   "sources",
 ]);
-// "parent" is deliberately excluded from the default — hierarchy edges add
-// clutter without adding trace information, and the layered layout no
-// longer relies on them to place nodes. Still toggleable in the toolbar
-// since it's derived from `availableRelTypes`, not this default set.
-const DEFAULT_REL_TYPES = new Set<string>([
-  "implements",
-  "tested_by",
-  "violates",
-  "deployed_to",
-  "resolves",
-  "builds",
-]);
-const BUG_ID_PREFIX = "SRC-BUG-";
-
-/**
- * Trace Map scopes the "sources" aspect down to bug elements only — this
- * view is about tracing health from open bugs, not browsing arbitrary
- * source documents. Non-bug "sources" elements never enter this view's
- * graph at all (not just filtered out by default — there is no toggle to
- * bring them back), which keeps `buildGraph`/`applyFilters` fully generic.
- */
-function isInScope(el: ElementSummary): boolean {
-  return el.aspect !== "sources" || el.id.startsWith(BUG_ID_PREFIX);
-}
+const COVERED_STATUSES = new Set(["reviewed", "tested", "confirmed"]);
 
 const EMPTY_GRAPH_MODEL: GraphModel = { nodes: [], edges: [], dangling: [] };
 
-export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewProps) {
+// @implements SCR-009
+export function TraceMapView({ selectedId, onSelect, className, runFacts, runSigns = ALL_RUN_SIGNS }: TraceMapViewProps) {
   const mcp = useMcp();
 
   const [elements, setElements] = useState<ElementSummary[] | null>(null);
@@ -82,14 +81,30 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
   const [error, setError] = useState<string | null>(null);
 
   const [selectedAspects, setSelectedAspects] = useState<Set<string>>(DEFAULT_ASPECTS);
-  const [selectedRelTypes, setSelectedRelTypes] = useState<Set<string>>(DEFAULT_REL_TYPES);
+  // WID-116: relation type and uncovered-only are shared with the Trace report.
+  const [selectedRelTypes, setSelectedRelTypes] = useState<Set<string>>(() => {
+    const shared = readSharedFilters().relType;
+    return new Set(shared ? [shared] : TRACE_REL_TYPES);
+  });
   const [search, setSearch] = useState("");
   const [onlyUnhealthy, setOnlyUnhealthy] = useState(false);
-  const [onlyHoles, setOnlyHoles] = useState(false);
+  const [onlyUncovered, setOnlyUncovered] = useState(() => readSharedFilters().onlyUncovered === true);
   const [neighborhoodDepth, setNeighborhoodDepth] = useState<number | null>(null);
+  // WID-077: rung of the start-budget ladder the map is showing. Always back
+  // to "start" when the selection changes — a new selection means a new
+  // neighbourhood to open on, not the previous element's widened scope.
+  const [scope, setScope] = useState<TraceMapScope>("start");
+  useEffect(() => {
+    setScope("start");
+  }, [selectedId]);
 
   const [positions, setPositions] = useState<Map<string, Point>>(new Map());
   const [laidOutModel, setLaidOutModel] = useState<GraphModel | null>(null);
+
+  // Bumped by the retry button so a failed/timed-out load runs again without
+  // a page reload (CON-020).
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const retry = useCallback(() => setReloadNonce((n) => n + 1), []);
 
   const reactFlowRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
 
@@ -100,10 +115,13 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
       setLoading(true);
       setError(null);
       try {
-        const result = await mcp.callToolJson<{ elements: ElementSummary[] }>(
-          "list_all_elements",
-          {},
-        );
+        // REQ-038: share this page load's single element-list fetch. The
+        // retry button (`reloadNonce`) deliberately bypasses the shared
+        // result — it exists to redo a load the user saw fail or stall.
+        const result =
+          reloadNonce === 0
+            ? await fetchElementList<{ elements: ElementSummary[] }>(mcp)
+            : await reloadElementList<{ elements: ElementSummary[] }>(mcp);
         if (!cancelled) setElements(result.elements ?? []);
       } catch (e: unknown) {
         if (!cancelled) {
@@ -116,7 +134,7 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
     return () => {
       cancelled = true;
     };
-  }, [mcp]);
+  }, [mcp, reloadNonce]);
 
   // ── Build + score health (pure, cheap even for large projects) ─────────
   const fullModel = useMemo<GraphModel | null>(() => {
@@ -124,8 +142,16 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
     const scoped = elements.filter(isInScope);
     const built = buildGraph(scoped);
     const health = computeHealth(built);
-    return applyHealth(built, health);
-  }, [elements]);
+    const healthy = applyHealth(built, health);
+    if (!runFacts) return healthy;
+    // Run × image: a node with no confirmation sign in the window is a hole.
+    return {
+      ...healthy,
+      nodes: healthy.nodes.map((n) =>
+        n.health === "ok" && !hasRunSign(runFacts.get(n.id), runSigns) ? { ...n, health: "hole" as const } : n,
+      ),
+    };
+  }, [elements, runFacts, runSigns]);
 
   const availableAspects = useMemo(() => {
     if (!fullModel) return [] as string[];
@@ -137,6 +163,18 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
     return [...new Set(fullModel.edges.map((e) => e.relType))].sort();
   }, [fullModel]);
 
+  // CON-125: the coverage report's definition (CoverageReport.tsx): an element
+  // whose status is not reviewed/confirmed. Not derived from graph health.
+  const uncoveredIds = useMemo(
+    () =>
+      new Set(
+        (fullModel?.nodes ?? [])
+          .filter((n) => !COVERED_STATUSES.has(n.status || ""))
+          .map((n) => n.id),
+      ),
+    [fullModel],
+  );
+
   // ── Apply interactive filters ────────────────────────────────────────
   const filteredModel = useMemo<GraphModel | null>(() => {
     if (!fullModel) return null;
@@ -145,27 +183,36 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
       relTypes: selectedRelTypes,
       search,
       onlyUnhealthy,
-      onlyHoles,
+      onlyUncovered: onlyUncovered ? uncoveredIds : undefined,
       neighborhoodOf:
         selectedId && neighborhoodDepth != null
           ? { id: selectedId, depth: neighborhoodDepth }
           : undefined,
     });
-  }, [fullModel, selectedAspects, selectedRelTypes, search, onlyUnhealthy, onlyHoles, selectedId, neighborhoodDepth]);
+  }, [fullModel, selectedAspects, selectedRelTypes, search, onlyUnhealthy, onlyUncovered, uncoveredIds, selectedId, neighborhoodDepth]);
+
+  // ── Narrow to the start budget (WID-077) ─────────────────────────────
+  // Applied after the filters, so the counter's "total" is the graph the
+  // current filters describe and every rung of the ladder is recomputed from
+  // it — which is what makes expansion reversible.
+  const budgetedModel = useMemo<GraphModel | null>(() => {
+    if (!filteredModel) return null;
+    return applyStartBudget(filteredModel, { scope, selectedId });
+  }, [filteredModel, scope, selectedId]);
 
   // ── Layout (async; dagre runs on the main thread) ───────────────────
   useEffect(() => {
-    if (!filteredModel) return;
+    if (!budgetedModel) return;
     let cancelled = false;
-    layeredLayout.layout(filteredModel).then((pos) => {
+    layeredLayout.layout(budgetedModel).then((pos) => {
       if (cancelled) return;
       setPositions(pos);
-      setLaidOutModel(filteredModel);
+      setLaidOutModel(budgetedModel);
     });
     return () => {
       cancelled = true;
     };
-  }, [filteredModel]);
+  }, [budgetedModel]);
 
   // ── Handlers ─────────────────────────────────────────────────────────
   const toggleAspect = useCallback((aspect: string) => {
@@ -182,12 +229,20 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
       const next = new Set(prev);
       if (next.has(relType)) next.delete(relType);
       else next.add(relType);
+      // WID-116: a single selected relation type is the report's relation filter.
+      writeSharedFilters({ relType: next.size === 1 ? [...next][0] : undefined });
       return next;
     });
   }, []);
 
   const handleFit = useCallback(() => {
-    reactFlowRef.current?.fitView({ padding: 0.2, duration: 200 });
+    // WID-077: the same readable lower bound as the fit on open — fitting
+    // never zooms out past the point where node labels start to overlap.
+    reactFlowRef.current?.fitView({
+      padding: 0.2,
+      duration: 200,
+      minZoom: TRACE_MAP_BUDGET.minFitZoom,
+    });
   }, []);
 
   const handleInit = useCallback((instance: ReactFlowInstance<FlowNode, FlowEdge>) => {
@@ -195,7 +250,7 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
   }, []);
 
   // ── Diagram overlays (Trace map's Swarm/Changes and other overlays, all
-  // Pro — see this module's own doc comment). `overlayProps` is memoized so
+  // plugin-provided — see this module's own doc comment). `overlayProps` is memoized so
   // every registered overlay's own hook only re-runs when the graph model
   // or selection actually changes, not on every TraceMapView render. ────
   const overlayProps = useMemo(
@@ -205,16 +260,89 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
   const { runners, visuals, toolbarNodes, inspectorNodes } = useDiagramOverlays(overlayProps);
   const hasOverlayToolbar = toolbarNodes.length > 0;
 
+  // REQ-056: the legend's contents follow the model on screen, not the full
+  // graph — recomputed whenever filters or the start budget change it.
+  const legendKeys = useMemo(
+    () => (laidOutModel ? traceMapLegendKeys(laidOutModel) : new Set<string>()),
+    [laidOutModel],
+  );
+
+  // ── Graph profiles (COM-1094): the switch is offered once a profile is
+  // registered; picking one replaces the map with that profile's canvas. ──
+  const graphProfiles = useGraphProfiles();
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const activeProfile = graphProfiles.find((p) => p.id === activeProfileId) ?? null;
+  const profileSwitch =
+    graphProfiles.length > 0 ? (
+      <GraphProfileSwitch profiles={graphProfiles} activeId={activeProfile?.id ?? null} onChange={setActiveProfileId} />
+    ) : null;
+
   // ── Render ───────────────────────────────────────────────────────────
-  if (loading) return <LoadingState message="Loading trace map..." />;
-  if (error)
-    return (
-      <ErrorBanner
-        message={error}
-        hint="Make sure the MCP server is running: spec-editor mcp --transport http"
-      />
+  // SCR-009: every state (loading, error, content) has a data-spec-id root.
+  const stateRoot = (child: React.ReactNode) => (
+    <div className={`trace-map-view ${className || ""}`} data-testid="view-trace" data-spec-id="SCR-009">
+      {child}
+    </div>
+  );
+  if (loading)
+    return stateRoot(
+      <LoadingState
+        message={uiText("traceMapLoading")}
+        source={uiText("sourceElementList")}
+        onRetry={retry}
+      />,
     );
-  if (!fullModel || !laidOutModel) return <LoadingState message="Building graph..." />;
+  if (error)
+    return stateRoot(<ErrorBanner message={error} hint={uiText("traceMapMcpHint")} onRetry={retry} />);
+  if (!fullModel || !laidOutModel)
+    return stateRoot(
+      <LoadingState
+        message={uiText("traceMapBuilding")}
+        source={uiText("traceMapSourceLayout")}
+        onRetry={retry}
+      />,
+    );
+
+  if (elements && activeProfile) {
+    return (
+      <div className={`trace-map-view ${className || ""}`} data-testid="view-trace" data-spec-id="SCR-009">
+        {profileSwitch}
+        <div className="trace-map-body">
+          <div className="trace-map-canvas">
+            <GraphProfileCanvas
+              profile={activeProfile}
+              elements={elements}
+              selectedId={selectedId}
+              onSelect={onSelect}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // WID-081: an aspect selection (the id is an aspect name, not an element)
+  // or no selection shows the top-level aspect overview, not the element graph.
+  const aspectSelected =
+    !!selectedId && !elements?.some((e) => e.id === selectedId) && availableAspects.includes(selectedId);
+  if (elements && (!selectedId || aspectSelected)) {
+    return (
+      <div className={`trace-map-view ${className || ""}`} data-testid="view-trace" data-spec-id="SCR-009">
+        {profileSwitch}
+        <AspectOverview
+          elements={elements.filter(isInScope)}
+          model={fullModel}
+          aspect={aspectSelected ? selectedId : null}
+          onSelect={onSelect}
+        />
+        <AspectTreemap
+          elements={elements.filter(isInScope)}
+          model={fullModel}
+          aspect={aspectSelected ? selectedId : null}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className={`trace-map-view ${className || ""}`} data-testid="view-trace" data-spec-id="SCR-009">
@@ -222,6 +350,7 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
           `useDiagramOverlay` hook always runs, even before its `toolbar`/
           `inspector` output (if any) is placed below. */}
       {runners}
+      {profileSwitch}
       <GraphToolbar
         availableAspects={availableAspects}
         selectedAspects={selectedAspects}
@@ -233,8 +362,12 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
         onSearchChange={setSearch}
         onlyUnhealthy={onlyUnhealthy}
         onToggleOnlyUnhealthy={() => setOnlyUnhealthy((v) => !v)}
-        onlyHoles={onlyHoles}
-        onToggleOnlyHoles={() => setOnlyHoles((v) => !v)}
+        onlyUncovered={onlyUncovered}
+        uncoveredCount={uncoveredIds.size}
+        onToggleOnlyUncovered={() => {
+          writeSharedFilters({ onlyUncovered: !onlyUncovered || undefined });
+          setOnlyUncovered((v) => !v);
+        }}
         hasSelection={!!selectedId}
         neighborhoodDepth={neighborhoodDepth}
         onNeighborhoodDepthChange={setNeighborhoodDepth}
@@ -251,6 +384,13 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
           ))}
         </div>
       )}
+      <TraceMapBudgetBar
+        scope={scope}
+        hasSelection={!!selectedId}
+        shown={laidOutModel.nodes.length}
+        total={filteredModel?.nodes.length ?? laidOutModel.nodes.length}
+        onScopeChange={setScope}
+      />
       <div className="trace-map-body">
         <div className="trace-map-canvas">
           <GraphCanvas
@@ -261,7 +401,12 @@ export function TraceMapView({ selectedId, onSelect, className }: TraceMapViewPr
             onOpen={onSelect}
             onInit={handleInit}
             overlays={visuals}
+            fitMinZoom={TRACE_MAP_BUDGET.minFitZoom}
           />
+          {/* REQ-056: inside the canvas area, always visible, recomputed from
+              the nodes/edges actually rendered — so a filter change or an
+              expansion step changes the legend with it. */}
+          <ViewLegend view="traceMap" activeKeys={legendKeys} className="view-legend--canvas" />
         </div>
         <div className="trace-map-inspector">
           {inspectorNodes.map(({ id, node }) => (

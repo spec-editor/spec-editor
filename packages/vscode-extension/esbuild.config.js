@@ -6,6 +6,7 @@
  * keeps @modelcontextprotocol/sdk inline.
  *
  * Usage: node esbuild.config.js
+ * @implements CA-013
  */
 const esbuild = require("esbuild");
 

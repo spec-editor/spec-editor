@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any
 
 from src.agents.constants import DEFAULT_REDIS_URL
 from src.channels.models import ChatItem, LogItem, TrackerItem
@@ -51,8 +52,8 @@ class ChannelEvent:
     """
 
     channel_type: str
-    channel_name: str = ""   # optional instance qualifier
-    item_type: str = ""      # "ChatItem" | "TrackerItem" | "LogItem"
+    channel_name: str = ""  # optional instance qualifier
+    item_type: str = ""  # "ChatItem" | "TrackerItem" | "LogItem"
     payload: dict[str, Any] = field(default_factory=dict)
     event_id: str = ""
     created_at: float = field(default_factory=time.time)
@@ -62,7 +63,7 @@ class ChannelEvent:
         channel_type: str,
         item: ChatItem | TrackerItem | LogItem,
         channel_name: str = "",
-    ) -> "ChannelEvent":
+    ) -> ChannelEvent:
         """Create a ChannelEvent from a typed channel item."""
         item_type = type(item).__name__
         payload = item.model_dump()
@@ -77,7 +78,7 @@ class ChannelEvent:
         )
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> "ChannelEvent":
+    def from_dict(data: dict[str, Any]) -> ChannelEvent:
         """Deserialise from a dict (e.g. from Redis)."""
         return ChannelEvent(
             channel_type=data.get("channel_type", ""),
@@ -141,8 +142,8 @@ class ChannelBridge:
 
     Shared connection::
 
-        # Reuse the task queue's Redis client (same aioredis pattern):
-        bridge = ChannelBridge(redis_client=task_queue._client)
+        # Reuse an existing Redis client (same aioredis pattern):
+        bridge = ChannelBridge(redis_client=redis_client)
     """
 
     def __init__(
@@ -152,7 +153,7 @@ class ChannelBridge:
     ) -> None:
         self._redis_url = redis_url or DEFAULT_REDIS_URL
         self._redis = redis_client  # shared client from task queue
-        self._own_client = False     # True if we created it ourselves
+        self._own_client = False  # True if we created it ourselves
 
     # ── Stream key helpers ────────────────────────────────────────
 

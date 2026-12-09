@@ -1,0 +1,309 @@
+{
+  "schemaVersion": 1,
+  "id": "scenario-investigation",
+  "title": "Scenario traces and work · demo",
+  "summary": "A scenario-wide prepared investigation with real trace records, illustrative gap/WIP findings, and producer-supplied priorities.",
+  "projectId": "$CAPTURE_PROJECT",
+  "sourceRevision": "$CAPTURE_REVISION",
+  "producer": {
+    "name": "Local scenario investigation",
+    "kind": "fixture",
+    "description": "Paths use captured graph records. Work states, gaps, blockers, and priorities are illustrative demo results, not a project audit."
+  },
+  "scope": {
+    "label": "Scenario investigation",
+    "description": "Explicit scenario, origin, design, code, and test-record members. Trace completeness is separate from implementation coverage.",
+    "completeness": "partial",
+    "elementIds": [
+      "SRC-090",
+      "DSC-029",
+      "COM-015",
+      "CA-030",
+      "MOD-011",
+      "TC-006",
+      "STE-039",
+      "STE-040",
+      "STE-041",
+      "CA-032",
+      "REQ-004",
+      "CA-038"
+    ],
+    "relationshipIds": []
+  },
+  "initialFocus": null,
+  "narration": {
+    "summary": "This scenario connects its origin, software design, code, and a test record. Trace records are captured facts; work states and priorities are illustrative, and a test record does not establish a passed test.",
+    "followUps": [
+      {"id":"priorities","question":"Inspect supplied priorities?","utterance":"show priorities"},
+      {"id":"gaps","question":"Inspect the illustrative gap?","utterance":"show gaps"},
+      {"id":"traces","question":"Return to scenario traces?","utterance":"show traces"}
+    ]
+  },
+  "lenses": [],
+  "findings": [],
+  "traces": {
+    "title": "Feedback scenario · cross-aspect traces",
+    "definition": "Producer-selected exact walks anchored to DSC-029. Diagram arrows preserve the canonical relationship direction, including reverse traversal. A test record is not a passed-test result.",
+    "anchorIds": [
+      "DSC-029"
+    ],
+    "paths": [
+      {
+        "id": "design-code-evidence",
+        "title": "Origin → scenario → design → code → test record",
+        "explanation": "A producer-selected walk through exact captured relationships. Trace completeness does not assert implementation coverage or passing tests.",
+        "completeness": "complete",
+        "evidenceState": "current",
+        "elementIds": [
+          "SRC-090",
+          "DSC-029",
+          "COM-015",
+          "CA-030",
+          "MOD-011",
+          "TC-006"
+        ],
+        "relationshipIds": [
+          "$RECORD:aspects/user_scenarios/DSC-029.md#/derived_from/0",
+          "$RECORD:aspects/user_scenarios/DSC-029.md#/relationships/interacts_with/5",
+          "$RECORD:aspects/modules/MOD-011/COM-015.md#/relationships/implemented_by/0",
+          "$RECORD:aspects/implementation/CA-030.md#/relationships/implements/0",
+          "$RECORD:aspects/implementation/CA-001/AE-002/TC-006.md#/relationships/tested_by/0"
+        ],
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "TC-006"
+          }
+        ]
+      },
+      {
+        "id": "analysis-step",
+        "title": "Scenario steps → log analysis code",
+        "explanation": "Known scenario steps and a code reference. Further verification evidence was not supplied; the path stops here without inventing a missing endpoint.",
+        "completeness": "partial",
+        "evidenceState": "current",
+        "elementIds": [
+          "DSC-029",
+          "STE-039",
+          "STE-040",
+          "STE-041",
+          "CA-032"
+        ],
+        "relationshipIds": [
+          "$RECORD:aspects/user_scenarios/DSC-029/STE-039.md#/parent",
+          "$RECORD:aspects/user_scenarios/DSC-029/STE-039.md#/relationships/next_step/0",
+          "$RECORD:aspects/user_scenarios/DSC-029/STE-040.md#/relationships/next_step/0",
+          "$RECORD:aspects/user_scenarios/DSC-029/STE-041.md#/relationships/interacts_with/1"
+        ],
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-032"
+          }
+        ]
+      },
+      {
+        "id": "scenario-code",
+        "title": "Scenario interaction with ExamplePlugin",
+        "explanation": "A producer-selected walk through exact captured relationships. Trace completeness does not assert implementation coverage or passing tests.",
+        "completeness": "complete",
+        "evidenceState": "current",
+        "elementIds": [
+          "DSC-029",
+          "CA-030"
+        ],
+        "relationshipIds": [
+          "$RECORD:aspects/user_scenarios/DSC-029.md#/relationships/interacts_with/20"
+        ],
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-030"
+          }
+        ]
+      },
+      {
+        "id": "code-scenario",
+        "title": "Code implements the scenario · reverse traversal",
+        "explanation": "A producer-selected walk through exact captured relationships. Trace completeness does not assert implementation coverage or passing tests.",
+        "completeness": "complete",
+        "evidenceState": "current",
+        "elementIds": [
+          "DSC-029",
+          "CA-030"
+        ],
+        "relationshipIds": [
+          "$RECORD:aspects/implementation/CA-030.md#/relationships/implements/1"
+        ],
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-030"
+          }
+        ]
+      },
+      {
+        "id": "runtime-question",
+        "title": "Reliability evidence awaits review",
+        "explanation": "The requirement relationship is captured; implementation/evaluation evidence has not been loaded. This is a question, not a diagnosed gap.",
+        "completeness": "unknown",
+        "evidenceState": "unloaded",
+        "elementIds": [
+          "DSC-029",
+          "REQ-004"
+        ],
+        "relationshipIds": [
+          "$RECORD:aspects/non_functional/REQ-004.md#/relationships/applies_to/42"
+        ],
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "REQ-004"
+          }
+        ]
+      }
+    ]
+  },
+  "work": {
+    "title": "Prepared scenario work",
+    "definition": "Producer-supplied gap findings, work states, blockers, and questions. Cards do not change canonical lifecycle states.",
+    "lanes": [
+      {
+        "id": "planned",
+        "title": "Planned",
+        "description": "Supplied backlog items"
+      },
+      {
+        "id": "in-progress",
+        "title": "In progress",
+        "description": "Supplied work underway"
+      },
+      {
+        "id": "blocked",
+        "title": "Blocked",
+        "description": "Supplied blockers require attention"
+      },
+      {
+        "id": "review",
+        "title": "Review",
+        "description": "Supplied work awaiting review"
+      }
+    ],
+    "items": [
+      {
+        "id": "demo-gap",
+        "title": "Review missing verification evidence",
+        "kind": "gap",
+        "laneId": "blocked",
+        "elementIds": [
+          "STE-041",
+          "CA-032"
+        ],
+        "traceIds": [
+          "analysis-step"
+        ],
+        "explanation": "Illustrative supplied gap: verification evidence is missing in this demo analysis. This is not a defect finding about the actual project.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-032"
+          }
+        ],
+        "blockedBy": [
+          "demo-analysis-review"
+        ]
+      },
+      {
+        "id": "demo-cycle",
+        "title": "Review the scenario implementation trace",
+        "kind": "task",
+        "laneId": "in-progress",
+        "elementIds": [
+          "COM-015",
+          "CA-030"
+        ],
+        "traceIds": [
+          "design-code-evidence",
+          "scenario-code",
+          "code-scenario"
+        ],
+        "explanation": "Illustrative WIP item supplied by a producer; canonical lifecycle state remains unchanged.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-030"
+          }
+        ],
+        "blockedBy": []
+      },
+      {
+        "id": "demo-runtime",
+        "title": "Load reliability evaluation evidence",
+        "kind": "question",
+        "laneId": "planned",
+        "elementIds": [
+          "DSC-029",
+          "REQ-004"
+        ],
+        "traceIds": [
+          "runtime-question"
+        ],
+        "explanation": "No implementation conclusion is available until evidence is loaded.",
+        "evidenceState": "unloaded",
+        "evidence": [],
+        "blockedBy": []
+      },
+      {
+        "id": "demo-analysis-review",
+        "title": "Inspect log-analysis verification scope",
+        "kind": "task",
+        "laneId": "review",
+        "elementIds": [
+          "CA-032",
+          "STE-041"
+        ],
+        "traceIds": [
+          "analysis-step"
+        ],
+        "explanation": "Illustrative review prerequisite for the demo gap.",
+        "evidenceState": "current",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "STE-041"
+          }
+        ],
+        "blockedBy": []
+      },
+      {
+        "id": "demo-provider-review",
+        "title": "Refresh stale code review evidence",
+        "kind": "task",
+        "laneId": "planned",
+        "elementIds": [
+          "CA-038"
+        ],
+        "traceIds": [],
+        "explanation": "Illustrative priority item: revisit an earlier code review before making a current conclusion.",
+        "evidenceState": "stale",
+        "evidence": [
+          {
+            "kind": "element",
+            "id": "CA-038"
+          }
+        ],
+        "blockedBy": []
+      }
+    ],
+    "priorityOrder": [
+      "demo-gap",
+      "demo-analysis-review",
+      "demo-provider-review",
+      "demo-cycle",
+      "demo-runtime"
+    ],
+    "priorityDefinition": "Illustrative producer order: unblock evidence review, refresh stale evidence, then review implementation and load remaining evidence. No ranking is computed by the viewer."
+  }
+}

@@ -7,6 +7,7 @@ Also verifies end-to-end through the MCP pipeline.
 
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -20,21 +21,24 @@ def _create_elements(
     count: int = 1000,
     aspect: str = "modules",
     element_type: str = "module",
+    *,
+    batch: bool = True,
 ) -> list[str]:
-    """Create N elements and return their IDs."""
+    """Populate through COM-923's batch API, retaining individual write coverage."""
     ids: list[str] = []
-    for i in range(count):
-        eid = f"MOD-{i + 1:04d}"
-        el = Element(
-            id=eid,
-            aspect=aspect,
-            element_type=element_type,
-            title=f"Scalability Test Module {i + 1}",
-            status=ElementStatus.DRAFT,
-            content=f"This is scalability test element number {i + 1} with some content to search.",
-        )
-        storage.write_element(el)
-        ids.append(eid)
+    with storage.batch_write() if batch else nullcontext():
+        for i in range(count):
+            eid = f"MOD-{i + 1:04d}"
+            el = Element(
+                id=eid,
+                aspect=aspect,
+                element_type=element_type,
+                title=f"Scalability Test Module {i + 1}",
+                status=ElementStatus.DRAFT,
+                content=f"This is scalability test element number {i + 1} with some content to search.",
+            )
+            storage.write_element(el)
+            ids.append(eid)
     return ids
 
 
@@ -51,7 +55,7 @@ class TestScalability1000Elements:
 
     def test_create_1000_elements(self, storage: FilesystemStorage) -> None:
         """Creating 1000 elements succeeds."""
-        ids = _create_elements(storage, 1000)
+        ids = _create_elements(storage, 1000, batch=False)
         assert len(ids) == 1000
         for eid in ids:
             assert storage.exists(eid)
@@ -162,7 +166,9 @@ class TestPerformanceThresholds:
         _create_elements(storage, 1000)
         return storage
 
-    def test_rebuild_index_within_one_second(self, populated_storage: FilesystemStorage) -> None:
+    def test_rebuild_index_within_one_second(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """Index rebuild completes within 1 second for 1000 elements."""
         populated_storage._rebuild_index()
         start = time.perf_counter()
@@ -170,7 +176,9 @@ class TestPerformanceThresholds:
         elapsed = time.perf_counter() - start
         assert elapsed < 1.0, f"Index rebuild took {elapsed:.3f}s (limit: 1.0s)"
 
-    def test_list_all_within_one_second(self, populated_storage: FilesystemStorage) -> None:
+    def test_list_all_within_one_second(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """list_all completes within 1 second for 1000 elements."""
         start = time.perf_counter()
         result = populated_storage.list_all()
@@ -178,7 +186,9 @@ class TestPerformanceThresholds:
         assert len(result) == 1000
         assert elapsed < 1.0, f"list_all took {elapsed:.3f}s (limit: 1.0s)"
 
-    def test_search_within_one_second(self, populated_storage: FilesystemStorage) -> None:
+    def test_search_within_one_second(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """search completes within 1 second for 1000 elements."""
         start = time.perf_counter()
         result = populated_storage.search("Scalability")
@@ -200,7 +210,9 @@ class TestPerformanceThresholds:
         elapsed = time.perf_counter() - start
         assert elapsed < 1.0, f"write_element took {elapsed:.3f}s (limit: 1.0s)"
 
-    def test_list_aspect_within_one_second(self, populated_storage: FilesystemStorage) -> None:
+    def test_list_aspect_within_one_second(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """list_aspect completes within 1 second for 1000 elements."""
         start = time.perf_counter()
         result = populated_storage.list_aspect("modules")
@@ -208,7 +220,9 @@ class TestPerformanceThresholds:
         assert len(result) == 1000
         assert elapsed < 1.0, f"list_aspect took {elapsed:.3f}s (limit: 1.0s)"
 
-    def test_delete_within_one_second(self, populated_storage: FilesystemStorage) -> None:
+    def test_delete_within_one_second(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """delete_element completes within 1 second for 1000 elements."""
         start = time.perf_counter()
         populated_storage.delete_element("MOD-0001")
@@ -216,7 +230,9 @@ class TestPerformanceThresholds:
         assert elapsed < 1.0, f"delete_element took {elapsed:.3f}s (limit: 1.0s)"
         assert len(populated_storage.list_all()) == 999
 
-    def test_cache_hit_reads_sub_microsecond(self, populated_storage: FilesystemStorage) -> None:
+    def test_cache_hit_reads_sub_microsecond(
+        self, populated_storage: FilesystemStorage
+    ) -> None:
         """Cache hit reads are essentially instant (sub-millisecond)."""
         # Warm the cache by reading once
         populated_storage.read_element("MOD-0002")
@@ -224,7 +240,9 @@ class TestPerformanceThresholds:
         start = time.perf_counter()
         populated_storage.read_element("MOD-0002")
         elapsed = time.perf_counter() - start
-        assert elapsed < 0.05, f"Cached read_element took {elapsed*1000:.1f}ms (expected <50μs)"
+        assert elapsed < 0.05, (
+            f"Cached read_element took {elapsed * 1000:.1f}ms (expected <50μs)"
+        )
 
     def test_pagination_list_all(self, populated_storage: FilesystemStorage) -> None:
         """list_all pagination works correctly."""
@@ -278,6 +296,7 @@ class TestMCPScalability:
     def test_mcp_list_all_elements(self, populated_project: Path) -> None:
         """MCP list_all_elements returns all 1000 elements."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
@@ -290,6 +309,7 @@ class TestMCPScalability:
     def test_mcp_list_all_elements_paginated(self, populated_project: Path) -> None:
         """MCP list_all_elements pagination works."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
@@ -303,6 +323,7 @@ class TestMCPScalability:
     def test_mcp_search_elements(self, populated_project: Path) -> None:
         """MCP search_elements works across 1000 elements."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
@@ -315,10 +336,14 @@ class TestMCPScalability:
     def test_mcp_search_elements_paginated(self, populated_project: Path) -> None:
         """MCP search_elements pagination works."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
-            {"name": "search_elements", "arguments": {"query": "Scalability", "offset": 0, "limit": 50}},
+            {
+                "name": "search_elements",
+                "arguments": {"query": "Scalability", "offset": 0, "limit": 50},
+            },
         )
         assert "isError" not in result
         data = json.loads(result["content"][0]["text"])
@@ -328,6 +353,7 @@ class TestMCPScalability:
     def test_mcp_read_element_at_scale(self, populated_project: Path) -> None:
         """MCP read_element works with 1000 elements."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
@@ -340,6 +366,7 @@ class TestMCPScalability:
     def test_mcp_write_at_scale(self, populated_project: Path) -> None:
         """MCP write_element works with 1000 elements existing."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
@@ -351,6 +378,7 @@ class TestMCPScalability:
                     "element_type": "module",
                     "title": "Scale Write Test",
                     "status": "draft",
+                    "intent": "create",
                 },
             },
         )
@@ -359,10 +387,14 @@ class TestMCPScalability:
     def test_mcp_list_aspect_paginated(self, populated_project: Path) -> None:
         """MCP list_aspect pagination works at scale."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
-            {"name": "list_aspect", "arguments": {"aspect_name": "modules", "offset": 0, "limit": 100}},
+            {
+                "name": "list_aspect",
+                "arguments": {"aspect_name": "modules", "offset": 0, "limit": 100},
+            },
         )
         assert "isError" not in result
         data = json.loads(result["content"][0]["text"])
@@ -372,17 +404,21 @@ class TestMCPScalability:
     def test_mcp_list_aspect_total_when_empty(self, populated_project: Path) -> None:
         """list_aspect returns total=0 for an aspect with no elements."""
         from src.mcp.server import MCPHandler
+
         handler = MCPHandler(project_path=populated_project, writable=True)
         result = handler.handle_request(
             "tools/call",
-            {"name": "list_aspect", "arguments": {"aspect_name": "nonexistent", "offset": 0, "limit": 10}},
+            {
+                "name": "list_aspect",
+                "arguments": {"aspect_name": "nonexistent", "offset": 0, "limit": 10},
+            },
         )
         assert "isError" not in result
         data = json.loads(result["content"][0]["text"])
         assert data["total"] == 0
         assert len(data["elements"]) == 0
 
-    
+
 class TestLogPerfScalabilityThreshold:
     """Verify REQ-003 scalability threshold in _log_perf."""
 
@@ -395,6 +431,7 @@ class TestLogPerfScalabilityThreshold:
             _SCALABILITY_TOOLS,
             _log_perf,
         )
+
         logger = logging.getLogger("src.mcp.server")
         orig = logger.level
         logger.setLevel(logging.WARNING)
@@ -412,11 +449,12 @@ class TestLogPerfScalabilityThreshold:
             _SCALABILITY_TOOLS,
             _log_perf,
         )
+
         logger = logging.getLogger("src.mcp.server")
         orig = logger.level
         logger.setLevel(logging.WARNING)
         import io
-        import sys
+
         handler = logging.StreamHandler(io.StringIO())
         handler.setLevel(logging.WARNING)
         logger.addHandler(handler)
@@ -446,16 +484,38 @@ class TestCountAspect:
 
     def test_count_aspect_single(self, storage: FilesystemStorage) -> None:
         """count_aspect returns 1 after creating one element."""
-        el = Element(id="MOD-001", aspect="modules", element_type="module", title="Test", status=ElementStatus.DRAFT)
+        el = Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Test",
+            status=ElementStatus.DRAFT,
+        )
         storage.write_element(el)
         assert storage.count_aspect("modules") == 1
 
     def test_count_aspect_multiple_aspects(self, storage: FilesystemStorage) -> None:
         """count_aspect returns correct counts across multiple aspects."""
         for i in range(100):
-            storage.write_element(Element(id=f"MOD-{i:04d}", aspect="modules", element_type="module", title=f"M{i}", status=ElementStatus.DRAFT))
+            storage.write_element(
+                Element(
+                    id=f"MOD-{i:04d}",
+                    aspect="modules",
+                    element_type="module",
+                    title=f"M{i}",
+                    status=ElementStatus.DRAFT,
+                )
+            )
         for i in range(50):
-            storage.write_element(Element(id=f"USR-{i:04d}", aspect="user_scenarios", element_type="scenario", title=f"U{i}", status=ElementStatus.DRAFT))
+            storage.write_element(
+                Element(
+                    id=f"USR-{i:04d}",
+                    aspect="user_scenarios",
+                    element_type="scenario",
+                    title=f"U{i}",
+                    status=ElementStatus.DRAFT,
+                )
+            )
         assert storage.count_aspect("modules") == 100
         assert storage.count_aspect("user_scenarios") == 50
         assert storage.count_aspect("nonexistent") == 0
@@ -463,7 +523,15 @@ class TestCountAspect:
     def test_count_aspect_after_delete(self, storage: FilesystemStorage) -> None:
         """count_aspect is correct after deletion."""
         for i in range(10):
-            storage.write_element(Element(id=f"MOD-{i:04d}", aspect="modules", element_type="module", title=f"M{i}", status=ElementStatus.DRAFT))
+            storage.write_element(
+                Element(
+                    id=f"MOD-{i:04d}",
+                    aspect="modules",
+                    element_type="module",
+                    title=f"M{i}",
+                    status=ElementStatus.DRAFT,
+                )
+            )
         assert storage.count_aspect("modules") == 10
         storage.delete_element("MOD-0000")
         assert storage.count_aspect("modules") == 9
@@ -471,6 +539,14 @@ class TestCountAspect:
     def test_count_aspect_after_index_rebuild(self, storage: FilesystemStorage) -> None:
         """count_aspect survives index rebuild."""
         for i in range(10):
-            storage.write_element(Element(id=f"MOD-{i:04d}", aspect="modules", element_type="module", title=f"M{i}", status=ElementStatus.DRAFT))
+            storage.write_element(
+                Element(
+                    id=f"MOD-{i:04d}",
+                    aspect="modules",
+                    element_type="module",
+                    title=f"M{i}",
+                    status=ElementStatus.DRAFT,
+                )
+            )
         storage._rebuild_index()
         assert storage.count_aspect("modules") == 10

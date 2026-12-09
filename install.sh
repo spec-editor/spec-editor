@@ -14,7 +14,7 @@
 #   --branch BR    Git branch for dev install (default: main, implies --dev)
 #   --dev          Install from git (editable) instead of PyPI
 #   --no-venv      Install into current Python, skip venv creation
-#   --version VER  Pin a specific version (default: latest)
+#   --version VER  Pin a specific version, not below MIN_VERSION 2.0 (default: latest)
 #   --help         Show this help
 # ============================================================================
 
@@ -63,7 +63,9 @@ echo "   OS: ${OS}"
 # ── Find Python ────────────────────────────────────────────────────────────
 find_python() {
     # Try common Python 3.11+ binary names
-    for candidate in python3.13 python3.12 python3.11 python3; do
+    # @implements REQ-472 -- the 3.14 minor line comes first and names no patch, so the newest
+    # installed 3.14 patch release is used.
+    for candidate in python3.14 python3.13 python3.12 python3.11 python3; do
         local py
         py="$(command -v "${candidate}" 2>/dev/null)" || continue
         local ver
@@ -97,10 +99,10 @@ else
     echo ""
     echo "Install Python first:"
     if [[ "${OS}" == "Darwin" ]]; then
-        echo "  brew install python@3.12"
+        echo "  brew install python@3.14"
     elif [[ "${OS}" == "Linux" ]]; then
-        echo "  sudo apt install python3.12 python3.12-venv    # Ubuntu/Debian"
-        echo "  sudo dnf install python3.12                     # Fedora"
+        echo "  sudo apt install python3.14 python3.14-venv    # Ubuntu/Debian"
+        echo "  sudo dnf install python3.14                     # Fedora"
     else
         echo "  https://www.python.org/downloads/"
     fi
@@ -123,9 +125,11 @@ if [[ "${USE_VENV}" == "true" ]]; then
         success "venv created: ${VENV_DIR}"
     fi
     PIP="${VENV_DIR}/bin/pip"
+    INSTALL_PYTHON="${VENV_DIR}/bin/python"
     SPEC_EDITOR="${VENV_DIR}/bin/spec-editor"
 else
     PIP="${PYTHON_BIN} -m pip"
+    INSTALL_PYTHON="${PYTHON_BIN}"
     SPEC_EDITOR="$(dirname "${PYTHON_BIN}")/spec-editor"
 fi
 
@@ -148,13 +152,29 @@ if [[ "${USE_DEV}" == "true" ]]; then
     ${PIP} install -e "${SRC_DIR}" || fail "Dev install failed"
     success "Installed spec-editor (dev mode, branch: ${GIT_BRANCH})"
 else
-    # PyPI install
-    PKG="spec-editor"
-    [[ -n "${VERSION}" ]] && PKG="spec-editor==${VERSION}"
-
-    ${PIP} install --upgrade "${PKG}" || fail "pip install failed"
-    success "Installed spec-editor $( ${SPEC_EDITOR} --version 2>&1 | grep -o '[0-9.]\+' | head -1 )"
+    # Default install: the current public release from PyPI, refused below MIN_VERSION
+    # @implements COM-1249
+    # @implements COM-1336
+    MIN_VERSION="2.0"
+    below_min() { [[ "$(printf '%s\n%s\n' "${MIN_VERSION}" "$1" | sort -V | head -1)" != "${MIN_VERSION}" ]]; }
+    if [[ -n "${VERSION}" ]]; then
+        below_min "${VERSION}" && fail "Requested spec-editor version ${VERSION} is below MIN_VERSION ${MIN_VERSION}; refusing"
+        ${PIP} install --upgrade "spec-editor==${VERSION}" || fail "pip install failed"
+    else
+        ${PIP} install --upgrade "spec-editor>=${MIN_VERSION}" || fail "pip install failed"
+    fi
+    FOUND_LINE="$( ${SPEC_EDITOR} --version 2>&1 | head -1 )"
+    FOUND_VERSION="$(echo "${FOUND_LINE}" | grep -oE '[0-9]+(\.[0-9]+)*' | tail -1)"
+    if below_min "${FOUND_VERSION:-0}"; then
+        fail "Installed spec-editor version ${FOUND_VERSION:-unknown} is below MIN_VERSION ${MIN_VERSION}; refusing"
+    fi
+    success "Installed: ${FOUND_LINE}"
 fi
+
+# @implements COM-1600 -- the browser of the venv's Playwright package, used by the candidate smoke
+"${INSTALL_PYTHON}" -m pip install playwright || fail "Playwright package install failed for ${INSTALL_PYTHON}"
+"${INSTALL_PYTHON}" -m playwright install chromium \
+    || fail "Playwright browser missing; run: ${INSTALL_PYTHON} -m playwright install chromium"
 
 # ── PATH setup ─────────────────────────────────────────────────────────────
 SHELL_RC=""

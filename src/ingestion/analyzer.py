@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.ingestion.preprocessor import ExtractedFact, ProcessedFile
+from src.ingestion.preprocessor import ProcessedFile
 from src.storage.adapter import StorageAdapter
 from src.storage.models import ElementStatus
 from src.tracing import implements
@@ -34,7 +34,7 @@ class AnalysisReport:
     source_file: str = ""
     new_requirements: list[dict] = field(default_factory=list)
     duplicates: list[dict] = field(default_factory=list)
-    conflicts: list[dict] = field(default_factory=list)
+    conflicts: list[str] = field(default_factory=list)
     suggestions: list[str] = field(default_factory=list)
 
 
@@ -192,8 +192,7 @@ class ConflictDetector:
 # ======================================================================
 
 
-@implements("SRC-013")
-@implements("MOD-007-C4")
+@implements("MOD-007")
 class Analyzer:
     """Orchestrates comparison of new requirements against the specification
     and creates draft elements in the sources/ aspect."""
@@ -207,32 +206,21 @@ class Analyzer:
         self._output_dir = Path(output_dir)
         self._diff = DiffEngine(storage)
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        self._next_id = self._find_next_id()
 
-    def _find_next_id(self) -> int:
-        """Find the next free ID for SRC elements."""
-        existing = [s.id for s in self._storage.list_all() if s.id.startswith("SRC-")]
-        if not existing:
-            return 1
-        nums = []
-        for eid in existing:
-            try:
-                nums.append(int(eid.split("-")[1]))
-            except (ValueError, IndexError):
-                pass
-        return max(nums) + 1 if nums else 1
-
+    @implements("COM-2783", note="the suggested command parses as written.")
     def analyze(self, processed: list[ProcessedFile]) -> AnalysisReport:
         """Analyze and create draft elements in aspects/sources/."""
         import time
+        import uuid
 
-        from src.storage.models import Element, ElementStatus, Provenance
+        from src.storage.models import Element, Provenance
 
         report = AnalysisReport()
         new_reqs = []
         duplicates = []
         all_conflicts = []
         created = 0
+        run_id = f"ingest-{uuid.uuid4().hex[:12]}"
 
         for pf in processed:
             if pf.is_spam or pf.fact is None:
@@ -254,20 +242,24 @@ class Analyzer:
                     all_conflicts.extend(diff.conflicts)
                 continue
 
-            # Create draft element via standard write_element
-            src_id = f"SRC-{self._next_id:03d}"
-            self._next_id += 1
-
+            # Create draft element via standard write_element — storage
+            # assigns the id (single issuance point, COM-446).
             element = Element(
                 aspect="sources",
                 element_type="source",
-                id=src_id,
+                id="",
                 title=fact.title,
                 content=fact.description,
                 status=ElementStatus.DRAFT,
                 provenance=Provenance(source=pf.source_file),
             )
-            self._storage.write_element(element)
+            self._storage.write_element(
+                element,
+                id_prefix="SRC",
+                actor="agent:ingestion",
+                run_id=run_id,
+            )
+            src_id = element.id
             created += 1
 
             new_reqs.append(
@@ -311,7 +303,7 @@ class Analyzer:
             lines.append("")
             lines.append("## Recommendation")
             lines.append(
-                "Run spec-editor run for agent discussion of new requirements."
+                "Run `spec-editor agents start` for agent discussion of new requirements."
             )
 
         report_path.write_text("\n".join(lines), encoding="utf-8")
@@ -320,6 +312,6 @@ class Analyzer:
             new_requirements=new_reqs,
             duplicates=duplicates,
             conflicts=all_conflicts,
-            suggestions=([" spec-editor run agent limit reached "] if new_reqs else []),
+            suggestions=([" agent run limit reached "] if new_reqs else []),
         )
         return report

@@ -1,0 +1,2201 @@
+"""Operator-on-duty: evidence-backed answers to manager escalation questions.
+
+Role: an in-server, always-on agent that reads each open team question with its context and returns a strict
+JSON decision (class, decision, risk, reason). Classes (``_CLASSES``): 3a environment, 3b criterion selects
+nothing, 3c0 empty cross-validation, 3c cross-validation findings, 3d out of attempts, 3e stale, 3f source
+intake, 3g no_edits. 3b/3c/3d need evidence.
+
+Escalation ladder: duty agent -> human operator -> owner. The agent proposes (a note, options kept); the
+operator answers what it leaves; owner-audience and close/not_a_bug/owner_approved/release-hold questions
+are never answered automatically.
+
+Dry-run gate: by default the role only proposes. A class answers only when ``duty.answer_mode`` is on in
+local.yaml and the class has >= 90 % agreement over >= 20 human answers (disabled again below 70 %).
+
+Answer mode answers through ``QuestionList.answer`` (the human ``answer_question`` path) with actor
+``agent:operator-on-duty`` and journals ``question_id`` and ``cost_usd`` in ``question/auto-answered``.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+"""
+
+import math
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from src.agents.questions import Question, QuestionList
+from src.tracing import implements, implements_module
+
+implements_module(
+    "COM-1569",
+    "COM-1570",
+    "COM-1571",
+    "COM-1572",
+    "COM-1583",
+    "COM-1671",
+    "COM-1672",
+    "COM-1693",
+    "COM-1694",
+    "COM-1885",
+    "COM-1886",
+    "COM-1983",
+    "REQ-204",
+)
+
+
+ACTOR = "agent:operator-on-duty"
+VERIFY_TIMEOUT_S = 120
+BUDGET_PER_QUESTION_USD = 0.50
+BUDGET_PER_DAY_USD = 10.0
+MIN_CONFIDENCE = 0.6
+EVIDENCE_REQUIRED = frozenset({"3b", "3c", "3d"})
+ANSWER_MODE_MIN_AGREEMENT = 0.9
+ANSWER_MODE_MIN_QUESTIONS = 20
+TICK_AGREEMENT_FLOOR = 0.7
+
+# class -> (marker in the question text, answer)
+_CLASSES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("3a", ("econnrefused", "login-probe", "5xx"), "retry"),
+    ("3b", ("criterion_selects_nothing", "selects nothing"), "retry"),
+    # owner 21.10 (R5): a refusal with no finding at all is an empty validator verdict -- accept
+    ("3c0", ("refused by cross-validation: no findings",), "accept"),
+    ("3c", ("cross-validation", "cross_validation"), "retry"),
+    ("3d", ("out of attempts", "out-of-attempts"), "retry"),
+    # operator 24.10 (owner: close the critical tasks to speed delivery up; SRC-BUG-836): a task refused as
+    # no_edits had no class, so nobody proposed anything and its elements stayed blocked.
+    ("3g", ("refused as no_edits",), "retry"),
+    # owner 22.10: the intake question of a source the owner already approved -- analyse it
+    ("3f", ("which elements does this source affect",), "analyze"),
+    ("3e", ("stale", "already merged"), "dismiss"),
+)
+#: Duty decisions that are never applied automatically (COM-1570); the question text and its options never decide this.
+_NEVER_DECISIONS = frozenset({"close", "not_a_bug", "owner_approved"})
+#: The fixed class list of the duty agent (COM-1571); any other name is recorded as ``other``.
+FIXED_CLASSES = (
+    "3a",
+    "3b",
+    "3c",
+    "3c0",
+    "3d",
+    "3e",
+    "3f",
+    "3g",
+    "accept_minor_at_round_limit",
+    "other",
+)
+#: Action class of COM-2599: accept a cross-validation refusal at the round limit when every remark is minor.
+MINOR_ACCEPT_CLASS = "accept_minor_at_round_limit"
+#: Classes the duty agent answers itself when local.yaml sets duty.answer_mode (owner 21.10, R5):
+#: empty findings -> accept, findings -> retry, environment -> retry. Everything else stays a proposal.
+ANSWER_CLASSES = frozenset({"3a", "3c0", "3c", "3f", "3d", "3g"})
+#: Classes retried at most once per plan task: a second escalation of the same task goes to the human
+#: (24.10, SRC-BUG-836: the per-question counter let every new question of a failing task retry again).
+RETRY_ONCE_CLASSES = frozenset({"3d", "3g"})
+
+
+def task_ref(text: str) -> tuple[str | None, str | None]:
+    """The (plan id, task id) a delivery escalation names, e.g. ``plan PLAN-X-1, task T2``."""
+    import re
+
+    plan = re.search(r"\b(PLAN-[A-Za-z0-9-]+?)(?:::|,|\s|$)", text or "")
+    task = re.search(r"::([A-Z][\w-]*)", text or "") or re.search(
+        r"\b[Tt]ask ([A-Z][\w-]*\d)\b", text or ""
+    )
+    return (plan.group(1) if plan else None, task.group(1) if task else None)
+
+
+def prior_task_retries(ql: QuestionList, question: Question) -> int:
+    """Duty retries already answered for the plan task this question names."""
+    ref = task_ref(question.question or "")
+    if ref[0] is None:
+        return 0
+    return sum(
+        1
+        for q in ql.list_answered()
+        if ((q.context or {}).get("proposal") or {}).get("actor") == ACTOR
+        and ((q.context or {}).get("proposal") or {}).get("class") in RETRY_ONCE_CLASSES
+        and task_ref(q.question or "") == ref
+    )
+
+
+def elements_parked(project_path: Any, element_ids: list[str]) -> bool:
+    """Whether any element carries the owner's ``parked`` attribute (deferred work is never retried)."""
+    try:
+        from src.storage.filesystem import shared_storage
+
+        storage = shared_storage(project_path)
+        for eid in element_ids or []:
+            try:
+                if (storage.read_element(eid).attributes or {}).get("parked"):
+                    return True
+            except KeyError:
+                continue
+    except Exception:
+        return False
+    return False
+
+
+@implements("COM-1571")
+def fixed_class(name: Any) -> str:
+    """
+
+    The duty agent's class name when it is on the fixed list, else ``other``.
+    """
+    return name if isinstance(name, str) and name in FIXED_CLASSES else "other"
+
+
+@implements("COM-1571")
+def classify_escalation(question: Question) -> str | None:
+    """
+
+    Class 3a-3g of an escalation question, or None when no class fits.
+    """
+    text = (question.question or "").lower()
+    for cls, markers, _answer in _CLASSES:
+        if any(m in text for m in markers):
+            return cls
+    return None
+
+
+def evidence_ok(cls: str, evidence: list[dict[str, Any]] | None) -> bool:
+    """Classes 3b-3d need non-empty evidence; the manager rejects empty ones."""
+    if cls in EVIDENCE_REQUIRED:
+        return bool(evidence) and all(bool(e) for e in evidence or [])
+    return True
+
+
+def run_in_verify_copy(command: list[str], source_dir: str) -> dict[str, Any]:
+    """Run ``command`` in a throw-away copy of ``source_dir`` (120 s limit)."""
+    import shutil
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "verify"
+        shutil.copytree(source_dir, copy, symlinks=True)
+        try:
+            done = subprocess.run(
+                command,
+                cwd=copy,
+                capture_output=True,
+                text=True,
+                timeout=VERIFY_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "command": " ".join(command),
+                "exit_code": None,
+                "output_tail": "timeout",
+            }
+    return {
+        "command": " ".join(command),
+        "exit_code": done.returncode,
+        "output_tail": (done.stdout + done.stderr)[-1000:],
+    }
+
+
+def guard_auto_answer(
+    question: Question,
+    *,
+    confidence: float,
+    spent_question_usd: float = 0.0,
+    spent_day_usd: float = 0.0,
+    prior_auto_answers: int = 0,
+    allow_product: bool = False,
+    decision: str | None = None,
+) -> str | None:
+    """Reason the question must go to the human untouched, or None if allowed.
+
+    Only the category, the audience and the duty's own ``decision`` exclude a question;
+    words of the question text or its options never do.
+
+    ``allow_product`` lets one product question through: the intake question of
+    a source the owner already approved (class 3f).
+    """
+    decided = (decision or "").strip().lower()
+    if question.category == "product" and not allow_product:
+        return "product"
+    if getattr(question, "audience", "team") == "owner":
+        return "owner"
+    if decided in _NEVER_DECISIONS or (
+        "release hold" in decided and "owner" in decided
+    ):
+        return "never-automatic"
+    if prior_auto_answers >= 1:
+        return "second-in-chain"
+    if confidence < MIN_CONFIDENCE:
+        return "low-confidence"
+    if (
+        spent_question_usd >= BUDGET_PER_QUESTION_USD
+        or spent_day_usd >= BUDGET_PER_DAY_USD
+    ):
+        return "budget"
+    return None
+
+
+def source_owner_approved(project_path: Any, text: str) -> bool:
+    """The ``[SRC-…]`` the question names has ``owner_approved: true`` in its file."""
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    m = re.search(r"\[(SRC(?:-BUG)?-\d+)\]", text)
+    if not m:
+        return False
+    path = Path(project_path) / "aspects" / "sources" / f"{m.group(1)}.md"
+    try:
+        front = path.read_text(encoding="utf-8").split("---", 2)[1]
+        return (yaml.safe_load(front) or {}).get("owner_approved") is True
+    except (OSError, IndexError, yaml.YAMLError, AttributeError):
+        return False
+
+
+@implements("COM-1569")
+def propose_escalation_answer(
+    ql: QuestionList,
+    question_id: str,
+    *,
+    confidence: float,
+    evidence: list[dict[str, Any]],
+    cost_usd: float = 0.0,
+    spent_day_usd: float = 0.0,
+    mode: str = "propose",
+) -> dict[str, Any] | None:
+    """Classify, guard, and write the proposal as a note (options kept).
+
+    Returns the proposal, or None when the question stays untouched.
+
+
+    """
+    from src.tracing import emit_op_event
+
+    q = next((x for x in ql.list_open() if x.id == question_id), None)
+    if q is None:
+        return None
+    cls = classify_escalation(q)
+    prior = int((q.context or {}).get("auto_answers", 0))
+    if cls in RETRY_ONCE_CLASSES:
+        if elements_parked(
+            ql._store.project_path, list((q.context or {}).get("element_ids") or [])
+        ):
+            return None
+        prior = max(prior, prior_task_retries(ql, q))
+    approved_intake = cls == "3f" and source_owner_approved(
+        ql._store.project_path, q.question or ""
+    )
+    if cls == "3f" and not approved_intake:
+        return None
+    if cls is None or guard_auto_answer(
+        q,
+        confidence=confidence,
+        spent_question_usd=cost_usd,
+        spent_day_usd=spent_day_usd,
+        prior_auto_answers=prior,
+        allow_product=approved_intake,
+    ):
+        return None
+    if not evidence_ok(cls, evidence):
+        return None
+    answer = next(a for c, _m, a in _CLASSES if c == cls)
+    proposal = {
+        "question_id": q.id,
+        "class": cls,
+        "answer": answer,
+        "evidence": evidence,
+        "cost_usd": cost_usd,
+        "confidence": confidence,
+    }
+    ql._store.update(
+        q.id,
+        context={
+            **q.context,
+            "proposal": {**proposal, "actor": ACTOR},
+            "auto_answers": prior + 1,
+            "note": f"{ACTOR} proposes {answer!r} ({cls})",
+        },
+    )
+    emit_op_event(
+        "question/auto-answered",
+        "info",
+        "question/auto-answered",
+        proposal,
+        project_path=str(ql._store.project_path),
+        element_id="COM-1569",
+        operation="propose_escalation_answer",
+        delivery=True,
+        outcome="ok",
+    )
+    if mode == "answer":
+        return answer_as_operator(ql, q.id, proposal)
+    return proposal
+
+
+DUTY_DECISION_KEYS = frozenset({"class", "decision", "risk", "reason"})
+
+
+@implements("COM-1971")
+def parse_duty_decision(reply: str | None) -> dict[str, Any] | None:
+    """Duty decision {class, decision, risk, reason} from a bare, fenced or text-surrounded JSON object.
+
+    None when no object has exactly those keys.
+
+
+    """
+    import json
+
+    text = reply or ""
+    decoder = json.JSONDecoder()
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            data, end = decoder.raw_decode(text, pos)
+        except ValueError:
+            pos = text.find("{", pos + 1)
+            continue
+        if isinstance(data, dict) and set(data) == DUTY_DECISION_KEYS:
+            return data
+        pos = text.find("{", end if isinstance(data, dict) else pos + 1)
+    return None
+
+
+BUDGET_PER_HOUR_USD = 1.0
+DUTY_CALL_ESTIMATE_USD = 0.05
+DISABLE_BELOW_AGREEMENT = TICK_AGREEMENT_FLOOR
+DUTY_OUTCOMES = frozenset({"confirmed", "failed", "re-asked", "overridden", "reverted"})
+
+
+#: Classes whose answer is a retry/accept of a passed round; everything else is high risk.
+ROUTINE_CLASSES = frozenset({"3c0", "3d", "3g"})
+
+
+@implements("REQ-333")
+def is_lost_task_question(q: Question) -> bool:
+    """
+
+    A question about a task the manager found missing from the queue.
+    """
+    return "is not in the queue" in (q.question or "").lower()
+
+
+@implements("COM-1947")
+def duty_risk(q: Question) -> str:
+    """
+
+    Routing risk of a question: ``low`` for a retry or accept of a passed round,
+    ``high`` for analysis refusals, incidents and questions without a class.
+    """
+    cls = classify_escalation(q)
+    routine = cls in ROUTINE_CLASSES or (
+        cls == "3c" and passed_rounds(q.context) is not None
+    )
+    return "low" if routine or is_lost_task_question(q) else "high"
+
+
+@implements("COM-1569")
+def bound_duty_budget(
+    spent_hour_usd: float,
+    next_cost_usd: float,
+    limit_usd: float = BUDGET_PER_HOUR_USD,
+) -> bool:
+    """
+
+    Whether the next duty call fits the per-hour budget; False when it would exceed it.
+    """
+    return spent_hour_usd + next_cost_usd <= limit_usd
+
+
+def _emit_duty(
+    ql: QuestionList, event: str, payload: dict[str, Any], level: str = "info"
+) -> None:
+    from src.tracing import emit_op_event
+
+    emit_op_event(
+        event,
+        level,
+        event,
+        payload,
+        project_path=str(ql._store.project_path),
+        element_id="COM-1569",
+        operation="propose_escalation_answer",
+        delivery=True,
+    )
+
+
+def _class_state_path(ql: QuestionList) -> Any:
+    from pathlib import Path
+
+    return Path(ql._store.project_path) / "duty_classes.json"
+
+
+def class_agreements(ql: QuestionList) -> dict[str, list[bool]]:
+    """Per class: did the human answer equal the duty decision, for every human-answered proposal."""
+    out: dict[Any, list[bool]] = {}
+    for q in ql.list_answered():
+        ctx = q.context or {}
+        proposal = ctx.get("proposal") or {}
+        if proposal.get("actor") != ACTOR or ctx.get("answered_by") in (None, ACTOR):
+            continue
+        out.setdefault(proposal.get("class"), []).append(
+            (q.answer or "").strip() == proposal.get("answer")
+        )
+    return out
+
+
+def class_enabled_map(ql: QuestionList) -> dict[str, bool]:
+    """Per-class answer switch: on at >= 90 % over >= 20 human answers, off below 70 %, else unchanged."""
+    import json
+
+    path = _class_state_path(ql)
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    for cls, agreed in class_agreements(ql).items():
+        if answer_enabled(agreed):
+            state[cls] = True
+        elif sum(agreed) / len(agreed) < DISABLE_BELOW_AGREEMENT:
+            state[cls] = False
+    path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    return state
+
+
+@implements("COM-1569", "COM-1946")
+def journal_duty_outcome(
+    ql: QuestionList, question_id: str, outcome: str, cost_usd: float = 0.0
+) -> None:
+    """
+
+    Journal the outcome (confirmed, failed or re-asked) against the decision made for ``question_id``.
+    """
+    if outcome not in DUTY_OUTCOMES:
+        raise ValueError(f"unknown duty outcome {outcome!r}")
+    _emit_duty(
+        ql,
+        "duty/outcome",
+        {"question_id": question_id, "outcome": outcome, "cost_usd": cost_usd},
+    )
+
+
+@implements("COM-1946")
+def label_duty_outcomes(ql: QuestionList) -> dict[str, str]:
+    """
+
+    Label each duty proposal from the later action of a person on the same question:
+    ``confirmed`` when the answer equals the proposal, ``overridden`` when a different
+    answer was given, ``reverted`` when its effect was undone (``context.reverted``).
+    Each proposal is journalled once as ``duty/outcome``; returns the labels written.
+    """
+    labels: dict[str, str] = {}
+    for q in [
+        Question(**row)
+        for row in ql._store.list_all()
+        if row.get("status") in {"answered", "consumed"}
+    ]:
+        ctx = q.context or {}
+        proposal = ctx.get("proposal") or {}
+        if proposal.get("actor") != ACTOR:
+            continue
+        if ctx.get("reverted"):
+            label = "reverted"
+        elif ctx.get("answered_by") in (None, ACTOR):
+            continue
+        elif (q.answer or "").strip() == proposal.get("answer"):
+            label = "confirmed"
+        else:
+            label = "overridden"
+        if ctx.get("outcome_labelled") == label:
+            continue
+        journal_duty_outcome(ql, q.id, label)
+        ql._store.update(q.id, context={**ctx, "outcome_labelled": label})
+        labels[q.id] = label
+    return labels
+
+
+MISSED_CASE_ACTIONS = frozenset({"manager_action", "question_answer", "status_change"})
+
+
+@implements("COM-2199", note="COM-1946")
+def _subject_proposals(ql: QuestionList, subject: str) -> list[dict[str, Any]]:
+    """Earlier proposals on a question, plan or task."""
+    proposals: dict[str, dict[str, Any]] = {}
+    for q in [Question(**row) for row in ql._store.list_all()]:
+        ctx = q.context or {}
+        proposal = ctx.get("proposal") or {}
+        subjects = {q.id, ctx.get("subject"), ctx.get("plan_id"), ctx.get("task_id")}
+        if proposal.get("actor") == ACTOR and subject in subjects:
+            proposals[q.id] = {**proposal, "question_id": q.id}
+    if not subject.startswith("Q-"):
+        from src.journal.reader import JournalReader
+
+        for event in JournalReader(ql._store.project_path).iter_events(
+            kinds=["duty/proposal", "duty/decision", "duty/action-proposed"]
+        ):
+            p = event.payload or {}
+            if subject == (p.get("subject") or p.get("question_id")):
+                key = str(p.get("action_id") or p.get("question_id") or subject)
+                proposals[key] = p
+    return list(proposals.values())
+
+
+@implements("COM-2199", "COM-1946")
+def journal_subject_intervention(
+    ql: QuestionList,
+    subject: str,
+    fault: str,
+    action: str,
+    kind: str,
+    *,
+    actor: str = "operator",
+) -> None:
+    """Record human interventions and label prior proposals on their subject."""
+    if actor not in {"operator", "owner", "human"} and not actor.startswith("human:"):
+        return
+    proposals = _subject_proposals(ql, subject)
+    if not proposals:
+        journal_missed_case(ql, subject, fault, action, kind)
+        return
+    # Question outcomes are labelled by the duty pass, including consumed answers.
+    if kind == "question_answer":
+        return
+    for proposal in proposals:
+        expected: Any = (
+            proposal.get("answer") or proposal.get("action") or proposal.get("class")
+        )
+        expected = {"re-dispatch": "plan_approved"}.get(expected, expected)
+        outcome = (
+            "reverted"
+            if action in {"revert", "reverted", "undo"}
+            else ("confirmed" if action == expected else "overridden")
+        )
+        _emit_duty(
+            ql,
+            "duty/outcome",
+            {
+                "subject": subject,
+                "question_id": proposal.get("question_id", subject),
+                "action_id": proposal.get("action_id"),
+                "outcome": outcome,
+                "action": action,
+            },
+        )
+
+
+@implements("COM-2199")
+def journal_missed_case(
+    ql: QuestionList,
+    subject: str,
+    fault: str,
+    action: str,
+    kind: str = "question_answer",
+    *,
+    proposed_subjects: frozenset[str] | set[str] = frozenset(),
+) -> bool:
+    """
+
+    Journal ``duty/missed-case`` for an operator or owner intervention (``manager_action``,
+    ``question_answer`` or ``status_change``) on ``subject`` that no earlier duty proposal
+    covered, with the subject, the fault and the action taken. A subject that is a question
+    carrying a duty proposal, or is listed in ``proposed_subjects`` (plans, tasks), is not a
+    missed case. Returns whether a case was journalled.
+    """
+    if kind not in MISSED_CASE_ACTIONS:
+        raise ValueError(f"unknown intervention kind {kind!r}")
+    if subject in proposed_subjects:
+        return False
+    if _subject_proposals(ql, subject):
+        return False
+    _emit_duty(
+        ql,
+        "duty/missed-case",
+        {"subject": subject, "fault": fault, "action": action, "kind": kind},
+        "warn",
+    )
+    return True
+
+
+@implements("COM-1569", "COM-1946")
+def duty_kpis(
+    decisions: list[dict[str, Any]], outcomes: dict[str, str]
+) -> dict[str, Any]:
+    """
+
+    Per-class counts, agreement (confirmed / outcomes), total cost and cost per decision from journalled
+    ``duty/decision`` rows and their ``duty/outcome`` by question id; the overall share is
+    ``auto_answer_agreement``.
+    """
+    by_class: dict[str, dict[str, Any]] = {}
+    for d in decisions:
+        row = by_class.setdefault(
+            d["class"], {"count": 0, "confirmed": 0, "judged": 0, "cost_usd": 0.0}
+        )
+        row["count"] += 1
+        row["cost_usd"] += d.get("cost_usd", 0.0)
+        outcome = outcomes.get(d["question_id"])
+        if outcome:
+            row["judged"] += 1
+            row["confirmed"] += outcome == "confirmed"
+    for row in by_class.values():
+        row["agreement"] = row["confirmed"] / row["judged"] if row["judged"] else None
+        row["cost_per_decision_usd"] = row["cost_usd"] / row["count"]
+    judged = sum(r["judged"] for r in by_class.values())
+    return {
+        "by_class": by_class,
+        "auto_answer_agreement": (
+            sum(r["confirmed"] for r in by_class.values()) / judged if judged else None
+        ),
+    }
+
+
+def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
+    """No answer: journal ``duty/failed`` and raise exactly one incident per question."""
+    _emit_duty(ql, "duty/failed", {"question_id": q.id, "error": error})
+    # the next call of this question climbs one rung of the ladder
+    failures = int((q.context or {}).get("duty_failures", 0)) + 1
+    ql._store.update(q.id, context={**q.context, "duty_failures": failures})
+    q = next((x for x in ql.list_open() if x.id == q.id), q)
+    if not (q.context or {}).get("duty_incident"):
+        _emit_duty(
+            ql,
+            "delivery/incident",
+            {"source": "duty", "summary": f"duty left {q.id} to the operator: {error}"},
+            "error",
+        )
+        ql._store.update(q.id, context={**q.context, "duty_incident": True})
+
+
+@implements(
+    "COM-1569",
+    "COM-1885",
+    "REQ-333",
+    note="a low-risk retry for a lost task is applied at once, class switch or not.",
+)
+def propose_from_duty_agent(
+    ql: QuestionList,
+    question_id: str,
+    agent: Callable[[Question], tuple[str | None, float]],
+    *,
+    spent_hour_usd: float = 0.0,
+    evidence: list[dict[str, Any]] | None = None,
+    mode: str = "propose",
+    forbid_retry: bool = False,
+) -> dict[str, Any] | None:
+    """Ask the duty agent (``agent`` returns (reply, cost_usd)), then record its decision.
+
+    A class not enabled gets a proposal note only. A missing/invalid reply, a decision outside the
+    question's options, an exception or a call over the hourly budget writes no answer, journals
+    ``duty/failed`` and leaves the question to the operator with one incident.
+    With ``forbid_retry`` (the round limit, COM-1885) only the ``retry`` option is removed.
+
+
+
+    """
+    q = next((x for x in ql.list_open() if x.id == question_id), None)
+    if q is None:
+        return None
+    if not bound_duty_budget(spent_hour_usd, DUTY_CALL_ESTIMATE_USD):
+        _duty_stop(ql, q, "hourly duty budget would be exceeded")
+        return None
+    cost = 0.0
+    decision = None
+    try:
+        reply, cost = agent(q)
+        decision = parse_duty_decision(reply)
+        error = None if decision else "missing or invalid duty decision"
+        if decision and decision["decision"] not in q.options:
+            error = "decision is not one of the question's options"
+        if decision and forbid_retry and decision["decision"] == "retry":
+            error = "retry is not allowed at the round limit"
+            # a substantive remark: the reason names the remark that decided it (COM-1885)
+            ql._store.update(
+                q.id,
+                context={**q.context, "deciding_remark": str(decision["reason"])},
+            )
+            q = next((x for x in ql.list_open() if x.id == q.id), q)
+        if (
+            decision
+            and fixed_class(decision["class"]) == MINOR_ACCEPT_CLASS
+            and decision["decision"] != "accept"
+        ):
+            error = "minor accept is only an accept"
+        if decision and not evidence_ok(fixed_class(decision["class"]), evidence):
+            error = "evidence missing for the class"
+    except Exception as exc:
+        error = f"duty agent failed: {exc}"
+    if error:
+        _duty_stop(ql, q, error)
+        report_unappliable_proposal(
+            ql,
+            q.id,
+            fixed_class(decision["class"]) if decision else "other",
+            error,
+            decision["decision"] if decision else None,
+        )
+        return None
+    assert decision is not None  # error is unset only for a parsed decision
+    cls = fixed_class(decision["class"])
+    proposal = {
+        "question_id": q.id,
+        "class": cls,
+        "answer": decision["decision"],
+        "risk": decision["risk"],
+        "reason": decision["reason"],
+        "evidence": evidence or [],
+        "cost_usd": cost,
+        "cause": (q.context or {}).get("cause"),
+    }
+    _emit_duty(ql, "duty/decision", proposal)
+    ql._store.update(
+        q.id,
+        context={
+            **q.context,
+            "proposal": {**proposal, "actor": ACTOR},
+            "note": f"{ACTOR} proposes {proposal['answer']!r} ({cls}): {decision['reason']}",
+        },
+    )
+
+    if cls == MINOR_ACCEPT_CLASS:
+        return _apply_minor_accept(ql, q, proposal)
+    enabled = class_enabled_map(ql).get(cls) is True or (
+        is_lost_task_question(q)
+        and proposal["risk"] == "low"
+        and proposal["answer"] == "retry"
+    )
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal["answer"]
+    )
+    if mode == "answer" and enabled and not blocked:
+        return answer_as_operator(ql, q.id, proposal)
+    if mode == "answer" and (blocked == "never-automatic" or not enabled):
+        report_unappliable_proposal(
+            ql, q.id, cls, blocked or "class-off", proposal["answer"]
+        )
+    return proposal
+
+
+@implements("COM-2599", "COM-1679", "COM-1946")
+def _apply_minor_accept(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Answer ``accept`` for a round-limit refusal whose remarks are all minor.
+
+    The class is its own entry of ``duty.apply_classes``: while off the decision stays a proposal;
+    when on it is applied within ``duty.action_ceiling_per_hour`` (at the ceiling the question stays
+    open). An applied accept is journalled as ``duty/action`` so a later operator review that
+    disagrees counts as overridden in the duty KPI.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    project = Path(ql._store.project_path)
+    try:
+        enabled = duty_service._enabled_classes(project).get(MINOR_ACCEPT_CLASS) is True
+        ceiling = duty_service._action_ceiling(project)
+    except (ValueError, yaml.YAMLError):
+        enabled, ceiling = False, 0
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, MINOR_ACCEPT_CLASS, "class-off", proposal["answer"]
+        )
+        return proposal
+    if guard_auto_answer(q, confidence=DUTY_CONFIDENCE, decision=proposal["answer"]):
+        return proposal
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    applied = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == MINOR_ACCEPT_CLASS
+    )
+    if applied >= ceiling:
+        return proposal
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": MINOR_ACCEPT_CLASS,
+            "subject": q.id,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-2599",
+        operation="accept_minor_at_round_limit",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+def _proposal_subject(q: Question, subject: str | None = None) -> str:
+    if subject:
+        return subject
+    ctx = q.context or {}
+    if ctx.get("subject"):
+        return str(ctx["subject"])
+    if ctx.get("plan_id") and ctx.get("task_id"):
+        return f"{ctx['plan_id']}::{ctx['task_id']}"
+    for key in ("task_id", "plan_id"):
+        if ctx.get(key):
+            return str(ctx[key])
+    if q.source and q.source != q.agent:
+        return q.source
+    return q.id
+
+
+@implements("COM-2100")
+def report_unappliable_proposal(
+    ql: QuestionList,
+    question_id: str,
+    cls: str,
+    reason: str,
+    answer: str | None = None,
+    subject: str | None = None,
+) -> bool:
+    """Hand to the operator, at once and once, a decision the duty cannot apply (never automatic,
+    class off, duty agent failed, round limit): a notification names the question id and the
+    proposed answer; a switched-off class decision is reported once per subject across repeated
+    cycles and names the ``duty.apply_classes`` setting that would let it apply.
+    """
+    q = next((x for x in ql.list_open() if x.id == question_id), None)
+    if q is None or (q.context or {}).get("unappliable_reported"):
+        return False
+    subj = _proposal_subject(q, subject)
+    if reason == "class-off":
+        for row in ql._store.list_all():
+            row_ctx = row.get("context") or {}
+            if (
+                row_ctx.get("unappliable_reported")
+                and row_ctx.get("unappliable_class") == cls
+                and row_ctx.get("unappliable_subject") == subj
+            ):
+                return False
+    ql._store.update(
+        q.id,
+        context={
+            **q.context,
+            "unappliable_reported": True,
+            "unappliable_class": cls,
+            "unappliable_subject": subj,
+        },
+    )
+    proposed = answer or ((q.context or {}).get("proposal") or {}).get("answer")
+    setting = f"duty.apply_classes.{cls}" if reason == "class-off" else None
+    setting_hint = f"; enable {setting} to apply" if setting else ""
+    summary = (
+        f"duty could not apply its decision on {question_id} ({reason}); "
+        f"proposed answer: {proposed if proposed else 'none'}{setting_hint}"
+    )
+    payload: dict[str, Any] = {
+        "question_id": question_id,
+        "subject": subj,
+        "class": cls,
+        "reason": reason,
+        "answer": proposed,
+    }
+    if setting:
+        payload["setting"] = setting
+    _emit_duty(ql, "duty/unappliable", payload, "warning")
+    _emit_duty(
+        ql,
+        "operator/notification",
+        {**payload, "to": "operator", "summary": summary},
+        "warning",
+    )
+    return True
+
+
+@implements("COM-2679")
+def raise_blocked_question_incident(ql: QuestionList, now: Any = None) -> list[str]:
+    """Raise one incident to owner and operator for a team question that blocks approved work
+    and stays unanswered beyond ``duty.blocked_question_limit_hours`` (at most 24); no second
+    incident while it is open; answering it closes the incident. Run on every duty pass.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+
+    from src.agents.questions import _parse_iso
+    from src.config.layered_settings import load_settings
+
+    moment = now or datetime.now(UTC)
+    value = (
+        load_settings(Path(ql._store.project_path))
+        .get_dict("duty")
+        .get("blocked_question_limit_hours")
+    )
+    hours = (
+        value
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        else 4
+    )
+    limit = timedelta(hours=min(hours, 24))
+    raised: list[str] = []
+    for q in ql.list_open():
+        ctx = q.context or {}
+        if q.audience != "team" or ctx.get("blocked_incident_at"):
+            continue
+        blocked = ctx.get("blocks") or re.findall(
+            r"\b(?:SRC(?:-BUG)?|COM|MOD|REQ)-\d+\b", q.question or ""
+        )
+        if isinstance(blocked, str):
+            blocked = [blocked]
+        asked = _parse_iso(q.timestamp)
+        if not blocked or asked is None or moment - asked < limit:
+            continue
+        work = ", ".join(sorted(set(blocked)))
+        _emit_duty(
+            ql,
+            "delivery/incident",
+            {
+                "source": "duty",
+                "kind": "blocked_question",
+                "question_id": q.id,
+                "blocked_work": work,
+                "to": ["owner", "operator"],
+                "summary": f"team question {q.id} blocks approved work {work} and is unanswered for {limit}",
+            },
+            "error",
+        )
+        ql._store.update(
+            q.id, context={**ctx, "blocked_incident_at": moment.isoformat()}
+        )
+        raised.append(q.id)
+    for q in ql.list_answered():
+        ctx = q.context or {}
+        if ctx.get("blocked_incident_at") and not ctx.get("blocked_incident_closed"):
+            _emit_duty(
+                ql,
+                "delivery/incident-closed",
+                {"source": "duty", "kind": "blocked_question", "question_id": q.id},
+            )
+            ql._store.update(q.id, context={**ctx, "blocked_incident_closed": True})
+    return raised
+
+
+DUTY_CONFIDENCE = 0.8
+
+
+#: Context kinds raised by the hourly validation (COM-2039, COM-2165); the duty pass never selects them.
+VALIDATION_FINDING_KINDS = frozenset({"validation_finding", "validation_flood"})
+
+
+@implements("COM-1975")
+def _is_team_escalation(q: Question) -> bool:
+    """
+
+    Select by team audience, whatever component raised the question; product, close and owner
+    questions stay excluded (COM-1570).
+    """
+    if getattr(q, "audience", "team") != "team":
+        return False
+    if (q.context or {}).get("kind") in VALIDATION_FINDING_KINDS:
+        return False  # validation findings are work for the analysts (COM-2039), no duty model call
+    blocked = guard_auto_answer(
+        q, confidence=1.0, allow_product=classify_escalation(q) == "3f"
+    )
+    return blocked not in ("product", "owner")
+
+
+def duty_answer_mode(project_path: Any) -> bool:
+    """``duty.answer_mode`` from the project's local.yaml, re-read on every pass; off by default."""
+    from src.config.layered_settings import load_settings
+
+    return load_settings(project_path).get_dict("duty").get("answer_mode") is True
+
+
+from src.config.layered_settings import DEFAULTS as _SETTINGS_DEFAULTS
+
+DEFAULT_MAX_RETRY_ROUNDS = _SETTINGS_DEFAULTS["duty"]["max_retry_rounds"]
+
+
+def max_retry_rounds(project_path: Any) -> int:
+    """``duty.max_retry_rounds`` from local.yaml (default 2)."""
+    from src.config.layered_settings import load_settings
+
+    value = load_settings(project_path).get_dict("duty").get("max_retry_rounds")
+    return value if isinstance(value, int) and value >= 0 else DEFAULT_MAX_RETRY_ROUNDS
+
+
+@implements("COM-2599")
+def minor_remark_rule(project_path: Any) -> str:
+    """The minor-remark rule text: ``duty.minor_remark_rule`` from local.yaml, else the default."""
+    from src.config.layered_settings import load_settings
+
+    value = load_settings(project_path).get_dict("duty").get("minor_remark_rule")
+    if isinstance(value, str) and value.strip():
+        return value
+    return _SETTINGS_DEFAULTS["duty"]["minor_remark_rule"]
+
+
+@implements("COM-1885")
+def passed_rounds(context: dict[str, Any] | None) -> int | None:
+    """
+
+    Validator-to-human rounds already passed, read from the question context's ``verdict_ref``
+    (``attempt`` and ``max_attempts``), never from the question text (None if unreadable).
+    """
+    ref = (context or {}).get("verdict_ref")
+    if not isinstance(ref, dict):
+        return None
+    attempt, limit = ref.get("attempt"), ref.get("max_attempts")
+    for v in (attempt, limit):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return None
+    return attempt if attempt is not None and attempt >= 0 else None
+
+
+@implements("COM-1885")
+def round_limit_handover(q: Question, rounds: int | None) -> str:
+    """
+
+
+    Handover text for the operator: source, round count and the remarks of the question.
+    """
+    text = q.question or ""
+    src = re.search(r"\[(SRC(?:-BUG)?-\d+)\]", text)
+    remarks = (
+        text.split("remarks", 1)[1].strip()[:500] if "remarks" in text else text[:500]
+    )
+    passed = "unreadable number of" if rounds is None else str(rounds)
+    note = (
+        f"{ACTOR}: not retrying {src.group(1) if src else 'source'} -- {passed} validator rounds "
+        f"already passed on this revision. Repeated remarks: {remarks}"
+    )
+    deciding = (q.context or {}).get("deciding_remark")
+    return f"{note}. Deciding remark: {deciding}" if deciding else note
+
+
+@implements("COM-1885")
+def _hand_over_round_limit(ql: QuestionList, q: Question, rounds: int | None) -> None:
+    """
+
+    Leave a 3c question to the operator with source, round count and repeated remarks.
+    """
+    from src.tracing import emit_op_event
+
+    q = next((x for x in ql.list_open() if x.id == q.id), q)
+    note = round_limit_handover(q, rounds)
+    ql._store.update(
+        q.id,
+        context={
+            **q.context,
+            "proposal": {"escalated": True, "class": "3c"},
+            "note": note,
+        },
+    )
+    emit_op_event(
+        "duty/escalated",
+        "info",
+        "duty/escalated",
+        {"question_id": q.id, "rounds": rounds, "note": note},
+        project_path=str(ql._store.project_path),
+        element_id="COM-1677",
+        operation="run_duty_proposals",
+        delivery=True,
+        outcome="ok",
+    )
+
+
+@implements("COM-2164")
+def reevaluate_duty_on_cause_change(ql: QuestionList, q: Question) -> bool:
+    """Drop the pending decision of ``q`` when the cause of its open deploy
+    incident differs from the cause the decision was made on, so the next
+    pass decides afresh and journals the new decision. True when dropped.
+
+
+    """
+    context = q.context or {}
+    proposal = context.get("proposal") or {}
+    cause = context.get("cause")
+    if cause is None or cause == proposal.get("cause"):
+        return False
+    _emit_duty(
+        ql,
+        "duty/reevaluate",
+        {"question_id": q.id, "old_cause": proposal.get("cause"), "cause": cause},
+    )
+    ql._store.update(
+        q.id,
+        context={k: v for k, v in context.items() if k not in ("proposal", "note")},
+    )
+    return True
+
+
+@implements("COM-1677", "COM-1946", note="later human actions are labelled every pass.")
+def run_duty_proposals(
+    ql: QuestionList,
+    agent: Callable[[Question], tuple[str | None, float]] | None = None,
+) -> list[dict[str, Any]]:
+    """
+
+    One duty pass: open delivery/analysis escalation questions get a proposal
+    in propose mode, journaled as ``duty/proposal`` with class and evidence.
+    Product, close/not_a_bug and owner questions are never proposed for
+    (guard_auto_answer, COM-1570); a question already proposed for is skipped.
+    With ``agent`` the duty agent decides every remaining open team question
+    (``propose_from_duty_agent``, COM-1569).
+    """
+    from src.tracing import emit_op_event
+
+    label_duty_outcomes(ql)
+    out: list[dict[str, Any]] = []
+    answer_mode = duty_answer_mode(ql._store.project_path)
+    for q in ql.list_open():
+        if not _is_team_escalation(q):
+            continue
+        if (q.context or {}).get("proposal"):
+            if not reevaluate_duty_on_cause_change(ql, q):
+                continue
+            q = next((x for x in ql.list_open() if x.id == q.id), q)
+        at_limit = False
+        if classify_escalation(q) == "3c":
+            rounds = passed_rounds(q.context)
+            at_limit = rounds is None or rounds >= max_retry_rounds(
+                ql._store.project_path
+            )
+            if at_limit and (agent is None or rounds is None):
+                _hand_over_round_limit(ql, q, rounds)
+                continue
+        evidence = [{"question_id": q.id, "text": (q.question or "")[:300]}]
+        if agent is not None:
+            proposal = propose_from_duty_agent(
+                ql,
+                q.id,
+                agent,
+                evidence=evidence,
+                mode="answer" if answer_mode else "propose",
+                forbid_retry=at_limit,
+            )
+            if proposal is not None:
+                out.append(proposal)
+            elif at_limit:
+                _hand_over_round_limit(ql, q, rounds)
+            continue
+        mode = (
+            "answer"
+            if answer_mode and classify_escalation(q) in ANSWER_CLASSES
+            else "propose"
+        )
+        proposal = propose_escalation_answer(
+            ql, q.id, confidence=DUTY_CONFIDENCE, evidence=evidence, mode=mode
+        )
+        if proposal is None:
+            continue
+        emit_op_event(
+            "duty/proposal",
+            "info",
+            "duty/proposal",
+            {
+                "question_id": q.id,
+                "class": proposal["class"],
+                "evidence": proposal["evidence"],
+            },
+            project_path=str(ql._store.project_path),
+            element_id="COM-1677",
+            operation="run_duty_proposals",
+            delivery=True,
+            outcome="ok",
+        )
+        out.append(proposal)
+    return out
+
+
+DUTY_INTERVAL_S = 60.0
+DUTY_ROLE = "sre"
+
+
+DUTY_COMPLETION_TOKENS = 4096
+DUTY_RETRY_COMPLETION_TOKENS = 8192
+DEFAULT_PROMPT_BUDGET_TOKENS = _SETTINGS_DEFAULTS["duty"]["prompt_budget_tokens"]
+
+
+def prompt_budget_tokens(project_path: Any) -> int:
+    """``duty.prompt_budget_tokens`` from local.yaml (default 8000)."""
+    from src.config.layered_settings import load_settings
+
+    value = load_settings(project_path).get_dict("duty").get("prompt_budget_tokens")
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        else DEFAULT_PROMPT_BUDGET_TOKENS
+    )
+
+
+@implements("COM-1983", "COM-1984", "COM-1569")
+def duty_prompt(
+    q: Question,
+    budget_tokens: int = DEFAULT_PROMPT_BUDGET_TOKENS,
+    minor_rule: str | None = None,
+) -> str:
+    """
+
+
+
+    The duty prompt: the question with its options and the validator remarks (for an analysis
+    refusal, the remarks of that refusal) are kept whole; then the analysis document (cause,
+    approach, point coverage), the acceptance criteria and recent journal evidence. The total is
+    bounded by ``budget_tokens`` (``duty.prompt_budget_tokens``); over the bound the evidence is
+    shortened first. The reply format puts the JSON decision first.
+    """
+    ctx = q.context or {}
+    head = [
+        "Decide this escalation question. Reply with the strict JSON object "
+        f"{{class, decision, risk, reason}} FIRST, before any explanation; decision is one of {list(q.options)}.",
+        f"Question: {q.question}",
+    ]
+    if ctx.get("element_id"):
+        head.append(f"Element: {ctx['element_id']}")
+    remarks = [str(r) for r in ctx.get("validator_remarks") or []]
+    if remarks:
+        head.append("Validator remarks:\n" + "\n".join(f"- {r}" for r in remarks))
+    if minor_rule:
+        head.append(
+            "Round limit reached: retry is not allowed. When every remark is minor, reply class "
+            f"{MINOR_ACCEPT_CLASS!r} with decision 'accept'; when any remark is substantive, "
+            "decide 'retry' and name that remark in the reason.\n"
+            f"Minor-remark rule: {minor_rule}"
+        )
+    body = []
+    doc = ctx.get("doc") or {}
+    if doc.get("cause") or doc.get("approach"):
+        body.append(
+            f"Analysis summary:\n- cause: {doc.get('cause', '')}\n- approach: {doc.get('approach', '')}"
+        )
+    coverage = [str(c) for c in ctx.get("point_coverage") or []]
+    if coverage:
+        body.append("Point coverage:\n" + "\n".join(f"- {c}" for c in coverage))
+    criteria = [
+        str(c) for c in (ctx.get("failing_criteria") or ctx.get("criteria") or [])
+    ]
+    if criteria:
+        body.append("Acceptance criteria:\n" + "\n".join(f"- {c}" for c in criteria))
+    evidence = [str(e) for e in ctx.get("journal_evidence") or []]
+    kept = "\n\n".join(head)
+    header = "Recent journal evidence:"
+    if evidence:
+        # chars left for evidence lines: separators, the header and each "\n- " prefix count too
+        room = budget_tokens * 4 - len("\n\n".join([kept, *body, header]))
+        lines: list[str] = []
+        for e in reversed(evidence):  # most recent first
+            room -= 3  # "\n- "
+            if room <= 0:
+                break
+            lines.append("- " + e[:room])
+            room -= len(lines[-1]) - 2
+        if lines:
+            body.append(header + "\n" + "\n".join(reversed(lines)))
+    return "\n\n".join([kept, *body])
+
+
+@implements("COM-1967", "COM-1946", "COM-1947", "COM-700")
+def build_duty_agent(
+    project_path: Any,
+) -> Callable[[Question], tuple[str | None, float]]:
+    """
+
+
+
+    The duty agent: question in, (reply, cost_usd) out. Its model comes from the role layer
+    (``roles.sre.llm`` and the ladder of delivery/routing.yaml) by the question's risk; each
+    earlier failed or invalid decision of the question is one attempt, one rung up.
+    Every call is journalled once through ``LlmGateway`` as ``llm/call-finished`` with role,
+    model and cost.
+    """
+
+    def _agent(q: Question) -> tuple[str | None, float]:
+        import asyncio
+
+        from src.llm.gateway import LlmGateway, role_provider
+        from src.providers.base import Message, MessageRole
+
+        provider = role_provider(
+            project_path,
+            DUTY_ROLE,
+            attempt=int((q.context or {}).get("duty_failures", 0)) + 1,
+            risk=duty_risk(q),
+            task_id=q.id,
+        )
+        rounds = passed_rounds(q.context)
+        at_limit = classify_escalation(q) == "3c" and (
+            rounds is not None and rounds >= max_retry_rounds(project_path)
+        )
+        prompt = duty_prompt(
+            q,
+            prompt_budget_tokens(project_path),
+            minor_remark_rule(project_path) if at_limit else None,
+        )
+        messages = [Message(role=MessageRole.USER, content=prompt)]
+        reply: str | None = None
+        with LlmGateway(project_path=project_path).run(
+            DUTY_ROLE, task_id=q.id, provider=provider
+        ) as run:
+            for cap in (DUTY_COMPLETION_TOKENS, DUTY_RETRY_COMPLETION_TOKENS):
+                resp = asyncio.run(
+                    run.complete(messages, temperature=0.0, max_tokens=cap)
+                )
+                reply = resp.content
+                if parse_duty_decision(reply) is not None:
+                    break
+                if getattr(resp.usage, "completion_tokens", 0) < cap:
+                    break  # not cut off at the cap: a re-prompt would not help
+                # cut off at the completion cap: re-ask with a larger budget, JSON only
+                messages = [
+                    Message(
+                        role=MessageRole.USER,
+                        content=prompt
+                        + "\n\nYour previous reply was cut off. Keep reasoning minimal and "
+                        "output the JSON decision object immediately.",
+                    )
+                ]
+        return reply, run.total_cost
+
+    return _agent
+
+
+def deepest_project_frame(exc: BaseException) -> str:
+    """The deepest traceback frame inside the project, as module:function:line."""
+    import traceback
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    frames = traceback.extract_tb(exc.__traceback__)
+    inside = [f for f in frames if Path(f.filename).resolve().is_relative_to(root)]
+    frame = (inside or frames)[-1] if (inside or frames) else None
+    if frame is None:
+        return "unknown"
+    module = Path(frame.filename).with_suffix("").name
+    return f"{module}.{frame.name}:{frame.lineno}"
+
+
+@implements("COM-1931")
+def report_duty_pass_failure(
+    project_path: Any, exc: BaseException, episode: set[str] | None = None
+) -> None:
+    """
+
+    A failed duty pass raises an operator incident naming the exception class,
+    its message and the deepest project frame (module, function, line); a
+    failure is never only a log warning. Passes failing on the same database
+    lock raise one incident per episode: ``episode`` holds the open lock
+    episode and the caller clears it when a pass completes.
+    """
+    from src.tracing import emit_op_event
+
+    if episode is not None and "database is locked" in str(exc).lower():
+        if "locked" in episode:
+            return
+        episode.add("locked")
+
+    summary = (
+        f"duty pass failed: {type(exc).__name__}: {exc} at {deepest_project_frame(exc)}"
+    )
+    emit_op_event(
+        "delivery/incident",
+        "error",
+        "delivery/incident",
+        {"source": "duty", "summary": summary},
+        project_path=str(project_path),
+        element_id="COM-1931",
+        operation="report_duty_pass_failure",
+        delivery=True,
+        outcome="error",
+    )
+
+
+@implements("COM-2270")
+def run_duty_pass_with_lock_wait(duty_pass: Any) -> Any:
+    """
+
+    Run one duty pass, retrying while the database is locked within the same
+    bound as the projection loads; only a still-locked store fails the pass.
+    """
+    import time
+
+    from src.journal.projections import _LOAD_LOCK_RETRY_S, _load_lock_wait_s
+
+    bound = _load_lock_wait_s()
+    started = time.monotonic()
+    while True:
+        try:
+            return duty_pass()
+        except Exception as exc:
+            if "database is locked" not in str(exc).lower():
+                raise
+            if time.monotonic() - started >= bound:
+                raise
+        time.sleep(_LOAD_LOCK_RETRY_S)
+
+
+@implements("COM-1677")
+def start_duty_loop(
+    project_path: Any, interval_s: float = DUTY_INTERVAL_S
+) -> threading.Thread:
+    """
+
+    Run resident remedies/reports and escalation proposals on a daemon thread.
+    """
+    import logging
+    import time
+    from pathlib import Path
+
+    def _loop() -> None:
+        from src.agents.duty_service import run_resident_duty_pass
+
+        ql = QuestionList(Path(project_path))
+        episode: set[str] = set()
+        while True:
+            for duty_pass in (
+                lambda: run_resident_duty_pass(project_path),
+                lambda: run_duty_proposals(ql, build_duty_agent(project_path)),
+            ):
+                try:
+                    run_duty_pass_with_lock_wait(duty_pass)
+                    episode.clear()
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "duty_pass_failed", exc_info=True
+                    )
+                    report_duty_pass_failure(project_path, exc, episode)
+            time.sleep(interval_s)
+
+    thread = threading.Thread(target=_loop, name="operator-on-duty", daemon=True)
+    thread.start()
+    return thread
+
+
+def answer_enabled(agreements: list[bool]) -> bool:
+    """Per-class answer mode: >= 90 % agreement over >= 20 questions."""
+    n = len(agreements)
+    return (
+        n >= ANSWER_MODE_MIN_QUESTIONS
+        and sum(agreements) / n >= ANSWER_MODE_MIN_AGREEMENT
+    )
+
+
+@implements("COM-1572")
+def answer_as_operator(
+    ql: QuestionList, question_id: str, proposal: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Apply the proposal through the human answer path, as the operator agent."""
+    from src.tracing import emit_op_event
+
+    class_enabled_map(ql)  # human answers so far decide whether this class may answer
+    done = ql.answer(question_id, proposal["answer"], actor=ACTOR)
+    if done is None:
+        return None
+    emit_op_event(
+        "question/auto-answered",
+        "info",
+        "question/auto-answered",
+        {
+            "question_id": question_id,
+            "cost_usd": proposal["cost_usd"],
+            "actor": ACTOR,
+            "correction": f"{ACTOR} answered {proposal['answer']!r}: {proposal.get('reason', '')}",
+        },
+        project_path=str(ql._store.project_path),
+        element_id="COM-1572",
+        operation="answer_as_operator",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+def ops_tick_incidents(
+    by_class: dict[str, list[tuple[str, bool]]], emit_incident: Callable[[str], None]
+) -> None:
+    """Incident for a class repeated on the same element or agreeing < 70 %.
+
+    ``by_class`` maps a class to (element_id, agreed) rows.
+    """
+    for cls, rows in by_class.items():
+        elements = [e for e, _ in rows]
+        if len(elements) != len(set(elements)):
+            emit_incident(f"repeated-class:{cls}")
+        if rows and sum(a for _, a in rows) / len(rows) < TICK_AGREEMENT_FLOOR:
+            emit_incident(f"low-agreement:{cls}")
+
+
+@implements("COM-1886")
+def detect_looping_sources(
+    rounds_by_source: dict[str, int],
+    emit_incident: Callable[[str], None],
+    *,
+    limit: int = DEFAULT_MAX_RETRY_ROUNDS,
+) -> None:
+    """
+
+
+    Incident for a source analysed more than ``limit`` rounds on one revision.
+    ``rounds_by_source`` is keyed ``"<source>@<revision>"`` (or the bare source).
+    """
+    for source, rounds in rounds_by_source.items():
+        if rounds > limit:
+            emit_incident(f"source-round-loop:{source}:{rounds}")
+
+
+@implements("COM-1583")
+def detect_persistent_dispatch_pause(
+    paused_now: bool,
+    paused_prev: bool,
+    consumers: list[tuple[str, int]],
+    emit_incident: Callable[[str], None],
+    *,
+    top: int = 3,
+) -> bool:
+    """
+
+    Exactly one incident when runtime/dispatch_paused.json is present on two
+    consecutive ticks, naming the largest disk consumers (path, bytes).
+    A single-tick presence raises nothing. Returns whether it raised.
+    """
+    if not (paused_now and paused_prev):
+        return False
+    largest = sorted(consumers, key=lambda c: c[1], reverse=True)[:top]
+    names = ", ".join(f"{path} ({size} B)" for path, size in largest) or "unknown"
+    emit_incident(f"dispatch-pause-persistent: largest consumers: {names}")
+    return True
+
+
+CLAIM_UNDER_PAUSE_SOURCE = "SRC-BUG-675"
+WILDCARD_CLAIM_WINDOW_S = 120.0
+
+
+@implements("COM-1671")
+def report_claim_under_pause(
+    role: str,
+    task_id: str,
+    claimed_at: float,
+    paused: set[str],
+    wildcard_paused_at: float | None,
+    emit_incident: Callable[[str], None],
+) -> bool:
+    """
+
+    A task/claimed for ``role`` while its pause is set, individually or by the
+    "*" wildcard (both are keys of ``paused``), journals one delivery/incident
+    with source SRC-BUG-675. A claim within 2 minutes after the "*" pause
+    carries the Ops signature ``wildcard-claim<2m``. Returns whether it raised.
+    """
+    if role not in paused and "*" not in paused:
+        return False
+    signature = ""
+    if (
+        wildcard_paused_at is not None
+        and 0 <= claimed_at - wildcard_paused_at <= WILDCARD_CLAIM_WINDOW_S
+    ):
+        signature = " signature: wildcard-claim<2m"
+    emit_incident(
+        f"claim-under-pause: task {task_id} claimed by {role} "
+        f"source {CLAIM_UNDER_PAUSE_SOURCE}{signature}"
+    )
+    return True
+
+
+LAGGING_PROJECTION_PERIODS = 2
+
+
+@implements("COM-2726")
+def detect_lagging_projections(
+    behind_since: dict[str, float],
+    now: float,
+    writer_period_s: float,
+    emit_incident: Callable[[str], None],
+) -> bool:
+    """
+
+    ``behind_since`` maps each projection stored behind the journal to the time
+    it was first seen behind. Projections behind for over two writer periods
+    raise exactly one incident naming them (Ops signature
+    ``lagging-projections``); none behind that long raises nothing.
+    Returns whether it raised.
+    """
+    limit = LAGGING_PROJECTION_PERIODS * writer_period_s
+    lagging = sorted(k for k, since in behind_since.items() if now - since > limit)
+    if not lagging:
+        return False
+    emit_incident(
+        f"lagging-projections: {', '.join(lagging)} behind the journal for over "
+        f"{LAGGING_PROJECTION_PERIODS} writer periods signature: lagging-projections"
+    )
+    return True
+
+
+ARCHIVE_FOLD_WINDOW_S = 3600.0
+
+
+@implements("COM-2735")
+def flag_repeated_archive_fold(
+    folds_by_projection: dict[str, list[float]],
+    now: float,
+    emit_incident: Callable[[str], None],
+) -> list[str]:
+    """
+
+    ``folds_by_projection`` maps a projection to the times its reads folded
+    from the archive. A projection folded more than once within the last hour
+    raises one finding naming it (Ops signature ``repeated-archive-fold``); a
+    single fold raises none. Returns the projections it raised for.
+    """
+    flagged = sorted(
+        key
+        for key, times in folds_by_projection.items()
+        if sum(1 for t in times if 0 <= now - t <= ARCHIVE_FOLD_WINDOW_S) > 1
+    )
+    for key in flagged:
+        emit_incident(
+            f"repeated-archive-fold: projection {key} folded from the archive "
+            f"more than once in an hour signature: repeated-archive-fold"
+        )
+    return flagged
+
+
+STUCK_UNPAUSE_SOURCE = "SRC-BUG-664"
+STUCK_UNPAUSE_IDLE_S = 600.0
+SET_PAUSED_ERROR_WINDOW_S = 300.0
+_EXECUTION_ROLES = ("coder", "tester", "devops")
+
+
+@implements("COM-1663")
+def report_stuck_unpause(
+    refused_at: float,
+    now: float,
+    running_roles: set[str],
+    set_agent_paused_error_times: list[float],
+    emit_incident: Callable[[str], None],
+) -> bool:
+    """
+
+    A refused unpause (``refused_at``) with no coder, tester or devops task
+    running for 10 minutes journals one delivery/incident with source
+    SRC-BUG-664. Two set_agent_paused errors within 5 minutes add the Ops
+    signature ``set-agent-paused-error x2<5m``. Returns whether it raised.
+    """
+    if now - refused_at < STUCK_UNPAUSE_IDLE_S:
+        return False
+    if any(role in running_roles for role in _EXECUTION_ROLES):
+        return False
+    errors = sorted(set_agent_paused_error_times)
+    twice = any(b - a <= SET_PAUSED_ERROR_WINDOW_S for a, b in zip(errors, errors[1:]))
+    signature = " signature: set-agent-paused-error x2<5m" if twice else ""
+    emit_incident(f"stuck-unpause: source {STUCK_UNPAUSE_SOURCE}{signature}")
+    return True
+
+
+@implements("COM-1661")
+def escalate_repeated_no_edits(
+    task_id: str,
+    refusals: list[str],
+    report: str,
+    emit_incident: Callable[[str], None],
+    send_to_operator: Callable[[str, str], None],
+) -> bool:
+    """
+
+    ``refusals`` holds the report hashes of the task's no_edits refusals, oldest
+    first. When the last two are equal, journals one incident naming the task,
+    sends the report to the operator and returns True: the caller must not
+    return the task to the coder a third time. Otherwise raises nothing and
+    returns False.
+    """
+    if len(refusals) < 2 or refusals[-1] != refusals[-2]:
+        return False
+    emit_incident(
+        f"no-edits-repeated: task {task_id} refused twice, report {refusals[-1]}"
+    )
+    send_to_operator(task_id, report)
+    return True
+
+
+SN1_SUITE_WORKERS_DEFAULT = 10
+
+
+@implements("REQ-385")
+def suite_runner_workers(project_path: str | None = None) -> int:
+    """xdist workers of the runner-host suite run: local.yaml ``suite_health.sn1_workers``, else 10."""
+    from pathlib import Path
+
+    from src.config.layered_settings import read_project_settings
+
+    try:
+        data = read_project_settings(Path(project_path or "."))
+        value = int(((data or {}).get("suite_health") or {}).get("sn1_workers"))  # type: ignore[arg-type]  # None is expected: int(None) raises TypeError, handled below
+    except (OSError, ValueError, TypeError, AttributeError):
+        return SN1_SUITE_WORKERS_DEFAULT
+    return value if value > 0 else SN1_SUITE_WORKERS_DEFAULT
+
+
+@implements(
+    "COM-1672",
+    "REQ-384",
+    "REQ-385",
+    "REQ-294",
+    "REQ-295",
+    "REQ-296",
+    note="the suite runs on a runner host, locally only when none is online.; the runner's worker count is read from the setting at run time.; plugin trees are discovered by their pyproject.toml,",
+)
+def run_suite_health(
+    project_dir: str,
+    previous_failed: int | None,
+    emit_incident: Callable[[str], None],
+    emit_record: Callable[[str, dict[str, Any]], None],
+    *,
+    runner: Callable[..., Any] = subprocess.run,
+    timeout_s: int = 3600,
+    revision: str,
+    remote: Callable[[list[str], int], dict[str, Any]] | None = None,
+    project_path: str | None = None,
+) -> dict[str, Any]:
+    """Run both test trees from a resolved build and journal its JUnit report.
+
+    ``remote(pytest_args, workers)`` runs them on a runner host and returns
+    ``{"junit": <xml text>, "returncode": int}``, or ``{"reason": ...}`` when no
+    runner is online; the suite then runs locally and the record says why.
+
+
+
+
+
+
+
+    so the public tree names no private plugin.
+    """
+    import os
+    import time
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    build = Path(project_dir).resolve(strict=True)
+    plugins = sorted(marker.parent for marker in build.glob("plugins/*/pyproject.toml"))
+    started = time.monotonic()
+    counts = dict.fromkeys(("passed", "failed", "errored", "skipped"), 0)
+    groups: dict[str, dict[str, Any]] = {}
+    failure = ""
+    returncode = None
+    with tempfile.TemporaryDirectory(prefix="spec-editor-suite-") as scratch:
+        workspace = Path(scratch)
+        project = workspace / "project"
+        project.mkdir()
+        (project / "project.yaml").write_text("key: suite\n", encoding="utf-8")
+        report = workspace / "results.xml"
+        env = {
+            **os.environ,
+            "SPEC_EDITOR_HOME": str(workspace / "home"),
+            "SPEC_EDITOR_LOOP_STATE_DIR": str(workspace / "loop"),
+            "SPEC_EDITOR_QUEUE_URL": f"file://{workspace / 'queue'}",
+            "SPEC_EDITOR_PROJECT": str(project),
+            "PYTHONPATH": os.pathsep.join(
+                [str(build), *(str(p / "src") for p in plugins)]
+            ),
+            "PYTEST_ADDOPTS": "",
+        }
+        env.pop("PYTEST_CURRENT_TEST", None)
+
+        def pytest_args(workers: int) -> list[str]:
+            return [
+                "tests/",
+                *(
+                    str(p.relative_to(build) / "tests")
+                    for p in plugins
+                    if (p / "tests").is_dir()
+                ),
+                "-n",
+                str(workers),
+                "--dist",
+                "loadgroup",
+                "--max-worker-restart=0",
+                "-q",
+                "--tb=short",
+                "-p",
+                "no:cacheprovider",
+            ]
+
+        ran_on, local_reason = "local", ""
+        try:
+            if remote is not None:
+                workers = suite_runner_workers(project_path)
+                try:
+                    sent = remote(pytest_args(workers), workers)
+                except Exception as exc:  # noqa: BLE001 - a dispatch failure keeps the suite local
+                    sent = {"reason": f"{type(exc).__name__}: {exc}"}
+                if sent.get("junit") is not None:
+                    report.write_text(sent["junit"], encoding="utf-8")
+                    returncode = sent.get("returncode", 0)
+                    ran_on = "runner"
+                else:
+                    local_reason = sent.get("reason") or "no runner host online"
+            if ran_on == "local":
+                done = runner(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pytest",
+                        *pytest_args(4),
+                        f"--junitxml={report}",
+                    ],
+                    cwd=str(build),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                )
+                returncode = done.returncode
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+        try:
+            tree = ET.parse(report)
+            for case in tree.iter("testcase"):
+                error, failed, skipped = (
+                    case.find("error"),
+                    case.find("failure"),
+                    case.find("skipped"),
+                )
+                kind = (
+                    "errored"
+                    if error is not None
+                    else "failed"
+                    if failed is not None
+                    else "skipped"
+                    if skipped is not None
+                    else "passed"
+                )
+                counts[kind] += 1
+                if kind in {"failed", "errored"}:
+                    name = (
+                        case.get("classname")
+                        or case.get("file")
+                        or case.get("name")
+                        or "collection"
+                    )
+                    group = groups.setdefault(
+                        name, {"failed": 0, "errored": 0, "first_error": ""}
+                    )
+                    group[kind] += 1
+                    detail = error if error is not None else failed
+                    if detail is not None and not group["first_error"]:
+                        group["first_error"] = (
+                            detail.get("message") or detail.text or ""
+                        )[:2000]
+        except (OSError, ET.ParseError) as exc:
+            failure = failure or f"JUnit report unavailable: {exc}"
+        if returncode != 0 and not (counts["failed"] or counts["errored"]):
+            failure = failure or f"pytest exited with {returncode}"
+        if failure:
+            counts["errored"] += 1
+            groups["runner"] = {"failed": 0, "errored": 1, "first_error": failure}
+    record = {
+        **counts,
+        "revision": revision,
+        "build_root": str(build),
+        "duration_s": time.monotonic() - started,
+        "returncode": returncode,
+        "failing_groups": dict(sorted(groups.items())),
+    }
+    if remote is not None:
+        record["ran_on"] = ran_on
+        if ran_on == "local":
+            record["note"] = f"ran locally: {local_reason}"
+    emit_record("ops/test-suite", record)
+    total_failed = counts["failed"] + counts["errored"]
+    if previous_failed is not None and total_failed > previous_failed:
+        names = "; ".join(
+            f"{name}: {group['first_error']}" for name, group in groups.items()
+        )
+        emit_incident(
+            f"suite-failures-rose: {previous_failed} -> {total_failed}: {names}"
+        )
+    return record
+
+
+REVISIONS_SLACK = 2
+
+
+@implements("COM-1584")
+def report_revisions_folder(
+    folder_bytes: int,
+    snapshots: int,
+    keep_revisions: int,
+    emit_record: Callable[[str, dict[str, Any]], None],
+    emit_incident: Callable[[str], None],
+) -> bool:
+    """
+
+    Ops tick: journals ``ops/revisions-size {bytes, snapshots}`` and raises the
+    signature ``revisions-over-keep`` when the folder holds more than
+    keep_revisions + 2 snapshots (not at exactly keep + 2). Returns whether it raised.
+    """
+    emit_record("ops/revisions-size", {"bytes": folder_bytes, "snapshots": snapshots})
+    if snapshots <= keep_revisions + REVISIONS_SLACK:
+        return False
+    emit_incident(
+        f"revisions-over-keep: {snapshots} snapshots, {folder_bytes} B, "
+        f"limit {keep_revisions + REVISIONS_SLACK} signature: revisions-over-keep"
+    )
+    return True
+
+
+FOREIGN_WRITE_LIMIT = 100
+FOREIGN_WRITE_WINDOW_S = 900.0
+
+
+@implements("COM-1597")
+def report_foreign_writes(
+    events: list[Any],
+    blob_exists: Callable[[str], bool],
+    emit_incident: Callable[[str], None],
+    emit_record: Callable[[str, dict[str, Any]], None],
+) -> bool:
+    """
+
+    Ops tick: journals ``ops/foreign-writes {count}`` (the daily count of
+    ``element/changed`` events without a stored blob in ``events``) and raises
+    one incident naming the writer (pid and copy) when at least 100 such
+    events fall within 15 minutes. Returns whether it raised.
+    """
+    from datetime import datetime
+
+    blobless = [
+        (datetime.fromisoformat(e.ts.replace("Z", "+00:00")).timestamp(), e.payload)
+        for e in events
+        if e.kind == "element/changed"
+        and not ((h := e.payload.get("after_hash")) and blob_exists(h))
+    ]
+    blobless.sort(key=lambda row: row[0])
+    emit_record("ops/foreign-writes", {"count": len(blobless)})
+    for i in range(len(blobless) - FOREIGN_WRITE_LIMIT + 1):
+        first, last = blobless[i], blobless[i + FOREIGN_WRITE_LIMIT - 1]
+        if last[0] - first[0] <= FOREIGN_WRITE_WINDOW_S:
+            writer = last[1]
+            emit_incident(
+                f"foreign-write-burst: writer pid {writer.get('pid') or 'unknown'} "
+                f"copy {writer.get('copy') or 'unknown'}: "
+                f"{FOREIGN_WRITE_LIMIT}+ blob-less element/changed in 15 minutes"
+            )
+            return True
+    return False
+
+
+SWEEP_PROFILE_SILENCE_S = 180.0
+
+
+@implements("COM-1694")
+def ops_tick_plugin_incidents(
+    load_failures: list[dict[str, str]],
+    last_sweep_profile_at: float | None,
+    now: float,
+    emit_incident: Callable[[str], None],
+) -> int:
+    """
+
+    One incident per ``plugins/load-failed`` event of the tick, and one
+    ``ops/incident`` when no engine/sweep-profile was journaled for 3 minutes.
+    Returns the number of incidents raised.
+    """
+    raised = 0
+    for failure in load_failures:
+        emit_incident(f"plugin-load-failed: {failure['plugin']}: {failure['error']}")
+        raised += 1
+    if (
+        last_sweep_profile_at is None
+        or now - last_sweep_profile_at > SWEEP_PROFILE_SILENCE_S
+    ):
+        emit_incident("ops/incident: no engine/sweep-profile for 3 minutes")
+        raised += 1
+    return raised
+
+
+LIVE_SWEEP_GATE_WINDOW_S = 3600.0
+LIVE_SWEEP_GATE_LIMIT_S = 2.0
+
+
+@implements("COM-1800")
+def verify_live_sweep_gate(
+    samples: list[tuple[float, float]], now: float
+) -> tuple[bool, str]:
+    """
+
+    Sweep gate (SRC-685): confirmed only on the live one-hour average sweep time
+    under 2 s. ``samples`` are (timestamp, sweep seconds) pairs read from the
+    live project's engine/sweep-profile; synthetic or criteria tests never
+    confirm the gate. Returns (confirmed, reason).
+    """
+    window = [s for ts, s in samples if now - LIVE_SWEEP_GATE_WINDOW_S <= ts <= now]
+    if not window:
+        return False, "no live engine/sweep-profile sample within the last hour"
+    avg = sum(window) / len(window)
+    if avg >= LIVE_SWEEP_GATE_LIMIT_S:
+        return (
+            False,
+            f"live one-hour average sweep {avg:.2f} s is not under {LIVE_SWEEP_GATE_LIMIT_S:.0f} s",
+        )
+    return (
+        True,
+        f"live one-hour average sweep {avg:.2f} s under {LIVE_SWEEP_GATE_LIMIT_S:.0f} s",
+    )
+
+
+@implements("COM-2370", "COM-1800")
+def verify_sweep_kpi_gate(project_path: str) -> tuple[bool, str]:
+    """The SRC-685 release gate on the sweep cycle time KPI of ``kpi_values``.
+
+    Confirmed only when the KPI's current value is under the live limit.
+    """
+    import json
+    from pathlib import Path
+
+    from src.roles.self_improvement import SWEEP_KPI_TITLE, _load_role_kpi_store
+
+    path = Path(project_path) / "runtime" / "kpi_values.json"
+    try:
+        kpis = json.loads(path.read_text(encoding="utf-8")).get("kpis", {})
+    except (OSError, ValueError):
+        kpis = {}
+    # the operator's own kpi lives in the tool's store, not in the project's aspects
+    kpis = {**kpis, **_load_role_kpi_store(project_path)}
+    if not kpis:
+        return False, "no kpi_values: the sweep cycle time KPI is not computed"
+    entry = next((v for v in kpis.values() if v.get("title") == SWEEP_KPI_TITLE), None)
+    if not entry or entry.get("value") is None:
+        return False, "the sweep cycle time KPI has no value in kpi_values"
+    value = float(entry["value"])
+    if value >= LIVE_SWEEP_GATE_LIMIT_S:
+        return (
+            False,
+            f"sweep cycle time KPI {value:.2f} s is not under {LIVE_SWEEP_GATE_LIMIT_S:.0f} s",
+        )
+    return (
+        True,
+        f"sweep cycle time KPI {value:.2f} s under {LIVE_SWEEP_GATE_LIMIT_S:.0f} s",
+    )
+
+
+SCREEN_CALLS = ("economy_get", "pool_records_get", "agent_health", "run_metrics")
+SCREEN_CALL_P95_LIMIT_MS = 2000.0
+
+
+@implements("REQ-099", note="REQ-099")
+def screen_call_p95(durations_ms: dict[str, list[float]]) -> dict[str, float]:
+    """
+
+    p95 (nearest rank) of ``mcp/tool_called.duration_ms`` per screen call;
+    calls without samples are omitted.
+    """
+    out: dict[str, float] = {}
+    for tool in SCREEN_CALLS:
+        samples = sorted(durations_ms.get(tool) or [])
+        if samples:
+            out[tool] = samples[max(0, math.ceil(0.95 * len(samples)) - 1)]
+    return out
+
+
+VERIFY_COPY_P90_LIMIT_S = 30.0
+
+
+@implements("REQ-204")
+def verify_copy_kpi(
+    copy_seconds: list[float], ended_by_environment: int, verifies: int
+) -> dict[str, float | None]:
+    """
+
+    Ops tick KPIs: p90 (nearest rank) of verify copy seconds (norm < 30 s) and
+    the share of verifies ended by an environment cause (norm 0).
+    """
+    samples = sorted(copy_seconds)
+    p90 = samples[max(0, math.ceil(0.9 * len(samples)) - 1)] if samples else None
+    return {
+        "verify_copy_p90_s": p90,
+        "verify_env_ended_share": ended_by_environment / verifies if verifies else 0.0,
+    }
+
+
+@implements("COM-1693")
+def check_candidate_plugins(
+    blue_loaded: set[str],
+    candidate_loaded: set[str],
+    load_errors: dict[str, str],
+    sweep_profile_journaled: bool = True,
+    blue_durations_ms: dict[str, list[float]] | None = None,
+    candidate_durations_ms: dict[str, list[float]] | None = None,
+) -> str | None:
+    """
+
+    Release check on the started candidate: returns the refusal text, or None
+    to allow promotion. Refuses when ``plugins/loaded`` misses a plugin the
+    current blue loaded, when any plugin load raised, when no engine/sweep-profile
+    was journaled within the cold-start budget, or when the p95 of a screen call
+    exceeds 2 s on the candidate; the text carries the error. The p95 of
+    both blue and candidate is always reported, so a slow blue is visible.
+    """
+    reasons = [f"{plugin}: {error}" for plugin, error in sorted(load_errors.items())]
+    reasons += [
+        f"{plugin}: missing from candidate plugins/loaded"
+        for plugin in sorted(blue_loaded - candidate_loaded)
+        if plugin not in load_errors
+    ]
+    if not sweep_profile_journaled:
+        reasons.append("no engine/sweep-profile journaled within the cold-start budget")
+    blue_p95 = screen_call_p95(blue_durations_ms or {})
+    candidate_p95 = screen_call_p95(candidate_durations_ms or {})
+    for tool, p95 in candidate_p95.items():
+        if p95 > SCREEN_CALL_P95_LIMIT_MS:
+            reasons.append(
+                f"{tool}: p95 {p95:.0f} ms on candidate (blue "
+                f"{blue_p95.get(tool, float('nan')):.0f} ms) exceeds {SCREEN_CALL_P95_LIMIT_MS:.0f} ms"
+            )
+    return "candidate refused: " + "; ".join(reasons) if reasons else None
+
+
+@implements("COM-1673")
+def check_suite_regression(
+    candidate_failed: int,
+    blue_failed: int,
+    emit_record: Callable[[str, dict[str, Any]], None],
+) -> str | None:
+    """
+
+    Promotion check: returns the refusal text, or None to allow promotion. Refuses
+    a candidate whose full-suite failure count is higher than the running blue's
+    and journals one ``release/suite-regression {candidate_failed, blue_failed}``.
+    """
+    if candidate_failed <= blue_failed:
+        return None
+    emit_record(
+        "release/suite-regression",
+        {"candidate_failed": candidate_failed, "blue_failed": blue_failed},
+    )
+    return f"candidate refused: suite failures {candidate_failed} exceed blue's {blue_failed}"

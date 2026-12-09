@@ -1,0 +1,34 @@
+.prepared-open,.prepared-actions button,.prepared-loader button:not(.panel-close),.investigation-bar button,.investigation-bar select,.outside-scope button { background:white;border:1px solid #d6e4e8;border-radius:6px;padding:8px 10px;font:inherit;font-size:11px;min-height:34px; }
+.prepared-open { white-space:nowrap; }
+/* @implements COM-1532 @implements REQ-176: a narrow host toolbar collapses the label to an icon so the voice controls keep their width. */
+.prepared-open-icon { display:none; }
+@container(max-width:480px) { .se-atlas.se-atlas-toolbar .prepared-open-label { display:none; }.se-atlas.se-atlas-toolbar .prepared-open-icon { display:inline-block;vertical-align:middle; } }
+.prepared-loader { width:min(760px,94vw);max-height:88dvh;overflow:auto;border:1px solid #d5e2e8;border-radius:12px;padding:24px;color:#244553;box-shadow:0 20px 90px #142c3930; }
+.prepared-loader::backdrop { background:#142c3966; }
+.prepared-loader header { display:flex;align-items:flex-start;justify-content:space-between;gap:20px; }
+.prepared-loader h2 { margin:0;font-size:22px; }.prepared-loader h3 { font-size:13px; }
+.prepared-loader p { font-size:12px;line-height:1.6; }
+.prepared-loader article { padding:14px;border:1px solid #dce6eb;border-radius:8px;margin:10px 0; }
+.prepared-actions { display:flex;gap:8px;flex-wrap:wrap; }
+.prepared-loader details { margin-top:16px; }.prepared-loader summary { cursor:pointer;font-size:12px;padding:8px 0; }
+.prepared-loader label { display:block;font-size:12px;margin:14px 0; }.prepared-loader input { display:block;margin-top:8px;max-width:100%; }
+.prepared-loader textarea { width:100%;height:200px;display:block;font:11px monospace;padding:12px;margin-bottom:12px;border:1px solid #ccdce2;border-radius:6px; }
+.prepared-loader pre { font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere; }
+.prepared-error { color:#9a442e;background:#fff4ee;padding:12px;border-radius:6px;max-height:200px;overflow:auto; }
+.prepared-loader footer { display:flex;align-items:center;gap:14px;margin-top:20px;font-size:11px;color:#78909c; }
+.investigation-bar { margin:0 20px 12px;padding:10px 12px;background:#f0f8f8;border:1px solid #d5e9e9;border-radius:8px;font-size:11px; }
+.investigation-heading,.investigation-controls,.lens-legend { display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px; }
+.investigation-heading > span { color:#78909c;font-size:10px; }.investigation-heading > button { margin-left:auto;padding:0 10px;font-size:20px; }
+.investigation-controls { margin:8px 0; }.investigation-controls label { display:flex;align-items:center;gap:8px; }
+.lens-legend { color:#566e7b;font-size:10px;line-height:1.8; }.lens-legend i { display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px; }
+.investigation-bar summary { margin-top:7px;cursor:pointer; }.prepared-findings { max-height:150px;overflow:auto;line-height:1.6; }.prepared-findings article { padding:10px;border-top:1px solid #d5e5e8; }
+.lens-badge,.slice-count { display:block;line-height:1.3;color:var(--aspect-color);font-weight:500; }
+.lens-field { color:#9c6b1a; }.prepared-annotation { border-left:3px solid var(--lens-color);padding-left:10px;margin-top:16px; }
+.prepared-annotation button { background:#f4f8fa;border:1px solid #dde6eb;padding:7px;border-radius:5px;margin:4px 3px 0 0;font-size:10px; }
+.outside-scope { position:absolute;top:44px;left:18px;z-index:9;max-width:min(520px,90%);padding:14px;background:white;border:1px solid #e2cfaa;border-radius:8px;box-shadow:0 8px 30px #16374a20;font-size:12px;line-height:1.6; }.outside-scope button { margin:8px 8px 0 0; }
+.scope-label[data-kind="prepared"] { background:#e5f3f3;border-color:#9dcdd1;color:#17616a; }
+.uml-shell[data-scope-count="0"] .uml-glyph { border-color:#c2ced4;color:#91a2ac; }.uml-shell[data-scope-count="0"] .uml-name { color:#91a2ac; }
+.scope-label { max-width:55%;overflow:hidden;text-overflow:ellipsis; }.canvas-toolbar { gap:10px; }
+.workspace:has(.investigation-bar) .canvas-header { padding:12px 20px 10px; }.workspace:has(.investigation-bar) h1 { font-size:24px; }
+@media(pointer:coarse) { .prepared-open,.prepared-actions button,.prepared-loader button,.investigation-bar button,.investigation-bar select,.outside-scope button { min-height:44px; } }
+@media(max-width:1250px) { .topbar { gap:10px; }.prepared-open { font-size:10px; }.investigation-bar { margin:0 10px 8px;padding:7px 10px; }.investigation-controls { gap:5px; }.lens-legend { gap:4px 8px; }.breadcrumbs strong { max-width:150px; } }

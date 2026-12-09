@@ -1,0 +1,12 @@
+{
+  "schemaVersion":1,
+  "id":"review-sample",
+  "title":"Runtime review sample",
+  "summary":"A small partial slice for testing supplied annotations, missing annotations, and navigation outside a slice.",
+  "projectId":"$CAPTURE_PROJECT","sourceRevision":"$CAPTURE_REVISION",
+  "producer":{"name":"Local runtime fixture","kind":"fixture","description":"Illustrative review labels and findings over real canonical IDs. This is demonstration data."},
+  "scope":{"label":"Runtime sample","description":"Only the listed environment and implementation records. Other runtime knowledge may be omitted.","completeness":"partial","elementIds":["HOST-local","HOST-control","CA-030"],"relationshipIds":[]},
+  "initialFocus":"HOST-local",
+  "lenses":[{"id":"demo-evidence","title":"Demo evidence","description":"Supplied example evidence states. Unannotated elements have no supplied annotation.","states":[{"id":"unknown","label":"Evidence unknown","color":"#697b88"},{"id":"review","label":"Review requested","color":"#b56b12"}],"annotations":[{"elementId":"HOST-local","stateId":"unknown","explanation":"Illustrative unknown state; no live runtime assessment is performed.","evidence":[{"kind":"element","id":"HOST-local"}]},{"elementId":"CA-030","stateId":"review","explanation":"Illustrative review request linked to a modeled code record.","evidence":[{"kind":"element","id":"CA-030"}]}]}],
+  "findings":[{"id":"runtime-example","title":"Demo: inspect runtime evidence","explanation":"An example producer finding with a canonical element reference. Missing supplied evidence is not classified as a proven gap.","elementIds":["HOST-local"],"evidence":[{"kind":"element","id":"HOST-local"}]}]
+}

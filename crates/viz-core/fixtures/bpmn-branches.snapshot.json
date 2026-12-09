@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 2,
+  "snapshot": {
+    "schemaVersion": 1,
+    "projectName": "Scenario branch fixture",
+    "sourcePath": "scenario-fixture",
+    "revision": "branch-join-v1",
+    "methodologyName": "waterfall",
+    "methodology": {
+      "name": "waterfall",
+      "aspects": [
+        {
+          "name": "user_scenarios",
+          "title": "User scenarios",
+          "element_types": [
+            {
+              "name": "detailed_scenario",
+              "title": "Detailed scenario",
+              "parent": null
+            },
+            {
+              "name": "step",
+              "title": "Step",
+              "parent": "detailed_scenario",
+              "relationship_types": [
+                {
+                  "name": "next_step",
+                  "title": "Next step",
+                  "source_aspects": [
+                    "user_scenarios"
+                  ],
+                  "target_aspects": [
+                    "user_scenarios"
+                  ],
+                  "source_types": [
+                    "step"
+                  ],
+                  "target_types": [
+                    "step"
+                  ],
+                  "cardinality": "many-to-many"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "aspects": [
+      {
+        "id": "user_scenarios",
+        "title": "User scenarios",
+        "defaultDiagram": "flow",
+        "elementTypes": [
+          "detailed_scenario",
+          "step"
+        ],
+        "elementCount": 6,
+        "kernelAdded": false
+      }
+    ],
+    "elements": [
+      {
+        "id": "DSC-BRANCH",
+        "title": "Alternative flow and rejoin",
+        "elementType": "detailed_scenario",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": null,
+        "children": [
+          "STE-START",
+          "STE-MAIN",
+          "STE-ALT",
+          "STE-JOIN",
+          "STE-END"
+        ],
+        "tags": [],
+        "sourcePath": "scenario-fixture/DSC-BRANCH.md"
+      },
+      {
+        "id": "STE-START",
+        "title": "Receive request",
+        "elementType": "step",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": "DSC-BRANCH",
+        "children": [],
+        "tags": [],
+        "sourcePath": "scenario-fixture/STE-START.md"
+      },
+      {
+        "id": "STE-MAIN",
+        "title": "Main path",
+        "elementType": "step",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": "DSC-BRANCH",
+        "children": [],
+        "tags": [],
+        "sourcePath": "scenario-fixture/STE-MAIN.md"
+      },
+      {
+        "id": "STE-ALT",
+        "title": "Alternative path",
+        "elementType": "step",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": "DSC-BRANCH",
+        "children": [],
+        "tags": [],
+        "sourcePath": "scenario-fixture/STE-ALT.md"
+      },
+      {
+        "id": "STE-JOIN",
+        "title": "Continue after either path",
+        "elementType": "step",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": "DSC-BRANCH",
+        "children": [],
+        "tags": [],
+        "sourcePath": "scenario-fixture/STE-JOIN.md"
+      },
+      {
+        "id": "STE-END",
+        "title": "Complete request",
+        "elementType": "step",
+        "aspect": "user_scenarios",
+        "status": "confirmed",
+        "parent": "DSC-BRANCH",
+        "children": [],
+        "tags": [],
+        "sourcePath": "scenario-fixture/STE-END.md"
+      }
+    ],
+    "relationships": [
+      {
+        "id": "main-start",
+        "source": "STE-START",
+        "target": "STE-MAIN",
+        "relationshipType": "next_step",
+        "role": "main-start",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-START.md#main-start"
+      },
+      {
+        "id": "branch-alt",
+        "source": "STE-START",
+        "target": "STE-ALT",
+        "relationshipType": "next_step",
+        "role": "alternative",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-START.md#branch-alt",
+        "metadata": {
+          "bpmn": {
+            "condition": "Retry requested"
+          }
+        }
+      },
+      {
+        "id": "branch-parallel",
+        "source": "STE-START",
+        "target": "STE-ALT",
+        "relationshipType": "next_step",
+        "role": "parallel evidence",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-START.md#branch-parallel"
+      },
+      {
+        "id": "join-main",
+        "source": "STE-MAIN",
+        "target": "STE-JOIN",
+        "relationshipType": "next_step",
+        "role": "join-main",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-MAIN.md#join-main"
+      },
+      {
+        "id": "join-alt",
+        "source": "STE-ALT",
+        "target": "STE-JOIN",
+        "relationshipType": "next_step",
+        "role": "join-alt",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-ALT.md#join-alt"
+      },
+      {
+        "id": "finish",
+        "source": "STE-JOIN",
+        "target": "STE-END",
+        "relationshipType": "next_step",
+        "role": "finish",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-JOIN.md#finish"
+      },
+      {
+        "id": "main-parallel",
+        "source": "STE-MAIN",
+        "target": "STE-JOIN",
+        "relationshipType": "next_step",
+        "role": "second main evidence",
+        "origin": "relationship",
+        "sourceRef": "scenario-fixture/STE-MAIN.md#main-parallel"
+      }
+    ],
+    "diagnostics": [],
+    "capture": {
+      "durationMs": 0,
+      "files": 0,
+      "parallelWorkers": 1,
+      "consistency": "fixture",
+      "operationReferences": "not_loaded",
+      "sourceKind": "fixture"
+    }
+  },
+  "elements": [
+    {
+      "id": "DSC-BRANCH"
+    },
+    {
+      "id": "STE-START"
+    },
+    {
+      "id": "STE-MAIN"
+    },
+    {
+      "id": "STE-ALT"
+    },
+    {
+      "id": "STE-JOIN"
+    },
+    {
+      "id": "STE-END"
+    }
+  ],
+  "notationProfile": null
+}

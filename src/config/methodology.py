@@ -1,13 +1,32 @@
 """Loading and validation of methodology (methodology.yaml)."""
 
+from src.native_policy import source_policy as _native_source_policy
+from src.tracing import implements
+
+
+def _native_journal_iter(reader, **filters):
+    from src.journal.native_streams import iter_events
+
+    return iter_events(reader, **filters)
+
+
 import logging
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
+
+from src.config.unknown_fields import report_unknown_fields, split_unknown_fields
 
 logger = logging.getLogger(__name__)
+
+#: Top-level sections of ``methodology.yaml`` that other loaders read from the
+#: same file (the channel registry, the implementation patterns); this schema
+#: does not declare them, but they are not unknown, so they are not reported.
+SECTIONS_READ_ELSEWHERE: frozenset[str] = frozenset({"channels", "implementation"})
 
 # Core Element/frontmatter fields an ``AttributeDef.name`` must not shadow —
 # mirrors ``src.storage.parser._FRONTMATTER_FIELDS``. Duplicated (not
@@ -38,8 +57,32 @@ class AttributeDef(BaseModel):
     name: str
     type: str = "string"  # "string", "number", "boolean", "object", "list"
     title: str
+    when_absent: str | None = Field(
+        default=None,
+        description=(
+            "REQ-488: stated meaning of this attribute when absent from an "
+            "element, taken from the element's facts. Required for every host "
+            "attribute read by pool placement (PLACEMENT_ATTRIBUTES)."
+        ),
+    )
+    required: bool = Field(
+        default=False,
+        description=(
+            "REQ-086: run_validate reports an element of the type that lacks "
+            "this attribute, or whose value is outside ``values``, as an error."
+        ),
+    )
+    values: list[str] | None = Field(
+        default=None,
+        description=(
+            "Allowed values for this attribute, or None for no restriction "
+            "(COM-559). run_validate reports a value outside this list as a "
+            "defect naming the element and the attribute."
+        ),
+    )
 
 
+@implements("COM-845", note="relationship types declared on the element type")
 class ElementTypeDef(BaseModel):
     """Definition of an element type within an aspect.
 
@@ -65,6 +108,10 @@ class ElementTypeDef(BaseModel):
     parent: str | None = Field(default=None)
     attributes: list[AttributeDef] = Field(default_factory=list)
 
+    # itself (e.g. source.depends_on); AspectDef folds them into its own
+    # relationship_types so every consumer sees them.
+    relationship_types: list["RelationshipTypeDef"] = Field(default_factory=list)
+
     def has_declared_parent(self) -> bool:
         """True if `parent:` was explicitly present for this element type.
 
@@ -75,6 +122,7 @@ class ElementTypeDef(BaseModel):
         return "parent" in self.model_fields_set
 
 
+@implements("FIE-011")
 class RelationshipTypeDef(BaseModel):
     """Definition of a relationship type between elements."""
 
@@ -90,8 +138,56 @@ class RelationshipTypeDef(BaseModel):
         default="many-to-many",
         description="1-to-1, 1-to-many, many-to-many",
     )
+    required: bool = Field(
+        default=False,
+        description=(
+            "REQ-015: whether an element of ``source_aspects`` must carry at "
+            "least one relationship of this type before an AnalysisDoc "
+            "change to it is accepted. False (the default) means the "
+            "methodology does not mandate this link."
+        ),
+    )
 
 
+ElementTypeDef.model_rebuild()
+
+
+class VisualEmbedDef(BaseModel):
+    """Child elements drawn inside a node (``child`` type, ``rows`` attributes)."""
+
+    child: str
+    rows: list[str] = Field(default_factory=list)
+
+
+class VisualEdgeDef(BaseModel):
+    """Relationship ``rel`` drawn as an edge, optionally labelled by an attribute."""
+
+    rel: str
+    label: str | None = None
+
+
+@implements("COM-1104", "COM-1107", note="lanes collapse above this many participants")
+class VisualGraphDef(BaseModel):
+    """How an aspect is drawn as a graph."""
+
+    nodes: list[str] = Field(default_factory=list)
+    embed: VisualEmbedDef | None = None
+    edges: list[VisualEdgeDef] = Field(default_factory=list)
+    flow: str | None = None
+    lanes: str | None = None
+
+    max_lanes: int | None = None
+    layout: str | None = None
+
+
+@implements("COM-1104")
+class VisualDef(BaseModel):
+    """Optional visual hints of an aspect."""
+
+    graph: VisualGraphDef | None = None
+
+
+@implements("FIE-015", "FIE-016", "COM-1104")
 class AspectDef(BaseModel):
     """Definition of an aspect in the methodology."""
 
@@ -99,22 +195,44 @@ class AspectDef(BaseModel):
     title: str
     description: str = ""
     default_diagram: str | None = None
+
     element_types: list[ElementTypeDef] = Field(default_factory=list)
+
     relationship_types: list[RelationshipTypeDef] = Field(default_factory=list)
 
+    visual: VisualDef | None = None
 
+    @model_validator(mode="after")
+    @implements("COM-845", note="add element-type-level relationship types")
+    def _fold_element_type_relationships(self) -> "AspectDef":
+        """
+        to the aspect's list (by name, first declaration wins)."""
+        names = {rt.name for rt in self.relationship_types}
+        for et in self.element_types:
+            for rt in et.relationship_types:
+                if rt.name not in names:
+                    self.relationship_types.append(rt)
+                    names.add(rt.name)
+        return self
+
+
+@implements("COM-110")
 class RoleDef(BaseModel):
     """Definition of an agent role declared by the methodology.
 
     Roles connect the methodology's domain vocabulary (``aspects``) to the
     agent registry (``src/agents/registry.py``'s ``RoleSpec`` mirrors this
     shape, tagged with a ``source``). ``skills`` name entries from
-    ``skills.yaml``/``data/skills/*.yaml`` — resolved at runtime, and a
-    name not (yet) defined there is *not* an error here (skills.yaml may
-    define it later, or a project may add it); see
+    the ``SKILL.md`` catalogs (``data/skills/``, ``<project>/skills/``) —
+    resolved at runtime, and a name not (yet) defined there is *not* an
+    error here (a catalog may define it later, or a project may add it); see
     ``Methodology._validate_roles`` below for what IS validated (role name
     uniqueness and that every ``aspects`` entry names an aspect of this
-    same methodology).
+    same methodology). ``restricted_tools`` is COM-110's separate
+    methodology-restriction layer, applied on top of a composed role's
+    resolved permissions rather than folded into how they're derived.
+
+
     """
 
     name: str
@@ -125,14 +243,175 @@ class RoleDef(BaseModel):
     llm_profile: str | None = None
     analysis: bool = Field(
         default=False,
-        description=(
-            "Participates in the analytical supervisor's rounds "
-            "(src/agents/supervisor_graph.py rule 3)."
-        ),
+        description=("Participates in the analytical supervisor's rounds."),
     )
     tools: list[str] = Field(default_factory=list)
+    restricted_tools: list[str] | None = Field(
+        default=None,
+        description=(
+            "COM-110's methodology-restriction layer: applied after a "
+            "composed role's own permissions are resolved "
+            "(src.delegation.role_permissions.effective_permissions), it "
+            "narrows the role's resolved tools to at most this list and "
+            "never adds one. `None` (absent from the YAML) means this "
+            "methodology declares no restriction for the role and its "
+            "resolved permissions pass through unchanged."
+        ),
+    )
 
 
+# ------------------------------------------------------------------
+# Requirement-form checks — parameters declared by the methodology
+# ------------------------------------------------------------------
+
+
+def qualified_type(aspect: str, element_type: str) -> str:
+    """The ``aspect.element_type`` name the methodology uses to address one
+    element type (``modules.component``).
+
+    Qualified, not bare, because an element type name is only unique inside
+    its aspect (``consists_of``, ``host`` and ``requirement`` all
+    recur) and because a parent may legitimately live in another aspect —
+    a code artifact hangs under a ``modules.module``.
+    """
+    return f"{aspect}.{element_type}"
+
+
+@implements("COM-287")
+class RequirementFormDefect(StrEnum):
+    """The defect types the requirement-form checks of ``run_validate``
+    (``src/mcp/validator.py``) report.
+
+    Names only: the *level* of each defect, the volume thresholds and the
+    allowed parent types are all methodology data
+    (:class:`RequirementFormRules`), never constants here — changing a
+    threshold in the methodology changes the validation result without a
+    code change.
+
+
+    """
+
+    #: An acceptance criterion whose expected result is empty (COM-288).
+    ACCEPTANCE_EXPECTED_EMPTY = "acceptance_expected_empty"
+    #: A requirement element with no acceptance criteria at all (COM-289).
+    REQUIREMENT_WITHOUT_ACCEPTANCE = "requirement_without_acceptance"
+    #: More acceptance criteria than ``max_acceptance_criteria`` (COM-290).
+    ACCEPTANCE_COUNT_OVER_THRESHOLD = "acceptance_count_over_threshold"
+    #: Longer requirement text than ``max_content_length`` (COM-290).
+    CONTENT_LENGTH_OVER_THRESHOLD = "content_length_over_threshold"
+    #: Parent of a type that is not allowed for this type (COM-291).
+    PARENT_TYPE_NOT_ALLOWED = "parent_type_not_allowed"
+    #: An element left over from the old separate test-case system (COM-291).
+    LEGACY_TEST_CASE_ELEMENT = "legacy_test_case_element"
+    #: A modules/implementation element whose text carries no reference to a
+    #: place in the code (COM-441).
+    MISSING_CODE_REFERENCE = "missing_code_reference"
+    #: A `<element>.<operation>` reference that does not resolve to an
+    #: existing operation of an existing element (COM-538).
+    OPERATION_REFERENCE_UNRESOLVED = "operation_reference_unresolved"
+    #: An operation whose name is not a verb (Product/naming-conventions.md,
+    #: COM-539).
+    OPERATION_NAMING = "operation_naming"
+    #: A modules/implementation element with a code reference that declares
+    #: no operation and no explicit `operations: []` with a reason
+    #: (COM-540).
+    OPERATION_COVERAGE_MISSING = "operation_coverage_missing"
+    #: A malformed entry of the `operations` attribute (COM-484).
+    OPERATION_ENTRY_FORM = "operation_entry_form"
+    #: A model operation with no `@implements` registration in the code, or
+    #: an `@implements` operation address in the code with no matching
+    #: operation in the model (COM-550).
+    IMPLEMENTS_COVERAGE_MISMATCH = "implements_coverage_mismatch"
+    #: A model-declared operation with no code, on an element with no open
+    #: plan (COM-2566).
+    PLANNED_OPERATION_WITHOUT_PLAN = "planned_operation_without_plan"
+    #: A ring of `derived_from` / `violates` links among non-source elements
+    #: (COM-783); always reported at the error level.
+    DERIVATION_RING = "derivation_ring"
+
+
+@implements("COM-287")
+class DefectLevel(StrEnum):
+    """Severity a methodology assigns to a defect type — the two levels the
+    existing validation report already has (``ValidationReport.errors`` /
+    ``.warnings``).
+
+
+    """
+
+    ERROR = "error"
+    WARNING = "warning"
+
+
+@implements("COM-287")
+class RequirementFormThresholds(BaseModel):
+    """Volume thresholds of a requirement, as declared by the methodology.
+
+    ``None`` means *this methodology declares no threshold*, and the
+    corresponding check does not run: the numbers live in the methodology
+    file, so there is deliberately no default to fall back to here.
+
+
+    """
+
+    max_acceptance_criteria: int | None = Field(
+        default=None,
+        description="Maximum acceptance criteria one requirement may carry",
+    )
+    max_content_length: int | None = Field(
+        default=None,
+        description="Maximum length, in characters, of a requirement's text",
+    )
+
+
+@implements("COM-287")
+class RequirementFormRules(BaseModel):
+    """The ``requirement_form:`` block of a methodology — every parameter of
+    the deterministic requirement-form checks in ``run_validate``.
+
+    Four groups, all data:
+
+    - ``thresholds`` — the volume limits (:class:`RequirementFormThresholds`).
+    - ``levels`` — error or warning, per :class:`RequirementFormDefect`. A
+      defect type absent from the mapping has no declared level and is
+      therefore not checked.
+    - ``requirement_element_types`` — which element types are requirements
+      and so carry acceptance criteria, as ``aspect.element_type`` names
+      (:func:`qualified_type`). A source document or a code artifact is not
+      one, and asking it for acceptance criteria would be a false defect.
+    - ``allowed_parents`` — per element type, the types its ``parent`` may
+      have. An element with no parent is not judged by this rule (the
+      methodology declares no "parent is mandatory" rule), and a type
+      absent from the mapping is not judged either.
+
+
+    """
+
+    thresholds: RequirementFormThresholds = Field(
+        default_factory=RequirementFormThresholds
+    )
+    levels: dict[RequirementFormDefect, DefectLevel] = Field(default_factory=dict)
+    requirement_element_types: list[str] = Field(default_factory=list)
+    allowed_parents: dict[str, list[str]] = Field(default_factory=dict)
+
+    def level_for(self, defect: RequirementFormDefect) -> DefectLevel | None:
+        """Declared level of `defect`, or ``None`` when this methodology
+        declares none (the check does not run).
+        """
+        return self.levels.get(defect)
+
+    def is_requirement_type(self, aspect: str, element_type: str) -> bool:
+        """True if the methodology counts this element type as a requirement."""
+        return qualified_type(aspect, element_type) in self.requirement_element_types
+
+    def allowed_parent_types(self, aspect: str, element_type: str) -> list[str] | None:
+        """Qualified parent types allowed for this element type, or ``None``
+        when the methodology declares nothing for it.
+        """
+        return self.allowed_parents.get(qualified_type(aspect, element_type))
+
+
+@implements("ENT-003", "FIE-014", "FIE-017")
 class Methodology(BaseModel):
     """Methodology — full description of the requirements structure."""
 
@@ -141,9 +420,51 @@ class Methodology(BaseModel):
     description: str = ""
     domain: str = ""
     tags: list[str] = Field(default_factory=list)
+
     aspects: list[AspectDef] = Field(default_factory=list)
+
     skills: list[str] = Field(default_factory=list)
     roles: list[RoleDef] = Field(default_factory=list)
+    requirement_form: RequirementFormRules | None = Field(
+        default=None,
+        description=(
+            "Parameters of the requirement-form checks in run_validate "
+            "(COM-287). Absent means this methodology declares none and "
+            "those checks do not run."
+        ),
+    )
+    kpi_templates: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description=(
+            "@implements COM-1156.declare_kpi_templates — starting `kpi` "
+            "elements per aspect, proposed at project init."
+        ),
+    )
+    common_attributes: list[AttributeDef] = Field(
+        default_factory=list,
+        description=(
+            "@implements COM-537 — attributes available on every element "
+            "regardless of its aspect/element_type, declared once instead "
+            "of duplicated per element type. The kernel declares "
+            "`operations` here: an element's operations (name, inputs, "
+            "outputs, errors, pre-/post-conditions, `trace` flag), each "
+            "addressed together with the owning element "
+            "(`COM-294.classify_limit`), never split into a separate "
+            "catalog or registry."
+        ),
+    )
+
+    #: Keys :func:`load_methodology` did not know and skipped, as dotted
+    #: paths in file order — not part of the methodology itself.
+    _unknown_fields: tuple[str, ...] = PrivateAttr(default=())
+
+    #: ``(aspect, item)`` pairs :func:`add_missing_kernel_items` merged in.
+    _kernel_added: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+
+    @property
+    def unknown_fields(self) -> tuple[str, ...]:
+        """Dotted paths of the keys the loader skipped (empty when none)."""
+        return self._unknown_fields
 
     @model_validator(mode="after")
     def _validate_declared_parents(self) -> "Methodology":
@@ -183,7 +504,7 @@ class Methodology(BaseModel):
         ``FilesystemStorage.write_element``. A methodology.yaml that still
         declares one is necessarily a *legacy* project that predates a
         methodology author renaming it away from the collision (e.g.
-        ``deployment.status`` -> ``deployment.deploy_status``) — hard
+        ``component.status`` -> ``component.deploy_status``) — hard
         failing every load for that project would be worse than the
         collision itself, so this drops the offending attribute (it is
         already unusable, per the write-time check) and logs a warning
@@ -233,11 +554,48 @@ class Methodology(BaseModel):
         return self
 
     @model_validator(mode="after")
+    @implements("COM-287")
+    def _validate_requirement_form(self) -> "Methodology":
+        """Every ``aspect.element_type`` named by ``requirement_form:`` must
+        be an element type of THIS methodology (error, like ``roles``'
+        aspects): a typo there would silently switch a check off for the
+        type it was meant to cover.
+
+
+        """
+        rules = self.requirement_form
+        if rules is None:
+            return self
+
+        known = {
+            qualified_type(aspect.name, et.name)
+            for aspect in self.aspects
+            for et in aspect.element_types
+        }
+        named = [
+            *rules.requirement_element_types,
+            *rules.allowed_parents,
+            *(
+                parent
+                for parents in rules.allowed_parents.values()
+                for parent in parents
+            ),
+        ]
+        unknown = sorted({name for name in named if name not in known})
+        if unknown:
+            raise ValueError(
+                f"`requirement_form:` references element type(s) {unknown} "
+                f"that are not declared in this methodology. Use "
+                f"aspect.element_type names, e.g. {sorted(known)[:3]}"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _validate_roles(self) -> "Methodology":
         """Role names must be unique, and every role's ``aspects`` must
         name an aspect of THIS methodology (error — unlike ``skills``,
         which are allowed to reference names not yet declared anywhere,
-        since ``skills.yaml``/``data/skills/*.yaml`` may define them).
+        since the ``SKILL.md`` catalogs may define them).
         """
         names = [role.name for role in self.roles]
         dupes = sorted({n for n in names if names.count(n) > 1})
@@ -272,7 +630,8 @@ def load_methodology(path: Path) -> Methodology:
         raise FileNotFoundError(f"Methodology file not found: {path}")
 
     with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+        # The C loader parses a full methodology ~10x faster (COM-515 card load).
+        data = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
     if data is None:
         raise ValueError(f"Methodology file is empty: {path}")
@@ -282,43 +641,676 @@ def load_methodology(path: Path) -> Methodology:
         data["version"] = str(data["version"])
 
     methodology = Methodology(**data)
+    # A key the schema does not know is skipped (pydantic's default), and —
+    # since the file is read live by whichever build runs — said out loud.
+    _, skipped = split_unknown_fields(Methodology, data)
+    methodology._unknown_fields = report_unknown_fields(
+        path,
+        [
+            field
+            for field in skipped
+            if field.split(".", 1)[0].split("[", 1)[0] not in SECTIONS_READ_ELSEWHERE
+        ],
+    )
+
+    # ENT-006: every requirement element type declares the mandatory
+    # `estimate` block, so the schema the engine applies a RequirementChange
+    # against knows the attribute and the element can carry its own estimate
+    # next to its acceptance criteria. Imported here, not at module level:
+    # src.methodology.estimate builds its AttributeDef from this module.
+    from src.methodology.estimate import declare_estimate
+
+    declare_estimate(methodology)
 
     # Kernel check (6.5a) — a warning, never a load failure. Skipped for
     # the kernel file itself (and any other "_"-prefixed methodology,
     # e.g. future partials) to avoid loading _kernel.yaml re-entrantly.
     if not path.stem.startswith("_"):
-        missing = check_kernel(methodology)
-        if missing:
-            logger.warning(
-                "Methodology '%s' (%s) is missing kernel item(s) that "
-                "spec-editor's own code depends on: %s. See "
-                "data/methodologies/_kernel.yaml.",
-                methodology.name,
-                path,
-                "; ".join(missing),
-            )
+        add_missing_kernel_items(methodology, path)
+        report_missing_kernel_item(methodology, path, check_kernel(methodology))
+        log_translation_drift(path)
 
     return methodology
 
 
+_DRIFT_WARNED: set[str] = set()
+
+
+@implements("COM-2321.report_translation_drift", note="the start-time check;")
+def log_translation_drift(path: Path) -> list[str]:
+    """Log, once per process, language-version drift next to ``path`` and bundled.
+
+
+    cached by file mtime, so an unchanged repeated start re-reads nothing.
+    """
+    from src.config.translation_parity import translation_drift_warnings
+
+    warnings = translation_drift_warnings(path.parent)
+    for warning in warnings:
+        if warning not in _DRIFT_WARNED:
+            _DRIFT_WARNED.add(warning)
+            logger.warning(warning)
+    return warnings
+
+
+_KERNEL_WARNED: set[tuple[str, str]] = set()
+
+
+@implements("COM-1193")
+def add_missing_kernel_items(
+    methodology: Methodology, path: Path
+) -> list[tuple[str, str]]:
+    """Add the kernel-mandatory items `methodology` lacks; journal each once.
+
+
+    Only adds (aspects, element types, relationship types, common
+    attributes, element-type attributes and declared parent rules); never removes or redefines. Returns the (aspect, item)
+    pairs added to this load.
+    """
+    kernel = _load_kernel()
+    if kernel is None:
+        return []
+    added: list[tuple[str, str]] = []
+    have = {a.name for a in methodology.common_attributes}
+    for attr in kernel.common_attributes:
+        if attr.name not in have:
+            methodology.common_attributes.append(attr.model_copy(deep=True))
+            added.append(("", f"common_attribute:{attr.name}"))
+    for k_aspect in kernel.aspects:
+        aspect = get_aspect(methodology, k_aspect.name)
+        if aspect is None:
+            methodology.aspects.append(k_aspect.model_copy(deep=True))
+            added.append((k_aspect.name, "aspect"))
+            continue
+        ets = {et.name for et in aspect.element_types}
+        for et in k_aspect.element_types:
+            if et.name not in ets:
+                aspect.element_types.append(et.model_copy(deep=True))
+                added.append((k_aspect.name, f"element_type:{et.name}"))
+            else:
+                existing = next(
+                    item for item in aspect.element_types if item.name == et.name
+                )
+                attr_by_name = {attr.name: attr for attr in existing.attributes}
+                for attr in et.attributes:
+                    if attr.name not in attr_by_name:
+                        existing.attributes.append(attr.model_copy(deep=True))
+                        added.append(
+                            (k_aspect.name, f"attribute:{et.name}.{attr.name}")
+                        )
+                    elif (
+                        attr_by_name[attr.name].when_absent is None
+                        and attr.when_absent is not None
+                    ):
+                        attr_by_name[attr.name].when_absent = attr.when_absent
+        rts = {rt.name for rt in aspect.relationship_types}
+        for rt in k_aspect.relationship_types:
+            if rt.name not in rts:
+                aspect.relationship_types.append(rt.model_copy(deep=True))
+                added.append((k_aspect.name, f"relationship_type:{rt.name}"))
+    if methodology.requirement_form is not None and kernel.requirement_form is not None:
+        for name, parents in kernel.requirement_form.allowed_parents.items():
+            if name not in methodology.requirement_form.allowed_parents:
+                methodology.requirement_form.allowed_parents[name] = list(parents)
+                aspect_name, type_name = name.split(".", 1)
+                added.append((aspect_name, f"allowed_parents:{type_name}"))
+    methodology._kernel_added = (*methodology._kernel_added, *added)
+    if added:
+        _journal_kernel_items(methodology, path, added)
+    return added
+
+
+def _read_raw_methodology(path: Path) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"Methodology file is empty or malformed: {path}")
+    return data
+
+
+def _template_for(
+    project_raw: dict[str, Any], templates_dir: Path, language: str | None
+) -> Path:
+    """The product template of the project's methodology name and language."""
+    name = str(project_raw.get("name", ""))
+    if language:
+        candidate = templates_dir / f"{name}-{language}.yaml"
+        if not candidate.is_file() and language == "en":
+            candidate = templates_dir / f"{name}.yaml"
+        if not candidate.is_file():
+            raise FileNotFoundError(
+                f"No template of methodology '{name}' for language '{language}'"
+            )
+        return candidate
+    # No language given: take the template whose aspect titles match the copy best.
+    titles = {str(a.get("title")) for a in project_raw.get("aspects", [])}
+    best: tuple[int, Path] | None = None
+    for candidate in sorted(templates_dir.glob(f"{name}*.yaml")):
+        if candidate.stem != name and not candidate.stem.startswith(f"{name}-"):
+            continue
+        raw = _read_raw_methodology(candidate)
+        if raw.get("name") != name:
+            continue
+        score = len(titles & {str(a.get("title")) for a in raw.get("aspects", [])})
+        if best is None or score > best[0]:
+            best = (score, candidate)
+    if best is None:
+        raise FileNotFoundError(
+            f"No product template of methodology '{name}' in {templates_dir}"
+        )
+    return best[1]
+
+
+@implements(
+    "COM-2096",
+    "COM-1156",
+    "COM-559",
+    "COM-569",
+    "COM-2744",
+    "REQ-010",
+    note="add declarations without touching existing types or ids.",
+)
+def upgrade_project_methodology(
+    project_path: Path,
+    templates_dir: Path | None = None,
+    language: str | None = None,
+) -> list[tuple[str, str, str]]:
+    """Merge missing type and attribute declarations into the project copy.
+
+
+    Adds missing element and relationship types and, per existing element
+    type, every attribute the template declares and the
+    project's methodology.yaml lacks; never removes or redefines what the
+    copy already declares. Returns the merged (aspect, element type,
+    attribute) triples; an empty list means the copy is current, and a
+    repeat run changes nothing.
+    """
+    if templates_dir is None:
+        from src.config._data_path import data_path
+
+        templates_dir = data_path("methodologies")
+    target = project_path / "methodology.yaml"
+    project_raw = _read_raw_methodology(target)
+    template_path = _template_for(project_raw, templates_dir, language)
+    template_text = template_path.read_text(encoding="utf-8")
+    project_text = target.read_bytes().decode("utf-8")
+    template_root = yaml.compose(template_text)
+    project_root = yaml.compose(project_text)
+    t_lines = template_text.splitlines(keepends=True)
+    p_lines = project_text.splitlines(keepends=True)
+    merged: list[tuple[str, str, str]] = []
+    inserts: list[tuple[int, list[str]]] = []
+    p_aspects = {
+        _scalar(_node_get(a, "name")): a
+        for a in _node_items(_node_get(project_root, "aspects"))
+    }
+    for t_aspect in _node_items(_node_get(template_root, "aspects")):
+        a_name = _scalar(_node_get(t_aspect, "name"))
+        p_aspect = p_aspects.get(a_name)
+        if p_aspect is None:
+            continue
+        p_types = {
+            _scalar(_node_get(et, "name")): et
+            for et in _node_items(_node_get(p_aspect, "element_types"))
+        }
+        for t_type in _node_items(_node_get(t_aspect, "element_types")):
+            et_name = _scalar(_node_get(t_type, "name"))
+            p_type = p_types.get(et_name)
+            if p_type is None:
+                continue
+            p_attrs = _node_get(p_type, "attributes")
+            have = {_scalar(_node_get(x, "name")) for x in _node_items(p_attrs)}
+            missing = [
+                x
+                for x in _node_items(_node_get(t_type, "attributes"))
+                if _scalar(_node_get(x, "name")) not in have
+            ]
+            if not missing:
+                continue
+            if p_attrs is not None and getattr(p_attrs, "flow_style", False):
+                raise ValueError(
+                    f"Cannot merge into flow-style attributes of {a_name}.{et_name}"
+                )
+            t_attrs = _node_get(t_type, "attributes")
+            t_dash = t_attrs.start_mark.column
+            block: list[str] = []
+            for x in missing:
+                end = _content_end(t_lines, x.end_mark.line, x.start_mark.line)
+                for line in t_lines[x.start_mark.line : end]:
+                    block.append(
+                        line[t_dash:] if line[:t_dash].strip() == "" else line.lstrip()
+                    )
+                merged.append(
+                    (a_name or "", et_name or "", _scalar(_node_get(x, "name")) or "")
+                )
+            if p_attrs is not None and p_attrs.value:
+                pad = " " * p_attrs.start_mark.column
+                at = _content_end(
+                    p_lines, p_attrs.end_mark.line, p_attrs.start_mark.line
+                )
+                block = [pad + b for b in block]
+            elif p_attrs is None:
+                key_col = p_type.start_mark.column
+                at = _content_end(p_lines, p_type.end_mark.line, p_type.start_mark.line)
+                pad = " " * (key_col + 2)
+                block = [" " * key_col + "attributes:\n"] + [pad + b for b in block]
+            else:
+                raise ValueError(
+                    f"Cannot merge into empty attributes of {a_name}.{et_name}"
+                )
+            if at > 0 and not p_lines[at - 1].endswith(("\n", "\r")):
+                p_lines[at - 1] += "\n"
+            inserts.append((at, block))
+    for kind in ("element_types", "relationship_types"):
+        for a_name, p_aspect, t_items, missing in _missing_declaration_nodes(
+            project_root, template_root, kind
+        ):
+            p_items = _node_get(p_aspect, kind)
+            if p_items is not None and (p_items.flow_style or not p_items.value):
+                raise ValueError(
+                    f"Cannot merge {kind} into aspect {a_name}: "
+                    f"its {kind} is empty or flow-style"
+                )
+            t_dash = t_items.start_mark.column
+            block = []
+            for x in missing:
+                end = _content_end(t_lines, x.end_mark.line, x.start_mark.line)
+                for line in t_lines[x.start_mark.line : end]:
+                    block.append(
+                        line[t_dash:] if line[:t_dash].strip() == "" else line.lstrip()
+                    )
+                merged.append((a_name or "", kind, _scalar(_node_get(x, "name")) or ""))
+            node = p_aspect if p_items is None else p_items
+            at = _content_end(p_lines, node.end_mark.line, node.start_mark.line)
+            if p_items is None:
+                key_col = p_aspect.start_mark.column
+                block = [" " * key_col + f"{kind}:\n"] + [
+                    " " * (key_col + 2) + b for b in block
+                ]
+            else:
+                block = [" " * p_items.start_mark.column + b for b in block]
+            if at > 0 and not p_lines[at - 1].endswith(("\n", "\r")):
+                p_lines[at - 1] += "\n"
+            inserts.append((at, block))
+    if merged:
+        _update_version_line(p_lines, project_root, template_root)
+    # At one position the later block (an aspect key) goes in first, so it
+    # ends up after the earlier one (an element type's attributes).
+    for _, (at, block) in sorted(
+        enumerate(inserts), key=lambda i: (i[1][0], i[0]), reverse=True
+    ):
+        p_lines[at:at] = block
+    if merged:
+        target.write_bytes("".join(p_lines).encode("utf-8"))
+    return merged
+
+
+def _update_version_line(
+    p_lines: list[str], project_root: Any, template_root: Any
+) -> None:
+    """Update the top-level version scalar line in place to match the template."""
+    p_ver = _node_get(project_root, "version")
+    t_ver = _node_get(template_root, "version")
+    if not isinstance(p_ver, yaml.ScalarNode) or not isinstance(t_ver, yaml.ScalarNode):
+        return
+    t_val = _scalar(t_ver)
+    if not t_val or _scalar(p_ver) == t_val:
+        return
+    if p_ver.start_mark.line != p_ver.end_mark.line:
+        return
+    line_idx = p_ver.start_mark.line
+    line = p_lines[line_idx]
+    if p_ver.style == "'" and "'" not in t_val:
+        rendered = f"'{t_val}'"
+    elif '"' not in t_val:
+        rendered = f'"{t_val}"'
+    else:
+        rendered = yaml.safe_dump(t_val).strip()
+    p_lines[line_idx] = (
+        line[: p_ver.start_mark.column] + rendered + line[p_ver.end_mark.column :]
+    )
+
+
+def _missing_declaration_nodes(
+    project_root: Any, template_root: Any, kind: str
+) -> list[Any]:
+    """Per aspect of both files: (aspect, project node, template seq, template items the project lacks)."""
+    p_aspects = {
+        _scalar(_node_get(a, "name")): a
+        for a in _node_items(_node_get(project_root, "aspects"))
+    }
+    found = []
+    for t_aspect in _node_items(_node_get(template_root, "aspects")):
+        a_name = _scalar(_node_get(t_aspect, "name"))
+        p_aspect = p_aspects.get(a_name)
+        t_rels = _node_get(t_aspect, kind)
+        if p_aspect is None or t_rels is None:
+            continue
+        p_rels = _node_get(p_aspect, kind)
+        have = {_scalar(_node_get(x, "name")) for x in _node_items(p_rels)}
+        missing = [
+            x for x in _node_items(t_rels) if _scalar(_node_get(x, "name")) not in have
+        ]
+        if missing:
+            found.append((a_name, p_aspect, t_rels, missing))
+    return found
+
+
+@implements("COM-2744.guard_reengineer_methodology", "COM-2744")
+def refuse_reengineer_methodology(project_path: Path) -> str:
+    """Why a reengineer run must not start on this methodology, journalled; "" when it may."""
+    try:
+        missing = missing_reengineer_types(project_path)
+    except (FileNotFoundError, ValueError):
+        return ""  # a custom methodology has no product template to compare with
+    if not missing:
+        return ""
+    names = ", ".join(f"{aspect}.{name}" for aspect, name in missing)
+    refusal = (
+        f"methodology.yaml does not declare the types {names}; "
+        "repair with: spec-editor methodology upgrade"
+    )
+    from src.tracing import emit_op_event
+
+    emit_op_event(
+        "reengineer/refused",
+        "error",
+        refusal,
+        {"refusal": refusal},
+        project_path=str(project_path),
+        element_id="COM-2744",
+        delivery=True,
+        operation="guard_reengineer_methodology",
+        outcome="error",
+    )
+    return refusal
+
+
+@implements("COM-2743", "COM-2744")
+def missing_reengineer_types(
+    project_path: Path,
+    templates_dir: Path | None = None,
+    language: str | None = None,
+) -> list[tuple[str, str]]:
+    """Missing template element and relationship types needed by reengineer."""
+    if templates_dir is None:
+        from src.config._data_path import data_path
+
+        templates_dir = data_path("methodologies")
+    project_raw = _read_raw_methodology(project_path / "methodology.yaml")
+    template = _template_for(project_raw, templates_dir, language)
+    project_root = yaml.compose(
+        (project_path / "methodology.yaml").read_text(encoding="utf-8")
+    )
+    template_root = yaml.compose(template.read_text(encoding="utf-8"))
+    return [
+        (a_name or "", _scalar(_node_get(x, "name")) or "")
+        for kind in ("element_types", "relationship_types")
+        for a_name, _p, _t, missing in _missing_declaration_nodes(
+            project_root, template_root, kind
+        )
+        for x in missing
+    ]
+
+
+def _node_get(node: Any, key: str) -> Any:
+    """Value node of `key` in a YAML mapping node; None when absent."""
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    for k, v in node.value:
+        if getattr(k, "value", None) == key:
+            return v
+    return None
+
+
+def _node_items(node: Any) -> list[Any]:
+    return list(node.value) if isinstance(node, yaml.SequenceNode) else []
+
+
+def _scalar(node: Any) -> str | None:
+    return getattr(node, "value", None)
+
+
+def _content_end(lines: list[str], end: int, start: int) -> int:
+    """Line index after the last content line of a node (no trailing blank/comment lines)."""
+    end = min(end, len(lines))
+    while end > start + 1 and (
+        not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")
+    ):
+        end -= 1
+    return end
+
+
+def _dump_def(model: BaseModel, *always: str) -> dict[str, Any]:
+    """``exclude_unset`` dump of a methodology def, plus the `always` keys."""
+    out = model.model_dump(mode="json", exclude_unset=True)
+    for key in always:
+        out.setdefault(key, getattr(model, key))
+    return out
+
+
+@implements("COM-1156.export_effective_methodology")
+def _export_effective_methodology_added(methodology: Methodology) -> dict[str, Any]:
+    """Export the loaded methodology, kernel merged in, as plain data.
+
+
+    Built from the pydantic models with ``exclude_unset``. Lists element-type
+    attributes (name, title, type, required, values), relationship types
+    (allowed source/target aspects, cardinality), common attributes and visual
+    hints, and marks ``kernelAdded`` per aspect (the items the kernel merge
+    added; common attributes are listed under the empty aspect name).
+    """
+    added: dict[str, list[str]] = {}
+    for aspect, item in methodology._kernel_added:
+        added.setdefault(aspect, []).append(item)
+    attr_keys = ("name", "title", "type", "required", "values")
+    aspects = []
+    for asp in methodology.aspects:
+        data = _dump_def(asp, "name", "title")
+        data["elementTypes"] = [
+            {
+                **_dump_def(et, "name", "title"),
+                "attributes": [_dump_def(a, *attr_keys) for a in et.attributes],
+            }
+            for et in asp.element_types
+        ]
+        data.pop("element_types", None)
+        data["relationshipTypes"] = [
+            _dump_def(
+                rt, "name", "title", "source_aspects", "target_aspects", "cardinality"
+            )
+            for rt in asp.relationship_types
+        ]
+        data.pop("relationship_types", None)
+        if asp.visual is not None:
+            data["visual"] = asp.visual.model_dump(mode="json", exclude_unset=True)
+        data["kernelAdded"] = added.get(asp.name, [])
+        aspects.append(data)
+    return {
+        "name": methodology.name,
+        "version": methodology.version,
+        "commonAttributes": [
+            _dump_def(a, *attr_keys) for a in methodology.common_attributes
+        ],
+        "aspects": aspects,
+        "kernelAdded": added.get("", []),
+    }
+
+
+def _journal_kernel_items(
+    methodology: Methodology, path: Path, added: list[tuple[str, str]]
+) -> None:
+    """Journal each addition once per project (never per load)."""
+    project = path.parent
+    if not (project / "project.yaml").is_file():
+        return
+    try:
+        from src.journal import get_journal
+        from src.journal.reader import JournalReader
+
+        writer = get_journal(project)
+        if writer is None:
+            return
+        kind = "methodology/kernel-item-added"
+        seen = {
+            (e.payload.get("aspect"), e.payload.get("item"))
+            for e in _native_journal_iter(JournalReader(project), kinds=[kind])
+            if e.payload.get("methodology") == methodology.name
+        }
+        for aspect, item in added:
+            if (aspect, item) not in seen:
+                writer.append(
+                    kind,
+                    {"methodology": methodology.name, "aspect": aspect, "item": item},
+                )
+    except Exception:  # bookkeeping must never fail a load
+        logger.debug("kernel-item-added journalling failed", exc_info=True)
+
+
+@implements("COM-1194")
+def report_missing_kernel_item(
+    methodology: Methodology, path: Path, missing: list[str]
+) -> None:
+    """Warn about missing kernel items at most once per process.
+
+
+    The once-guard is also honoured by subprocesses of a run through the
+    SPEC_EDITOR_KERNEL_WARNED env var. An item the code reads (a host
+    attribute) is needed by a feature and is raised as an incident.
+    """
+    import os
+
+    if not missing:
+        return
+    key = (str(path), "; ".join(missing))
+    needed = [m for m in missing if m.startswith("host attribute")]
+    if needed:
+        try:
+            from src.tracing import emit_op_event
+
+            emit_op_event(
+                "incident/kernel-item-missing",
+                "error",
+                "incident/kernel-item-missing",
+                {"methodology": methodology.name, "items": needed},
+                project_path=str(path.parent),
+                element_id="COM-1194",
+                delivery=True,
+                operation="incident/kernel-item-missing",
+                outcome="error",
+            )
+        except Exception:
+            logger.debug("kernel incident emit failed", exc_info=True)
+    if key in _KERNEL_WARNED or os.environ.get("SPEC_EDITOR_KERNEL_WARNED"):
+        return
+    _KERNEL_WARNED.add(key)
+    os.environ["SPEC_EDITOR_KERNEL_WARNED"] = "1"
+    logger.warning(
+        "Methodology '%s' (%s) is missing kernel item(s) that "
+        "spec-editor's own code depends on: %s. See "
+        "data/methodologies/_kernel.yaml.",
+        methodology.name,
+        path,
+        "; ".join(missing),
+    )
+
+
+_HOST_ATTRS_READ: set[str] = set()
+#: Host attributes the stand placement reads; every methodology's host type declares them.
+_PLACEMENT_ATTRS_READ: set[str] = set()
+
+
+@implements(
+    "REQ-488",
+    note="the stand placement names the host attributes it reads; the methodology lint checks them",
+)
+def placement_attrs(*names: str) -> tuple[str, ...]:
+    """Record ``names`` as host attributes the stand placement reads.
+
+    :func:`check_kernel` then fails a methodology whose host type does not
+    declare one of them, and the kernel itself (as for :func:`host_attr`).
+    """
+    _HOST_ATTRS_READ.update(names)
+    _PLACEMENT_ATTRS_READ.update(names)
+    return names
+
+
+@implements("REQ-112", note="the code names a host attribute through this")
+def host_attr(name: str) -> str:
+    """Return host attribute `name` after checking the kernel declares it.
+
+
+    call; the name is recorded so :func:`check_kernel` fails when the kernel
+    host type does not declare it. Raises ``ValueError`` when the kernel is
+    loadable and does not declare `name`.
+    """
+    kernel = _load_kernel()
+    if kernel is not None and name not in _kernel_host_attrs(kernel):
+        raise ValueError(f"host attribute '{name}' is not declared by the kernel")
+    _HOST_ATTRS_READ.add(name)
+    return name
+
+
+def _kernel_host_attrs(kernel: Methodology) -> set[str]:
+    return {
+        a.name
+        for asp in kernel.aspects
+        for et in asp.element_types
+        if et.name == "host"
+        for a in et.attributes
+    }
+
+
+@implements(
+    "REQ-488",
+    "REQ-511",
+    note="a name the placement reads must be declared with a stated absent-case meaning",
+)
 def check_kernel(methodology: Methodology) -> list[str]:
     """Return the kernel items (``data/methodologies/_kernel.yaml``) that
     `methodology` is missing.
 
     The kernel is the invariant part of the methodology spec-editor's own
     code depends on by name (aspects ``sources``/``implementation`` and
-    the element/relationship types within them — see
+    the element/relationship types within them, plus ``common_attributes``
+    such as ``operations`` (COM-537) — see
     ``data/methodologies/_kernel.yaml``). Every entry (aspect,
-    element_type, relationship_type) declared there is expected to be
-    present, by name, in `methodology`. Returns a list of human-readable
-    descriptions of what's missing (empty list = kernel fully present, or
-    the kernel file itself couldn't be loaded — never raises).
+    element_type, relationship_type, common_attribute) declared there is
+    expected to be present, by name, in `methodology`. Returns a list of
+    human-readable descriptions of what's missing (empty list = kernel
+    fully present, or the kernel file itself couldn't be loaded — never
+    raises).
     """
     kernel = _load_kernel()
     if kernel is None:
         return []
 
     missing: list[str] = []
+    declared_host = _kernel_host_attrs(kernel)
+    for name in sorted(_HOST_ATTRS_READ - declared_host):
+        missing.append(f"host attribute '{name}' is read by the code but not declared")
+    own_host = [
+        et
+        for asp in methodology.aspects
+        for et in asp.element_types
+        if et.name == "host"
+    ]
+    if own_host:
+        own = {a.name: a for et in own_host for a in et.attributes}
+        for name in sorted(_PLACEMENT_ATTRS_READ):
+            if name not in own:
+                missing.append(
+                    f"host attribute '{name}' is read by the stand placement but not declared by the methodology"
+                )
+            elif not (own[name].when_absent or "").strip():
+                missing.append(
+                    f"host attribute '{name}' is read by the stand placement but declares no absent-case meaning (when_absent)"
+                )
+    common_names = {a.name for a in methodology.common_attributes}
+    for k_attr in kernel.common_attributes:
+        if k_attr.name not in common_names:
+            missing.append(f"common_attribute '{k_attr.name}' is missing")
+
     for k_aspect in kernel.aspects:
         aspect = get_aspect(methodology, k_aspect.name)
         if aspect is None:
@@ -376,7 +1368,9 @@ def _load_kernel() -> Methodology | None:
             data["version"] = str(data["version"])
         return Methodology(**data)
     except Exception:
-        logger.warning("Could not load kernel methodology from %s", kernel_path, exc_info=True)
+        logger.warning(
+            "Could not load kernel methodology from %s", kernel_path, exc_info=True
+        )
         return None
 
 
@@ -541,6 +1535,75 @@ def format_methodology(methodology: Methodology) -> str:
     return "\n".join(lines)
 
 
+def _export_attribute(attr: AttributeDef) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "name": attr.name,
+        "title": attr.title,
+        "type": attr.type,
+        "required": attr.required,
+        "values": attr.values,
+    }
+    if attr.when_absent is not None:
+        out["when_absent"] = attr.when_absent
+    return out
+
+
+@implements("MOD-005")
+def export_effective_methodology(methodology: Methodology) -> dict[str, Any]:
+    """Export the loaded methodology, kernel already merged in, as plain data.
+
+
+    Lists element-type attributes, relationship types (allowed source/target
+    aspects, cardinality), common attributes and visual hints (dumped from the
+    pydantic models with ``exclude_unset``), and marks ``kernelAdded`` per
+    aspect: True when the aspect is declared by the kernel.
+    """
+    kernel = _load_kernel()
+    kernel_aspects = {a.name for a in kernel.aspects} if kernel is not None else set()
+    aspects: list[dict[str, Any]] = []
+    for aspect in methodology.aspects:
+        aspects.append(
+            {
+                "name": aspect.name,
+                "title": aspect.title,
+                "defaultDiagram": aspect.default_diagram,
+                "kernelAdded": aspect.name in kernel_aspects,
+                "elementTypes": [
+                    {
+                        "name": et.name,
+                        "title": et.title,
+                        "parent": et.parent,
+                        "attributes": [_export_attribute(a) for a in et.attributes],
+                    }
+                    for et in aspect.element_types
+                ],
+                "relationshipTypes": [
+                    {
+                        "name": rt.name,
+                        "title": rt.title,
+                        "sourceAspects": list(rt.source_aspects),
+                        "targetAspects": list(rt.target_aspects),
+                        "cardinality": rt.cardinality,
+                    }
+                    for rt in aspect.relationship_types
+                ],
+                "visual": (
+                    aspect.visual.model_dump(exclude_unset=True, exclude_none=True)
+                    if aspect.visual is not None
+                    else None
+                ),
+            }
+        )
+    return {
+        "name": methodology.name,
+        "version": methodology.version,
+        "commonAttributes": [
+            _export_attribute(a) for a in methodology.common_attributes
+        ],
+        "aspects": aspects,
+    }
+
+
 # ------------------------------------------------------------------
 # Methodology Manager — discover and list available methodologies
 # ------------------------------------------------------------------
@@ -619,3 +1682,11 @@ class MethodologyManager:
     def get_default(self) -> Methodology:
         """Load the default methodology (waterfall)."""
         return self.load("waterfall")
+
+
+# Reviewed storage-read seams; policy remains in the functions above.
+_native_source_policy(
+    _journal_kernel_items,
+    "07ba0c07361ec945b41fc96a6ca172a33072a43517332852276390feec41592e",
+    "04c04d65737c192fdffd7456b0ea17edcecd59b0545ee5946329e6d757a9e2ca",
+)

@@ -1,0 +1,66 @@
+"""CLI: ``spec-editor stats tools --since`` — export of the tool_usage figures.
+
+spec-editor stats tools --since 2026-10-10T18:40:00Z [--until ...] [--json]
+
+
+
+
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import click
+from rich.console import Console
+from rich.table import Table
+
+from src.journal.tool_usage import tool_usage
+from src.tracing import implements, implements_module
+
+implements_module("COM-1049", "COM-1048", "COM-1052")
+
+
+console = Console()
+
+
+@click.group(name="stats")
+def stats_group() -> None:
+    """Usage statistics."""
+
+
+@stats_group.command(name="tools")
+@click.option("--since", required=True, help="Window start, ISO-8601")
+@click.option("--until", default=None, help="Window end, ISO-8601 (exclusive)")
+@click.option(
+    "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+@implements("COM-1052")
+def stats_tools(since: str, until: str | None, path: str, as_json: bool) -> None:
+    """Calls per role x tool next to tokens and $ for a window."""
+    data = tool_usage(Path(path).resolve(), since=since, until=until)
+    # Tokens and $ are known per role; each role x tool row carries its role's.
+    spent = {r["role"]: r for r in data["roles"]}
+    for row in data["tools"]:
+        row["tokens"] = spent.get(row["role"], {}).get("tokens")
+        row["cost_usd"] = spent.get(row["role"], {}).get("cost_usd")
+    if as_json:
+        click.echo(json.dumps(data, indent=2, default=str))
+        return
+    table = Table(title=f"Tool usage since {since}")
+    for col in ("role", "tool", "calls", "errors", "p50 ms", "p95 ms", "tokens", "$"):
+        table.add_column(col)
+    for row in data["tools"]:
+        table.add_row(
+            row["role"],
+            row["tool"],
+            str(row["calls"]),
+            str(row["errors"]),
+            "-" if row["p50_ms"] is None else f"{row['p50_ms']:.0f}",
+            "-" if row["p95_ms"] is None else f"{row['p95_ms']:.0f}",
+            "-" if row["tokens"] is None else str(row["tokens"]),
+            "-" if row["cost_usd"] is None else f"{row['cost_usd']:.2f}",
+        )
+    console.print(table)

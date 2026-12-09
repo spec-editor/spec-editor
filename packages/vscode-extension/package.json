@@ -2,10 +2,10 @@
   "name": "spec-editor-vscode",
   "displayName": "Spec Editor",
   "description": "AI-powered requirements engineering with structured specs in your editor",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "publisher": "spec-editor",
   "license": "Apache-2.0",
-  "repository": "https://github.com/zed-industries/spec-editor",
+  "repository": "https://github.com/spec-editor/spec-editor",
   "engines": {
     "vscode": "^1.92.0"
   },
@@ -23,6 +23,129 @@
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "chatParticipants": [
+      {
+        "id": "spec-editor.requirements",
+        "name": "spec",
+        "fullName": "Spec Editor",
+        "description": "Ask about the requirements model of this project",
+        "isSticky": true
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "spec-editor_read_element",
+        "displayName": "Read Spec Element",
+        "modelDescription": "Read a specification element by ID. Returns aspect, type, title, status, parent, children, relationships, and content. Use deep=true to also get resolved children and related elements.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element_id": {
+              "type": "string",
+              "description": "Element ID (e.g. MOD-001)"
+            },
+            "deep": {
+              "type": "boolean",
+              "description": "Include resolved children and related elements"
+            }
+          },
+          "required": [
+            "element_id"
+          ]
+        }
+      },
+      {
+        "name": "spec-editor_search_elements",
+        "displayName": "Search Spec Elements",
+        "modelDescription": "Full-text search across specification elements by ID, title, and content.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Search query"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      },
+      {
+        "name": "spec-editor_get_file_tree",
+        "displayName": "Get Project File Tree",
+        "modelDescription": "List the project file structure. Returns sorted list of all files, skipping node_modules, .git, etc.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Subdirectory path (default: project root)"
+            }
+          }
+        }
+      },
+      {
+        "name": "spec-editor_search_code",
+        "displayName": "Search Code",
+        "modelDescription": "Search for a pattern in code files. Uses grep with include filters for common source file types.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "Text or regex pattern to search for"
+            },
+            "path": {
+              "type": "string",
+              "description": "Subdirectory to search (default: project root)"
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      },
+      {
+        "name": "spec-editor_find_related",
+        "displayName": "Find Related Elements",
+        "modelDescription": "Find all elements related to the specified element (parent, children, relationship targets).",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "element_id": {
+              "type": "string",
+              "description": "Element ID"
+            }
+          },
+          "required": [
+            "element_id"
+          ]
+        }
+      },
+      {
+        "name": "spec-editor_search_symbol",
+        "displayName": "Search Code Symbols",
+        "modelDescription": "Search for code symbols (classes, functions, methods) by name. Uses language-specific parsers (Python, TypeScript, Go, Java, Rust). Returns symbol name, kind, file, line, decorators, and docstring.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "code_dir": {
+              "type": "string",
+              "description": "Path to code directory"
+            },
+            "query": {
+              "type": "string",
+              "description": "Symbol name to search for (partial match)"
+            }
+          },
+          "required": [
+            "code_dir",
+            "query"
+          ]
+        }
+      }
+    ],
     "commands": [
       {
         "command": "specEditor.open",
@@ -60,6 +183,14 @@
         "command": "specEditor.runPending",
         "title": "Spec Editor: Run (no changes)",
         "icon": "$(play)"
+      },
+      {
+        "command": "specEditor.startMcp",
+        "title": "Spec Editor: Start Server"
+      },
+      {
+        "command": "specEditor.viewQuestions",
+        "title": "Spec Editor: View Questions"
       },
       {
         "command": "specEditor.reengineer",
@@ -172,7 +303,7 @@
     },
     "configuration": [
       {
-        "title": "Spec Editor — MCP Server",
+        "title": "Spec Editor \u2014 MCP Server",
         "properties": {
           "specEditor.mcpPort": {
             "type": "number",
@@ -181,6 +312,19 @@
             "maximum": 65535,
             "order": 10,
             "markdownDescription": "TCP port for the MCP server. Requires reload."
+          },
+          "specEditor.traceSse": {
+            "type": "boolean",
+            "default": false,
+            "order": 15,
+            "markdownDescription": "Write every SSE event to the bounded trace file /tmp/spec-editor-trace.log (asynchronously, 1 MiB cap)."
+          },
+          "specEditor.treeReloadIntervalMs": {
+            "type": "number",
+            "default": 30000,
+            "minimum": 1000,
+            "order": 16,
+            "markdownDescription": "Minimum interval between full reloads of the spec tree."
           },
           "specEditor.pythonPath": {
             "type": "string",
@@ -212,7 +356,7 @@
             "type": "null",
             "default": null,
             "order": 50,
-            "markdownDescription": "[🔄 Restart MCP Server](command:specEditor.restartMcp)"
+            "markdownDescription": "[\ud83d\udd04 Restart MCP Server](command:specEditor.restartMcp)"
           },
           "specEditor.restrictSourceDeletion": {
             "type": "boolean",
@@ -223,7 +367,7 @@
         }
       },
       {
-        "title": "Spec Editor — Reasoning Model",
+        "title": "Spec Editor \u2014 Reasoning Model",
         "properties": {
           "specEditor.reasoningModel.provider": {
             "type": "string",
@@ -235,16 +379,20 @@
               "google",
               "groq",
               "ollama",
-              "claude-code"
+              "claude-code",
+              "chatgpt-subscription",
+              "gemini-subscription"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
               "Anthropic (Claude models)",
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
-              "Groq (fast inference — Llama, Mixtral)",
+              "Groq (fast inference \u2014 Llama, Mixtral)",
               "Ollama (local models)",
-              "Claude Code CLI (your Claude Code subscription — no API key)"
+              "Claude Code CLI (your Claude Code subscription \u2014 no API key)",
+              "ChatGPT subscription (Sign in with ChatGPT \u2014 no API key)",
+              "Google Gemini subscription (via Antigravity CLI \u2014 no API key)"
             ],
             "order": 5,
             "markdownDescription": "LLM provider for the reasoning model (used by analyst, PM, and coding agents for complex tasks)."
@@ -283,7 +431,7 @@
             "minimum": 0,
             "maximum": 2,
             "order": 30,
-            "markdownDescription": "Temperature (0.0–2.0) for the reasoning model."
+            "markdownDescription": "Temperature (0.0\u20132.0) for the reasoning model."
           },
           "specEditor.reasoningModel.maxTokens": {
             "type": "number",
@@ -294,7 +442,7 @@
         }
       },
       {
-        "title": "Spec Editor — Chat Model",
+        "title": "Spec Editor \u2014 Chat Model",
         "properties": {
           "specEditor.chatModel.provider": {
             "type": "string",
@@ -306,16 +454,20 @@
               "google",
               "groq",
               "ollama",
-              "claude-code"
+              "claude-code",
+              "chatgpt-subscription",
+              "gemini-subscription"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
               "Anthropic (Claude models)",
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
-              "Groq (fast inference — Llama, Mixtral)",
+              "Groq (fast inference \u2014 Llama, Mixtral)",
               "Ollama (local models)",
-              "Claude Code CLI (your Claude Code subscription — no API key)"
+              "Claude Code CLI (your Claude Code subscription \u2014 no API key)",
+              "ChatGPT subscription (Sign in with ChatGPT \u2014 no API key)",
+              "Google Gemini subscription (via Antigravity CLI \u2014 no API key)"
             ],
             "order": 5,
             "markdownDescription": "LLM provider for the chat model (used for simpler, cheaper tasks)."
@@ -354,7 +506,7 @@
             "minimum": 0,
             "maximum": 2,
             "order": 30,
-            "markdownDescription": "Temperature (0.0–2.0) for the chat model."
+            "markdownDescription": "Temperature (0.0\u20132.0) for the chat model."
           },
           "specEditor.chatModel.maxTokens": {
             "type": "number",
@@ -365,7 +517,7 @@
         }
       },
       {
-        "title": "Spec Editor — Orchestrator",
+        "title": "Spec Editor \u2014 Orchestrator",
         "properties": {
           "specEditor.orchestrator.provider": {
             "type": "string",
@@ -377,16 +529,20 @@
               "google",
               "groq",
               "ollama",
-              "claude-code"
+              "claude-code",
+              "chatgpt-subscription",
+              "gemini-subscription"
             ],
             "enumDescriptions": [
               "OpenAI (GPT models)",
               "Anthropic (Claude models)",
               "DeepSeek (deepseek-chat, reasoner)",
               "Google (Gemini models)",
-              "Groq (fast inference — Llama, Mixtral)",
+              "Groq (fast inference \u2014 Llama, Mixtral)",
               "Ollama (local models)",
-              "Claude Code CLI (your Claude Code subscription — no API key)"
+              "Claude Code CLI (your Claude Code subscription \u2014 no API key)",
+              "ChatGPT subscription (Sign in with ChatGPT \u2014 no API key)",
+              "Google Gemini subscription (via Antigravity CLI \u2014 no API key)"
             ],
             "order": 5,
             "markdownDescription": "LLM provider for this agent."
@@ -425,7 +581,7 @@
             "minimum": 0,
             "maximum": 2,
             "order": 30,
-            "markdownDescription": "Temperature (0.0–2.0) for Orchestrator."
+            "markdownDescription": "Temperature (0.0\u20132.0) for Orchestrator."
           },
           "specEditor.orchestrator.maxTokens": {
             "type": "number",
@@ -436,7 +592,7 @@
         }
       },
       {
-        "title": "Spec Editor — Dialogue Limits",
+        "title": "Spec Editor \u2014 Dialogue Limits",
         "properties": {
           "specEditor.maxRounds": {
             "type": "number",
@@ -471,7 +627,7 @@
         }
       },
       {
-        "title": "Spec Editor — Timeouts",
+        "title": "Spec Editor \u2014 Timeouts",
         "properties": {
           "specEditor.llmRequestTimeout": {
             "type": "number",
@@ -488,7 +644,7 @@
         }
       },
       {
-        "title": "Spec Editor — UI",
+        "title": "Spec Editor \u2014 UI",
         "properties": {
           "specEditor.zoomSensitivity": {
             "type": "number",
@@ -496,7 +652,7 @@
             "minimum": 0.1,
             "maximum": 100,
             "order": 10,
-            "markdownDescription": "Zoom sensitivity for diagrams (mouse wheel / macOS touchpad). Higher = faster zoom. Range: 0.1–100."
+            "markdownDescription": "Zoom sensitivity for diagrams (mouse wheel / macOS touchpad). Higher = faster zoom. Range: 0.1\u2013100."
           },
           "specEditor.diagramEngine": {
             "type": "string",
@@ -515,7 +671,7 @@
         }
       },
       {
-        "title": "Spec Editor — Advanced",
+        "title": "Spec Editor \u2014 Advanced",
         "properties": {
           "specEditor.adaptiveVoting": {
             "type": "boolean",
@@ -545,13 +701,13 @@
             "type": "string",
             "default": "",
             "order": 5,
-            "markdownDescription": "API key for LLM provider. **Stored in VSCode settings — do not commit to git.** Use a workspace-local `.vscode/settings.json` for safety."
+            "markdownDescription": "API key for LLM provider. **Stored in VSCode settings \u2014 do not commit to git.** Use a workspace-local `.vscode/settings.json` for safety."
           },
           "specEditor.openMethodology": {
             "type": "null",
             "default": null,
             "order": 1,
-            "markdownDescription": "[📄 Open methodology.yaml](command:specEditor._openMethodology)"
+            "markdownDescription": "[\ud83d\udcc4 Open methodology.yaml](command:specEditor._openMethodology)"
           }
         }
       }
@@ -683,13 +839,20 @@
   "scripts": {
     "compile": "node esbuild.config.js",
     "watch": "node esbuild.config.js --watch",
-    "build": "node esbuild.config.js --production && cp src/bridge.js dist/ && cd ../frontend && npm run export && cp -r out ../vscode-extension/dist/",
+    "build": "node esbuild.config.js --production && cp src/bridge.js src/diagramView.js dist/ && cd ../frontend && npm run export && cp -r out ../vscode-extension/dist/",
     "typecheck": "tsc --noEmit",
     "package": "npm run build && vsce package --no-dependencies && code --install-extension spec-editor-vscode-$npm_package_version.vsix --force",
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
+    "test": "node src/test/runUnitTests.js",
+    "test-sections-vsix": "node src/test/webview-sections-run.js --built-vsix",
     "test-e2e": "node src/test/runTests.js",
-    "test-unit": "esbuild src/blobDocuments.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/blobDocuments.test.js && esbuild src/proLoader.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/proLoader.test.js && node --test src/test/blobDocuments.node.test.js src/test/proLoader.node.test.js"
+    "test-sections": "npm run build && node src/test/webview-sections-run.js",
+    "test-chat-capture": "npm run build && node src/test/chat-capture-run.js",
+    "test-unit": "esbuild src/blobDocuments.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/blobDocuments.test.js && esbuild src/proLoader.ts --bundle --platform=node --format=cjs --target=node16 --outfile=dist/proLoader.test.js && node --test src/test/blobDocuments.node.test.js src/test/proLoader.node.test.js src/test/webviewSections.node.test.js src/test/diagramView.node.test.js"
+  },
+  "dependencies": {
+    "js-yaml": "^4.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -703,6 +866,7 @@
     "esbuild": "^0.24.0",
     "eslint": "^10.11.0",
     "mocha": "^10.0.0",
-    "typescript": "^5.3.0"
+    "typescript": "^5.3.0",
+    "playwright-core": "^1.63.0"
   }
 }

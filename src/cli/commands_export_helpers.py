@@ -1,25 +1,20 @@
 """CLI subcommand."""
 
-import re
-import shutil
-import tempfile
 from pathlib import Path
 
-import click
 from jinja2 import BaseLoader, Environment
 from rich.console import Console
 
-from src.cli.commands import _BUILTIN_METHODOLOGIES, cli, console
 from src.export.compliance_exporter import ComplianceExporter
 from src.export.pipeline import pipeline_from_config
-from src.storage.filesystem import FilesystemStorage
+from src.tracing import implements
+
+console = Console()
 
 
 def _export_html(storage, project_path, output):
     """Export to styled HTML using srs_style.j2 template."""
     from importlib import resources
-
-    from src.export.pipeline import pipeline_from_config
 
     # SRS template YAML (section structure) for the gatherer
     srs_tpl = resources.files("data") / "srs_template.yaml"
@@ -48,12 +43,12 @@ def _export_html(storage, project_path, output):
 
 def _export_srs(storage, project_path, output, template):
     """Export to IEEE 830 SRS document."""
-    from pathlib import Path
 
     from src.export.pipeline import pipeline_from_config
 
     if not template:
         from importlib import resources
+
         template = str(resources.files("data") / "srs_template.yaml")
 
     template_path = Path(template) if Path(template).is_absolute() else Path(template)
@@ -81,7 +76,6 @@ def _export_srs(storage, project_path, output, template):
 
 def _export_trlc(storage, project_path, output):
     """Export to TRLC format."""
-    from pathlib import Path
 
     from src.export.trlc import TRLCExporter
 
@@ -99,9 +93,9 @@ def _export_trlc(storage, project_path, output):
     console.print(f"  Elements: {len(elements)}")
 
 
+@implements("COM-2896", "COM-2896.exit_nonzero_on_cli_error")
 def _export_openapi(storage, project_path, output):
     """Export to OpenAPI 3.0 YAML."""
-    from pathlib import Path
 
     from src.export.openapi_exporter import OpenAPIExporter
 
@@ -129,7 +123,7 @@ def _export_openapi(storage, project_path, output):
             "[red]Error:[/red] no service element found. "
             "Create a service element in the 'api' aspect first."
         )
-        return
+        raise SystemExit(1)
 
     exporter = OpenAPIExporter()
     out_path = Path(output) if output else project_path / "openapi.yaml"
@@ -144,9 +138,6 @@ def _export_openapi(storage, project_path, output):
 
 def _export_jira(storage, project_path, output):
     """Export to Jira CSV format."""
-    from pathlib import Path
-
-    from jinja2 import BaseLoader, Environment
 
     stories = []
     for summary in storage.list_all():
@@ -216,10 +207,10 @@ def _export_jira(storage, project_path, output):
         '{% for story in stories %}"{{ story.title }}",'
         '"As a {{ story.as_a }}, I want {{ story.i_want }} so that {{ story.so_that }}",'
         "{{ story.story_points }},{{ story.priority }},{{ story.epic }}",
-            '"{% for ac in story.acceptance_criteria %}GIVEN {{ ac.given }} WHEN {{ ac.when }} THEN {{ ac.then }}. {% endfor %}",'
-            '{{ story.tags | join(" ") }},{{ story.sprint }}\n'
-            "{% endfor %}",
-        )
+        '"{% for ac in story.acceptance_criteria %}GIVEN {{ ac.given }} WHEN {{ ac.when }} THEN {{ ac.then }}. {% endfor %}",'
+        '{{ story.tags | join(" ") }},{{ story.sprint }}\n'
+        "{% endfor %}",
+    )
 
     csv_content = tmpl.render(stories=stories)
     out_path = Path(output) if output else project_path / "backlog.csv"
@@ -230,9 +221,6 @@ def _export_jira(storage, project_path, output):
 
 def _export_compliance(storage, project_path, output):
     """Export to compliance traceability matrix (XLSX)."""
-    from pathlib import Path
-
-    from src.export.compliance_exporter import ComplianceExporter
 
     regulations = []
     controls = []

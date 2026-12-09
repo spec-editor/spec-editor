@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin==1.15.0"]
+build-backend = "maturin"
+
+[project]
+name = "spec-editor-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "licenses/PyYAML.txt", "licenses/zstd-rs.txt", "licenses/Zstandard-BSD.txt"]
+description = "Native project journal and model indexes"
+dependencies = ["PyYAML>=6.0,<7"]
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+features = ["extension-module"]
+module-name = "spec_editor_core._native"
+python-source = "python"
+python-packages = ["spec_editor_core", "spec_editor_core_bridge"]

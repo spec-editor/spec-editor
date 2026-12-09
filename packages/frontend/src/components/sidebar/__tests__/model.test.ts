@@ -19,21 +19,21 @@ registerSection({
   label: "Spec",
   order: 10,
   views: [
-    { id: "diagram", label: "Diagram", tip: "", component: Noop },
-    { id: "trace", label: "Trace map", tip: "", component: Noop },
+    { id: "diagram", label: "Diagram", tip: "", timeAxis: "design", mediaAxis: "text", component: Noop },
+    { id: "trace", label: "Trace map", tip: "", timeAxis: "design", mediaAxis: "image", component: Noop },
   ],
 });
 registerSection({
   id: "ops",
   label: "Ops",
   order: 30,
-  views: [{ id: "pipeline", label: "Pipeline", tip: "", component: Noop }],
+  views: [{ id: "pipeline", label: "Pipeline", tip: "", timeAxis: "run", mediaAxis: "image", component: Noop }],
 });
 registerSection({
   id: "agents",
   label: "Agents",
   order: 20,
-  views: [{ id: "agents", label: "Agents", tip: "", component: Noop }],
+  views: [{ id: "agents", label: "Agents", tip: "", timeAxis: "run", mediaAxis: "text", component: Noop }],
 });
 
 describe("resolveStoredSidebarTab", () => {

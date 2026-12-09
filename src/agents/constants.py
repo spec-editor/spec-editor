@@ -22,13 +22,20 @@ except (OSError, FileNotFoundError):
 
 CODING = "coding"
 TESTER = "tester"
-PROJECT_MANAGER = "project-manager"
-ANALYST_MANAGER = "analyst-manager"
+PROJECT_MANAGER = "delivery-coordinator"
+ANALYST_MANAGER = "analysis-coordinator"
 DEVOPS = "devops"
 REENGINEER = "reengineer"
 REFACTOR = "refactor"
 
-ALL_ROLES: tuple[str, ...] = (CODING, PROJECT_MANAGER, ANALYST_MANAGER, TESTER, DEVOPS, REFACTOR)
+ALL_ROLES: tuple[str, ...] = (
+    CODING,
+    PROJECT_MANAGER,
+    ANALYST_MANAGER,
+    TESTER,
+    DEVOPS,
+    REFACTOR,
+)
 ALL_ROLES_WITH_REENGINEER: tuple[str, ...] = (*ALL_ROLES, REENGINEER)
 
 # ──────────────────────────────────────────────────────────────────
@@ -42,8 +49,8 @@ AGENT_INTERNAL_MODULES: tuple[str, ...] = (
     "MOD-coding-agent",
     "MOD-pm-agent",
     "MOD-build",
-    "MOD-analyst-manager-agent",
-    "MOD-project-manager-agent",
+    "MOD-analysis-coordinator-agent",
+    "MOD-delivery-coordinator-agent",
     "MOD-tester-agent",
     "MOD-devops-agent",
     "MOD-reengineer-agent",
@@ -61,10 +68,10 @@ def is_agent_internal_bug(title: str = "", content: str = "") -> bool:
 # Coding agent lifecycle limits
 # ──────────────────────────────────────────────────────────────────
 
-MAX_CODING_ATTEMPTS = 3          # attempts before blocking / auto-deprecating
-TASK_MAX_LEN = 4000              # max task text sent to OpenCode
-CONTENT_TRUNCATE = 2000          # truncate element content for task building
-OUTPUT_TRUNCATE = 500            # truncate OpenCode output in failure notes
+MAX_CODING_ATTEMPTS = 3  # attempts before blocking / auto-deprecating
+TASK_MAX_LEN = 4000  # max task text sent to OpenCode
+CONTENT_TRUNCATE = 2000  # truncate element content for task building
+OUTPUT_TRUNCATE = 500  # truncate OpenCode output in failure notes
 
 # ──────────────────────────────────────────────────────────────────
 # Default LLM model (fallback when agents.yaml is unavailable)
@@ -95,8 +102,8 @@ ENV_CHAT_MAX_TOKENS = "SPEC_EDITOR__AGENT_2__MAX_TOKENS"
 
 QUEUE_CODING = "coding"
 QUEUE_TESTER = "tester"
-QUEUE_PROJECT_MANAGER = "project-manager"
-QUEUE_ANALYST_MANAGER = "analyst-manager"
+QUEUE_PROJECT_MANAGER = "delivery-coordinator"
+QUEUE_ANALYST_MANAGER = "analysis-coordinator"
 QUEUE_DEVOPS = "devops"
 QUEUE_REFACTOR = "refactor"
 
@@ -104,7 +111,7 @@ QUEUE_REFACTOR = "refactor"
 # Proactive scan intervals (seconds)
 # ──────────────────────────────────────────────────────────────────
 
-PROACTIVE_SCAN_INTERVAL = 60     # PM + AM scan interval
+PROACTIVE_SCAN_INTERVAL = 60  # PM + AM scan interval
 PROACTIVE_SCAN_START_DELAY = 10  # initial delay before first scan
 
 # ──────────────────────────────────────────────────────────────────
@@ -126,8 +133,22 @@ DEFAULT_PROVIDER = "deepseek"
 # shells out to the local `claude` CLI under the user's Claude Code
 # subscription login. No entry in PROVIDER_ENV_VARS below: it needs no
 # API key (see src.config.settings.create_provider).
+CHATGPT_SUBSCRIPTION = "chatgpt-subscription"  # one spelling of the ChatGPT-plan provider; every module imports it
+# The Google Gemini (Antigravity) subscription: src.providers.antigravity_cli_provider
+# drives the unmodified `agy` CLI under the user's own Google login. No API key
+# (so no entry in PROVIDER_ENV_VARS); distinct from the metered "google" key.
+GEMINI_SUBSCRIPTION = "gemini-subscription"
+
 ALL_PROVIDERS: tuple[str, ...] = (
-    "deepseek", "openai", "anthropic", "google", "groq", "ollama", "claude-code",
+    "deepseek",
+    "openai",
+    "anthropic",
+    "google",
+    "groq",
+    "ollama",
+    "claude-code",
+    CHATGPT_SUBSCRIPTION,
+    GEMINI_SUBSCRIPTION,
 )
 
 PROVIDER_ENV_VARS: dict[str, str] = {

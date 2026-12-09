@@ -1,0 +1,30 @@
+Use case: ui-mockup.
+Asset type: high-fidelity concept screenshot of a layered 3D knowledge graph explorer, a new experimental view in Spec Editor Viz.
+Goal: each ontology aspect is a separate horizontal 2D graph plane; the nine planes are stacked along a vertical aspect axis. UML remains the notation INSIDE every plane. The 3D layer geometry is spatial layout, not a UML database symbol. The user can orbit, pan, zoom, spread the stack, and focus a plane for detailed reading.
+Style: flat full-screen desktop application screenshot, wide 16:10, warm white background, small light grid, crisp engineering typography, thin charcoal UML strokes, subtle translucent layer surfaces and a restrained teal active selection. A modest 3D perspective of the MODEL inside the canvas, but the app header and inspector are front-on. No physical object photography, glass reflections, thick glossy cake slices, neon, sci-fi HUD, or decorative galaxy.
+Application chrome: "Spec Editor Viz", "Example project", search "Ask or find knowledge", scope "Entire project", compact view control "Layered 3D", notation "UML". Left thin aspect navigator with layer visibility controls. Right slim inspector for Data entities. Bottom controls "Orbit", "Pan", "Fit", a layer-spacing slider, "Hold to talk", and "Read summary". A small orientation widget identifies the vertical dimension as "Aspect". No fabricated project counts.
+There are EXACTLY NINE graph layers, in this exact order from top to bottom, from the current project methodology plus kernel additions:
+1 Sources
+2 Modules
+3 Scenarios
+4 UI
+5 Data entities
+6 Non-functional
+7 Implementation
+8 Metrics
+9 Decisions
+All nine layer names must be readable, with external aligned leader labels if necessary. Data entities, layer 5, is active. Decisions is kernel supplied and should be visible; do not invent a special governing relationship for it.
+Inside every aspect plane, render small but recognizable UML packages, component rectangles or classifier boxes connected by restrained diagram edges. At this overview most objects are collapsed groups with omission indicators; only a few selected-plane labels are readable. No random dot-cloud graphs. No real UI screenshots.
+Selected Data plane: UML class boxes "Customer", "Order", "OrderItem", with name and attribute compartments. Small field examples: Customer "customer_id", Order "order_id" and "customer_id", OrderItem "item_id" and "order_id". Show two supplied-example associations within this plane, labelled "references", with 1 and * multiplicities. Order is highlighted with teal. Other planes show only compact aggregate UML package groups or artifact groups.
+Inter-aspect relations follow actual allowed aspect directions, NOT a forced staircase or one sequential pipeline. Show these three selected inter-layer dependency routes clearly, as fine dashed teal 3D paths with OPEN arrowheads at their actual destination on the Data layer:
+Sources -> Data entities, label "about";
+Implementation -> Data entities, label "implements";
+Metrics -> Data entities, label "measures".
+These routes must bypass intermediate layers where appropriate, using the outside of the stack for readability. A few quiet context bundles may include Scenarios -> UI labelled "interacts_with", Non-functional -> Modules labelled "applies_to", and Modules -> Implementation labelled "builds". Do not connect every adjacent layer just because it is adjacent. Do not use inheritance or realization triangles.
+Inspector text: "Data entities", "Types: entity · field", "UML class diagram". Section "Incoming relations" lists "Sources · about", "Implementation · implements", "Metrics · measures". Section "Within this layer" lists "consists_of", "references". Prominent actions "Focus layer" and "Follow links". Small selected item "Order" may be shown.
+The example node names are fictional; aspect names and allowed relationship types reflect the current methodology. Preserve meaning while making the layer organization immediately understandable. No coverage matrix, no fixed two-pane comparison, no marketing slogans, no watermark.
+VARIANT A — COMPACT LAYERED CYLINDER.
+The main viewport contains a vertical cylindrical stack made of NINE very thin, translucent circular graph planes, seen as wide ellipses from a gentle elevated angle. The cylinder is a mental map of stacked aspects, not a solid rendered object. Individual layer surfaces remain visually separable with modest gaps. The middle Data plane is outlined in teal and slightly brighter; other planes are quiet and translucent. All nine planes must be countable, with all nine layer labels aligned along the side and tiny leader lines pointing to the corresponding plane rims.
+The cylinder should occupy most of the canvas height and approximately its center 60% of width, with readable breathing room around it. UML shapes are laid out flat on each plane and follow its perspective. On the active Data plane the three UML class boxes can be somewhat enlarged for legibility. No giant floating windows outside the cylinder.
+Keep the selected typed connection bundles mostly on the exterior of the cylinder, dipping onto their actual source and target UML nodes, so the interior graphs remain visible. The Sources -> Data route skips Modules, Scenarios and UI; Implementation and Metrics routes travel UP to Data. Show arrowheads only at the target. A subtle active-layer marker in the left layer list selects Data entities.
+Add a small top-canvas title "Aspect cylinder". A control labelled "Explode layers" suggests the next navigation action. The layer-spacing slider is set low. The result should communicate a compact top-level overview of many knowledge layers, with concrete inspectable relationships across them.

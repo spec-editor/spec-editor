@@ -3,12 +3,13 @@
 import hashlib
 import json
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from src.agents.compaction import ContextCompactor
 from src.config import get_logger
-from src.journal.context import emit as journal_emit
 from src.journal.context import get_run_context
+from src.journal.llm_calls import response_cost_usd
 from src.memory.manager import MemoryManager
 from src.providers.base import (
     LLMProvider,
@@ -20,8 +21,103 @@ from src.providers.base import (
     ToolDef,
 )
 from src.providers.pricing import PriceTable
+from src.tracing import emit_op_event, implements, implements_module
+
+implements_module("GAU-006", "GAU-008")
+
 
 logger = get_logger(__name__)
+
+
+# agent_total_writes: counter of element write operations by agents,
+# labelled by agent_role. A run stops when cost_per_write > $0.02 and
+# total_writes >= 5.
+WRITE_TOOL_NAMES = ("write_element", "add_relationship", "remove_relationship")
+COST_PER_WRITE_LIMIT = 0.02
+COST_STOP_MIN_WRITES = 5
+_agent_total_writes: dict[str, int] = {}
+
+
+@implements("GAU-006")
+def count_write_calls(tool_calls: list[ToolCall]) -> int:
+    """Number of write operations (elements + relationships) in a batch."""
+    return sum(1 for tc in tool_calls if tc.name in WRITE_TOOL_NAMES)
+
+
+@implements("GAU-006")
+def record_agent_writes(agent_role: str, count: int) -> int:
+    """Increment agent_total_writes{agent_role} by ``count``; return the total."""
+    if count < 0:
+        raise ValueError("agent_total_writes is a counter; count must be >= 0")
+    total = _agent_total_writes.get(agent_role, 0) + count
+    _agent_total_writes[agent_role] = total
+    return total
+
+
+@implements("GAU-006")
+def agent_total_writes(agent_role: str) -> int:
+    """Current value of agent_total_writes{agent_role}."""
+    return _agent_total_writes.get(agent_role, 0)
+
+
+def reset_agent_total_writes() -> None:
+    """Clear every agent_total_writes series (tests / process restart)."""
+    _agent_total_writes.clear()
+
+
+@implements("GAU-006")
+def cost_per_write(cumulative_cost: float, total_writes: int) -> float | None:
+    """USD spent per write so far, or ``None`` before the first write."""
+    if total_writes <= 0:
+        return None
+    return cumulative_cost / total_writes
+
+
+@implements("GAU-006", "GAU-007")
+def should_stop_for_cost(
+    cumulative_cost: float,
+    total_writes: int,
+    limit: float = COST_PER_WRITE_LIMIT,
+) -> bool:
+    """True when cost_per_write > ``limit`` and total_writes >= 5."""
+    cpw = cost_per_write(cumulative_cost, total_writes)
+    return cpw is not None and total_writes >= COST_STOP_MIN_WRITES and cpw > limit
+
+
+# agent_idle_rounds: gauge of consecutive no-op rounds (no writes) by an
+# agent, labelled by agent_role. The agent stops after 15 idle rounds in a row.
+IDLE_ROUNDS_LIMIT = 15
+_agent_idle_rounds: dict[str, int] = {}
+
+
+@implements("GAU-008")
+def record_agent_idle_round(agent_role: str, writes: int) -> int:
+    """Update agent_idle_rounds{agent_role} after one round; return the value.
+
+    A round with writes resets the gauge to 0, a round without increments it.
+
+
+    """
+    value = 0 if writes > 0 else _agent_idle_rounds.get(agent_role, 0) + 1
+    _agent_idle_rounds[agent_role] = value
+    return value
+
+
+@implements("GAU-008")
+def agent_idle_rounds(agent_role: str) -> int:
+    """Current value of agent_idle_rounds{agent_role}."""
+    return _agent_idle_rounds.get(agent_role, 0)
+
+
+def reset_agent_idle_rounds() -> None:
+    """Clear every agent_idle_rounds series (tests / process restart)."""
+    _agent_idle_rounds.clear()
+
+
+@implements("GAU-008")
+def should_stop_for_idle(idle_rounds: int, limit: int = IDLE_ROUNDS_LIMIT) -> bool:
+    """True once ``limit`` consecutive idle rounds have been reached."""
+    return idle_rounds >= limit
 
 
 def _format_tool_names(tool_calls: list[ToolCall]) -> list[str]:
@@ -102,31 +198,37 @@ class BaseAgent:
         self._system_prompt = system_prompt
         self._tools = tools
         self._tool_handlers = tool_handlers
-        self._compactor = ContextCompactor(
-            max_llm_calls=max_llm_calls, token_budget=token_budget
-        )
+        # token_budget (tokens) -> observation threshold (characters, ~4/token)
+        self._compactor = ContextCompactor(observe_threshold=token_budget * 4)
         self._max_llm_calls = max_llm_calls
         self._memory = memory
-        # Optional: caller-supplied price table (e.g. one built with a
-        # specific LLMRoute's own price override — see
+        # Optional: caller-supplied price table (see
         # src.providers.pricing.PriceTable.load). When None, run() lazily
-        # loads one from the ambient run context's project_path (falling
-        # back to the bundled data/llm_prices.yaml defaults when no
-        # project_path is set) — once per run() call, not per LLM call.
+        # loads one from the ambient run context's project_path — the prices
+        # of that project's llm.models registry (ENT-008), which is the only
+        # place a rate is written — once per run() call, not per LLM call.
         self._price_table = price_table
 
+    @implements(
+        "GAU-005",
+        "COM-2195",
+        "COM-700",
+        "ENT-008",
+        note="cache tokens at their own registry rates.",
+    )
     async def run(
         self,
         user_message: str,
         conversation_history: list[Message] | None = None,
-        trace_callback: Callable[[str], None] | None = None,
+        trace_callback: Callable[[str | Message], None] | None = None,
+        task_id: str = "",
     ) -> LLMResponse:
         """Send a message to the agent and get a response."""
         messages: list[Message] = []
 
         if self._memory is not None:
             assembled = self._memory.assemble(
-                persona=self._system_prompt, query=user_message
+                persona=self._system_prompt, query=user_message, task_id=task_id
             )
             system_text = assembled.text
             prefix_hash = assembled.prefix_hash
@@ -134,7 +236,9 @@ class BaseAgent:
             system_text = self._system_prompt
             prefix_hash = hashlib.sha256(system_text.encode("utf-8")).hexdigest()[:16]
             system_chars = len(system_text)
-            journal_emit(
+            emit_op_event(
+                "prompt/assembled",
+                "info",
                 "prompt/assembled",
                 {
                     "layers": [
@@ -143,6 +247,10 @@ class BaseAgent:
                     "total_chars": system_chars,
                 },
                 agent=self.name,
+                element_id="GAU-005",
+                delivery=True,
+                operation="prompt/assembled",
+                outcome="ok",
             )
 
         if not conversation_history:
@@ -156,8 +264,7 @@ class BaseAgent:
 
             for msg in conversation_history:
                 if msg.role == MessageRole.TOOL:
-                    # Skip tool results — too many tokens. Progress is summarized
-                    # in the prompt via _format_tool_summary in dialogue_manager.
+                    # Skip tool results — too many tokens.
                     continue
                 elif msg.tool_calls:
                     messages.append(
@@ -186,16 +293,14 @@ class BaseAgent:
         _total_calls = 0
         _hard_limit = self._max_llm_calls * 3  # hard limit per single run() call
         _total_writes = 0  # total elements + relationships created
-        _cost_per_write_limit = 0.02  # $0.02 — raised for early rounds
-        _consecutive_noop = 0  # consecutive calls without productive actions
-        _cumulative_prompt = 0  # accumulated prompt tokens (not reset)
-        _cumulative_completion = 0  # accumulated completion tokens
+        _cost_per_write_limit = COST_PER_WRITE_LIMIT  # GAU-006
+        _consecutive_noop = 0  # consecutive rounds without writes (GAU-008)
+        _agent_idle_rounds[self.name] = 0
+        _cumulative_cost = 0.0  # accumulated USD at the registry's four rates
 
         # Resolved once per run() call (not per LLM call — avoids re-reading
-        # YAML on every loop iteration): caller-supplied price_table, else
-        # lazily loaded from the ambient run context's project_path (falls
-        # back to the bundled data/llm_prices.yaml defaults when no
-        # project_path is set).
+        # the registry on every loop iteration): caller-supplied price_table,
+        # else the llm.models prices of the ambient run context's project.
         price_table = self._price_table
         if price_table is None:
             price_table = PriceTable.load(get_run_context().get("project_path"))
@@ -215,74 +320,48 @@ class BaseAgent:
                 )
 
             _call_start = time.monotonic()
-            try:
-                response = await self._provider.complete(messages=messages, tools=tools)
-            except Exception as exc:
-                journal_emit(
-                    "llm/call-finished",
-                    {
-                        "model": getattr(self._provider, "_model", None),
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "cache_read_tokens": 0,
-                        "cache_write_tokens": 0,
-                        "cost_usd": 0.0,
-                        "duration_ms": round((time.monotonic() - _call_start) * 1000),
-                        "status": "error",
-                        "error_type": exc.__class__.__name__,
-                        "has_tool_calls": False,
-                        "prefix_hash": prefix_hash,
-                        "attempt": 1,
-                    },
-                    agent=self.name,
-                )
-                raise
+            from src.llm.gateway import gateway_complete
+
+            response = await gateway_complete(
+                self.name,
+                messages,
+                project_path=get_run_context().get("project_path"),
+                provider=self._provider,
+                agent=self.name,
+                tools=tools,
+                extra={"prefix_hash": prefix_hash},
+            )
 
             # Model of the route that actually served this call (for
             # ProfileProvider, the last-used route — see its `.model`
             # property) — used both for the persisted cost_usd and for the
             # trace-display rates below.
-            model_name = getattr(self._provider, "model", None)
+            model_name = getattr(self._provider, "model", None) or getattr(
+                self._provider, "_model", None
+            )
             price_entry = price_table.entry_for(model_name)
-            input_rate = price_entry.input_per_m if price_entry else 0.0
-            output_rate = price_entry.output_per_m if price_entry else 0.0
-            # A provider that reports its own cost (Claude Code's total_cost_usd)
-            # is authoritative; the price table is the estimate for the rest.
-            _reported_cost = getattr(response, "cost_usd", None)
-            cost_usd = (
-                float(_reported_cost)
-                if _reported_cost is not None
-                else (price_table.estimate_cost(model_name, response.usage) or 0.0)
-            )
 
-            journal_emit(
-                "llm/call-finished",
-                {
-                    "model": getattr(self._provider, "_model", None),
-                    "prompt_tokens": response.usage.prompt_tokens,
-                    "completion_tokens": response.usage.completion_tokens,
-                    "cache_read_tokens": response.usage.cache_read_tokens,
-                    "cache_write_tokens": response.usage.cache_write_tokens,
-                    "cost_usd": cost_usd,
-                    "duration_ms": round((time.monotonic() - _call_start) * 1000),
-                    "status": "ok",
-                    "has_tool_calls": bool(response.tool_calls),
-                    "prefix_hash": prefix_hash,
-                    "attempt": 1,
-                },
-                agent=self.name,
-            )
+            # A provider that reports its own cost (Claude Code's total_cost_usd)
+            # is authoritative; the run's price table is the estimate for the
+            # rest, then the cost policy. An unpriced model is journaled as
+            # null, distinguishable from a zero bill.
+            cost_usd: float | None
+            if getattr(response, "cost_usd", None) is not None:
+                cost_usd = float(response.cost_usd)
+            elif price_entry is not None:
+                cost_usd = price_entry.cost_of(response.usage)
+            else:
+                cost_usd = response_cost_usd(response, model_name) or None
+
             _total_calls += 1  # count only successful API calls
 
             # Record tokens and plan
             self._compactor.record_llm_call(
                 response.usage.prompt_tokens, response.usage.completion_tokens
             )
-            _cumulative_prompt += response.usage.prompt_tokens
-            _cumulative_completion += response.usage.completion_tokens
-            _cumulative_cost = (
-                _cumulative_prompt * input_rate + _cumulative_completion * output_rate
-            ) / 1_000_000
+
+            if price_entry is not None:
+                _cumulative_cost += price_entry.cost_of(response.usage)
             if response.content and not response.tool_calls:
                 self._compactor.record_plan(response.content)
 
@@ -292,13 +371,9 @@ class BaseAgent:
                     self._compactor._total_prompt_tokens
                     + self._compactor._total_completion_tokens
                 )
-                cost = (
-                    self._compactor._total_prompt_tokens * input_rate
-                    + self._compactor._total_completion_tokens * output_rate
-                ) / 1_000_000
                 if response.content:
                     print(
-                        f"[{self.name}] Response ({total_all} tok, ~${cost:.4f}): {response.content[:150]}...",
+                        f"[{self.name}] Response ({total_all} tok, ~${_cumulative_cost:.4f}): {response.content[:150]}...",
                         flush=True,
                     )
                 return response
@@ -352,10 +427,6 @@ class BaseAgent:
                 self._compactor._total_prompt_tokens
                 + self._compactor._total_completion_tokens
             )
-            cost = (
-                self._compactor._total_prompt_tokens * input_rate
-                + self._compactor._total_completion_tokens * output_rate
-            ) / 1_000_000
             cper = (
                 f", ${_cumulative_cost / max(_total_writes, 1):.4f}/write"
                 if _total_writes
@@ -369,8 +440,8 @@ class BaseAgent:
                 if parts
                 else ", ".join(_format_tool_names(response.tool_calls)[:6])
             )
-            msg = f"[{self.name}] call #{_total_calls} ({total_all} tok, ~${cost:.4f}{cper}{ctotal}): {display}"
-            print(msg, flush=True)
+            line = f"[{self.name}] call #{_total_calls} ({total_all} tok, ~${_cumulative_cost:.4f}{cper}{ctotal}): {display}"
+            print(line, flush=True)
 
             # Show agent's reasoning text (what it plans to do and why)
             if response.content and response.content.strip():
@@ -386,23 +457,19 @@ class BaseAgent:
                 role=MessageRole.ASSISTANT,
                 content=response.content or "",
                 tool_calls=response.tool_calls,
+                response_items=response.response_items,
                 name=self.name,
                 reasoning_content=response.reasoning_content,
             )
             messages.append(assistant_msg)
 
             # Count writes in this batch
-            batch_writes = sum(
-                1
-                for tc in response.tool_calls
-                if tc.name
-                in ("write_element", "add_relationship", "remove_relationship")
-            )
+            batch_writes = count_write_calls(response.tool_calls)
             _total_writes += batch_writes
-            if batch_writes > 0:
-                _consecutive_noop = 0
-            else:
-                _consecutive_noop += 1
+            record_agent_writes(self.name, batch_writes)  # GAU-006
+            _consecutive_noop = record_agent_idle_round(
+                self.name, batch_writes
+            )  # GAU-008
 
             tool_results = await self._execute_tools(response.tool_calls)
             messages.extend(tool_results)
@@ -421,24 +488,25 @@ class BaseAgent:
                     except (json.JSONDecodeError, IndexError, KeyError):
                         pass
 
-            # Check cost threshold
-            if _total_writes > 0:
-                cost_per_write = _cumulative_cost / _total_writes
-                if _total_calls >= 5 and cost_per_write > _cost_per_write_limit:
-                    print(
-                        f"[{self.name}] ⚠ STOP: cost ${_cumulative_cost:.4f} / {_total_writes} writes = "
-                        f"${cost_per_write:.4f}  write ( ${_cost_per_write_limit:.4f})",
-                        flush=True,
-                    )
-                    return LLMResponse(
-                        content=f"(:  ${cost_per_write:.4f}/write >  ${_cost_per_write_limit:.4f})",
-                        usage=LLMUsage(),
-                    )
+            # Check cost threshold (GAU-006)
+            if should_stop_for_cost(
+                _cumulative_cost, _total_writes, _cost_per_write_limit
+            ):
+                cpw = cost_per_write(_cumulative_cost, _total_writes)
+                print(
+                    f"[{self.name}] ⚠ STOP: cost ${_cumulative_cost:.4f} / {_total_writes} writes = "
+                    f"${cpw:.4f}  write ( ${_cost_per_write_limit:.4f})",
+                    flush=True,
+                )
+                return LLMResponse(
+                    content=f"(:  ${cpw:.4f}/write >  ${_cost_per_write_limit:.4f})",
+                    usage=LLMUsage(),
+                )
 
-            # Check "empty" cycle: >20 consecutive calls without writes
-            if _consecutive_noop >= 40 and _cumulative_cost > 0.05:
+            # Check "empty" cycle: 15 consecutive rounds without writes (GAU-008)
+            if should_stop_for_idle(_consecutive_noop):
                 msg_stop = (
-                    f"[{self.name}] ⚠ Idle timeout: {_consecutive_noop} calls "
+                    f"[{self.name}] ⚠ Idle timeout: {_consecutive_noop} rounds "
                     f"without productive output (${_cumulative_cost:.4f} spent)"
                 )
                 print(msg_stop, flush=True)
@@ -446,36 +514,33 @@ class BaseAgent:
                     trace_callback(msg_stop)
                 return LLMResponse(
                     content=(
-                        f"IDLE_TIMEOUT — {_consecutive_noop} consecutive calls "
+                        f"IDLE_TIMEOUT — {_consecutive_noop} consecutive rounds "
                         f"without creating elements or relationships. "
                         f"Stopping to save costs (${_cumulative_cost:.4f} total)."
                     ),
                     usage=LLMUsage(),
                 )
 
-            # Check: time to compact context?
-            if self._compactor.should_compact():
-                preserve = ""
-                if self._memory is not None:
-                    try:
-                        preserve = self._memory.on_pre_compress(messages)
-                    except Exception:
-                        preserve = ""
-                messages = self._compactor.compact(
-                    messages, reason="", preserve=preserve
-                )
-                logger.info(
-                    "context_compacted",
-                    agent=self.name,
-                    calls=self._compactor.calls,
-                    tokens=self._compactor.total_tokens,
-                )
+            # Observer step: background, applied on a later turn
+            messages = self._compactor.step(
+                messages,
+                preserve_fn=(
+                    (lambda: self._safe_preserve(messages)) if self._memory else None
+                ),
+            )
 
     def compact_now(self, reason: str = "") -> None:
         """Manual compaction (called by the compact_context tool)."""
         # This method is called externally via _execute_tools
         # Actual compaction happens in run()
-        self._compactor._llm_call_count = self._compactor._max_llm_calls  # force
+        self._compactor.force()
+
+    def _safe_preserve(self, messages: list[Message]) -> str:
+        try:
+            assert self._memory is not None
+            return self._memory.on_pre_compress(messages)
+        except Exception:
+            return ""
 
     async def _execute_tools(self, tool_calls: list[ToolCall]) -> list[Message]:
         tool_messages: list[Message] = []
@@ -501,9 +566,7 @@ class BaseAgent:
                     )
                 self._compactor.record_tool_call(tc.name, tc.arguments, None)
                 tool_messages.append(
-                    Message(
-                        role=MessageRole.TOOL, content=content, tool_call_id=tc.id
-                    )
+                    Message(role=MessageRole.TOOL, content=content, tool_call_id=tc.id)
                 )
                 continue
 

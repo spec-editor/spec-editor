@@ -14,7 +14,72 @@ from pathlib import Path
 import yaml
 
 from src.agents import teams
-from src.agents.registry import DEFAULT_AGENTS, DEFAULT_TEAMS
+from src.agents.registry import DEFAULT_AGENTS, DEFAULT_TEAMS, AgentSpec
+
+
+class TestComposedProvenance:
+    """WID-035's marker itself: the composed/source_role/task triple every
+    agent list carries, including the fallbacks a composed record relies on
+    when the composer stamped only part of it."""
+
+    def test_regular_agent_is_not_marked(self):
+        agent = AgentSpec(key="coder", name="Coder", role="coding", role_ref="coder")
+        assert teams.composed_provenance(agent) == {
+            "composed": False,
+            "source_role": None,
+            "task": None,
+        }
+
+    def test_composed_agent_reports_its_stamped_provenance(self):
+        agent = AgentSpec(
+            key="analyst-1",
+            name="Analyst",
+            role="analyst",
+            source="composed",
+            extra={
+                "source_role": "analyst",
+                "task_id": "T7",
+                "task_title": "Import the CSV",
+            },
+        )
+        assert teams.composed_provenance(agent) == {
+            "composed": True,
+            "source_role": "analyst",
+            "task": {"id": "T7", "title": "Import the CSV"},
+        }
+
+    def test_source_role_falls_back_to_role_ref_then_role(self):
+        by_ref = AgentSpec(
+            key="a1",
+            name="A1",
+            role="analyst",
+            role_ref="senior-analyst",
+            source="composed",
+        )
+        assert teams.composed_provenance(by_ref)["source_role"] == "senior-analyst"
+
+        by_role = AgentSpec(key="a2", name="A2", role="analyst", source="composed")
+        assert teams.composed_provenance(by_role)["source_role"] == "analyst"
+
+    def test_task_falls_back_to_the_first_for_tasks_entry(self):
+        agent = AgentSpec(
+            key="a1",
+            name="A1",
+            role="analyst",
+            source="composed",
+            extra={"for_tasks": ["T2", "T3"]},
+        )
+        assert teams.composed_provenance(agent)["task"] == {"id": "T2", "title": None}
+
+    def test_record_marked_composed_counts_even_without_the_source_tag(self):
+        # A record merged from elsewhere (source stays "yaml") but flagged
+        # composed by the composer is still a composed agent.
+        agent = AgentSpec(key="a1", name="A1", role="analyst", extra={"composed": True})
+        assert teams.composed_provenance(agent)["composed"] is True
+
+    def test_composed_agent_that_names_no_task_has_none(self):
+        agent = AgentSpec(key="a1", name="A1", role="analyst", source="composed")
+        assert teams.composed_provenance(agent)["task"] is None
 
 
 class TestBackwardCompatConstants:
@@ -89,12 +154,90 @@ class TestOptionalProjectPath:
         (tmp_path / "agents.yaml").write_text(yaml.dump(bad_v2), encoding="utf-8")
         assert teams.list_agents(tmp_path) == teams.list_agents()
 
-    def test_get_agent_details_still_takes_project_path_positionally(self, tmp_path: Path):
+    def test_composed_agents_are_listed_and_marked(self, tmp_path: Path):
+        """WID-035: agents.composed.yaml shows up in the Agents tree next to
+        the regular agents, marked composed, with its source role and the
+        task it was assembled for."""
+        v2 = {
+            "version": 2,
+            "teams": [{"key": "t", "name": "T", "agents": ["boss"]}],
+            "agents": {
+                "boss": {"name": "Boss", "role": "analyst-manager", "team": "t"}
+            },
+        }
+        (tmp_path / "agents.yaml").write_text(yaml.dump(v2), encoding="utf-8")
+        composed = {
+            "agents": {
+                "developer-1": {
+                    "name": "Developer",
+                    "role": "developer",
+                    "role_ref": "developer",
+                    "source_role": "developer",
+                    "task_id": "T2",
+                    "task_title": "Wire the queue",
+                    "for_tasks": ["T2"],
+                    "composed_for": "boss",
+                }
+            }
+        }
+        (tmp_path / "agents.composed.yaml").write_text(
+            yaml.dump(composed), encoding="utf-8"
+        )
+
+        flat = {a["key"]: a for a in teams.list_agents(tmp_path)}
+        assert flat["boss"]["composed"] is False
+        assert flat["boss"]["source_role"] is None
+        assert flat["boss"]["task"] is None
+
+        agent = flat["developer-1"]
+        assert agent["composed"] is True
+        assert agent["source_role"] == "developer"
+        assert agent["task"] == {"id": "T2", "title": "Wire the queue"}
+
+        # In the tree it lands under the team of the agent that composed it,
+        # alongside the regular agents — not in a separate bucket.
+        tree = teams.list_teams(tmp_path)
+        assert [t["key"] for t in tree] == ["t"]
+        assert [a["key"] for a in tree[0]["agents"]] == ["boss", "developer-1"]
+        assert tree[0]["agents"][1]["composed"] is True
+
+        # get_agent/get_agent_details carry the same markers.
+        assert teams.get_agent("developer-1", tmp_path)["composed"] is True
+        assert teams.get_agent_details("developer-1", tmp_path)["task"]["id"] == "T2"
+
+    def test_composed_agent_without_a_known_team_gets_its_own_group(
+        self, tmp_path: Path
+    ):
+        """No team declared and no composer to inherit one from — the agent
+        still reaches the tree, in the synthetic "Composed" team."""
+        (tmp_path / "agents.yaml").write_text(
+            yaml.dump({"version": 2, "teams": [], "agents": {}}), encoding="utf-8"
+        )
+        (tmp_path / "agents.composed.yaml").write_text(
+            yaml.dump({"agents": {"qa-1": {"name": "QA", "role": "qa"}}}),
+            encoding="utf-8",
+        )
+        tree = teams.list_teams(tmp_path)
+        assert [t["key"] for t in tree] == [teams.COMPOSED_TEAM_KEY]
+        only = tree[0]["agents"][0]
+        assert only["key"] == "qa-1"
+        assert only["composed"] is True
+        # Nothing names a task for this one.
+        assert only["task"] is None
+        assert only["source_role"] == "qa"
+
+    def test_get_agent_details_still_takes_project_path_positionally(
+        self, tmp_path: Path
+    ):
         # Original signature: get_agent_details(key, project_path="").
         details = teams.get_agent_details("coder", str(tmp_path))
         assert details is not None
         assert details["key"] == "coder"
         assert details["stats"] == {
-            "tasks_done": 0, "tokens_in": 0, "tokens_out": 0,
-            "llm_calls": 0, "started_at": None, "updated_at": None,
+            "tasks_done": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "llm_calls": 0,
+            "started_at": None,
+            "updated_at": None,
         }

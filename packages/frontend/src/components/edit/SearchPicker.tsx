@@ -20,8 +20,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
 import type { ElementSearchResult } from "@/edit/types";
+import { filterSearchResults, type VisibleSearchResult } from "@/edit/archiveVisibility";
 
 export interface SearchPickerProps {
+  inputId?: string;
   value: string[];
   multi: boolean;
   placeholder?: string;
@@ -33,6 +35,9 @@ export interface SearchPickerProps {
   onPick?: (result: ElementSearchResult) => void;
   onChange: (ids: string[]) => void;
   disabled?: boolean;
+  /** @implements REQ-023 — "Show archive": include deprecated/archived
+   * results (marked). Off by default; an exact-id query finds them anyway. */
+  showArchive?: boolean;
 }
 
 const DEBOUNCE_MS = 250;
@@ -40,6 +45,7 @@ const MIN_QUERY_LENGTH = 1;
 const RESULT_LIMIT = 8;
 
 export function SearchPicker({
+  inputId,
   value,
   multi,
   placeholder,
@@ -48,10 +54,11 @@ export function SearchPicker({
   onPick,
   onChange,
   disabled,
+  showArchive = false,
 }: SearchPickerProps) {
   const mcp = useMcp();
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<ElementSearchResult[]>([]);
+  const [results, setResults] = useState<VisibleSearchResult[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -68,14 +75,15 @@ export function SearchPicker({
     setLoading(true);
     timerRef.current = setTimeout(() => {
       const seq = ++requestSeq.current;
+      // REQ-023: filter deprecated/archived hits before applying the limit,
+      // so hidden ones don't crowd visible matches out of the dropdown.
       mcp
         .callToolJson<{ elements: ElementSearchResult[] }>("search_elements", {
           query: trimmed,
-          limit: RESULT_LIMIT,
         })
         .then((r) => {
           if (seq !== requestSeq.current) return; // stale response
-          setResults(r.elements || []);
+          setResults(filterSearchResults(r.elements || [], trimmed, { showArchive }).slice(0, RESULT_LIMIT));
         })
         .catch(() => {
           if (seq === requestSeq.current) setResults([]);
@@ -87,7 +95,7 @@ export function SearchPicker({
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [query, mcp]);
+  }, [query, mcp, showArchive]);
 
   const excluded = new Set([...(excludeIds ?? []), ...(multi ? value : [])]);
   const visibleResults = results.filter((r) => !excluded.has(r.id));
@@ -134,6 +142,7 @@ export function SearchPicker({
       {!disabled && (!multi ? value.length === 0 : true) && (
         <div className="edit-search-picker-input-wrap">
           <input
+        id={inputId}
             type="text"
             className="edit-form-input edit-search-picker-input"
             placeholder={placeholder || "Search elements…"}
@@ -165,6 +174,7 @@ export function SearchPicker({
                   >
                     <span className="edit-search-picker-option-id">{r.id}</span>
                     <span className="edit-search-picker-option-title">{r.title}</span>
+                    {r.archived && <span className="edit-search-picker-option-archived">archived</span>}
                   </button>
                 ))}
             </div>

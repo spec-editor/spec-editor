@@ -1,0 +1,12 @@
+{
+  "name": "spec-editor",
+  "owner": {
+    "name": "Spec Editor Team"
+  },
+  "plugins": [
+    {
+      "name": "spec-editor",
+      "source": "./"
+    }
+  ]
+}

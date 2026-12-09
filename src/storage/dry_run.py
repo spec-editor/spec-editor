@@ -1,13 +1,13 @@
 """Dry-run storage adapter — reads from real project, writes to temp dir."""
 
+import traceback
 from pathlib import Path
+from typing import Literal
 
 from src.storage.adapter import StorageAdapter
-from src.storage.filesystem import FilesystemStorage, element_to_summary
-from src.storage.models import Element, ElementSummary
-from src.tracing import StructuredLogEmitter, implements
-
-log = StructuredLogEmitter(module_id="MOD-004")
+from src.storage.filesystem import element_to_summary, shared_storage
+from src.storage.models import Element, ElementSummary, WriteResult
+from src.tracing import emit_op_event, implements
 
 
 @implements("REQ-005")
@@ -20,13 +20,33 @@ class DryRunStorage(StorageAdapter):
 
     def __init__(self, project_path: Path, output_dir: Path) -> None:
         try:
-            self._read_storage = FilesystemStorage(project_path)
-            self._write_storage = FilesystemStorage(output_dir)
+            self._read_storage = shared_storage(project_path)
+            self._write_storage = shared_storage(output_dir)
         except Exception:
-            log.exception("dry_run_init_failed", project_path=str(project_path), output_dir=str(output_dir))
+            emit_op_event(
+                "dry_run/init_failed",
+                "error",
+                "dry_run_init_failed",
+                {
+                    "project_path": str(project_path),
+                    "output_dir": str(output_dir),
+                    "traceback": traceback.format_exc(),
+                },
+                element_id="REQ-005",
+                operation="dry_run_init_failed",
+                outcome="error",
+            )
             raise
         self._output_dir = output_dir
-        log.info("dry_run_init", project_path=str(project_path), output_dir=str(output_dir))
+        emit_op_event(
+            "dry_run/init",
+            "info",
+            "dry_run_init",
+            {"project_path": str(project_path), "output_dir": str(output_dir)},
+            element_id="REQ-005",
+            operation="dry_run_init",
+            outcome="ok",
+        )
 
     # ------------------------------------------------------------------
     # Read operations — delegate to real storage
@@ -35,9 +55,23 @@ class DryRunStorage(StorageAdapter):
     def read_element(self, element_id: str) -> Element:
         # First try the write storage (newly created elements)
         if self._write_storage.exists(element_id):
-            log.debug("dry_run_read_from_write", element_id=element_id)
+            emit_op_event(
+                "dry_run/read_from_write",
+                "debug",
+                "dry_run_read_from_write",
+                {"element_id": element_id},
+                element_id="REQ-005",
+                operation="dry_run_read_from_write",
+            )
             return self._write_storage.read_element(element_id)
-        log.debug("dry_run_read_from_real", element_id=element_id)
+        emit_op_event(
+            "dry_run/read_from_real",
+            "debug",
+            "dry_run_read_from_real",
+            {"element_id": element_id},
+            element_id="REQ-005",
+            operation="dry_run_read_from_real",
+        )
         return self._read_storage.read_element(element_id)
 
     def list_aspect(
@@ -51,7 +85,14 @@ class DryRunStorage(StorageAdapter):
             result = result[offset:]
         if limit:
             result = result[:limit]
-        log.debug("dry_run_list_aspect", aspect=aspect_name, count=len(result))
+        emit_op_event(
+            "dry_run/list_aspect",
+            "debug",
+            "dry_run_list_aspect",
+            {"aspect": aspect_name, "count": len(result)},
+            element_id="REQ-005",
+            operation="dry_run_list_aspect",
+        )
         return result
 
     def list_all(self, offset: int = 0, limit: int = 0) -> list[ElementSummary]:
@@ -63,7 +104,14 @@ class DryRunStorage(StorageAdapter):
             result = result[offset:]
         if limit:
             result = result[:limit]
-        log.debug("dry_run_list_all", count=len(result))
+        emit_op_event(
+            "dry_run/list_all",
+            "debug",
+            "dry_run_list_all",
+            {"count": len(result)},
+            element_id="REQ-005",
+            operation="dry_run_list_all",
+        )
         return result
 
     def find_related(self, element_id: str) -> list[ElementSummary]:
@@ -90,7 +138,14 @@ class DryRunStorage(StorageAdapter):
             except KeyError:
                 pass
 
-        log.debug("dry_run_find_related", element_id=element_id, count=len(result))
+        emit_op_event(
+            "dry_run/find_related",
+            "debug",
+            "dry_run_find_related",
+            {"element_id": element_id, "count": len(result)},
+            element_id="REQ-005",
+            operation="dry_run_find_related",
+        )
         return result
 
     def count_all(self) -> int:
@@ -114,7 +169,14 @@ class DryRunStorage(StorageAdapter):
             result = result[offset:]
         if limit:
             result = result[:limit]
-        log.debug("dry_run_search", query=query, count=len(result))
+        emit_op_event(
+            "dry_run/search",
+            "debug",
+            "dry_run_search",
+            {"query": query, "count": len(result)},
+            element_id="REQ-005",
+            operation="dry_run_search",
+        )
         return result
 
     def get_element_path(self, element_id: str) -> str | None:
@@ -123,29 +185,102 @@ class DryRunStorage(StorageAdapter):
         return self._read_storage.get_element_path(element_id)
 
     def exists(self, element_id: str) -> bool:
-        exists = self._read_storage.exists(element_id) or self._write_storage.exists(element_id)
-        log.debug("dry_run_exists", element_id=element_id, exists=exists)
+        exists = self._read_storage.exists(element_id) or self._write_storage.exists(
+            element_id
+        )
+        emit_op_event(
+            "dry_run/exists",
+            "debug",
+            "dry_run_exists",
+            {"element_id": element_id, "exists": exists},
+            element_id="REQ-005",
+            operation="dry_run_exists",
+        )
         return exists
 
     # ------------------------------------------------------------------
     # Write operations — only to temp storage
     # ------------------------------------------------------------------
 
-    def write_element(self, element: Element, dedupe_by_title: bool = True) -> None:
-        log.info("dry_run_write_element", element_id=element.id, title=element.title)
+    def write_element(
+        self,
+        element: Element,
+        dedupe_by_title: bool = True,
+        id_prefix: str | None = None,
+        intent: Literal["create", "update"] | None = None,
+        actor: str | None = None,
+        run_id: str | None = None,
+    ) -> WriteResult:
+        emit_op_event(
+            "dry_run/write_element",
+            "info",
+            "dry_run_write_element",
+            {"element_id": element.id, "title": element.title},
+            element_id="REQ-005",
+            operation="dry_run_write_element",
+            outcome="ok",
+        )
         try:
-            self._write_storage.write_element(element, dedupe_by_title=dedupe_by_title)
+            return self._write_storage.write_element(
+                element,
+                dedupe_by_title=dedupe_by_title,
+                id_prefix=id_prefix,
+                intent=intent,
+                actor=actor,
+                run_id=run_id,
+            )
         except Exception:
-            log.exception("dry_run_write_element_failed", element_id=element.id)
+            emit_op_event(
+                "dry_run/write_element_failed",
+                "error",
+                "dry_run_write_element_failed",
+                {"element_id": element.id, "traceback": traceback.format_exc()},
+                element_id="REQ-005",
+                operation="dry_run_write_element_failed",
+                outcome="error",
+            )
             raise
+
+    def allocate_id(self, prefix: str) -> str:
+        """Reserve the next free id for ``prefix``, accounting for ids that
+        already exist in the real project as well as ones written so far
+        into the temp output dir — reserved in the write storage so two
+        calls in the same dry run never collide.
+        """
+        real_nums = [
+            int(s.id.split("-")[-1])
+            for s in self._read_storage.list_all()
+            if s.id.startswith(f"{prefix}-") and s.id.split("-")[-1].isdigit()
+        ]
+        with self._write_storage._rebuild_lock:
+            self._write_storage._reserved_ids.update(
+                f"{prefix}-{n:03d}" for n in real_nums
+            )
+            return self._write_storage._allocate_id(prefix)
 
     def delete_element(self, element_id: str) -> None:
         if self._write_storage.exists(element_id):
-            log.info("dry_run_delete_element", element_id=element_id)
+            emit_op_event(
+                "dry_run/delete_element",
+                "info",
+                "dry_run_delete_element",
+                {"element_id": element_id},
+                element_id="REQ-005",
+                operation="dry_run_delete_element",
+                outcome="ok",
+            )
             try:
                 self._write_storage.delete_element(element_id)
             except Exception:
-                log.exception("dry_run_delete_element_failed", element_id=element_id)
+                emit_op_event(
+                    "dry_run/delete_element_failed",
+                    "error",
+                    "dry_run_delete_element_failed",
+                    {"element_id": element_id, "traceback": traceback.format_exc()},
+                    element_id="REQ-005",
+                    operation="dry_run_delete_element_failed",
+                    outcome="error",
+                )
                 raise
 
     # ------------------------------------------------------------------

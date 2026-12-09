@@ -1,11 +1,13 @@
 """Requirement deprecation manager — deprecate / restore."""
 
+import uuid
 from pathlib import Path
 
 from src.config import get_logger
 from src.providers.base import LLMProvider
 from src.storage.adapter import StorageAdapter
-from src.storage.models import ElementStatus
+from src.storage.models import ElementStatus, ElementSummary
+from src.tracing import implements
 
 logger = get_logger(__name__)
 
@@ -36,14 +38,16 @@ targets: ["NFR-export-pdf", "MOD-notifications"]
 """
 
 
+def _candidates(storage: StorageAdapter) -> list[ElementSummary]:
+    """The reviewed and confirmed elements — the only ones that can be deprecated."""
+    return [
+        s for s in storage.list_all() if s.status.value in ("confirmed", "reviewed")
+    ]
+
+
 def _build_element_list(storage: StorageAdapter) -> str:
     """Build a compact list of elements for the LLM."""
-    all_elements = storage.list_all()
-    lines = []
-    for summary in all_elements:
-        if summary.status.value in ("confirmed", "reviewed"):
-            lines.append(f"{summary.id}: {summary.title}")
-    return "\n".join(lines)
+    return "\n".join(f"{s.id}: {s.title}" for s in _candidates(storage))
 
 
 def _parse_llm_response(text: str) -> list[str]:
@@ -62,25 +66,44 @@ def _parse_llm_response(text: str) -> list[str]:
     return []
 
 
+@implements("COM-723", "DSC-011")
 async def deprecate_from_file(
     storage: StorageAdapter,
-    provider: LLMProvider,
+    provider: LLMProvider | None,
     file_path: Path,
     dry_run: bool = True,
 ) -> dict:
     """Read a deprecation file, find and deprecate matching requirements.
 
+
+
     Args:
         storage: element store
-        provider: LLM client
+        provider: LLM client; not used (may be None) in a dry run
         file_path: Path to file with deprecation requirements
-        dry_run: True — showing changes without writing
+        dry_run: True — list the elements a real run would examine, no model call
 
     Returns:
-        {'dry_run': bool, 'file': str, 'deprecated': [str, ...], 'not_found': [str, ...]}
+        {'dry_run': bool, 'file': str, 'deprecated': [dict, ...], 'not_found': [str, ...]};
+        a dry run adds 'candidates': [dict, ...] and 'message'
+
+
     """
     if not file_path.exists():
         return {"error": f"File not found or invalid: {file_path}"}
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "file": str(file_path),
+            "candidates": [
+                {"id": s.id, "title": s.title, "status": s.status.value}
+                for s in _candidates(storage)
+            ],
+            "deprecated": [],
+            "not_found": [],
+            "message": "Matching needs a real run",
+        }
 
     file_content = file_path.read_text(encoding="utf-8")
     element_list = _build_element_list(storage)
@@ -90,19 +113,24 @@ async def deprecate_from_file(
 
     prompt = _DEPRECATE_PROMPT.format(elements=element_list, file_content=file_content)
 
-    from src.providers.base import LLMResponse, Message, MessageRole
+    from src.providers.base import Message, MessageRole
 
     messages = [
-        Message(role=MessageRole.SYSTEM, content="You are a deprecation analyst. Identify obsolete requirements."),
+        Message(
+            role=MessageRole.SYSTEM,
+            content="You are a deprecation analyst. Identify obsolete requirements.",
+        ),
         Message(role=MessageRole.USER, content=prompt),
     ]
 
-    response = await provider.complete(messages=messages)
+    from src.llm.gateway import gateway_complete
+
+    response = await gateway_complete("ingestion", messages, provider=provider)
     ids_to_deprecate = _parse_llm_response(response.content or "")
 
     if not ids_to_deprecate:
         return {
-            "dry_run": dry_run,
+            "dry_run": False,
             "file": str(file_path),
             "deprecated": [],
             "not_found": [],
@@ -115,37 +143,33 @@ async def deprecate_from_file(
     for req_id in ids_to_deprecate:
         try:
             element = storage.read_element(req_id)
-            if dry_run:
-                deprecated.append(
-                    {
-                        "id": req_id,
-                        "title": element.title,
-                        "status": element.status.value,
-                    }
-                )
-            else:
-                element.status = ElementStatus.DEPRECATED
-                storage.write_element(element)
-                deprecated.append(
-                    {"id": req_id, "title": element.title, "status": "deprecated"}
-                )
-                logger.info("element_deprecated", id=req_id, title=element.title)
+            element.status = ElementStatus.DEPRECATED
+            storage.write_element(
+                element, actor="human:cli", run_id=f"cli-{uuid.uuid4().hex[:12]}"
+            )
+            deprecated.append(
+                {"id": req_id, "title": element.title, "status": "deprecated"}
+            )
+            logger.info("element_deprecated", id=req_id, title=element.title)
         except KeyError:
             not_found.append(req_id)
 
     return {
-        "dry_run": dry_run,
+        "dry_run": False,
         "file": str(file_path),
         "deprecated": deprecated,
         "not_found": not_found,
     }
 
 
+@implements("COM-723")
 def restore_elements(
     storage: StorageAdapter,
     element_ids: list[str],
 ) -> dict:
     """Restore deprecated elements back to draft status.
+
+
 
     Returns:
         {'restored': [str, ...], 'not_found': [str, ...], 'not_deprecated': [str, ...]}
@@ -159,7 +183,9 @@ def restore_elements(
             element = storage.read_element(req_id)
             if element.status == ElementStatus.DEPRECATED:
                 element.status = ElementStatus.DRAFT
-                storage.write_element(element)
+                storage.write_element(
+                    element, actor="human:cli", run_id=f"cli-{uuid.uuid4().hex[:12]}"
+                )
                 restored.append({"id": req_id, "title": element.title})
                 logger.info("element_restored", id=req_id, title=element.title)
             else:

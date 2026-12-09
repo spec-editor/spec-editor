@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from src.agents.tools import (
     build_read_only_handlers,
     get_methodology_tool,
@@ -20,11 +22,19 @@ from src.config.engine import MethodologyEngine
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
 
-_TEMPLATE = Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml"
+# Tool writes are refused without an identified caller (SRC-BUG-796).
+pytestmark = pytest.mark.usefixtures("identified_tool_caller")
+
+
+_TEMPLATE = (
+    Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml"
+)
 
 
 def _project(tmp_path: Path) -> tuple[FilesystemStorage, object]:
-    (tmp_path / "methodology.yaml").write_text(_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "methodology.yaml").write_text(
+        _TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8"
+    )
     (tmp_path / "aspects").mkdir()
     return FilesystemStorage(tmp_path), load_methodology(tmp_path / "methodology.yaml")
 
@@ -38,7 +48,9 @@ def test_get_methodology_serializes_attributes_parent_and_roles(tmp_path: Path) 
     assert {"priority", "environment", "signature"} <= names
     assert all({"name", "type", "title"} <= set(a) for a in source["attributes"])
     assert "parent" in source
-    assert doc["roles"] and {"name", "skills", "aspects", "analysis"} <= set(doc["roles"][0])
+    assert doc["roles"] and {"name", "skills", "aspects", "analysis"} <= set(
+        doc["roles"][0]
+    )
 
 
 def test_get_methodology_over_server_handler_reports_roles(tmp_path: Path) -> None:
@@ -54,7 +66,9 @@ def test_get_methodology_over_server_handler_reports_roles(tmp_path: Path) -> No
     directly) reported roles fine. Covers the same handler-dict code path
     the server uses, not just the bare-``Methodology`` call above.
     """
-    (tmp_path / "methodology.yaml").write_text(_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "methodology.yaml").write_text(
+        _TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8"
+    )
     (tmp_path / "aspects").mkdir()
     storage = FilesystemStorage(tmp_path)
     engine = MethodologyEngine.from_path(tmp_path / "methodology.yaml")
@@ -79,7 +93,8 @@ def test_update_without_attributes_keeps_declared_attributes(tmp_path: Path) -> 
             title="Bug from prod",
             id="SRC-001",
             content="first",
-            attributes={"priority": "high", "environment": "ENV-prod"},
+            attributes={"priority": "high", "environment": "HOST-prod"},
+            intent="create",
         )
     )
     assert created.get("status") != "error", created
@@ -94,21 +109,28 @@ def test_update_without_attributes_keeps_declared_attributes(tmp_path: Path) -> 
             element_type="source",
             title="Bug from prod (renamed)",
             id="SRC-001",
+            intent="update",
         )
     )
     assert updated.get("status") != "error", updated
     el = storage.read_element("SRC-001")
     assert el.title == "Bug from prod (renamed)"
     assert el.attributes.get("priority") == "high"
-    assert el.attributes.get("environment") == "ENV-prod"
+    assert el.attributes.get("environment") == "HOST-prod"
 
     # Note: an explicit empty mapping does NOT clear them either — the
     # storage layer's own update-merge keeps existing attributes when the
     # incoming element carries none (same protection as for relationships).
     kept = asyncio.run(
         write_element_tool(
-            storage, methodology, aspect="sources", element_type="source",
-            title="Bug from prod (renamed)", id="SRC-001", attributes={},
+            storage,
+            methodology,
+            aspect="sources",
+            element_type="source",
+            title="Bug from prod (renamed)",
+            id="SRC-001",
+            attributes={},
+            intent="update",
         )
     )
     assert kept.get("status") != "error", kept

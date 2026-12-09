@@ -3,23 +3,38 @@
 Uses Ollama with granite3.2-vision (IBM, optimized for documents/diagrams)
 running on Apple Silicon. No cloud API calls.
 
+A vision call is a model call like any other, so it is sent through the
+gateway (:class:`~src.llm.LlmGateway`) rather than by calling the provider
+here: the run gets its ``run_id`` before the first attempt and every attempt
+— the answer, a refusal, a provider error — becomes one line of
+``logs/llm-runs/image-analyzer/<run_id>.jsonl``.
+
 Usage:
-    provider = OllamaVisionProvider(model="granite3.2-vision:2b")
+    provider = build_ollama_provider("granite3.2-vision:2b")
     analyzer = ImageAnalyzer(storage, provider)
     result = await analyzer.analyze(image_path)
     # result = {"description": "...", "diagram_type": "flowchart", ...}
+
+
 """
 
 import base64
-import json
 from pathlib import Path
 
 from src.config import get_logger
+from src.llm import LlmGateway
 from src.providers.base import LLMProvider, Message, MessageRole
-from src.providers.ollama_provider import OllamaProvider
+from src.providers.clients import build_ollama_provider
 from src.storage.adapter import StorageAdapter
+from src.tracing import implements_module
+
+implements_module("COM-033")
+
 
 logger = get_logger(__name__)
+
+#: The role this analyzer's run log is filed under.
+ROLE = "image-analyzer"
 
 _DIAGRAM_PROMPT = """Analyze this image and describe what you see.
 
@@ -48,9 +63,11 @@ class ImageAnalyzer:
         self,
         storage: StorageAdapter,
         provider: LLMProvider | None = None,
+        gateway: LlmGateway | None = None,
     ) -> None:
         self._storage = storage
         self._provider = provider
+        self._gateway = gateway or LlmGateway()
 
     async def analyze(self, file_path: str) -> dict:
         """Analyze an image file and return structured description.
@@ -67,7 +84,7 @@ class ImageAnalyzer:
 
         if self._provider is None:
             try:
-                self._provider = OllamaProvider(model="granite3.2-vision:2b")
+                self._provider = build_ollama_provider("granite3.2-vision:2b")
             except Exception as exc:
                 return {
                     "error": f"Ollama not available: {exc}",
@@ -107,11 +124,13 @@ class ImageAnalyzer:
         # extend the message with the image data
 
         try:
-            response = await self._provider.complete_with_image(
-                messages=messages,
-                image_data=image_data,
-                media_type=media_type,
-            )
+            with self._gateway.run(ROLE, provider=self._provider) as run:
+                response = await run.complete(
+                    messages,
+                    method="complete_with_image",
+                    image_data=image_data,
+                    media_type=media_type,
+                )
         except Exception as exc:
             logger.error("vision_analyze_error", error=str(exc))
             return {

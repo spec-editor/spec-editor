@@ -1,0 +1,18 @@
+name: fixture
+version: '1.0'
+domain: software
+aspects:
+  - name: modules
+    title: Modules
+    element_types:
+      - name: component
+        attributes:
+          - name: description
+            type: string
+    relationship_types:
+      - name: depends_on
+  - name: data_entities
+    title: Data entities
+    element_types:
+      - name: entity
+

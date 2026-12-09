@@ -56,7 +56,7 @@ async function mountAndSettle(): Promise<UseDiagramOverlaysResult> {
 // built inside `useDiagramOverlay` — per that hook's own contract
 // (`shell/types.ts`'s doc comment), a fresh result object every render
 // would re-fire `OverlayRunner`'s reporting effect every render and never
-// converge. A real Pro overlay achieves the same referential stability
+// converge. A real plugin overlay achieves the same referential stability
 // with `useMemo`; a static constant does it just as well here since these
 // fixtures never depend on props.
 const SWARM_RESULT: DiagramOverlayResult = {

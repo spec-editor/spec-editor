@@ -19,8 +19,11 @@ Usage::
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+
+from src.tracing import implements
 
 
 class AbstractEventBus(ABC):
@@ -212,7 +215,9 @@ class NatsEventBus(AbstractEventBus):
         import json
 
         self._ensure_connected()
-        subject = f"events.{self._prefix}.{channel}" if self._prefix else f"events.{channel}"
+        subject = (
+            f"events.{self._prefix}.{channel}" if self._prefix else f"events.{channel}"
+        )
 
         async def _pub():
             await self._nc.publish(subject, json.dumps(data, default=str).encode())
@@ -229,6 +234,9 @@ class NatsEventBus(AbstractEventBus):
         except Exception:
             asyncio.run(_pub())
 
+    @implements(
+        "COM-1838", note="one joined thread per subscription, never left running"
+    )
     def subscribe(self, *channels: str) -> Iterator[tuple[str, dict[str, Any]]]:
         import asyncio
         import json
@@ -244,7 +252,9 @@ class NatsEventBus(AbstractEventBus):
                     data = json.loads(msg.data.decode())
                 except json.JSONDecodeError:
                     data = {"raw": msg.data.decode()}
-                channel = msg.subject.replace("events.", "").replace(f"{self._prefix}.", "")
+                channel = msg.subject.replace("events.", "").replace(
+                    f"{self._prefix}.", ""
+                )
                 msg_queue.put((channel, data))
 
             for channel in channels:
@@ -255,18 +265,23 @@ class NatsEventBus(AbstractEventBus):
                 )
                 await self._nc.subscribe(subject, cb=handler)
 
-            # Keep subscription alive
-            while True:
+            # Keep subscription alive until the consumer closes the generator
+            while not stop.is_set():
                 await asyncio.sleep(1)
 
+        stop = threading.Event()
         thread = threading.Thread(target=asyncio.run, args=(_sub(),), daemon=True)
         thread.start()
 
-        while True:
-            try:
-                yield msg_queue.get(timeout=1.0)
-            except queue.Empty:
-                continue
+        try:
+            while True:
+                try:
+                    yield msg_queue.get(timeout=1.0)
+                except queue.Empty:
+                    continue
+        finally:
+            stop.set()
+            thread.join(timeout=5.0)
 
     def close(self) -> None:
         if self._nc:
@@ -285,6 +300,7 @@ class NatsEventBus(AbstractEventBus):
 # ── Factory ─────────────────────────────────────────────────────────
 
 
+@implements("COM-530")
 def create_event_bus(project_path: str | Path) -> AbstractEventBus:
     """Create an EventBus from project configuration.
 
@@ -300,24 +316,33 @@ def create_event_bus(project_path: str | Path) -> AbstractEventBus:
             url: nats://localhost:4222
 
     Falls back to ``redis://localhost:6379`` if no config found.
+
+    Channel/subject prefixes are derived with the same
+    :func:`src.agents.events.queue_key_prefix` rule used by every other
+    reader/writer of these keys (COM-530).
+
+
     """
     import os
+
+    from src.agents.events import queue_key_prefix
 
     proj = Path(project_path)
     backend_name = "redis"
     backend_config: dict[str, Any] = {}
-    slug = proj.name.replace(" ", "-").replace(".", "-")
+    slug = queue_key_prefix(proj)
 
     local_yaml = proj / "local.yaml"
     if local_yaml.exists():
         try:
             import yaml
 
-            data = yaml.safe_load(local_yaml.read_text()) or {}
+            from src.config.layered_settings import read_project_settings
+
+            data = read_project_settings(local_yaml.parent)
             events_cfg = data.get("events", {})
             backend_name = events_cfg.get("backend", "redis")
             backend_config = events_cfg.get(backend_name, {})
-            slug = data.get("project_slug", slug)
         except Exception:
             pass
 

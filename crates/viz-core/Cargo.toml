@@ -1,0 +1,19 @@
+[package]
+name = "viz-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+ts-rs.workspace = true
+wasm-bindgen = { version = "=0.2.129", optional = true }
+
+[features]
+wasm-bindgen = ["dep:wasm-bindgen"]
+
