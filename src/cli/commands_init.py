@@ -22,6 +22,7 @@ from src.agents.constants import (
     DEFAULT_CHAT_MODEL,
     DEFAULT_METHODOLOGY,
     DEFAULT_REASONING_MODEL,
+    LOCAL_ENDPOINT,
     PROVIDER_ENV_VARS,
 )
 from src.cli.commands import (
@@ -56,6 +57,34 @@ implements_module("COM-2265")
 _INIT_PROVIDER = "claude-code"
 _INIT_REASONING_MODEL = "opus"
 _INIT_CHAT_MODEL = "sonnet"
+
+#: Default (reasoning_model, chat_model) for non-subscription providers in `init`.
+_PROVIDER_DEFAULT_MODELS: dict[str, tuple[str, str]] = {
+    "deepseek": (DEFAULT_REASONING_MODEL, DEFAULT_CHAT_MODEL),
+    "openai": ("openai/gpt-5", "openai/gpt-4o-mini"),
+    "anthropic": ("anthropic/claude-opus-4-1", "anthropic/claude-sonnet-4-5"),
+    "google": ("gemini/gemini-2.5-pro", "gemini/gemini-2.5-flash"),
+    "groq": ("groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"),
+    "ollama": ("ollama/qwen3:32b", "ollama/qwen3:8b"),
+    "litellm": (DEFAULT_REASONING_MODEL, DEFAULT_CHAT_MODEL),
+    LOCAL_ENDPOINT: ("qwen4-35b-a3b", "qwen4-35b-a3b"),
+}
+
+_NO_API_KEY_PROVIDERS = frozenset({"ollama"})
+_DEFAULT_LOCAL_ENDPOINT_URL = "http://127.0.0.1:8081/v1"
+
+
+def _default_models_for_provider(provider: str) -> tuple[str, str]:
+    """Return (reasoning_model, chat_model) defaults for ``provider``."""
+    from src.providers.subscriptions import get_subscription_adapter
+
+    sub_adapter = get_subscription_adapter(provider)
+    if sub_adapter is not None:
+        return sub_adapter.default_reasoning_model, sub_adapter.default_chat_model
+    return _PROVIDER_DEFAULT_MODELS.get(
+        provider, (DEFAULT_REASONING_MODEL, DEFAULT_CHAT_MODEL)
+    )
+
 
 # ======================================================================
 # init
@@ -612,6 +641,17 @@ def _print_init_dry_run_plan(plan: dict[str, Any]) -> None:
     help="Auto-confirm the methodology selection/generation prompts (required with --non-interactive --generate-methodology)",
 )
 @click.option(
+    "--provider",
+    default=None,
+    type=click.Choice(list(ALL_PROVIDERS)),
+    help="LLM provider to configure (default: claude-code in --non-interactive mode)",
+)
+@click.option(
+    "--endpoint-url",
+    default=None,
+    help="OpenAI-compatible base URL when --provider local-endpoint is selected",
+)
+@click.option(
     "--non-interactive", is_flag=True, help="Skip interactive prompts, use defaults"
 )
 @click.option(
@@ -653,6 +693,8 @@ def init(
     language: str | None = None,
     generate_methodology: bool = False,
     yes: bool = False,
+    provider: str | None = None,
+    endpoint_url: str | None = None,
     non_interactive: bool = False,
     with_example: bool = False,
     dry_run: bool = False,
@@ -738,61 +780,79 @@ def init(
 
     # ── Interactive questions ──
     existing = _read_existing_config(project_path)
+    selected_provider = provider
+    endpoint_base_url = (endpoint_url or "").strip()
 
     if non_interactive:
-        provider = existing.get("agent_1_provider", _INIT_PROVIDER)
-        model = existing.get("agent_1_model", _INIT_REASONING_MODEL)
-        chat_model = existing.get("agent_2_model", _INIT_CHAT_MODEL)
+        provider = selected_provider or existing.get("agent_1_provider", _INIT_PROVIDER)
+        default_reasoning, default_chat = _default_models_for_provider(provider)
+        same = existing.get("agent_1_provider") == provider
+        model = (
+            existing.get("agent_1_model", default_reasoning)
+            if same
+            else default_reasoning
+        )
+        chat_model = (
+            existing.get("agent_2_model", default_chat) if same else default_chat
+        )
+        if provider == LOCAL_ENDPOINT and not endpoint_base_url:
+            endpoint_base_url = _DEFAULT_LOCAL_ENDPOINT_URL
         api_key = ""
     else:
         console.print("\n[bold]LLM Configuration[/bold]")
-        provider = click.prompt(
+        provider = selected_provider or click.prompt(
             "  Provider",
             type=click.Choice(list(ALL_PROVIDERS)),
             default=existing.get("agent_1_provider", _INIT_PROVIDER),
         )
-        # claude-code (Claude Code CLI, subscription login — see
-        # src.providers.claude_code_provider) has its own model aliases
-        # ("opus"/"sonnet"/"fable"/"haiku", per `claude --help`) instead of
-        # the deepseek/... ids DEFAULT_REASONING_MODEL/DEFAULT_CHAT_MODEL
-        # name — default to opus for reasoning (more capable) and sonnet
-        # for chat (cheaper/faster), the same split the other providers'
-        # defaults follow.
         from src.providers.subscriptions import get_subscription_adapter
 
         sub_adapter = get_subscription_adapter(provider)
-        if sub_adapter is not None:
-            same = existing.get("agent_1_provider") == provider
-            reasoning_default = (
-                existing.get("agent_1_model", sub_adapter.default_reasoning_model)
-                if same
-                else sub_adapter.default_reasoning_model
-            )
-            chat_default = (
-                existing.get("agent_2_model", sub_adapter.default_chat_model)
-                if same
-                else sub_adapter.default_chat_model
-            )
-        else:
-            reasoning_default = existing.get("agent_1_model", DEFAULT_REASONING_MODEL)
-            chat_default = existing.get("agent_2_model", DEFAULT_CHAT_MODEL)
-        model = click.prompt("  Reasoning model", default=reasoning_default)
-        chat_model = click.prompt(
-            "  Chat model (for simpler tasks)", default=chat_default
+        default_reasoning, default_chat = _default_models_for_provider(provider)
+        same = existing.get("agent_1_provider") == provider
+        reasoning_default = (
+            existing.get("agent_1_model", default_reasoning)
+            if same
+            else default_reasoning
         )
-        if sub_adapter is not None:
-            console.print(f"  [dim]{sub_adapter.init_hint}[/dim]")
-            api_key = ""
-        else:
+        chat_default = (
+            existing.get("agent_2_model", default_chat) if same else default_chat
+        )
+        if provider == LOCAL_ENDPOINT:
+            endpoint_base_url = endpoint_base_url or click.prompt(
+                "  Endpoint base URL", default=_DEFAULT_LOCAL_ENDPOINT_URL
+            )
+            model = click.prompt("  Model", default=reasoning_default)
+            chat_model = model
             api_key = (
                 click.prompt(
-                    "  API key",
+                    "  API key (optional)",
                     default="",
                     hide_input=True,
                     show_default=False,
                 )
                 or ""
             )
+        else:
+            model = click.prompt("  Reasoning model", default=reasoning_default)
+            chat_model = click.prompt(
+                "  Chat model (for simpler tasks)", default=chat_default
+            )
+            if sub_adapter is not None:
+                console.print(f"  [dim]{sub_adapter.init_hint}[/dim]")
+                api_key = ""
+            elif provider in _NO_API_KEY_PROVIDERS:
+                api_key = ""
+            else:
+                api_key = (
+                    click.prompt(
+                        "  API key",
+                        default="",
+                        hide_input=True,
+                        show_default=False,
+                    )
+                    or ""
+                )
 
     # ── Modules step (COM-1022, STE-059): choose alternatives, written to modules: ──
 
@@ -918,16 +978,17 @@ def init(
         sync_shipped_skills(project_path)
 
     # ── Write agents.yaml ──
-    agents_config = _create_default_agents_config(provider, model, chat_model)
+    agents_provider = "litellm" if provider == LOCAL_ENDPOINT else provider
+    agents_config = _create_default_agents_config(agents_provider, model, chat_model)
 
     agents_yaml = _build_v2_agents_yaml(
-        init_method, provider, model, chat_model, agents_config
+        init_method, agents_provider, model, chat_model, agents_config
     )
     _write_agents_config(project_path / "agents.yaml", agents_yaml)
 
     # ── Write .env with API key ──
-    if api_key:
-        env_var = PROVIDER_ENV_VARS.get(provider, "LLM_API_KEY")
+    if api_key and provider != LOCAL_ENDPOINT:
+        env_var = PROVIDER_ENV_VARS.get(provider, f"{provider.upper()}_API_KEY")
         env_path = project_path / ".env"
         if _init_path_available(env_path):
             with env_path.open("x", encoding="utf-8") as f:
@@ -940,10 +1001,19 @@ def init(
     from src.config.layered_settings import scaffold_project_settings
     from src.providers.role_timeout import init_role_timeout_section
 
+    fast_id, strong_id = _record_ids_for_provider(provider)
     init_roles = {
-        **{r.name: {"llm": {"model": _FAST_RECORD}} for r in init_method.roles},
-        _REENGINEER_ROLE: _REENGINEER_ROUTE,
+        **{r.name: {"llm": {"model": fast_id}} for r in init_method.roles},
+        _REENGINEER_ROLE: {"llm": {"model": strong_id, "effort": "high"}},
     }
+    local_extra = _init_local_llm_settings(
+        provider,
+        model=model,
+        chat_model=chat_model,
+        endpoint_url=endpoint_base_url,
+        api_key=api_key,
+        roles=[*PIPELINE_ROLES, *(r for r in init_roles if r not in PIPELINE_ROLES)],
+    )
     if _init_path_available(local_yaml_path):
         scaffold_project_settings(
             project_path,
@@ -954,11 +1024,18 @@ def init(
             ),
             content_language=content_language,
             roles=init_roles,
+            **local_extra,
         )
     else:
         _fill_empty_roles(project_path, init_roles)
     keeps_registry = (project_path / "config" / "llm.models.yaml").is_file()
-    _scaffold_working_project(project_path, seed_model=seed_model)
+    _scaffold_working_project(
+        project_path,
+        seed_model=seed_model,
+        provider=provider,
+        model=model,
+        chat_model=chat_model,
+    )
     if keeps_registry:
         reconcile_role_routes(project_path)
     if seed_host:
@@ -1033,7 +1110,7 @@ def init(
     print_init_next_step(project_path)
 
     if not non_interactive and sys.stdin.isatty():
-        _offer_account_login(project_path, provider)
+        _offer_account_login(project_path, provider, model=model)
 
     if not non_interactive:
         offer_mcp_install(project_path)
@@ -1045,8 +1122,7 @@ def init(
         console.print("\n[bold]Quick start:[/bold]")
         console.print(f"  cd {path} && spec-editor ui")
         console.print(
-            "\n[bold]Prerequisites:[/bold] a claude-code account with its own "
-            "config_dir (log in once with `claude`)."
+            f"\n[bold]Prerequisites:[/bold] {_prerequisites_hint(provider, endpoint_base_url)}"
         )
         console.print("\n[bold]Add an element from the CLI:[/bold]")
         console.print(
@@ -1056,31 +1132,83 @@ def init(
     return None
 
 
+def _prerequisites_hint(provider: str, endpoint_url: str = "") -> str:
+    """Provider-specific prerequisites line printed at the end of ``init``."""
+    if provider == "claude-code":
+        return (
+            "a claude-code account with its own config_dir (log in once with `claude`)."
+        )
+    from src.providers.subscriptions import get_subscription_adapter
+
+    sub_adapter = get_subscription_adapter(provider)
+    if sub_adapter is not None:
+        return sub_adapter.init_hint
+    if provider == LOCAL_ENDPOINT:
+        url = endpoint_url or _DEFAULT_LOCAL_ENDPOINT_URL
+        return f"ensure your OpenAI-compatible endpoint ({url}) is reachable."
+    if provider == "ollama":
+        return "ensure Ollama is running locally (`ollama serve`)."
+    env_var = PROVIDER_ENV_VARS.get(provider, f"{provider.upper()}_API_KEY")
+    return f"set {env_var} in .env (or your environment)."
+
+
 @implements("COM-2729")
-def _offer_account_login(project_path: Path, provider: str) -> None:
-    """Offer the pool record step; yes by default when no record is usable."""
+def _offer_account_login(
+    project_path: Path, provider: str, *, model: str | None = None
+) -> None:
+    """Offer the pool record step for subscription providers."""
     # The same step as `spec-editor account setup`.
     from src.cli.commands_agents import check_model_pool
     from src.providers.provider_setup import setup_account_login
+    from src.providers.subscriptions import get_subscription_adapter
 
-    no_usable_record = False
-    if provider == "claude-code":
-        state = check_model_pool(str(project_path))
-        # No record at all counts as no usable one: both are empty then.
-        no_usable_record = state is not None and len(state[1]) == len(state[0])
+    sub_adapter = get_subscription_adapter(provider)
+    if sub_adapter is None:
+        return
+
+    state = check_model_pool(str(project_path))
+    # No record at all counts as no usable one: both are empty then.
+    no_usable_record = state is not None and len(state[1]) == len(state[0])
+
+    if getattr(sub_adapter, "uses_account_isolation", False):
+        if not click.confirm(
+            f"\nAdd a {sub_adapter.display_name} login with its own configuration "
+            "directory to the model pool?",
+            default=no_usable_record,
+        ):
+            return
+        login = click.prompt(f"{sub_adapter.display_name} login (e-mail)")
+        config_dir = click.prompt("Configuration directory", default="~/.claude")
+        try:
+            setup_account_login(
+                project_path,
+                login,
+                config_dir,
+                model=model or sub_adapter.default_reasoning_model,
+            )
+            console.print(f"  pool record written for {login}")
+        except ValueError as exc:
+            console.print(f"  [red]{exc}[/red]")
+        return
+
     if not click.confirm(
-        "\nAdd a Claude Code login with its own configuration directory "
-        "to the model pool?",
+        f"\nSet up a {sub_adapter.display_name} account in the model pool now?",
         default=no_usable_record,
     ):
         return
-    login = click.prompt("Claude Code login (e-mail)")
-    config_dir = click.prompt("Configuration directory", default="~/.claude")
+    default_alias = f"{provider.split('-')[0]}-main"
+    alias = click.prompt("Account alias", default=default_alias)
     try:
-        setup_account_login(project_path, login, config_dir)
-        console.print(f"  pool record written for {login}")
-    except ValueError as exc:
+        sub_adapter.setup_account(
+            project_path,
+            alias,
+            model=model or sub_adapter.default_reasoning_model,
+        )
+        console.print(f"  pool record written for {alias} ({provider})")
+    except Exception as exc:  # noqa: BLE001
         console.print(f"  [red]{exc}[/red]")
+        if sub_adapter.login_hint:
+            console.print(f"  [dim]{sub_adapter.login_hint}[/dim]")
 
 
 @implements("COM-1323", "COM-1323.offer_mcp_install", "DSC-005", silent=True)
@@ -1169,6 +1297,121 @@ _FAST_RECORD = "subscription-fast"
 _REENGINEER_ROLE = "reengineer"
 _REENGINEER_ROUTE = {"llm": {"model": "subscription-strong", "effort": "high"}}
 
+
+def _record_ids_for_provider(provider: str) -> tuple[str, str]:
+    """Return (fast_record_id, strong_record_id) for ``provider``."""
+    from src.providers.subscriptions import is_subscription_provider
+
+    if is_subscription_provider(provider):
+        return "subscription-fast", "subscription-strong"
+    return "default-fast", "default-strong"
+
+
+def _init_local_llm_settings(
+    provider: str,
+    *,
+    model: str,
+    chat_model: str,
+    endpoint_url: str,
+    api_key: str,
+    roles: list[str],
+) -> dict[str, Any]:
+    """Build ``llm`` (and optional ``local_endpoints``) keys for ``local.yaml``."""
+    from src.providers.subscriptions import is_subscription_provider
+
+    if provider == LOCAL_ENDPOINT:
+        url = endpoint_url or _DEFAULT_LOCAL_ENDPOINT_URL
+        entry: dict[str, str] = {"base_url": url, "model": model}
+        if api_key:
+            entry["api_key"] = api_key
+        return {
+            "llm": {"default_provider": {"provider": "litellm"}},
+            "local_endpoints": {r: dict(entry) for r in roles},
+        }
+
+    if is_subscription_provider(provider):
+        return {
+            "llm": {
+                "default_provider": {"provider": provider},
+            }
+        }
+
+    # Non-subscription API / local provider: record a pool entry referencing
+    # ${ENV_VAR} (never a literal secret, REQ-024) so create_provider and
+    # ModelPool recognise the provider right after init.
+    creds: dict[str, str] = {}
+    if provider == "ollama":
+        creds["base_url"] = "http://localhost:11434"
+    else:
+        env_var = PROVIDER_ENV_VARS.get(provider, f"{provider.upper()}_API_KEY")
+        creds["api_key"] = f"${{{env_var}}}"
+    return {
+        "llm": {
+            "default_provider": {"provider": provider},
+            "models": [
+                {
+                    "account_id": f"{provider}-main",
+                    "provider": provider,
+                    "model": model,
+                    "credentials": creds,
+                }
+            ],
+        }
+    }
+
+
+def _build_llm_registry_scaffold(
+    provider: str,
+    model: str,
+    chat_model: str,
+    allowed: list[str],
+) -> dict[str, Any]:
+    """Build ``config/llm.models.yaml`` for the chosen provider and models."""
+    if (
+        provider == _INIT_PROVIDER
+        and model == _INIT_REASONING_MODEL
+        and chat_model == _INIT_CHAT_MODEL
+    ):
+        records = yaml.safe_load(
+            (_BUILTIN_METHODOLOGIES.parent / "llm.models.example.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        for record in records["models"]:
+            record["allowed_roles"] = allowed.copy()
+        return records
+
+    reg_provider = "litellm" if provider == LOCAL_ENDPOINT else provider
+    fast_id, strong_id = _record_ids_for_provider(provider)
+    return {
+        "version": 1,
+        "providers": {reg_provider: {}},
+        "default_provider": {"provider": reg_provider},
+        "models": [
+            {
+                "id": fast_id,
+                "provider": reg_provider,
+                "model": chat_model,
+                "price": {"input_per_m": 0.30, "output_per_m": 1.50},
+                "efforts": {"low": 1.0, "medium": 1.5},
+                "allowed_roles": allowed.copy(),
+                "vision": True,
+                "max_cost_usd": 0.50,
+            },
+            {
+                "id": strong_id,
+                "provider": reg_provider,
+                "model": model,
+                "price": {"input_per_m": 1.50, "output_per_m": 7.50},
+                "efforts": {"medium": 1.0, "high": 2.0},
+                "allowed_roles": allowed.copy(),
+                "vision": True,
+                "max_cost_usd": 2.00,
+            },
+        ],
+    }
+
+
 PIPELINE_ROLES = [
     "coding",
     "tester-judge",
@@ -1193,7 +1436,14 @@ PIPELINE_ROLES = [
     "COM-1323",
     note="init writes only the project scaffold here;",
 )
-def _scaffold_working_project(project_path: Path, *, seed_model: bool = True) -> None:
+def _scaffold_working_project(
+    project_path: Path,
+    *,
+    seed_model: bool = True,
+    provider: str = _INIT_PROVIDER,
+    model: str = _INIT_REASONING_MODEL,
+    chat_model: str = _INIT_CHAT_MODEL,
+) -> None:
     """Project identity, journal store and model registry for a working project."""
     identity = project_path / "project.yaml"
     create_identity = _init_path_available(identity)
@@ -1216,11 +1466,6 @@ def _scaffold_working_project(project_path: Path, *, seed_model: bool = True) ->
     registry = project_path / "config" / "llm.models.yaml"
     if _init_path_available(registry):
         registry.parent.mkdir(exist_ok=True)
-        records = yaml.safe_load(
-            (_BUILTIN_METHODOLOGIES.parent / "llm.models.example.yaml").read_text(
-                encoding="utf-8"
-            )
-        )
         # Every role local.yaml routes must be allowed (COM-1282, COM-877).
         from src.config.layered_settings import read_project_settings
 
@@ -1228,8 +1473,7 @@ def _scaffold_working_project(project_path: Path, *, seed_model: bool = True) ->
         allowed = PIPELINE_ROLES + [
             r for r in (routed or {}) if r not in PIPELINE_ROLES
         ]
-        for record in records["models"]:
-            record["allowed_roles"] = allowed.copy()
+        records = _build_llm_registry_scaffold(provider, model, chat_model, allowed)
         registry.write_text(yaml.safe_dump(records, sort_keys=False), encoding="utf-8")
     from src.journal.store import migrate_journal_store
 

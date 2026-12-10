@@ -139,6 +139,8 @@ CHATGPT_SUBSCRIPTION = "chatgpt-subscription"  # one spelling of the ChatGPT-pla
 # (so no entry in PROVIDER_ENV_VARS); distinct from the metered "google" key.
 GEMINI_SUBSCRIPTION = "gemini-subscription"
 
+LOCAL_ENDPOINT = "local-endpoint"
+
 ALL_PROVIDERS: tuple[str, ...] = (
     "deepseek",
     "openai",
@@ -146,6 +148,8 @@ ALL_PROVIDERS: tuple[str, ...] = (
     "google",
     "groq",
     "ollama",
+    "litellm",
+    LOCAL_ENDPOINT,
     "claude-code",
     CHATGPT_SUBSCRIPTION,
     GEMINI_SUBSCRIPTION,
@@ -156,6 +160,7 @@ PROVIDER_ENV_VARS: dict[str, str] = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "google": "GOOGLE_API_KEY",
+    "groq": "GROQ_API_KEY",
 }
 
 # ──────────────────────────────────────────────────────────────────

@@ -456,6 +456,36 @@ def resolve_role_endpoint(project_path: str | Path, role: str) -> dict[str, str]
     }
 
 
+@implements("COM-960")
+def configured_local_endpoints(project_path: str | Path) -> dict[str, dict[str, str]]:
+    """Every valid ``local_endpoints`` entry declared in ``local.yaml``."""
+    import yaml
+
+    path = Path(project_path) / "local.yaml"
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+    endpoints = data.get("local_endpoints") if isinstance(data, dict) else None
+    if not isinstance(endpoints, dict):
+        return {}
+    result: dict[str, dict[str, str]] = {}
+    for role_name, entry in endpoints.items():
+        if not isinstance(entry, dict):
+            continue
+        base_url = str(entry.get("base_url") or "").strip()
+        model = str(entry.get("model") or "").strip()
+        if base_url and model:
+            result[str(role_name)] = {
+                "base_url": base_url,
+                "model": model,
+                "api_key": str(entry.get("api_key") or ""),
+            }
+    return result
+
+
 @implements("COM-194")
 def build_provider_for_role(
     project_path: str | Path,

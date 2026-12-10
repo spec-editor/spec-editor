@@ -153,6 +153,10 @@ def require_usable_model_pool(path: str, *, core_only: bool = False) -> None:
     entries, rejected = state
     if entries and len(rejected) < len(entries):
         return
+    from src.providers.factory import configured_local_endpoints
+
+    if configured_local_endpoints(Path(path).resolve()):
+        return
     reason = (
         "the model pool rejects every record of llm.models"
         if entries

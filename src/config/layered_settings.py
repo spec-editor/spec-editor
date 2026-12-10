@@ -118,6 +118,7 @@ PROJECT_KEYS = frozenset(
         "project_path",
         "project_slug",
         "llm",
+        "local_endpoints",
         "channels",
         "breakpoints",
         "delivery",
