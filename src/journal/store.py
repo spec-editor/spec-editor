@@ -1066,9 +1066,10 @@ def connect_op_store(
     if getattr(conn, "schema_ready", False):
         return conn
     conn.execute("PRAGMA journal_mode = WAL")
-    # COM-1059: no fsync per op batch, or a burst stalls the journal's commits
-    # on the same disk; only a power loss can lose the last operation events.
-    conn.execute("PRAGMA synchronous = NORMAL")
+    # COM-1059: no fsync on op-event writes or WAL auto-checkpoints, or a burst
+    # stalls the journal's commits on the same disk; only a power loss can lose
+    # the last operation telemetry events.
+    conn.execute("PRAGMA synchronous = OFF")
     conn.execute(_OP_EVENTS_DDL)
     have = {r[1] for r in conn.execute("PRAGMA table_info(op_events)")}
     for name, decl in OP_EVENT_COLUMNS:

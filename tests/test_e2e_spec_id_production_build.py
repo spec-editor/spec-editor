@@ -122,8 +122,10 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 20.0) -> bool:
     return False
 
 
-def _start_mcp(project_path: str, mcp_port: int) -> subprocess.Popen:
-    return start_mcp_http(project_path, mcp_port)
+def _start_mcp(
+    project_path: str, mcp_port: int, *, ui_port: int | None = None
+) -> subprocess.Popen:
+    return start_mcp_http(project_path, mcp_port, ui_port=ui_port)
 
 
 def _serve_built_ui(port: int) -> subprocess.Popen:
@@ -177,11 +179,14 @@ def test_production_build_renders_spec_id_markers(tmp_path: Path) -> None:
         )
 
     project = build_project(tmp_path / "spec-id-built-project")
+    from src.config.project_identity import load_project_identity
+
+    project_key = load_project_identity(project).key
     observed: list[dict] = []
     mcp_port = _free_port()
     web_port = _free_port()
 
-    mcp_proc = _start_mcp(str(project), mcp_port)
+    mcp_proc = _start_mcp(str(project), mcp_port, ui_port=web_port)
     web_proc = None
     try:
         assert _wait_for_http(mcp_port, timeout=15.0), "MCP server didn't start"
@@ -193,7 +198,10 @@ def test_production_build_renders_spec_id_markers(tmp_path: Path) -> None:
             browser = _launch(pw)
             try:
                 page = browser.new_page(viewport={"width": 1400, "height": 900})
-                page.add_init_script(f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};")
+                page.add_init_script(
+                    f"window.__SPEC_EDITOR_MCP_PORT__={mcp_port};"
+                    f"window.__SPEC_EDITOR_PROJECT_KEY__={project_key!r};"
+                )
                 page.goto(f"http://127.0.0.1:{web_port}/", wait_until="load")
 
                 # The shell's own marker is the first thing the contract

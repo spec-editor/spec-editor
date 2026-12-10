@@ -349,7 +349,7 @@ def worker_port(loopback_listener):
     return allocate_worker_port
 
 
-def start_mcp_http(project_path, port: int):
+def start_mcp_http(project_path, port: int, *, ui_port: int | None = None):
     """Start an HTTP MCP server process on the test project, served by its key.
 
     The server refuses to start without the project key (COM-1361). The
@@ -363,6 +363,8 @@ def start_mcp_http(project_path, port: int):
     root = str(Path(__file__).resolve().parents[1])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (root, env.get("PYTHONPATH")) if p)
+    if ui_port is not None:
+        env["SPEC_EDITOR_UI_PORT"] = str(ui_port)
     code = (
         "from src.mcp.server import mcp_server; "
         f"mcp_server(key={key!r}, path={str(project_path)!r}, transport='http', "

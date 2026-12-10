@@ -1001,7 +1001,8 @@ def init(
     from src.config.layered_settings import scaffold_project_settings
     from src.providers.role_timeout import init_role_timeout_section
 
-    fast_id, strong_id = _record_ids_for_provider(provider)
+    keeps_registry = (project_path / "config" / "llm.models.yaml").is_file()
+    fast_id, strong_id = _record_ids_for_init(project_path, provider, keeps_registry)
     init_roles = {
         **{r.name: {"llm": {"model": fast_id}} for r in init_method.roles},
         _REENGINEER_ROLE: {"llm": {"model": strong_id, "effort": "high"}},
@@ -1028,7 +1029,6 @@ def init(
         )
     else:
         _fill_empty_roles(project_path, init_roles)
-    keeps_registry = (project_path / "config" / "llm.models.yaml").is_file()
     _scaffold_working_project(
         project_path,
         seed_model=seed_model,
@@ -1305,6 +1305,31 @@ def _record_ids_for_provider(provider: str) -> tuple[str, str]:
     if is_subscription_provider(provider):
         return "subscription-fast", "subscription-strong"
     return "default-fast", "default-strong"
+
+
+def _record_ids_for_init(
+    project_path: Path, provider: str, keeps_registry: bool
+) -> tuple[str, str]:
+    """Resolve (fast_id, strong_id), respecting a kept ``config/llm.models.yaml``."""
+    fast_id, strong_id = _record_ids_for_provider(provider)
+    if not keeps_registry:
+        return fast_id, strong_id
+    try:
+        from src.providers.model_registry import load_registry
+
+        registry = load_registry(
+            project_path / "config" / "llm.models.yaml", use_cache=False
+        )
+        ids = [m.id for m in registry.models]
+    except Exception:
+        return fast_id, strong_id
+    if not ids:
+        return fast_id, strong_id
+    if fast_id not in ids:
+        fast_id = _FAST_RECORD if _FAST_RECORD in ids else ids[0]
+    if strong_id not in ids:
+        strong_id = "subscription-strong" if "subscription-strong" in ids else ids[-1]
+    return fast_id, strong_id
 
 
 def _init_local_llm_settings(
