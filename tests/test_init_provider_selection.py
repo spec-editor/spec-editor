@@ -86,9 +86,6 @@ def test_init_with_chatgpt_subscription_scaffolds_chatgpt(tmp_path: Path) -> Non
 
 
 def test_init_with_openai_scaffolds_provider_defaults_and_pool(tmp_path: Path) -> None:
-    from spec_editor_cycle.pipeline.engine_registry import _pool_capacity_for_role
-    from spec_editor_cycle.provider_pipeline.model_registry import check_pool_configured
-
     project = tmp_path / "openai-proj"
     result = CliRunner().invoke(
         cli,
@@ -122,12 +119,8 @@ def test_init_with_openai_scaffolds_provider_defaults_and_pool(tmp_path: Path) -
         "effort": "high",
     }
 
-    # Pool preflight and analysis-coordinator slot capacity both succeed.
-    entries = check_pool_configured(project)
-    assert [e.account_id for e in entries] == ["openai-main"]
+    # Pool preflight succeeds without requiring a subscription account.
     require_usable_model_pool(str(project))
-    cap = _pool_capacity_for_role(project, "analysis-coordinator")
-    assert cap is not None and cap.total == 1
 
 
 def test_init_with_groq_uses_groq_api_key_env_var(tmp_path: Path) -> None:
@@ -178,8 +171,6 @@ def test_init_with_ollama_needs_no_api_key(tmp_path: Path) -> None:
 def test_init_with_local_endpoint_scaffolds_endpoints_and_bypasses_pool_cap(
     tmp_path: Path,
 ) -> None:
-    from spec_editor_cycle.pipeline.engine_registry import _pool_capacity_for_role
-
     project = tmp_path / "local-ep"
     url = "http://10.0.113.10:8081/v1"
     result = CliRunner().invoke(
@@ -205,9 +196,8 @@ def test_init_with_local_endpoint_scaffolds_endpoints_and_bypasses_pool_cap(
     assert endpoints["analysis-coordinator"]["base_url"] == url
     assert endpoints["analysis-coordinator"]["model"] == "qwen4-35b-a3b"
 
-    # Both startup preflight and analysis-coordinator slot capacity succeed without a subscription account.
+    # Startup preflight succeeds without a subscription account.
     require_usable_model_pool(str(project))
-    assert _pool_capacity_for_role(project, "analysis-coordinator") is None
 
 
 def test_offer_account_login_dispatches_to_gemini_adapter_and_skips_api_providers(

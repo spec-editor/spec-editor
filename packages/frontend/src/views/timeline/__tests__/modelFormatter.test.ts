@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -89,7 +90,9 @@ describe("model formatter", () => {
   it("reads canonical, raw and alias names from the real registry API", () => {
     // Keep filesystem paths out of Vite's browser asset URL transformation.
     const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../..");
-    const { status, stdout, stderr, error } = spawnSync(`${projectRoot}/.venv/bin/python`, ["-c", `
+    const venvPython = `${projectRoot}/.venv/bin/python`;
+    const pythonBin = existsSync(venvPython) ? venvPython : "python3";
+    const { status, stdout, stderr, error } = spawnSync(pythonBin, ["-c", `
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

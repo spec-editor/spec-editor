@@ -181,3 +181,69 @@ def test_projection_writes_have_one_owner_across_keys(tmp_path, monkeypatch):
             second.join(5)
     assert not first.is_alive() and not second.is_alive() and not errors
     assert second_entered.is_set()
+
+
+def test_projection_read_ignores_provisional_pending_telemetry(tmp_path):
+    """Pending telemetry (wait_on_read=False) must not advance _READ_VIEWS past
+    the committed journal head and force full re-folds on subsequent reads."""
+    from src.journal.models import JournalEvent, now_ts
+
+    writer = JournalWriter(tmp_path)
+    first = writer.append("run/start", {}, run_id="first")
+    reader = JournalReader(tmp_path)
+    cache = ProjectionCache(tmp_path)
+    projection = PROJECTIONS["run_metrics"]
+    pending = JournalEvent(
+        seq=1, ts=now_ts(), kind="mcp/tool_called", payload={"tool": "projection_get"}
+    )
+    store.add_pending(tmp_path, pending, wait_on_read=False)
+    try:
+        state_1 = cache.read_projection_in_memory(projection, reader)
+        live_key = (str(tmp_path.resolve()), "run_metrics")
+        assert state_1["last_seq"] == first.seq
+        assert cache_module._READ_VIEWS[live_key][2] == first.seq
+        assert cache.last_restore["tail_events"] == first.seq
+
+        state_2 = cache.read_projection_in_memory(projection, reader)
+        assert state_2 is state_1
+        assert cache.last_restore["tail_events"] == 0
+        assert not cache.last_restore["full_fold"]
+    finally:
+        store.discard_pending(tmp_path, pending)
+
+
+def test_projection_read_waits_for_own_events_before_cached_fast_return(tmp_path):
+    """A thread that queued its own wait_on_read=True event must wait before
+    taking the warm-cache fast return so it never reads stale state."""
+    import threading
+    import time
+
+    from src.journal.models import JournalEvent, now_ts
+
+    writer = JournalWriter(tmp_path)
+    first = writer.append("run/start", {}, run_id="first")
+    reader = JournalReader(tmp_path)
+    cache = ProjectionCache(tmp_path)
+    projection = PROJECTIONS["run_metrics"]
+
+    # Warm the cache at first.seq.
+    warm = cache.read_projection_in_memory(projection, reader)
+    assert warm["last_seq"] == first.seq
+
+    # Queue an own event (wait_on_read=True) and commit it from a background thread.
+    own = JournalEvent(seq=1, ts=now_ts(), kind="run/start", run_id="second")
+    store.add_pending(tmp_path, own, wait_on_read=True)
+
+    def _commit_own():
+        time.sleep(0.03)
+        writer.append("run/start", {}, run_id="second")
+        store.discard_pending(tmp_path, own)
+
+    t = threading.Thread(target=_commit_own)
+    t.start()
+    try:
+        fresh = cache.read_projection_in_memory(projection, reader)
+        assert fresh["last_seq"] == first.seq + 1
+    finally:
+        t.join(5)
+        store.discard_pending(tmp_path, own)

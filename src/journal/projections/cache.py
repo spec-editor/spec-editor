@@ -799,6 +799,7 @@ class ProjectionCache:
             "write_ms": 0.0,
             "gc_ms": 0.0,
         }
+        store.wait_for_own_events(self._project_path)
         if reader.last_seq() <= cached_last_seq:
             if save and self.stored_last_seq(projection.key) < cached_last_seq:
                 self._save(projection, state, cached_last_seq)
@@ -819,12 +820,15 @@ class ProjectionCache:
                 state, cached_last_seq = view[1:]
                 self.last_restore["restored_from_seq"] = cached_last_seq
                 self.last_restore["full_fold"] = cached_last_seq == 0
+                if reader.last_seq() <= cached_last_seq:
+                    return state
         rebuild = cached_last_seq == 0
         if slot_missing and rebuild:
             # first-append fingerprint) is journaled before the fold, so the
             # saved rows cover it and a row read right after the save finds the
             # projection current instead of a journal head past its rows.
             self._report_missing_slot(projection.key)
+        fold_head = reader.last_seq()
         if cold_min_seq is not None and cold_since_ts is not None:
             raise ValueError("Choose cold_min_seq or cold_since_ts, not both")
         if rebuild and cold_since_ts is None and cold_min_seq is None:
@@ -847,6 +851,8 @@ class ProjectionCache:
         def _counting(evs: Iterable[JournalEvent]) -> Iterator[JournalEvent]:
             nonlocal saw_new_event, count
             for event in evs:
+                if event.seq > fold_head:
+                    continue
                 saw_new_event = True
                 count += 1
                 yield event

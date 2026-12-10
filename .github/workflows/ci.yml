@@ -137,6 +137,7 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
@@ -547,6 +548,19 @@ jobs:
         # file collected as a page fails "Collecting page data" with no
         # indication of why (SRC-BUG-105) unless this catches it first.
         run: node scripts/check-frontend-test-placement.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the core + Playwright Chromium
+        # modelFormatter.test.ts calls the Python registry API, and the smoke
+        # check below serves the export just built above and drives it with a
+        # real browser against a real MCP server, so both need Python core and
+        # Chromium installed. Without them the smoke test skips itself, which
+        # here would mean the production half of REQ-006 is checked by nobody.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" playwright
+          python -m playwright install --with-deps chromium
       - name: Frontend unit suite (REQ-006 markup tests included)
         # The step above runs the check once, over this tree. This runs the
         # suites that pin the check itself: `specIdMarkup.test.ts` breaks the
@@ -567,19 +581,6 @@ jobs:
         # contract broken where it matters. `out/` exists now, so the check
         # picks it up without being told.
         run: node scripts/check-spec-id-markup.mjs
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install the core + Playwright Chromium
-        # The smoke check below serves the export just built above and
-        # drives it with a real browser against a real MCP server, so it
-        # needs both the Python package and a Chromium. Without them the
-        # test skips itself, which here would mean the production half of
-        # REQ-006 is checked by nobody.
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" playwright
-          python -m playwright install --with-deps chromium
       - name: The markers reach the DOM of the production build (REQ-006)
         # The grep above proves the ids are still somewhere in the chunks;
         # this proves they are still attributes on rendered nodes.
@@ -682,6 +683,14 @@ jobs:
           node-version: "22"
       - name: Install wasm-bindgen-cli 0.2.129
         run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Install host frontend dependencies for harness build
+        working-directory: packages/frontend
+        run: npm ci
+      - name: Install Atlas dependencies and Playwright Chromium
+        working-directory: plugins/atlas
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       - name: Atlas build and tests
         env:
           VIZ_HARNESS_PORT: "5401"

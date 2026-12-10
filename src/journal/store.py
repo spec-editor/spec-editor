@@ -531,6 +531,7 @@ class _SharedConnection(sqlite3.Connection):
         # Absolute, so a later change of directory does not read as a removed file (COM-2765).
         self._journal_file = os.path.abspath(self._journal_path)
         self._write_queue: _FifoLock | None = None
+        self.schema_ready: bool = False
         super().__init__(*args, **kwargs)
 
     def _leave_write_queue(self, force: bool = False) -> None:
@@ -1062,6 +1063,8 @@ def connect_op_store(
 
     ensure_store_version(path, OP_STORE_VERSION)
     conn = open_journal_connection(path)
+    if getattr(conn, "schema_ready", False):
+        return conn
     conn.execute("PRAGMA journal_mode = WAL")
     # COM-1059: no fsync per op batch, or a burst stalls the journal's commits
     # on the same disk; only a power loss can lose the last operation events.
@@ -1078,6 +1081,8 @@ def connect_op_store(
     )
     conn.execute("CREATE INDEX IF NOT EXISTS op_events_run ON op_events (run_id, seq)")
     conn.execute("CREATE INDEX IF NOT EXISTS op_events_ts ON op_events (ts)")
+    if isinstance(conn, _SharedConnection):
+        conn.schema_ready = True
     return conn
 
 

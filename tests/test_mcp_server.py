@@ -3427,15 +3427,17 @@ def test_get_methodology_project_path_within_1s(tmp_path: Path, monkeypatch):
     from src.storage.filesystem import FilesystemStorage, shared_storage
 
     monkeypatch.setenv("SPEC_EDITOR_FINGERPRINT_REUSE_MS", "60000")
-    _make_storage(tmp_path)
+    storage = _make_storage(tmp_path)
     handler = MCPHandler(project_path=tmp_path, writable=False)
     args = {"name": "get_methodology", "arguments": {"project_path": str(tmp_path)}}
     handler._dispatch_tool(args)  # build the project state
     walks = []
     real = FilesystemStorage._fingerprint_aspects
+    target_aspects = storage._aspects_path.resolve()
 
     def counting(self, *a, **kw):
-        walks.append(self._aspects_path)
+        if self._aspects_path.resolve() == target_aspects:
+            walks.append(self._aspects_path)
         return real(self, *a, **kw)
 
     monkeypatch.setattr(FilesystemStorage, "_fingerprint_aspects", counting)
@@ -3548,9 +3550,11 @@ def test_hot_calls_not_twice_slower(tmp_path: Path, monkeypatch):
     drain_op_events()
     walks = []
     real = FilesystemStorage._fingerprint_aspects
+    target_aspects = storage._aspects_path.resolve()
 
     def counting(self, *a, **kw):
-        walks.append(self._aspects_path)
+        if self._aspects_path.resolve() == target_aspects:
+            walks.append(self._aspects_path)
         return real(self, *a, **kw)
 
     monkeypatch.setattr(FilesystemStorage, "_fingerprint_aspects", counting)
