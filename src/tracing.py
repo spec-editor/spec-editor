@@ -1807,6 +1807,7 @@ def stamp_event_origin(operation: str | None, fields: dict[str, Any]) -> str:
 
 
 _build_revision_cache: list[str] = []
+_resolved_file_cache: tuple[str, Path] | None = None
 
 
 @implements("COM-2523", "COM-2523.stamp_build_revision", silent=True)
@@ -1820,6 +1821,7 @@ def stamp_build_revision() -> str:
 
 
     """
+    global _resolved_file_cache
     env = os.environ.get("SPEC_EDITOR_REVISION", "").strip()
     if env:
         return env
@@ -1827,7 +1829,12 @@ def stamp_build_revision() -> str:
     # get no SPEC_EDITOR_REVISION and a pinned build has no .git, so every event said
     # "unknown". A pinned build lives in <builds>/<project>/revisions/<revision>/src/: that
     # directory name is the revision delivery/blue-promoted records.
-    here = Path(__file__).resolve()
+    cached_file = _resolved_file_cache
+    if cached_file is None or cached_file[0] != __file__:
+        here = Path(__file__).resolve()
+        _resolved_file_cache = (__file__, here)
+    else:
+        here = cached_file[1]
     if here.parent.name == "src" and here.parents[2].name == "revisions":
         return here.parents[1].name
     if not _build_revision_cache:
@@ -2529,6 +2536,7 @@ def report_dropped_events() -> None:
 _OP_EVENT_RATE_CAP = 2000  # op events per minute per process (COM-1064)
 _OP_EVENT_PRODUCER_YIELD = 100
 _OP_EVENT_BATCH = 500
+_OP_EVENT_COALESCE_S = 0.005
 _op_event_producer = threading.local()
 _rate_lock = threading.Lock()
 _rate_window = [0.0, 0, False]  # minute start, admitted in minute, overflow stored
@@ -2581,16 +2589,30 @@ def _op_event_loop(
     """
     stopping = False
     while not stopping:
-        items = [events.get()]
-        while len(items) < _OP_EVENT_BATCH and _OP_EVENT_STOP not in items:
-            try:
-                items.append(events.get_nowait())
-            except queue.Empty:
-                break
-        if _OP_EVENT_STOP in items:
+        first = events.get()
+        items = [first]
+        if first is not _OP_EVENT_STOP and not callable(first):
+            # COM-1059: coalesce burst events into full batches instead of
+            # committing thousands of tiny 1-3 row WAL transactions.
+            deadline = time.monotonic() + _OP_EVENT_COALESCE_S
+            while len(items) < _OP_EVENT_BATCH:
+                try:
+                    item = events.get_nowait()
+                except queue.Empty:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        item = events.get(timeout=remaining)
+                    except queue.Empty:
+                        break
+                items.append(item)
+                if item is _OP_EVENT_STOP or callable(item):
+                    break
+        if items[-1] is _OP_EVENT_STOP:
             # Everything queued before the stop marker is written, then the thread ends.
             stopping = True
-            items = [item for item in items if item is not _OP_EVENT_STOP]
+            items.pop()
             events.task_done()
         pending = items
         failures = 0

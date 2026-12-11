@@ -1250,16 +1250,24 @@ def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) ->
             payload = record.get("payload")
             if payload is not None and not isinstance(payload, str):
                 payload = json.dumps(payload, default=str)
+            get = record.get
             params.append(
-                tuple(
-                    ts
-                    if k == "ts"
-                    else row_host
-                    if k == "host"
-                    else payload
-                    if k == "payload"
-                    else record.get(k)
-                    for k in OP_EVENT_FIELDS
+                (
+                    ts,
+                    get("element_id"),
+                    get("operation"),
+                    get("event"),
+                    get("level"),
+                    get("message"),
+                    get("run_id"),
+                    get("span_id"),
+                    get("parent_span_id"),
+                    get("outcome"),
+                    get("duration_ms"),
+                    payload,
+                    row_host,
+                    get("signature"),
+                    get("origin"),
                 )
             )
         conn = connect_op_store(project_path)
