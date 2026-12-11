@@ -772,6 +772,7 @@ def test_agent_health_op_event_rate_shown(tmp_path):
 def test_agent_health_wal_size_incident_above_256_mb(tmp_path):
     """
     stores; a WAL above 256 MB raises an incident."""
+    from src import tracing
     from src.journal import store
     from src.mcp import registry_tools
 
@@ -784,7 +785,8 @@ def test_agent_health_wal_size_incident_above_256_mb(tmp_path):
     assert storage["wal_bytes"] == {"journal": 0, "op_events": 256 * 1024 * 1024}
     assert storage["incidents"] == []
 
-    with wal.open("r+b") as fh:
+    tracing._op_event_queue.join()
+    with wal.open("wb") as fh:
         fh.truncate(256 * 1024 * 1024 + 1)
     assert registry_tools.agent_health(tmp_path)["storage"]["incidents"] == ["wal-size"]
     incidents = [e for e in store.load_events(tmp_path) if e.kind == "ops/incident"]

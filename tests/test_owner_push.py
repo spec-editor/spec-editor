@@ -63,10 +63,13 @@ def test_no_channel_one_finding(tmp_path, channels):
     first = _ask(QuestionList(tmp_path), "First?")
     second = _ask(QuestionList(tmp_path), "Second?", source="SRC-2")
 
+    from src import tracing
+
     findings = load_events(
         tmp_path, kinds=["owner_push/no-chat-channel"], as_dicts=True
     )
     assert len(findings) == 1
+    tracing._op_event_queue.join()
     messages = (
         connect_op_store(tmp_path)
         .execute(

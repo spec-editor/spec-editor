@@ -2537,6 +2537,8 @@ _OP_EVENT_RATE_CAP = 2000  # op events per minute per process (COM-1064)
 _OP_EVENT_PRODUCER_YIELD = 100
 _OP_EVENT_BATCH = 500
 _OP_EVENT_COALESCE_S = 0.005
+_OP_EVENT_COALESCE_WINDOW_S = 0.02
+_OP_EVENT_COALESCE_THRESHOLD = 32
 _op_event_producer = threading.local()
 _rate_lock = threading.Lock()
 _rate_window = [0.0, 0, False]  # minute start, admitted in minute, overflow stored
@@ -2588,27 +2590,72 @@ def _op_event_loop(
 
     """
     stopping = False
+    burst_project: Path | None = None
+    burst_window_start = 0.0
+    burst_window_count = 0
     while not stopping:
         first = events.get()
         items = [first]
         if first is not _OP_EVENT_STOP and not callable(first):
-            # COM-1059: coalesce burst events into full batches instead of
-            # committing thousands of tiny 1-3 row WAL transactions.
-            deadline = time.monotonic() + _OP_EVENT_COALESCE_S
             while len(items) < _OP_EVENT_BATCH:
                 try:
                     item = events.get_nowait()
                 except queue.Empty:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    try:
-                        item = events.get(timeout=remaining)
-                    except queue.Empty:
-                        break
+                    break
                 items.append(item)
                 if item is _OP_EVENT_STOP or callable(item):
                     break
+            now = time.monotonic()
+            first_project = first[0]
+            if (
+                first_project != burst_project
+                or now - burst_window_start >= _OP_EVENT_COALESCE_WINDOW_S
+            ):
+                burst_project = first_project
+                burst_window_start = now
+                burst_window_count = 0
+            burst_window_count += len(items)
+            # COM-1059: isolated events and warn/error records flush immediately
+            # (0 ms delay); once a single-project burst is underway, coalesce
+            # briefly into larger WAL transactions.
+            has_urgent = any(
+                isinstance(it, tuple)
+                and it[1].get("level") in ("warn", "warning", "error")
+                for it in items
+            )
+            if (
+                not has_urgent
+                and burst_window_count >= _OP_EVENT_COALESCE_THRESHOLD
+                and len(items) < _OP_EVENT_BATCH
+                and items[-1] is not _OP_EVENT_STOP
+                and not callable(items[-1])
+            ):
+                deadline = now + _OP_EVENT_COALESCE_S
+                while len(items) < _OP_EVENT_BATCH:
+                    try:
+                        item = events.get_nowait()
+                    except queue.Empty:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            item = events.get(timeout=remaining)
+                        except queue.Empty:
+                            break
+                    items.append(item)
+                    burst_window_count += 1
+                    if (
+                        item is _OP_EVENT_STOP
+                        or callable(item)
+                        or (
+                            isinstance(item, tuple)
+                            and (
+                                item[0] != first_project
+                                or item[1].get("level") in ("warn", "warning", "error")
+                            )
+                        )
+                    ):
+                        break
         if items[-1] is _OP_EVENT_STOP:
             # Everything queued before the stop marker is written, then the thread ends.
             stopping = True
