@@ -98,3 +98,64 @@ def test_live_mark_of_old_fingerprint_keeps_point_armed(point, tmp_path):
     assert [m["code_fingerprint"] for m in _marks(tmp_path, "live")] == ["old-code"]
     assert result["refreshed"] == {}
     assert tracing._armed_state[base + tracing._OK] == 1
+
+
+def test_record_observation_marks_max_events_advances_incrementally(point, tmp_path):
+    """Chunked max_events drains op_events incrementally without losing or duplicating marks."""
+    base, fingerprint = point
+    _observe(
+        tmp_path,
+        "verification_copy",
+        fingerprint,
+        "trace-1",
+        "2026-11-21T10:00:00+00:00",
+    )
+    _observe(tmp_path, "live", fingerprint, "trace-2", "2026-11-21T10:05:00+00:00")
+
+    first = record_observation_marks(tmp_path, max_events=1)
+    assert first["read"] == 1
+    assert [m["level"] for m in _marks(tmp_path)] == ["verification_copy"]
+    assert tracing._armed_state[base + tracing._OK] == 1
+
+    second = record_observation_marks(tmp_path, max_events=1)
+    assert second["read"] == 1
+    assert {m["level"] for m in _marks(tmp_path)} == {"verification_copy", "live"}
+    assert tracing._armed_state[base + tracing._OK] == 0
+
+    third = record_observation_marks(tmp_path, max_events=1)
+    assert third["read"] == 0
+
+
+def test_flush_observation_marks_end_to_end(monkeypatch, tmp_path):
+    """Calling an armed operation then flush_observation_marks writes op_events, marks, and disarms."""
+    from src.services.observation_marks import flush_observation_marks
+
+    monkeypatch.setattr(store, "_native_receiver", None)
+    monkeypatch.setattr(tracing, "_model_has_operation", lambda e, o: True)
+    monkeypatch.setattr(tracing, "_model_has_element", lambda *a, **k: True)
+    monkeypatch.setenv("SPEC_EDITOR_EVENT_ORIGIN", "live")
+    tracing.bind_from_args_or_env(str(tmp_path))
+
+    @tracing.implements("COM-9992.flushed_live")
+    def _sample() -> int:
+        return 42
+
+    base = _sample.__armed_index__
+    tracing.refresh_armed_state({"COM-9992.flushed_live:ok": 1})
+    try:
+        assert _sample() == 42
+        result = flush_observation_marks(tmp_path)
+        assert result["flushed"] >= 1
+        assert result["recorded"] >= 1
+        live = [
+            m
+            for m in read_observation_marks(tmp_path, "live")
+            if m["element_id"] == "COM-9992" and m["operation"] == "flushed_live"
+        ]
+        assert len(live) == 1
+        assert live[0]["code_fingerprint"] == tracing.current_code_fingerprint(
+            "COM-9992.flushed_live"
+        )
+        assert tracing._armed_state[base + tracing._OK] == 0
+    finally:
+        tracing._operation_registry.pop("COM-9992.flushed_live", None)

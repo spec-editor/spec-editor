@@ -112,3 +112,71 @@ def test_bind_listener_first(monkeypatch: pytest.MonkeyPatch, loopback_listener)
     finally:
         for http_server in bound:
             http_server.server_close()
+
+
+def test_observation_marks_thread_stops_on_server_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Exiting mcp_server stops the observation-marks daemon thread promptly."""
+    from src.journal import store as journal_store
+    from src.mcp import gc_maintain, loop_down
+    from src.services import observation_marks
+
+    monkeypatch.setenv("SPEC_EDITOR_COPY", "green")
+    monkeypatch.setattr(server, "MCPHandler", lambda **_: object())
+    real_bind = server.bind_http_server
+    bound: list = []
+
+    def bind(host, port, project_path=None):
+        srv = real_bind(host, port, project_path)
+        bound.append(srv)
+        return srv
+
+    obs_threads: list[threading.Thread] = []
+    loop_entered = threading.Event()
+
+    def fake_refresh(_project_path):
+        obs_threads.append(threading.current_thread())
+        loop_entered.set()
+        return {}
+
+    monkeypatch.setattr(server, "bind_http_server", bind)
+    monkeypatch.setattr(server, "_start_plugin_services", lambda *_: None)
+    monkeypatch.setattr(server, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(server, "_run_warmup_reporting_crash", lambda *_: None)
+    monkeypatch.setattr(server, "hold_until_running", lambda _p, fn: fn)
+    monkeypatch.setattr(server, "_record_engine_url", lambda *_: None)
+    monkeypatch.setattr(loop_down, "start_loop_down_watch", lambda *_: None)
+    monkeypatch.setattr(journal_store, "run_hourly_archive", lambda *_: None)
+    monkeypatch.setattr(gc_maintain, "collect_if_idle", lambda: False)
+    monkeypatch.setattr(
+        "src.config.project_registry.record_project_port", lambda *_, **__: None
+    )
+    monkeypatch.setattr("src.tracing.bind_process_project", lambda *_: None)
+    monkeypatch.setattr("src.tracing.resolve_native_core", lambda *_, **__: None)
+    monkeypatch.setattr(
+        "src.config.release_config_check.refuse_unloadable_config",
+        lambda *_, **__: None,
+    )
+    monkeypatch.setattr(
+        observation_marks, "refresh_armed_from_live_marks", fake_refresh
+    )
+    monkeypatch.setattr(
+        observation_marks, "flush_observation_marks", lambda *_, **__: {}
+    )
+    monkeypatch.setattr(
+        server,
+        "run_with_auto_restart",
+        lambda _run: loop_entered.wait(timeout=5),
+    )
+
+    try:
+        server.mcp_server(str(tmp_path), transport="http", port=0, key="obs-marks-test")
+        assert loop_entered.is_set()
+        assert len(obs_threads) == 1
+        assert obs_threads[0].name == "observation-marks"
+        obs_threads[0].join(timeout=2.0)
+        assert not obs_threads[0].is_alive()
+    finally:
+        for http_server in bound:
+            http_server.server_close()

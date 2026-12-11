@@ -1031,6 +1031,7 @@ def mcp_server(
 
         start_duty_loop(project_path)
 
+    obs_marks_stop = threading.Event()
     if project_path is not None:
         from src.journal.store import (
             claim_journal_writer,
@@ -1057,6 +1058,40 @@ def mcp_server(
 
             threading.Thread(
                 target=_drain_spill_loop, name="journal-spill-drain", daemon=True
+            ).start()
+        if transport == "http":
+
+            def _observation_marks_loop() -> None:
+                from src.services.observation_marks import (
+                    OBSERVATION_MARKS_INTERVAL_S,
+                    flush_observation_marks,
+                    refresh_armed_from_live_marks,
+                )
+
+                if obs_marks_stop.is_set():
+                    return
+                try:
+                    refresh_armed_from_live_marks(project_path)
+                except Exception:
+                    _server_attr("logger", logger).warning(
+                        "observation_marks_startup_refresh_failed", exc_info=True
+                    )
+                while not obs_marks_stop.wait(OBSERVATION_MARKS_INTERVAL_S):
+                    try:
+                        flush_observation_marks(
+                            project_path,
+                            record_marks=not is_green(),
+                            refresh=True,
+                        )
+                    except Exception:
+                        _server_attr("logger", logger).warning(
+                            "observation_marks_cycle_failed", exc_info=True
+                        )
+
+            threading.Thread(
+                target=hold_fn(project_path, _observation_marks_loop),
+                name="observation-marks",
+                daemon=True,
             ).start()
         if transport == "http" and not is_green():
 
@@ -1110,6 +1145,7 @@ def mcp_server(
                 )
             )
         finally:
+            obs_marks_stop.set()
             record_url(key, project_path, None)
     elif transport == "socket":
         socket_runner = _server_attr("_run_socket_server", _run_socket_server)

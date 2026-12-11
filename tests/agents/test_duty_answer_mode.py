@@ -216,3 +216,57 @@ def test_duty_projection_loads_after_round_limit_handover_and_duty_proposes(
         tmp_path, "duty"
     )  # raised ProjectionGetError('question') before the fix
     assert state["actions"][0]["outcome"] == "human-escalation"
+
+
+def test_round_limit_handover_preserves_cause_and_does_not_loop(
+    bound_project, tmp_path
+):
+    """A 3c handover with context['cause'] must not trigger duty/reevaluate on subsequent passes."""
+    from src.journal.reader import JournalReader
+
+    ql = QuestionList(tmp_path)
+    q = ql.ask(
+        "analysis-coordinator",
+        "Analysis refused by cross-validation: 1 coverage. Accumulated validator remarks (2): x",
+        options=["retry", "accept"],
+        audience="team",
+        category="technical",
+        context={"cause": "SRC-1: coverage failed"},
+    )
+    operator_on_duty.run_duty_proposals(ql)
+    operator_on_duty.run_duty_proposals(ql)
+    operator_on_duty.run_duty_proposals(ql)
+
+    events = list(
+        JournalReader(tmp_path).iter_events(kinds=["duty/escalated", "duty/reevaluate"])
+    )
+    escalated = [e for e in events if e.kind == "duty/escalated"]
+    reevaluated = [e for e in events if e.kind == "duty/reevaluate"]
+    assert len(escalated) == 1
+    assert len(reevaluated) == 0
+
+    # Changing the cause still triggers one re-evaluation and one fresh handover.
+    current = next(x for x in ql.list_open() if x.id == q.id)
+    assert current.context["proposal"]["cause"] == "SRC-1: coverage failed"
+    ql._store.update(
+        q.id, context={**current.context, "cause": "SRC-1: new coverage remark"}
+    )
+    operator_on_duty.run_duty_proposals(ql)
+    events_after = list(
+        JournalReader(tmp_path).iter_events(kinds=["duty/escalated", "duty/reevaluate"])
+    )
+    assert sum(1 for e in events_after if e.kind == "duty/reevaluate") == 1
+    assert sum(1 for e in events_after if e.kind == "duty/escalated") == 2
+
+
+def test_delivery_doc_verification_traceback_not_classified_as_3c():
+    """A delivery verification escalation whose traceback mentions cross-validation is not class 3c."""
+    q = Question(
+        agent="delivery-coordinator",
+        question=(
+            "[team:delivery][COM-2924] document verification failed 2 times in a row "
+            "(E   _ValidationBlocked: analysis blocked by cross-validation)"
+        ),
+        context={"kind": "doc_verification_park", "element_id": "COM-2924"},
+    )
+    assert operator_on_duty.classify_escalation(q) is None

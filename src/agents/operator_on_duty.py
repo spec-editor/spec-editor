@@ -168,7 +168,13 @@ def classify_escalation(question: Question) -> str | None:
     Class 3a-3g of an escalation question, or None when no class fits.
     """
     text = (question.question or "").lower()
+    ctx_kind = (question.context or {}).get("kind")
+    is_delivery_question = ctx_kind == "doc_verification_park" or text.startswith(
+        "[team:delivery]"
+    )
     for cls, markers, _answer in _CLASSES:
+        if is_delivery_question and cls in ("3c0", "3c"):
+            continue
         if any(m in text for m in markers):
             return cls
     return None
@@ -321,6 +327,7 @@ def propose_escalation_answer(
         "evidence": evidence,
         "cost_usd": cost_usd,
         "confidence": confidence,
+        "cause": (q.context or {}).get("cause"),
     }
     ql._store.update(
         q.id,
@@ -1113,7 +1120,11 @@ def _hand_over_round_limit(ql: QuestionList, q: Question, rounds: int | None) ->
         q.id,
         context={
             **q.context,
-            "proposal": {"escalated": True, "class": "3c"},
+            "proposal": {
+                "escalated": True,
+                "class": "3c",
+                "cause": (q.context or {}).get("cause"),
+            },
             "note": note,
         },
     )

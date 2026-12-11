@@ -41,20 +41,28 @@ def marks_db_path(project_path: str | Path) -> Path:
     return op_db_path(project_path).parent / MARKS_DB
 
 
+_FETCH_BATCH_SIZE = 10_000
+OBSERVATION_MARKS_INTERVAL_S = 5.0
+
+
 def _connect(project_path: str | Path) -> sqlite3.Connection:
     path = marks_db_path(project_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     for statement in _DDL:
         conn.execute(statement)
     return conn
 
 
 def _fingerprint(address: str, payload: str | None) -> str:
-    try:
-        stamped = json.loads(payload).get("code_fingerprint") if payload else None
-    except (ValueError, AttributeError):
-        stamped = None
+    stamped = None
+    if payload and "code_fingerprint" in payload:
+        try:
+            stamped = json.loads(payload).get("code_fingerprint")
+        except (ValueError, AttributeError):
+            stamped = None
     if stamped:
         return str(stamped)
     base = tracing._point_index.get(address)
@@ -66,7 +74,10 @@ def _fingerprint(address: str, payload: str | None) -> str:
 
 @implements("COM-2628.record_observation_marks", "COM-2628", silent=True)
 def record_observation_marks(
-    project_path: str | Path, *, refresh: bool = True
+    project_path: str | Path,
+    *,
+    refresh: bool = True,
+    max_events: int | None = None,
 ) -> dict[str, Any]:
     """Record the operation events after the cursor as marks, one per level (COM-2628).
 
@@ -75,45 +86,78 @@ def record_observation_marks(
     Returns the events read, the marks recorded, the new cursor and the refreshed points.
     """
     conn = _connect(project_path)
+    total_read = 0
+    recorded = 0
     try:
         row = conn.execute(
             "SELECT seq FROM mark_cursor WHERE name = ?", (_CURSOR,)
         ).fetchone()
         cursor = row[0] if row else 0
-        events: list[tuple] = []
         op_conn = connect_op_store(project_path, create=False)
         if op_conn is not None:
             try:
-                events = op_conn.execute(
+                query = (
                     "SELECT seq, ts, element_id, operation, outcome, payload, run_id, origin "
-                    "FROM op_events WHERE seq > ? ORDER BY seq",
-                    (cursor,),
-                ).fetchall()
+                    "FROM op_events WHERE seq > ? ORDER BY seq"
+                )
+                params: tuple[Any, ...] = (cursor,)
+                if max_events is not None:
+                    query += " LIMIT ?"
+                    params = (cursor, max_events)
+                op_cur = op_conn.execute(query, params)
+                while True:
+                    batch = op_cur.fetchmany(_FETCH_BATCH_SIZE)
+                    if not batch:
+                        break
+                    total_read += len(batch)
+                    for (
+                        seq,
+                        ts,
+                        element_id,
+                        operation,
+                        outcome,
+                        payload,
+                        run_id,
+                        origin,
+                    ) in batch:
+                        cursor = seq
+                        if not operation or outcome not in tracing._ARMED_OUTCOMES:
+                            continue
+                        if origin not in EVENT_ORIGINS:
+                            continue
+                        fingerprint = _fingerprint(f"{element_id}.{operation}", payload)
+                        recorded += conn.execute(
+                            "INSERT OR IGNORE INTO observation_marks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                element_id,
+                                operation,
+                                outcome,
+                                fingerprint,
+                                origin,
+                                ts,
+                                run_id,
+                            ),
+                        ).rowcount
+                    conn.execute(
+                        "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "
+                        "ON CONFLICT(name) DO UPDATE SET seq = MAX(mark_cursor.seq, excluded.seq)",
+                        (_CURSOR, cursor),
+                    )
+                    conn.commit()
             finally:
                 op_conn.close()
-        recorded = 0
-        for seq, ts, element_id, operation, outcome, payload, run_id, origin in events:
-            cursor = seq
-            if not operation or outcome not in tracing._ARMED_OUTCOMES:
-                continue
-            if origin not in EVENT_ORIGINS:
-                continue
-            fingerprint = _fingerprint(f"{element_id}.{operation}", payload)
-            recorded += conn.execute(
-                "INSERT OR IGNORE INTO observation_marks VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (element_id, operation, outcome, fingerprint, origin, ts, run_id),
-            ).rowcount
-        conn.execute(
-            "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "
-            "ON CONFLICT(name) DO UPDATE SET seq = excluded.seq",
-            (_CURSOR, cursor),
-        )
-        conn.commit()
+        if total_read == 0:
+            conn.execute(
+                "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET seq = MAX(mark_cursor.seq, excluded.seq)",
+                (_CURSOR, cursor),
+            )
+            conn.commit()
     finally:
         conn.close()
     refreshed = refresh_armed_from_live_marks(project_path) if refresh else {}
     return {
-        "read": len(events),
+        "read": total_read,
         "recorded": recorded,
         "cursor": cursor,
         "refreshed": refreshed,
@@ -173,3 +217,23 @@ def refresh_armed_from_live_marks(project_path: str | Path) -> dict[str, int]:
     if names:
         tracing.refresh_armed_state(names)
     return names
+
+
+def flush_observation_marks(
+    project_path: str | Path,
+    *,
+    record_marks: bool = True,
+    refresh: bool = True,
+    max_events: int | None = None,
+) -> dict[str, Any]:
+    """Flush this process's observation buffer and (optionally) consume new marks."""
+    batch = tracing.run_observation_writer(project_path)
+    flushed = len(batch["records"]) if batch else 0
+    if record_marks:
+        result = record_observation_marks(
+            project_path, refresh=refresh, max_events=max_events
+        )
+    else:
+        refreshed = refresh_armed_from_live_marks(project_path) if refresh else {}
+        result = {"read": 0, "recorded": 0, "cursor": None, "refreshed": refreshed}
+    return {"flushed": flushed, **result}

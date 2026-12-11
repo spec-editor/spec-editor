@@ -62,3 +62,61 @@ def test_finish_operation_event_outcome_level_and_reason(monkeypatch):
     assert seen[1][1] == {"reason": "empty rule set"}
     with pytest.raises(ValueError):
         tracing.finish_operation_event("op/finished", "refused", "m")
+
+
+def test_rollup_migrates_legacy_11_column_table(tmp_path):
+    """Legacy op_daily_rollup tables without first_ts migrate in place with explicit columns."""
+    conn = store.connect_op_store(tmp_path)
+    conn.execute(
+        "CREATE TABLE op_daily_rollup ("
+        "day TEXT NOT NULL, element_id TEXT NOT NULL, operation TEXT NOT NULL, "
+        "runs INTEGER NOT NULL, ok INTEGER NOT NULL, empty INTEGER NOT NULL, "
+        "refused INTEGER NOT NULL, error INTEGER NOT NULL, duration_ms REAL NOT NULL, "
+        "last_ts TEXT NOT NULL, last_outcome TEXT, "
+        "PRIMARY KEY (day, element_id, operation))"
+    )
+    conn.execute(
+        "INSERT INTO op_daily_rollup VALUES "
+        "('2026-12-01', 'COM-OLD', 'op', 1, 1, 0, 0, 0, 2.0, '2026-12-01T05:00:00', 'ok')"
+    )
+    _insert(conn, "2026-12-11T01:00:00", "COM-NEW", "ok", "live")
+    _insert(conn, "2026-12-11T02:00:00", "COM-NEW", "error", "live")
+    conn.commit()
+
+    assert store.rollup_op_events(conn) == 1
+    rows = {
+        r[0]: r[1:]
+        for r in conn.execute(
+            "SELECT element_id, first_ts, last_ts, last_outcome FROM op_daily_rollup"
+        ).fetchall()
+    }
+    assert rows["COM-OLD"] == ("2026-12-01T05:00:00", "2026-12-01T05:00:00", "ok")
+    assert rows["COM-NEW"] == ("2026-12-11T01:00:00", "2026-12-11T02:00:00", "error")
+    conn.close()
+
+
+def test_archive_hot_events_detaches_arch_on_error(tmp_path, monkeypatch):
+    """If rollup raises mid-archive, arch is detached so the next run does not fail with 'database arch is already in use'."""
+    import pytest
+
+    conn = store.connect_op_store(tmp_path)
+    _insert(conn, "2025-01-01T00:00:00+00:00", "COM-1", "ok", "live")
+    conn.commit()
+    conn.close()
+
+    real_rollup = store.rollup_op_events
+    calls = {"n": 0}
+
+    def flaky_rollup(c):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom during rollup")
+        return real_rollup(c)
+
+    monkeypatch.setattr(store, "rollup_op_events", flaky_rollup)
+    with pytest.raises(RuntimeError, match="boom during rollup"):
+        store.archive_hot_events(tmp_path)
+
+    # Next run reuses the pooled connection cleanly without 'database arch is already in use'.
+    moved = store.archive_hot_events(tmp_path)
+    assert moved == 1

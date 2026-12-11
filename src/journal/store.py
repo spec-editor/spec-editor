@@ -1592,8 +1592,21 @@ def rollup_op_events(conn: sqlite3.Connection) -> int:
 
     """
     conn.execute(_ROLLUP_DDL)
+    have_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(op_daily_rollup)").fetchall()
+    }
+    if "first_ts" not in have_cols:
+        conn.execute(
+            "ALTER TABLE op_daily_rollup ADD COLUMN first_ts TEXT NOT NULL DEFAULT ''"
+        )
+        conn.execute(
+            "UPDATE op_daily_rollup SET first_ts = last_ts WHERE first_ts = ''"
+        )
     written = conn.execute(
-        "INSERT OR REPLACE INTO op_daily_rollup SELECT substr(ts, 1, 10), element_id, "
+        "INSERT OR REPLACE INTO op_daily_rollup ("
+        "day, element_id, operation, runs, ok, empty, refused, error, "
+        "duration_ms, first_ts, last_ts, last_outcome"
+        ") SELECT substr(ts, 1, 10), element_id, "
         "operation, COUNT(*), SUM(outcome = 'ok'), SUM(outcome = 'empty'), "
         "SUM(outcome = 'refused'), SUM(outcome = 'error'), "
         "COALESCE(SUM(duration_ms), 0), MIN(ts), MAX(ts), "
@@ -1831,34 +1844,40 @@ def archive_hot_events(project_path: str | Path, hours: float = HOT_EVENT_HOURS)
     assert conn is not None
     try:
         conn.execute("ATTACH DATABASE ? AS arch", [str(archive)])
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS arch.op_events (seq INTEGER PRIMARY KEY, "
-            + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
-            + ")"
-        )
-        have = {r[1] for r in conn.execute("PRAGMA arch.table_info(op_events)")}
-        for name, decl in OP_EVENT_COLUMNS:
-            if name not in have:
-                conn.execute(
-                    f"ALTER TABLE arch.op_events ADD COLUMN {name} "
-                    f"{decl.replace(' NOT NULL', '')}"
-                )
-        rollup_op_events(conn)  # COM-2424: daily counts outlive the hot rows
-        moved, limit = 0, ARCHIVE_BATCH_ROWS
-        governed = _op_hot_bytes(conn)  # measured outside any write transaction
-        while journal_writes_quiet(project_path):
-            began = time.monotonic()
-            over = governed > HOT_STORE_MAX_BYTES
-            n, size = _move_op_rows(conn, None if over else cutoff, limit)
-            held = time.monotonic() - began
-            moved += n
-            governed -= size
-            if n < limit:
-                break
-            if held > ARCHIVE_BATCH_MAX_S / 2:  # keep the next batch well under 100 ms
-                limit = max(1, limit // 2)
-            time.sleep(0)  # lock released: a waiting writer goes first
-        conn.execute("DETACH DATABASE arch")
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS arch.op_events (seq INTEGER PRIMARY KEY, "
+                + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
+                + ")"
+            )
+            have = {r[1] for r in conn.execute("PRAGMA arch.table_info(op_events)")}
+            for name, decl in OP_EVENT_COLUMNS:
+                if name not in have:
+                    conn.execute(
+                        f"ALTER TABLE arch.op_events ADD COLUMN {name} "
+                        f"{decl.replace(' NOT NULL', '')}"
+                    )
+            rollup_op_events(conn)  # COM-2424: daily counts outlive the hot rows
+            moved, limit = 0, ARCHIVE_BATCH_ROWS
+            governed = _op_hot_bytes(conn)  # measured outside any write transaction
+            while journal_writes_quiet(project_path):
+                began = time.monotonic()
+                over = governed > HOT_STORE_MAX_BYTES
+                n, size = _move_op_rows(conn, None if over else cutoff, limit)
+                held = time.monotonic() - began
+                moved += n
+                governed -= size
+                if n < limit:
+                    break
+                if (
+                    held > ARCHIVE_BATCH_MAX_S / 2
+                ):  # keep the next batch well under 100 ms
+                    limit = max(1, limit // 2)
+                time.sleep(0)  # lock released: a waiting writer goes first
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.execute("DETACH DATABASE arch")
         if first_run:
             conn.execute("VACUUM")
         _mark_archive_run(project_path)
@@ -1938,11 +1957,14 @@ def migrate_op_events(project_path: str | Path) -> dict[str, int]:
         if empty:  # ATTACH cannot run inside a transaction
             archive = path.with_name("events_archive.db")
             conn.execute("ATTACH DATABASE ? AS arch", [str(archive)])
+            attached = True
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS arch.op_events (seq INTEGER PRIMARY KEY, "
                 + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
                 + ")"
             )
+        else:
+            attached = False
         conn.execute("BEGIN IMMEDIATE")
         try:
             for name, decl in OP_EVENT_COLUMNS:
@@ -1981,12 +2003,19 @@ def migrate_op_events(project_path: str | Path) -> dict[str, int]:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+        if attached:
+            conn.execute("DETACH DATABASE arch")
+            attached = False
         conn.close()
         op_conn = connect_op_store(project_path)
         assert op_conn is not None
         op_conn.close()  # create the tables and indexes still missing
         return {"columns": added, "populated": populated, "archived": archived}
     finally:
+        if "attached" in locals() and attached:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.execute("DETACH DATABASE arch")
         conn.close()
 
 

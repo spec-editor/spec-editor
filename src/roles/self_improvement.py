@@ -958,9 +958,18 @@ def _ensure_kpi_elements(project_path, role: str, specs: list[dict]) -> dict[str
     for spec in specs:
         kpi_id = f"KPI-{role}-{spec['key']}"
         if kpi_id not in store:
+            formula = spec.get("formula")
+            if isinstance(formula, str) and "role" in formula:
+                import re
+
+                formula = re.sub(
+                    r"(?<=cost_usd\()role(?=\))|(?<=, )role(?=[ )])",
+                    role,
+                    formula,
+                )
             store[kpi_id] = {
                 **{
-                    k: spec[k]
+                    k: (formula if k == "formula" else spec[k])
                     for k in (
                         "formula",
                         "window",
