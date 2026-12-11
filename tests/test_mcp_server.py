@@ -3527,6 +3527,13 @@ def test_hot_calls_not_twice_slower(tmp_path: Path, monkeypatch):
                 status=ElementStatus.DRAFT,
             )
         )
+    # Extra aspect files make an uncached full-tree walk visibly exceed the
+    # recorded baseline even under fast tmpfs + Python coverage instrumentation,
+    # while cached hot calls still skip the walk entirely.
+    extra_dir = storage._aspects_path / "extra"
+    extra_dir.mkdir(parents=True, exist_ok=True)
+    for i in range(300):
+        (extra_dir / f"EXT-{i:03d}.md").write_text("", encoding="utf-8")
     handler = MCPHandler(project_path=tmp_path, writable=False)
     calls = {
         "get_methodology(project_path)": {

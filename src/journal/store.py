@@ -1070,6 +1070,7 @@ def connect_op_store(
     # stalls the journal's commits on the same disk; only a power loss can lose
     # the last operation telemetry events.
     conn.execute("PRAGMA synchronous = OFF")
+    conn.execute("PRAGMA wal_autocheckpoint = 10000")
     conn.execute(_OP_EVENTS_DDL)
     have = {r[1] for r in conn.execute("PRAGMA table_info(op_events)")}
     for name, decl in OP_EVENT_COLUMNS:
@@ -1211,6 +1212,12 @@ def append_op_event(project_path: str | Path, record: dict[str, Any]) -> None:
     append_op_events(project_path, [record])
 
 
+_OP_EVENT_INSERT_SQL = (
+    f"INSERT INTO op_events ({', '.join(OP_EVENT_FIELDS)}) "
+    f"VALUES ({', '.join('?' * len(OP_EVENT_FIELDS))})"
+)
+
+
 @implements("COM-1059")
 def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) -> None:
     """Write a batch of admitted operation events in one transaction.
@@ -1220,31 +1227,47 @@ def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) ->
 
 
     """
-    rows = [{k: record.get(k) for k in OP_EVENT_FIELDS} for record in records]
-    if any(not row["element_id"] or not row["operation"] for row in rows):
-        raise ValueError("op event needs a non-empty element_id and operation")
+    for record in records:
+        if not record.get("element_id") or not record.get("operation"):
+            raise ValueError("op event needs a non-empty element_id and operation")
     try:
         if _native_receiver is not None and _native_receiver.enabled(project_path):
             _native_receiver.append_operations(project_path, records)
             return
         host = None
-        for row in rows:
-            row["ts"] = row["ts"] or datetime.now(UTC).isoformat()
-            if not row["host"]:
+        fallback_ts: str | None = None
+        params: list[tuple[Any, ...]] = []
+        for record in records:
+            ts = record.get("ts")
+            if not ts:
+                if fallback_ts is None:
+                    fallback_ts = datetime.now(UTC).isoformat()
+                ts = fallback_ts
+            row_host = record.get("host")
+            if not row_host:
                 host = host or default_host(project_path)
-                row["host"] = host
-            if row["payload"] is not None and not isinstance(row["payload"], str):
-                row["payload"] = json.dumps(row["payload"], default=str)
+                row_host = host
+            payload = record.get("payload")
+            if payload is not None and not isinstance(payload, str):
+                payload = json.dumps(payload, default=str)
+            params.append(
+                tuple(
+                    ts
+                    if k == "ts"
+                    else row_host
+                    if k == "host"
+                    else payload
+                    if k == "payload"
+                    else record.get(k)
+                    for k in OP_EVENT_FIELDS
+                )
+            )
         conn = connect_op_store(project_path)
         assert conn is not None
         try:
             conn.execute("BEGIN")
             try:
-                conn.executemany(
-                    f"INSERT INTO op_events ({', '.join(OP_EVENT_FIELDS)}) "
-                    f"VALUES ({', '.join('?' * len(OP_EVENT_FIELDS))})",
-                    [[row[k] for k in OP_EVENT_FIELDS] for row in rows],
-                )
+                conn.executemany(_OP_EVENT_INSERT_SQL, params)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -1261,8 +1284,8 @@ def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) ->
         # An op event the store refused is dropped, never silently: counted per kind (COM-1147).
         from src.tracing import _count_telemetry_drop
 
-        for row in rows:
-            _count_telemetry_drop(project_path, str(row["event"]), exc)
+        for record in records:
+            _count_telemetry_drop(project_path, str(record.get("event")), exc)
 
 
 HOT_EVENT_HOURS = 24

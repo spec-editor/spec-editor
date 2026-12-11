@@ -2057,7 +2057,7 @@ def emit_op_event(
     if not journaled:
         produced = getattr(_op_event_producer, "count", 0) + 1
         _op_event_producer.count = produced
-        if produced % _OP_EVENT_BATCH == 0:
+        if produced % _OP_EVENT_PRODUCER_YIELD == 0:
             # COM-1059: let the journal thread regain the GIL between I/O
             # calls during a CPU-bound producer burst. Never wait on the store.
             time.sleep(0.001)
@@ -2527,7 +2527,8 @@ def report_dropped_events() -> None:
 
 
 _OP_EVENT_RATE_CAP = 2000  # op events per minute per process (COM-1064)
-_OP_EVENT_BATCH = 100
+_OP_EVENT_PRODUCER_YIELD = 100
+_OP_EVENT_BATCH = 500
 _op_event_producer = threading.local()
 _rate_lock = threading.Lock()
 _rate_window = [0.0, 0, False]  # minute start, admitted in minute, overflow stored

@@ -128,6 +128,9 @@ def test_new_project_from_zero_stdio_restart_and_registry(installation):
 
 def _socket():
     sock = socket.socket()
+    # Match _claim_port (installation_isolation.py): a prior step's TIME_WAIT
+    # on Linux is not an active listener; occupied.listen() still blocks binds.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", allocate_worker_port()))
     except PermissionError:
