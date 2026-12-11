@@ -167,7 +167,26 @@ PY
     for package in e2e-kit e2e frontend; do
       (cd "packages/$package" && npm ci --silent)
     done
-    (cd packages/e2e && SPEC_EDITOR_PROFILE=oss ./run.sh --no-report --grep @oss-e2e)
+    (
+      cd packages/e2e
+      export PLAYWRIGHT_BROWSERS_PATH=/tmp/pw-node
+      npx playwright install chromium >/dev/null
+      SPEC_EDITOR_PROFILE=oss ./run.sh --no-report --grep @oss-e2e
+    )
+    ;;
+
+  oss-e2e)
+    export SPEC_EDITOR_PROFILE=oss
+    install_core
+    for package in e2e-kit e2e frontend; do
+      (cd "packages/$package" && npm ci --silent)
+    done
+    (
+      cd packages/e2e
+      export PLAYWRIGHT_BROWSERS_PATH=/tmp/pw-node
+      npx playwright install chromium >/dev/null
+      SPEC_EDITOR_PROFILE=oss ./run.sh --no-report --grep @oss-e2e
+    )
     ;;
 
   test312)
