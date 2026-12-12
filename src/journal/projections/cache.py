@@ -1154,13 +1154,18 @@ class ProjectionCache:
             row = conn.execute(
                 "SELECT data FROM journal_projections WHERE slot = ?", (key,)
             ).fetchone()
-            return int(json.loads(row[0])["last_seq"]) if row else 0
-        row = conn.execute(
-            "SELECT data FROM projection_rows WHERE key = ? AND section = ? "
-            "AND row_key = ''",
-            (key, _META_SECTION),
-        ).fetchone()
-        return int(json.loads(row[0])["last_seq"]) if row else 0
+        else:
+            row = conn.execute(
+                "SELECT data FROM projection_rows WHERE key = ? AND section = ? "
+                "AND row_key = ''",
+                (key, _META_SECTION),
+            ).fetchone()
+        if not row:
+            return 0
+        try:
+            return int(json.loads(row[0])["last_seq"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return 0
 
     @implements("COM-2221")
     def slot_exists(self, slot: str) -> bool:

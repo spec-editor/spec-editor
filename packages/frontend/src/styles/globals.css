@@ -6539,6 +6539,7 @@ html, body, #__next {
 .element-design-text-status[data-status="confirmed"] .element-design-text-icon, .element-design-text-status[data-status="verified"] .element-design-text-icon { color: var(--status-ok); }
 .element-design-text-status[data-status="reviewed"] { border-color: var(--status-info); }
 .element-design-text-status[data-status="reviewed"] .element-design-text-icon { color: var(--status-info); }
+/* @implements CON-209 */
 .element-design-text-status[data-status="tested"] { border-color: var(--accent); }
 .element-design-text-status[data-status="tested"] .element-design-text-icon { color: var(--accent); }
 .element-design-text-status[data-status="draft"] { border-color: var(--status-warn); }
@@ -6634,6 +6635,7 @@ html, body, #__next {
 .lineage-status { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
 .lineage-status[data-status="confirmed"], .lineage-status[data-status="verified"] { background: var(--status-ok); }
 .lineage-status[data-status="reviewed"] { background: var(--status-info); }
+/* @implements CON-209 */
 .lineage-status[data-status="tested"] { background: var(--accent); }
 .lineage-status[data-status="draft"] { background: var(--status-warn); }
 

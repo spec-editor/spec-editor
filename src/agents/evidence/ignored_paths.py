@@ -60,7 +60,10 @@ from typing import Any, TypeVar
 from src.tracing import implements, implements_module
 
 implements_module(
-    "COM-267", "COM-1341", note="the release build's copy of the frontend"
+    "COM-267",
+    "COM-1341",
+    "REQ-474",
+    note="the release build's copy of the frontend; runner job output under result/",
 )
 
 
@@ -103,6 +106,7 @@ IGNORED_DIRECTORIES: frozenset[str] = frozenset(
         "__pycache__",
         ".git",
         "test-results",
+        "result",
         "playwright-report",
         ".pytest_cache",
         ".mypy_cache",

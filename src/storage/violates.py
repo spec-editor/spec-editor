@@ -152,7 +152,7 @@ def resolve_violates_links(
     return resolved
 
 
-@implements("COM-2458")
+@implements("COM-2458", "COM-2458.refuse_self_violates")
 def refuse_self_violates(source_id: str, target_id: str) -> str | None:
     """Return the refusal message for a violates link from an element to itself."""
     if source_id == target_id:
@@ -162,21 +162,31 @@ def refuse_self_violates(source_id: str, target_id: str) -> str | None:
 
 @implements("COM-2458")
 def remove_self_violates(storage: Any) -> list[str]:
-    """Remove every existing violates self-link (such as CON-112's); return the element ids."""
-    from copy import deepcopy
+    """Remove every existing violates self-link (such as CON-112's) via
+    ``remove_relationship_tool`` so removals are journalled; return the element ids.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
 
-    from src.journal.context import status_provenance
+    import src.agents.tools as agent_tools
 
-    removed: list[str] = []
-    for summary in storage.list_all():
-        element = storage.read_element(summary.id)
-        links = element.relationships.get("violates", [])
-        if not any(e.target == element.id for e in links):
-            continue
-        updated = deepcopy(element)
-        updated.relationships["violates"] = [e for e in links if e.target != element.id]
-        if not updated.relationships["violates"]:
-            del updated.relationships["violates"]
-        storage.write_element(updated, **status_provenance("agent:copilot"))
-        removed.append(element.id)
-    return removed
+    async def _remove_all() -> list[str]:
+        removed: list[str] = []
+        for summary in storage.list_all():
+            element = storage.read_element(summary.id)
+            links = element.relationships.get("violates", [])
+            if not any(e.target == element.id for e in links):
+                continue
+            result = await agent_tools.remove_relationship_tool(
+                storage, element.id, "violates", element.id
+            )
+            if result.get("status") == "ok" and result.get("removed"):
+                removed.append(element.id)
+        return removed
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_remove_all())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, _remove_all()).result()

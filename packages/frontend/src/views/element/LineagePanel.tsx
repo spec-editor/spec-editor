@@ -9,6 +9,7 @@
  * @implements CON-054
  * @implements REQ-418 — a lineage-less element gets an empty state that names it
  * @implements CON-097 — parents inline, first 8 siblings by id, status as colour
+ * @implements CON-209 — lineage status dot carries data-status for tested colour
  * @implements COM-515 — all children use the page's shared tree batch;
  * named journal events refresh it at most once per 500 ms, without child card calls
  */

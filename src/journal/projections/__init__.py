@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextvars import ContextVar, Token
 from pathlib import Path
 
 from src.journal.projections.base import Projection, apply
@@ -143,10 +144,34 @@ def get_merged_projections() -> dict[str, Projection]:
     return merged
 
 
+#: Sweep-scoped projections built once at sweep start and shared by every rule (COM-2526).
+_SWEEP_PROJECTIONS: ContextVar[dict[tuple[str, str], dict] | None] = ContextVar(
+    "sweep_projections", default=None
+)
+
+
+@implements("COM-2526")
+def bind_sweep_projection(
+    project_path: str | Path, key: str, state: dict
+) -> Token[dict[tuple[str, str], dict] | None]:
+    """Bind ``state`` for ``(project_path, key)`` in the current context so
+    every rule and helper in a sweep shares the state built once at start."""
+    current = dict(_SWEEP_PROJECTIONS.get() or {})
+    current[(str(Path(project_path).resolve()), key)] = state
+    return _SWEEP_PROJECTIONS.set(current)
+
+
+@implements("COM-2526")
+def unbind_sweep_projection(token: Token[dict[tuple[str, str], dict] | None]) -> None:
+    """Restore the previous sweep projection binding."""
+    _SWEEP_PROJECTIONS.reset(token)
+
+
 @implements(
     "COM-2221",
     "REQ-399",
     "COM-2690",
+    "COM-2526",
     note="display reads bypass folding and native writer paths.; read a projection, folding missing events only in memory.; ):",
 )
 def get_projection(
@@ -199,6 +224,12 @@ def get_projection(
         name, wanted = query
         rows = state.get(name) or {}
         return {name: {k: rows[k] for k in wanted if k in rows}}
+
+    bound = _SWEEP_PROJECTIONS.get()
+    if bound is not None:
+        shared = bound.get((str(Path(project_path).resolve()), key))
+        if shared is not None:
+            return _answer(shared)
 
     if key == "element_versions":
         try:
@@ -299,7 +330,11 @@ def report_slow_projection_read(
     return True
 
 
-@implements("COM-2690", note="use the release check's own bound, without another")
+@implements(
+    "COM-2690",
+    "COM-2721",
+    note="use the release check's own bound, without another; build lagging card rows after saving stale projections",
+)
 def _write_stale_projections(project_path: str | Path, *, large: bool = True) -> int:
     """One writer round: save every projection whose stored state is behind
     the journal (the large ones too unless ``large`` is false). Returns how
@@ -342,6 +377,13 @@ def _write_stale_projections(project_path: str | Path, *, large: bool = True) ->
             continue
         saved += 1
     _measured_save_s = max(_measured_save_s, save_s)
+    if large:
+        try:
+            from src.journal.projections import card_rows
+
+            card_rows.build_card_rows(project_path)
+        except Exception:
+            pass
     return saved
 
 

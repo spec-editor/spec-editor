@@ -1577,6 +1577,45 @@ def _guard_write_identity(
     }
 
 
+@implements("REQ-490")
+def _guard_tool_own_write(
+    aspect: str,
+    element_type: str,
+    element_id: str,
+    attributes: dict[str, Any] | None,
+) -> dict | None:
+    """Refuse tool-own element writes into a project's aspects."""
+    from src.journal.context import get_run_context
+    from src.providers.mcp_access import is_reengineer_role
+    from src.roles.self_improvement import reengineer_tool_own_element_refusal
+
+    if is_reengineer_role(get_run_context().get("agent") or ""):
+        refusal = reengineer_tool_own_element_refusal(
+            aspect, element_type, element_id=element_id, attributes=attributes
+        )
+        if refusal is not None:
+            return {"status": "error", "element_id": element_id, "message": refusal}
+    norm_type = (element_type or "").strip().lower()
+    norm_id = (element_id or "").strip().upper()
+    owner_role = (
+        str(attributes.get("owner_role") or "").strip().lower()
+        if isinstance(attributes, dict)
+        else ""
+    )
+    if norm_type == "kpi" and (
+        owner_role == "reengineer" or norm_id.startswith("KPI-REENGINEER-")
+    ):
+        return {
+            "status": "error",
+            "element_id": element_id,
+            "message": (
+                "tool-own element (metrics/kpi for reengineer) belongs in the "
+                "installation store, not in project aspects"
+            ),
+        }
+    return None
+
+
 @implements("COM-446", "COM-522")
 async def allocate_id_tool(
     storage: StorageAdapter,
@@ -1719,6 +1758,7 @@ def _live_child_refusal(
     "COM-521",
     "COM-702",
     "COM-979",
+    "COM-2458",
     note="id generated from the type prefix, aspect and; evidence-based confidence, not the 1.0 default; typed storage refusals keep their type name",
 )
 async def write_element_tool(
@@ -1735,6 +1775,7 @@ async def write_element_tool(
     tags: list[str] | None = None,
     status: str | None = None,
     provenance_source: str | None = None,
+    provenance_sources: list[str] | None = None,
     provenance_confidence: float | None = None,
     derived_from: list[str] | None = None,
     attributes: dict[str, Any] | None = None,
@@ -1832,6 +1873,10 @@ async def write_element_tool(
                 parent = current.parent
         except Exception:
             pass
+
+    tool_own_refusal = _guard_tool_own_write(aspect, element_type, id, attributes)
+    if tool_own_refusal is not None:
+        return tool_own_refusal
 
     # Time placeholders are replaced before validation and storage, so the
     # stored text and its single revision already hold the time.
@@ -1989,7 +2034,7 @@ async def write_element_tool(
                     inherited_relationships = existing.relationships
                 if status is None:
                     status = existing.status.value
-                if provenance_source is None:
+                if provenance_source is None and not provenance_sources:
                     inherited_provenance = existing.provenance
                 if tags is None and existing.tags:
                     tags = existing.tags
@@ -2015,6 +2060,18 @@ async def write_element_tool(
                         RelationshipEntry(**e) if isinstance(e, dict) else e
                         for e in entries
                     ]
+
+        if id:
+            from src.storage.violates import refuse_self_violates
+
+            for entry in rel_entries.get("violates", []):
+                violates_refusal = refuse_self_violates(id, entry.target)
+                if violates_refusal:
+                    return {
+                        "status": "error",
+                        "element_id": id,
+                        "message": violates_refusal,
+                    }
 
         # An acceptance list holds each id once (COM-066): two entries with the
         # same id are refused by name, before anything is written.
@@ -2099,12 +2156,16 @@ async def write_element_tool(
 
         status = status or "draft"
         prov = inherited_provenance
-        if provenance_source:
+        if provenance_source or provenance_sources:
+            sources_list = list(provenance_sources or [])
+            primary = provenance_source or (sources_list[0] if sources_list else "")
             prov = (
-                Provenance(source=provenance_source)
+                Provenance(source=primary, sources=sources_list)
                 if provenance_confidence is None
                 else Provenance(
-                    source=provenance_source, confidence=provenance_confidence
+                    source=primary,
+                    sources=sources_list,
+                    confidence=provenance_confidence,
                 )
             )
 

@@ -7,16 +7,20 @@
  * @implements CON-092
  * @implements CON-093
  * @implements CON-096
+ * @implements CON-209
  * @implements CON-214
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ElementDetail } from "@/components/ElementDetail";
 import { MarkdownText } from "@/components/MarkdownText";
+import { ATLAS_HOST_THEME_TOKENS } from "@/shell/atlasEmbedding";
 import { registerDetailSection } from "@/shell/registry";
-import { Description, ElementDesignText } from "../ElementDesignText";
+import { Description, ElementDesignText, deliveryState } from "../ElementDesignText";
 
 // The shared-read cache (REQ-099) is keyed by the client object, so each test gets a fresh one.
 const { callToolJson, client } = vi.hoisted(() => {
@@ -558,5 +562,113 @@ describe("element card live signals and per-state coverage", () => {
     expect(emptyLive.classList.contains("is-empty")).toBe(true);
     expect(emptyLive.querySelector('[data-testid="design-empty"]')?.textContent).toBe("No live signals");
     expect(emptyLive.querySelector(".element-design-text-count")).toBeNull();
+  });
+});
+
+describe("CON-209 tested element status icon and colour", () => {
+  const globalsCss = readFileSync(join(__dirname, "../../../styles/globals.css"), "utf8");
+  const discussCss = readFileSync(join(__dirname, "../../../components/ElementDiscussChat.module.css"), "utf8");
+
+  function cssDecl(css: string, selectorPattern: RegExp, prop: string): string {
+    const match = css.match(new RegExp(`${selectorPattern.source}[^\\{]*\\{[^}]*${prop}\\s*:\\s*([^;]+);`));
+    return match?.[1]?.trim() ?? "";
+  }
+
+  function resolveRootToken(tokenExpr: string): string {
+    const m = tokenExpr.match(/^var\((--[a-z-]+)\)$/);
+    if (!m) return tokenExpr;
+    const rootBlock = globalsCss.match(/:root\s*\{([^}]+)\}/)?.[1] ?? "";
+    const def = rootBlock.match(new RegExp(`${m[1]}\\s*:\\s*([^;]+);`));
+    return def?.[1]?.trim() ?? "";
+  }
+
+  async function renderCardWithStatus(status: string) {
+    act(() => root?.unmount());
+    callToolJson.mockReset();
+    client.current = { callToolJson };
+    const card = { ...CARD, status, own: { plan: null, tasks: [], verify: [], deploy: null, open_questions: 0 } };
+    callToolJson.mockImplementation(async (tool: string) => (tool === "load_card" ? card : { bindings: [] }));
+    await mount();
+    const chip = container.querySelector<HTMLElement>('[data-testid="design-header-status"]')!;
+    const icon = chip.querySelector<SVGSVGElement>("svg.element-design-text-icon")!;
+    return {
+      chip,
+      icon,
+      iconName: icon.getAttribute("data-icon"),
+      iconPath: icon.querySelector("path")?.getAttribute("d") ?? "",
+      delivery: container.querySelector('[data-testid="design-header-delivery"]')?.textContent ?? "",
+    };
+  }
+
+  /** @implements CON-209 */
+  it("renders tested status with its own icon and colour, distinct from draft and confirmed, without adding a delivery state", async () => {
+    const tested = await renderCardWithStatus("tested");
+    expect(tested.chip.getAttribute("data-status")).toBe("tested");
+    expect(tested.chip.getAttribute("data-spec-id")).toBe("CON-209");
+    expect(tested.chip.textContent?.trim()).toBe("tested");
+    expect(tested.chip.matches('.element-design-text-status[data-status="tested"]')).toBe(true);
+    expect(tested.icon.matches('.element-design-text-status[data-status="tested"] .element-design-text-icon')).toBe(true);
+    expect(tested.iconName).toBe("tested");
+    expect(tested.iconPath).toBeTruthy();
+    expect(tested.delivery).toBe("draft");
+
+    const draft = await renderCardWithStatus("draft");
+    const confirmed = await renderCardWithStatus("confirmed");
+
+    // Distinct icon glyph and icon identifier from draft and from confirmed.
+    expect(tested.iconName).not.toBe(draft.iconName);
+    expect(tested.iconName).not.toBe(confirmed.iconName);
+    expect(tested.iconPath).not.toBe(draft.iconPath);
+    expect(tested.iconPath).not.toBe(confirmed.iconPath);
+
+    // Distinct border and icon colours in the element card status rule (globals.css).
+    const cardBorder = (s: string) =>
+      cssDecl(globalsCss, new RegExp(`\\.element-design-text-status\\[data-status="${s}"\\](?!\\s+\\.element-design-text-icon)`), "border-color");
+    const cardIconColor = (s: string) =>
+      cssDecl(globalsCss, new RegExp(`\\.element-design-text-status\\[data-status="${s}"\\]\\s+\\.element-design-text-icon`), "color");
+
+    expect(cardBorder("tested")).toBe("var(--accent)");
+    expect(cardIconColor("tested")).toBe("var(--accent)");
+    expect(cardBorder("tested")).not.toBe(cardBorder("draft"));
+    expect(cardBorder("tested")).not.toBe(cardBorder("confirmed"));
+    expect(cardIconColor("tested")).not.toBe(cardIconColor("draft"));
+    expect(cardIconColor("tested")).not.toBe(cardIconColor("confirmed"));
+
+    const testedHex = resolveRootToken(cardIconColor("tested"));
+    const draftHex = resolveRootToken(cardIconColor("draft"));
+    const confirmedHex = resolveRootToken(cardIconColor("confirmed"));
+    expect(testedHex).toMatch(/^#[0-9a-f]{3,6}$/i);
+    expect(testedHex).not.toBe(draftHex);
+    expect(testedHex).not.toBe(confirmedHex);
+
+    // Tested is an element status only and adds no delivery state.
+    const deliveryStates = [
+      deliveryState(undefined),
+      deliveryState({ plan: null, tasks: [], verify: [], deploy: null }),
+      deliveryState({ plan: { plan_id: "P1", status: "in_progress" }, tasks: [], verify: [], deploy: null }),
+      deliveryState({ plan: { plan_id: "P1", status: "in_progress" }, tasks: [{ task_id: "T1", status: "running" }], verify: [], deploy: null }),
+      deliveryState({ plan: { plan_id: "P1", status: "in_progress" }, tasks: [{ task_id: "T1", status: "done" }], verify: [], deploy: null }),
+      deliveryState({ plan: { plan_id: "P1", status: "done" }, tasks: [], verify: [], deploy: { state: "released" } }),
+    ];
+    expect(deliveryStates).not.toContain("tested");
+  });
+
+  /** @implements CON-209 */
+  it("defines a distinct tested colour in lineage, discuss chat and atlas status variables", () => {
+    const lineageBg = (s: string) =>
+      cssDecl(globalsCss, new RegExp(`\\.lineage-status\\[data-status="${s}"\\]`), "background");
+    expect(lineageBg("tested")).toBe("var(--accent)");
+    expect(lineageBg("tested")).not.toBe(lineageBg("draft"));
+    expect(lineageBg("tested")).not.toBe(lineageBg("confirmed"));
+
+    const chatBorder = (s: string) =>
+      cssDecl(discussCss, new RegExp(`\\.elementChip\\[data-status=${s}\\]`), "border-color");
+    expect(chatBorder("tested")).toBe("var(--accent)");
+    expect(chatBorder("tested")).not.toBe(chatBorder("draft"));
+    expect(chatBorder("tested")).not.toBe(chatBorder("confirmed"));
+
+    expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).toBe("var(--accent)");
+    expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).not.toBe(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-draft"]);
+    expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).not.toBe(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-confirmed"]);
   });
 });

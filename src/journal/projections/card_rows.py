@@ -158,7 +158,9 @@ def _set_seq(conn: sqlite3.Connection, seq: int) -> None:
     )
 
 
-def _stored_state(conn: sqlite3.Connection, key: str) -> tuple[int, dict[str, Any]]:
+def _stored_state(
+    conn: sqlite3.Connection, key: str, *, load_sections: bool = True
+) -> tuple[int, dict[str, Any]]:
     """``(last_seq, small state)`` of a stored projection; ``(0, {})`` if absent."""
     row = conn.execute(
         "SELECT data FROM projection_rows WHERE key = ? AND section = '' "
@@ -173,16 +175,17 @@ def _stored_state(conn: sqlite3.Connection, key: str) -> tuple[int, dict[str, An
         return 0, {}
     record = json.loads(row[0])
     state = dict(record.get("state") or {})
-    # A large projection keeps its mappings as rows; the meta row names them.
-    for section in record.get("sections") or ():
-        state[section] = {
-            row_key: json.loads(data)
-            for row_key, data in conn.execute(
-                "SELECT row_key, data FROM projection_rows "
-                "WHERE key = ? AND section = ?",
-                (key, section),
-            )
-        }
+    if load_sections:
+        # A large projection keeps its mappings as rows; the meta row names them.
+        for section in record.get("sections") or ():
+            state[section] = {
+                row_key: json.loads(data)
+                for row_key, data in conn.execute(
+                    "SELECT row_key, data FROM projection_rows "
+                    "WHERE key = ? AND section = ?",
+                    (key, section),
+                )
+            }
     return int(record.get("last_seq") or 0), state
 
 
@@ -210,8 +213,8 @@ def _copy_stored_rows(conn: sqlite3.Connection, batch: int) -> int:
     the oldest ``last_seq`` of the three projections, so the events after it
     are replayed by :func:`_follow_events`; ``0`` when one is not stored.
     """
-    versions_seq, _ = _stored_state(conn, "element_versions")
-    records_seq, _ = _stored_state(conn, "task_records")
+    versions_seq, _ = _stored_state(conn, "element_versions", load_sections=False)
+    records_seq, _ = _stored_state(conn, "task_records", load_sections=False)
     details_seq, details = _stored_state(conn, "card_details")
     covered = min(versions_seq, records_seq, details_seq)
     with _short_write(conn):

@@ -2083,10 +2083,12 @@ _PROSE_WORDS = frozenset(
         "coder",
         "events",
         "extension",
+        "identity",
         "interface",
         "is",
         "lifecycle",
         "on",
+        "preserved-base",
         "project",
         "projects",
         "release",
@@ -2554,6 +2556,7 @@ async def _model_shop(name, context):
                 "element_type": "api_endpoint",
                 "title": "/buy",
                 "content": "GET /buy",
+                "provenance_source": "api.py:1",
             },
         ]
     }
@@ -2750,6 +2753,7 @@ def core_ci_reengineer(project: Path, code: Path, flags, as_json=True) -> tuple:
                     "element_type": "api_endpoint",
                     "title": "GET /a",
                     "content": "GET /a",
+                    "provenance_source": "src/billing/a.py:1",
                 }
             ]
         }
@@ -3322,3 +3326,49 @@ def test_queue_url_warning_no_raw_markup(tmp_path, capsys, monkeypatch):
     assert "[yellow]" not in captured.err
     assert "[/yellow]" not in captured.err
     assert re.search(r"\[/?[a-z]+\]", captured.err) is None
+
+
+@pytest.mark.usefixtures("plugin_agent_commands")
+def test_cli_agents_start_waits_for_mcp_ready_and_starts_workers(bound_project):
+    with (
+        patch(
+            "src.mcp.control_contour.ensure_control_contour", return_value="started"
+        ) as ensure_control,
+        patch(
+            "src.mcp.control_contour.wait_for_control_contour",
+            return_value=(True, "ready"),
+        ) as wait_control,
+    ):
+        out, calls = _run(["start"], {"status": "ok"})
+    assert out.exit_code == 0, out.output
+    ensure_control.assert_called_once_with(bound_project.resolve())
+    wait_control.assert_called_once_with(bound_project.resolve())
+    assert calls and calls[0]["command"] == "worker_start"
+
+
+@pytest.mark.usefixtures("plugin_agent_commands")
+@pytest.mark.parametrize(
+    ("control_state", "wait_result", "expected_text"),
+    [
+        ("port_busy", None, "held by another project"),
+        ("started", (False, "MCP control contour exited"), "failed to become ready"),
+    ],
+)
+def test_cli_agents_start_refuses_workers_when_mcp_unready(
+    bound_project, control_state, wait_result, expected_text
+):
+    with (
+        patch(
+            "src.mcp.control_contour.ensure_control_contour",
+            return_value=control_state,
+        ),
+        patch("src.mcp.control_contour.control_port", return_value=8088),
+        patch(
+            "src.mcp.control_contour.wait_for_control_contour",
+            return_value=wait_result or (False, ""),
+        ),
+    ):
+        out, calls = _run(["start"], {"status": "ok"})
+    assert out.exit_code == 1
+    assert calls == []
+    assert expected_text in out.output

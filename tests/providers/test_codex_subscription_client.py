@@ -7,6 +7,7 @@ import pytest
 
 from src.providers.chatgpt_subscription_provider import SubscriptionResponseError
 from src.providers.codex_subscription_client import (
+    RUNNER_DISPATCH_DIR_ENV,
     CodexSubscriptionClient,
     _workspace_state,
 )
@@ -384,3 +385,317 @@ async def test_coding_run_never_writes_op_events_into_edited_workspace(
     assert result["files_changed"] == ["changed.txt"]
     for suffix in ("", "-wal", "-shm"):
         assert not (tmp_path / "runtime" / f"op_events.db{suffix}").exists()
+
+
+@pytest.mark.asyncio
+@verifies("REQ-512")
+async def test_sandboxed_turn_dispatches_long_run_outside_sandbox_without_ci_tokens(
+    tmp_path, monkeypatch
+):
+    """CodexSubscriptionClient._run_once_isolated runs an out-of-sandbox runner
+    dispatcher via SPEC_EDITOR_RUNNER_DISPATCH_DIR in writableRoots, strips CI
+    tokens from the coder environment, and tears down the dispatch directory."""
+    import json
+    from pathlib import Path
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (tmp_path / "project.yaml").write_text("key: subscription-test\nid: fixture\n")
+
+    for secret_key in (
+        "GITLAB_TOKEN",
+        "GITLAB_PRIVATE_TOKEN",
+        "CI_JOB_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "CUSTOM_CI_TOKEN",
+    ):
+        monkeypatch.setenv(secret_key, "ci-secret-must-not-enter-coder-env")
+    monkeypatch.setenv("HOST_KEYCHAIN_FIXTURE", "host-only-gitlab-secret")
+    monkeypatch.setattr(
+        "src.providers.codex_subscription_client.build_mcp_access",
+        lambda *a, **kw: SimpleNamespace(
+            available=True,
+            config={
+                "mcpServers": {"spec-editor": {"url": "http://127.0.0.1:9999/mcp"}}
+            },
+            allowed_tools=("read_element",),
+        ),
+    )
+
+    sandbox_client_script = tmp_path / "sandbox_bridge_client.py"
+    sandbox_client_script.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import json, os, sys, time, uuid
+from pathlib import Path
+
+for forbidden in (
+    "GITLAB_TOKEN",
+    "GITLAB_PRIVATE_TOKEN",
+    "CI_JOB_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "CUSTOM_CI_TOKEN",
+    "HOST_KEYCHAIN_FIXTURE",
+):
+    assert forbidden not in os.environ, forbidden
+
+dispatch_dir = Path(os.environ["SPEC_EDITOR_RUNNER_DISPATCH_DIR"])
+req_id = uuid.uuid4().hex
+req_path = dispatch_dir / f"{req_id}.req.json"
+tmp_req = dispatch_dir / f".{req_id}.tmp"
+res_path = dispatch_dir / f"{req_id}.res.json"
+tmp_req.write_text(json.dumps({"id": req_id, "command": sys.argv[1]}), encoding="utf-8")
+os.replace(tmp_req, req_path)
+deadline = time.monotonic() + 5.0
+while not res_path.is_file():
+    assert time.monotonic() < deadline, "timed out waiting for out-of-sandbox dispatcher"
+    time.sleep(0.02)
+payload = json.loads(res_path.read_text(encoding="utf-8"))
+res_path.unlink(missing_ok=True)
+assert "host-only-gitlab-secret" not in json.dumps(payload)
+print(payload["output"])
+raise SystemExit(payload["exit_code"])
+"""
+    )
+
+    router_script = tmp_path / "router.py"
+    router_script.write_text(
+        f"#!{sys.executable}\n"
+        + f"""
+import argparse, json, os, shlex, sys
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--dispatch-request")
+parser.add_argument("--dispatch-response")
+args = parser.parse_args()
+if args.dispatch_request:
+    assert "SPEC_EDITOR_RUNNER_DISPATCH_DIR" not in os.environ
+    assert "SPEC_EDITOR_CODER_SANDBOX" not in os.environ
+    assert "CODEX_SANDBOX" not in os.environ
+    assert os.environ.get("HOST_KEYCHAIN_FIXTURE") == "host-only-gitlab-secret"
+    req = json.loads(Path(args.dispatch_request).read_text(encoding="utf-8"))
+    out = {{"status": "ok", "decision": "runner", "exit_code": 0, "output": f"runner:{{req['command']}}"}}
+    res_path = Path(args.dispatch_response)
+    tmp_res = res_path.with_suffix(".tmp")
+    tmp_res.write_text(json.dumps(out), encoding="utf-8")
+    os.replace(tmp_res, res_path)
+    raise SystemExit(0)
+
+event = json.load(sys.stdin)
+cmd = (event.get("tool_input") or {{}}).get("command", "")
+rewritten = shlex.join([{sys.executable!r}, {str(sandbox_client_script)!r}, cmd])
+print(json.dumps({{
+    "hookSpecificOutput": {{
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "updatedInput": {{"command": rewritten}},
+    }}
+}}))
+"""
+    )
+
+    record_file = tmp_path / "recorded_dispatch.json"
+    codex_bin = tmp_path / "codex_dispatch"
+    codex_bin.write_text(
+        f"#!{sys.executable}\n"
+        + f"""
+import json, os, subprocess, sys, tomllib
+from pathlib import Path
+
+for forbidden in (
+    "GITLAB_TOKEN",
+    "GITLAB_PRIVATE_TOKEN",
+    "CI_JOB_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "CUSTOM_CI_TOKEN",
+    "HOST_KEYCHAIN_FIXTURE",
+):
+    assert forbidden not in os.environ, forbidden
+
+dispatch_dir = os.environ["SPEC_EDITOR_RUNNER_DISPATCH_DIR"]
+assert Path(dispatch_dir).is_dir()
+assert str(Path(dispatch_dir).resolve()) == dispatch_dir
+
+def send(val):
+    print(json.dumps(val), flush=True)
+
+hook_cmd = ""
+trusted = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    if method == "initialized":
+        continue
+    res = {{}}
+    if method == "hooks/list":
+        cfg = Path(os.environ["CODEX_HOME"]) / "config.toml"
+        hook = tomllib.loads(cfg.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
+        hook_cmd = hook["command"]
+        res = {{"data": [{{"hooks": [{{"key": "own-policy", "currentHash": "sha256:test",
+            "command": hook_cmd, "sourcePath": str(cfg), "eventName": "preToolUse",
+            "enabled": True, "trustStatus": "trusted" if trusted else "untrusted"}}]}}]}}
+    elif method == "config/batchWrite":
+        trusted = True
+    elif method in ("thread/start", "thread/resume"):
+        res = {{"thread": {{"id": "thread-dispatch"}}}}
+    send({{"id": msg["id"], "result": res}})
+    if method == "turn/start":
+        params = msg["params"]
+        roots = params["sandboxPolicy"]["writableRoots"]
+        assert dispatch_dir in roots
+        assert params["cwd"] in roots
+        assert params["sandboxPolicy"]["networkAccess"] is False
+        Path({str(record_file)!r}).write_text(
+            json.dumps({{"dispatch_dir": dispatch_dir, "writable_roots": roots}}),
+            encoding="utf-8",
+        )
+        hook_proc = subprocess.run(
+            hook_cmd,
+            shell=True,
+            text=True,
+            input=json.dumps({{"tool_name": "Bash", "tool_input": {{"command": "pytest -q tests"}}}}),
+            capture_output=True,
+            check=True,
+        )
+        rewritten_cmd = json.loads(hook_proc.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
+        ran = subprocess.run(rewritten_cmd, shell=True, text=True, capture_output=True, check=True)
+        send({{"method": "item/agentMessage/delta", "params": {{"threadId": "thread-dispatch", "delta": ran.stdout.strip()}}}})
+        send({{"method": "turn/completed", "params": {{"threadId": "thread-dispatch", "turn": {{"status": "completed"}}}}}})
+"""
+    )
+    codex_bin.chmod(0o700)
+
+    client = CodexSubscriptionClient(
+        tmp_path,
+        account_id="default",
+        binary=str(codex_bin),
+        token_source=Tokens(),
+        home=tmp_path / "isolated-home",
+        workspace_path=workspace,
+        tool_policy={
+            "allowed_tools": ["Bash", "Write"],
+            "disallowed_tools": [],
+            "shell_router": [sys.executable, str(router_script)],
+        },
+    )
+    result = await client.run("run-suite", "model")
+    assert result["output"] == "runner:pytest -q tests"
+    assert result["files_changed"] == []
+    recorded = json.loads(record_file.read_text(encoding="utf-8"))
+    assert recorded["dispatch_dir"] in recorded["writable_roots"]
+    assert not Path(recorded["dispatch_dir"]).exists()
+
+
+@pytest.mark.asyncio
+@verifies("REQ-512")
+async def test_runner_dispatcher_tears_down_on_cancellation(tmp_path, monkeypatch):
+    """Cancelling a turn stops any in-flight host dispatch child and deletes the dispatch dir."""
+    import asyncio
+    import json
+    import os
+    from pathlib import Path
+
+    (tmp_path / "project.yaml").write_text("key: subscription-test\nid: fixture\n")
+    monkeypatch.setattr(
+        "src.providers.codex_subscription_client.build_mcp_access",
+        lambda *a, **kw: SimpleNamespace(
+            available=True,
+            config={
+                "mcpServers": {"spec-editor": {"url": "http://127.0.0.1:9999/mcp"}}
+            },
+            allowed_tools=("read_element",),
+        ),
+    )
+
+    state_file = tmp_path / "inflight.json"
+    slow_dispatcher = tmp_path / "slow_dispatcher.py"
+    slow_dispatcher.write_text(
+        f"#!{sys.executable}\n"
+        + f"""
+import json, os, time
+from pathlib import Path
+
+Path({str(state_file)!r}).write_text(
+    json.dumps({{"pid": os.getpid()}}),
+    encoding="utf-8",
+)
+time.sleep(30)
+"""
+    )
+
+    dispatch_dir_record = tmp_path / "dispatch_dir.txt"
+    codex_bin = tmp_path / "codex_cancel"
+    codex_bin.write_text(
+        f"#!{sys.executable}\n"
+        + f"""
+import json, os, sys, tomllib
+from pathlib import Path
+
+dispatch_dir = Path(os.environ[{RUNNER_DISPATCH_DIR_ENV!r}])
+Path({str(dispatch_dir_record)!r}).write_text(str(dispatch_dir), encoding="utf-8")
+
+def send(val):
+    print(json.dumps(val), flush=True)
+
+trusted = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    if method == "initialized":
+        continue
+    res = {{}}
+    if method == "hooks/list":
+        cfg = Path(os.environ["CODEX_HOME"]) / "config.toml"
+        hook = tomllib.loads(cfg.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
+        res = {{"data": [{{"hooks": [{{"key": "own-policy", "currentHash": "sha256:test",
+            "command": hook["command"], "sourcePath": str(cfg), "eventName": "preToolUse",
+            "enabled": True, "trustStatus": "trusted" if trusted else "untrusted"}}]}}]}}
+    elif method == "config/batchWrite":
+        trusted = True
+    elif method in ("thread/start", "thread/resume"):
+        res = {{"thread": {{"id": "t"}}}}
+    send({{"id": msg["id"], "result": res}})
+    if method == "turn/start":
+        (dispatch_dir / "hang.req.json").write_text(json.dumps({{"id": "hang"}}), encoding="utf-8")
+"""
+    )
+    codex_bin.chmod(0o700)
+
+    client = CodexSubscriptionClient(
+        tmp_path,
+        account_id="default",
+        binary=str(codex_bin),
+        token_source=Tokens(),
+        home=tmp_path / "isolated-home",
+        tool_policy={
+            "allowed_tools": ["Bash"],
+            "disallowed_tools": [],
+            "runner_dispatcher": [sys.executable, str(slow_dispatcher)],
+        },
+    )
+
+    async def wait_until_spawned_then_hang():
+        await client.run("hang", "model")
+
+    task = asyncio.create_task(wait_until_spawned_then_hang())
+    for _ in range(100):
+        if state_file.is_file():
+            break
+        await asyncio.sleep(0.02)
+    assert state_file.is_file()
+    dispatcher_pid = json.loads(state_file.read_text(encoding="utf-8"))["pid"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    dispatch_dir = Path(dispatch_dir_record.read_text(encoding="utf-8"))
+    assert not dispatch_dir.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(dispatcher_pid, 0)

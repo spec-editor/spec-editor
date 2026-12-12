@@ -340,7 +340,9 @@ def spawn_live_ui(project_path: str | Path, mcp_port: int) -> subprocess.Popen:
     blue_root = env.get("SPEC_EDITOR_BLUE_ROOT")
     if blue_root:
         env["SPEC_EDITOR_FRONTEND_DIR"] = str(Path(blue_root) / "packages/frontend/out")
-    return subprocess.Popen(live_ui_command(project_path), env=env, cwd=blue_root)  # noqa: S603 — our own argv
+    return subprocess.Popen(
+        live_ui_command(project_path), env=env, cwd=blue_root, stdin=subprocess.DEVNULL
+    )  # noqa: S603 — our own argv
 
 
 def _stop_child(proc: subprocess.Popen) -> None:
@@ -369,7 +371,7 @@ def _spawn_probed(
     each server child and is started again when it exits on its own (COM-1735)."""
     probe = HealthProbe(cfg, project_path)
     started = time.time()
-    proc = subprocess.Popen(command, env=env)  # noqa: S603 — our own argv
+    proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL)  # noqa: S603 — our own argv
     ui_started = time.time()
     ui = live_ui() if live_ui else None
     try:

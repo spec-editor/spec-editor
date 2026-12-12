@@ -147,6 +147,15 @@ class DependencyCycleRefusedError(ValueError):
         super().__init__(f"Dependency cycle detected: {' -> '.join(cycle)}")
 
 
+@implements("COM-2458")
+class SelfViolatesRefusedError(ValueError):
+    """Raised when a write attempts to store a violates link from an element to itself."""
+
+    def __init__(self, element_id: str, message: str) -> None:
+        self.element_id = element_id
+        super().__init__(message)
+
+
 @implements("COM-2685")
 class NonElementIdError(KeyError, ValueError):
     """Raised by read_element for an id that cannot be an element id by form

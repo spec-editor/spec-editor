@@ -37,6 +37,7 @@ Exit code 1 when anything is flagged, so it can gate a commit.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -294,6 +295,54 @@ def placement_findings() -> list[tuple[str, str]]:
     return found
 
 
+def _resolve_file(rel: str) -> Path:
+    """Resolve ``rel`` under ``ROOT``, falling back to ``cwd`` for external paths."""
+    p = ROOT / rel
+    if p.is_file() or Path(rel).is_absolute():
+        return p
+    cwd_p = Path.cwd() / rel
+    return cwd_p if cwd_p.is_file() else p
+
+
+def _split_finding_location(location: str) -> tuple[str, int]:
+    """Split ``'path:line'`` into ``(path, line)``; default line is 1."""
+    path, sep, tail = location.rpartition(":")
+    if sep and tail.isdigit():
+        line = int(tail)
+        if line >= 1:
+            return path, line
+    return location, 1
+
+
+@implements("COM-2674", note="rule-format JSON list of {file, line, rule} for check_public_tree.")
+def format_rule_findings(flagged: list[tuple[str, str]]) -> list[dict[str, object]]:
+    """Convert ``(location, reason)`` findings to rule-format ``{file, line, rule}`` dicts."""
+    out: list[dict[str, object]] = []
+    for location, why in flagged:
+        file_path, line = _split_finding_location(location)
+        out.append({"file": file_path, "line": line, "rule": str(why or "public_tree")})
+    return out
+
+
+def _parse_args(argv: list[str]) -> tuple[bool, bool, str | None, list[str] | None]:
+    """Return ``(snapshot, json_mode, export_dir, requested_files)``."""
+    snapshot = "--snapshot" in argv
+    export_dir = None
+    if snapshot and "--export" in argv:
+        idx = argv.index("--export")
+        if idx + 1 < len(argv):
+            export_dir = argv[idx + 1]
+    json_mode = "--json" in argv
+    if "--files" in argv:
+        idx = argv.index("--files")
+        requested = [a for a in argv[idx + 1 :] if a != "--json"]
+        return snapshot, json_mode, export_dir, requested
+    if json_mode:
+        positional = [a for a in argv if a != "--json" and not a.startswith("-")]
+        return snapshot, json_mode, export_dir, positional if positional else None
+    return snapshot, json_mode, export_dir, None
+
+
 def plugin_test_findings(files: list[str]) -> list[tuple[str, str]]:
     """Test files under tests/ that import the plugin package (parsed, not grepped).
 
@@ -306,7 +355,7 @@ def plugin_test_findings(files: list[str]) -> list[tuple[str, str]]:
         if not (rel.startswith("tests/") and rel.endswith(".py")):
             continue
         try:
-            tree = ast.parse((ROOT / rel).read_text(encoding="utf-8", errors="replace"))
+            tree = ast.parse(_resolve_file(rel).read_text(encoding="utf-8", errors="replace"))
         except SyntaxError:
             continue
         for node in ast.walk(tree):
@@ -334,7 +383,7 @@ def audit_crates_plugin_names(files: list[str]) -> list[tuple[str, str]]:
         if not rel.startswith("crates/"):
             continue
         try:
-            text = (ROOT / rel).read_text(encoding="utf-8")
+            text = _resolve_file(rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         for number, line in enumerate(text.splitlines(), 1):
@@ -355,7 +404,7 @@ def plugin_mention_findings(files: list[str]) -> list[tuple[str, str]]:
         if rel.endswith(".py"):
             continue
         try:
-            text = (ROOT / rel).read_text(encoding="utf-8")
+            text = _resolve_file(rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         n = sum(1 for line in text.splitlines() if PRIVATE_PLUGIN_NAMES.search(line))
@@ -374,7 +423,7 @@ def banned_name_findings(files: list[str]) -> list[tuple[str, str]]:
         if rel == SELF or rel.startswith(ALLOWED_CYRILLIC_PREFIXES):
             continue
         try:
-            text = (ROOT / rel).read_text(encoding="utf-8")
+            text = _resolve_file(rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         for no, line in enumerate(text.splitlines(), 1):
@@ -507,7 +556,7 @@ def cyrillic_findings(files: list[str] | None = None) -> list[tuple[str, str]]:
         ):
             continue
         try:
-            text = (ROOT / rel).read_text(encoding="utf-8")
+            text = _resolve_file(rel).read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
         for no, line in enumerate(text.splitlines(), 1):
@@ -836,27 +885,30 @@ def check_changed_translations(files: list[str]) -> list[tuple[str, str]]:
     return [f for f in check_translation_completeness() if f[0] in scope]
 
 
-def main() -> int:
-    if "--snapshot" in sys.argv:
-        args = sys.argv[1:]
-        export = args[args.index("--export") + 1] if "--export" in args else None
+@implements("COM-2674", note="CLI entrypoint supporting --json rule-format output.")
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    snapshot, json_mode, export, raw_requested = _parse_args(args)
+    if snapshot:
         return snapshot_main(export)
     # A task may have committed its edits already. Explicit inputs must be
     # inspected even when git status is clean, including non-Python files.
-    scoped = "--files" in sys.argv
-    requested = set(sys.argv[sys.argv.index("--files") + 1 :]) if scoped else None
-    if requested is not None:
-        requested = {
+    scoped = raw_requested is not None
+    requested = (
+        {
             rel
-            for rel in requested
+            for rel in raw_requested
             if not _private(rel)
             and not rel.startswith(PRIVATE_PARTS + BUILD_OUTPUT_PREFIXES)
         }
+        if raw_requested is not None
+        else None
+    )
     files = sorted(requested) if scoped else candidate_files()
     flagged: list[tuple[str, str]] = []
 
     for rel in files:
-        p = ROOT / rel
+        p = _resolve_file(rel)
         if SUSPICIOUS_NAMES.search(rel) and rel not in ALLOWED_SUSPICIOUS_FILES:
             flagged.append((rel, "suspicious name (backup/generated/binary)"))
         if (
@@ -925,21 +977,41 @@ def main() -> int:
                 )
                 flagged.append((rel, f"names a private plugin ({n} line(s))"))
 
-    flagged.extend(placement_findings())
-    flagged.extend(cyrillic_findings(files))
-    flagged.extend(flag_backup_files(sorted(set(files) | set(public_tree_files()))))
-    public = public_tree_files()
-    flagged.extend(audit_crates_plugin_names(sorted(set(files) | set(public))))
-    flagged.extend(plugin_test_findings(public))
-    flagged.extend(plugin_mention_findings(public))
-    flagged.extend(banned_name_findings(public))
-    flagged.extend(translation_findings())
-    flagged.extend(check_translation_completeness())
-
-    if requested is not None:
+    if requested is None:
+        flagged.extend(placement_findings())
+        flagged.extend(cyrillic_findings(files))
+        public = public_tree_files()
+        all_files = sorted(set(files) | set(public))
+        flagged.extend(flag_backup_files(all_files))
+        flagged.extend(audit_crates_plugin_names(all_files))
+        flagged.extend(plugin_test_findings(public))
+        flagged.extend(plugin_mention_findings(public))
+        flagged.extend(banned_name_findings(public))
+        flagged.extend(translation_findings())
+        flagged.extend(check_translation_completeness())
+    else:
+        if any(rel.startswith(("src/", "tests/", "scripts/")) for rel in files):
+            flagged.extend(placement_findings())
+        flagged.extend(cyrillic_findings(files))
+        flagged.extend(flag_backup_files(files))
+        flagged.extend(audit_crates_plugin_names(files))
+        flagged.extend(plugin_test_findings(files))
+        flagged.extend(plugin_mention_findings(files))
+        flagged.extend(banned_name_findings(files))
+        if any(
+            rel.startswith(("data/prompts/", "data/methodologies/")) for rel in files
+        ):
+            flagged.extend(translation_findings())
+            flagged.extend(check_translation_completeness())
         flagged = [
-            (rel, why) for rel, why in flagged if rel.split(":", 1)[0] in requested
+            (rel, why)
+            for rel, why in flagged
+            if _split_finding_location(rel)[0] in requested
         ]
+
+    if json_mode:
+        print(json.dumps(format_rule_findings(flagged)))
+        return 1 if flagged else 0
 
     if flagged:
         print(f"{len(flagged)} finding(s) in {len(files)} candidate file(s):\n")

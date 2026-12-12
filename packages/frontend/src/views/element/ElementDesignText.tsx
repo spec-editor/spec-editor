@@ -19,6 +19,7 @@
  * @implements CON-095
  * @implements CON-096
  * @implements CON-205 — acceptance text wraps in its own column beside natural-width metadata.
+ * @implements CON-209 — element card shows tested status with its own icon and colour
  * @implements COM-1159 — a `kpi` element's card shows value vs target from `kpi_values`
  * @implements CON-143 — Code location opens a read-only file view in the web version
  * @implements CON-090 — Code section after Relationships, before Provenance
@@ -226,6 +227,7 @@ function useBreakpointDeepLink(id: string | null) {
 const ICONS: Record<string, string> = {
   draft: "M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3Z",
   reviewed: "M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3ZM8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z",
+  // @implements CON-209
   tested: "M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3ZM5.8 8.2l1.6 1.6 2.9-3.1",
   confirmed: "M3 8.5l3.2 3L13 4.5",
   deprecated: "M4 4l8 8M12 4l-8 8",
@@ -870,7 +872,7 @@ function CardHeader({ elementId, d, select, menu }: { elementId: string; d: Desi
       </div>
       <div className="element-design-text-chips" data-testid="design-header-chips">
         {d.status && (
-          <span className="element-design-text-chip element-design-text-status" data-chip="status" data-status={d.status} data-state-label={selectElementState({ status: d.status }).label} data-testid="design-header-status">
+          <span className="element-design-text-chip element-design-text-status" data-spec-id="CON-209" data-chip="status" data-status={d.status} data-state-label={selectElementState({ status: d.status }).label} data-testid="design-header-status">
             <CardIcon name={d.status} />
             {d.status}
           </span>

@@ -1004,7 +1004,7 @@ def _build_capabilities_payload(handler: Any) -> dict:
         manifest_url = None
         try:
             manifest = plugin.frontend_manifest()
-            if manifest:
+            if manifest and _servable_plugin_static_dir(plugin) is not None:
                 manifest_name = manifest.get("name") or caps.get("name")
                 if manifest_name:
                     manifest_url = f"/plugins/{manifest_name}/manifest.json"
@@ -1083,6 +1083,25 @@ def _pinned_plugin_static_dir(static_dir: Path) -> Path | None:
         return static_dir
     pinned = root / "plugins" / Path(*parts[idx + 1 :])
     return pinned if pinned.is_dir() else None
+
+
+@implements("COM-1509")
+def _servable_plugin_static_dir(plugin) -> Path | None:
+    """Resolved UI bundle dir servable from this build, or ``None``."""
+    try:
+        static_dir = plugin.frontend_static_dir()
+    except Exception:
+        _server_attr("logger", logger).warning(
+            "plugin_frontend_static_dir_failed",
+            plugin=type(plugin).__name__,
+            exc_info=True,
+        )
+        return None
+    if static_dir is None:
+        return None
+    pin_static = _server_attr("_pinned_plugin_static_dir", _pinned_plugin_static_dir)
+    pinned = pin_static(Path(static_dir).resolve())
+    return pinned if pinned is not None and pinned.is_dir() else None
 
 
 @implements("WID-066")

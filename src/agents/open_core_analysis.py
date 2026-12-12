@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -257,6 +257,8 @@ async def apply_analysis_doc(
             element_type=el["element_type"],
             title=el["title"],
             content=el.get("content", ""),
+            provenance_source=el.get("provenance_source") or None,
+            provenance_sources=el.get("provenance_sources") or None,
             derived_from=list(
                 dict.fromkeys(
                     [
@@ -501,6 +503,12 @@ _CONNECTIVITY_TASK = (
     "elements still missing; nothing is deleted."
 )
 
+#: The task of an unnamed-source-files pass; not a selectable phase.
+_UNNAMED_FILES_TASK = (
+    "unnamed non-test source files by merging them into existing elements "
+    "or adding missing elements; nothing is deleted."
+)
+
 REENGINEER_PHASES: dict[str, str] = {
     "structure": "modules by function, data entities and one field element per "
     "field of each entity.",
@@ -559,7 +567,7 @@ def _code_batches(files: dict[str, Path]) -> list[list[tuple[str, str]]]:
     return batches
 
 
-@implements("COM-2815.run_reengineer_in_process", "COM-384", "COM-2747")
+@implements("COM-2815.run_reengineer_in_process", "COM-384", "COM-2747", "REQ-490")
 def _reengineer_tools(
     storage: Any,
     methodology: Any,
@@ -577,8 +585,39 @@ def _reengineer_tools(
     """
     from src.agents import tools as model_tools
     from src.config.project_identity import caller_identity
+    from src.roles.self_improvement import (
+        TOOL_FAILURE_FINDING_THRESHOLD,
+        record_tool_finding,
+        reengineer_tool_own_element_refusal,
+    )
 
     identity = caller_identity(project_path) if project_path else {}
+    failure_counts: dict[str, int] = {}
+
+    def _note_tool_outcome(name: str, result: Any) -> None:
+        if not project_path:
+            return
+        ok = (
+            isinstance(result, dict)
+            and result.get("status") != "error"
+            and not result.get("error")
+        )
+        if ok:
+            failure_counts.pop(name, None)
+            return
+        failure_counts[name] = failure_counts.get(name, 0) + 1
+        if failure_counts[name] == TOOL_FAILURE_FINDING_THRESHOLD:
+            detail = (
+                str(result.get("message") or result.get("error") or "")
+                if isinstance(result, dict)
+                else str(result)
+            )
+            record_tool_finding(
+                project_path,
+                name,
+                "reengineer",
+                f"tool failed {failure_counts[name]} times in a row: {detail}",
+            )
 
     async def get_file_tree() -> dict:
         return {"files": list(files), "file_count": len(files)}
@@ -613,9 +652,11 @@ def _reengineer_tools(
         content: str = "",
         parent: str = "",
         provenance_source: str = "",
+        provenance_sources: list[str] | None = None,
     ) -> dict:
-        if aspect == "sources":
-            return {"status": "error", "message": "the run writes no sources"}
+        refusal = reengineer_tool_own_element_refusal(aspect, element_type)
+        if refusal is not None:
+            return {"status": "error", "message": refusal}
         res = await model_tools.write_element_tool(
             storage,
             methodology,
@@ -625,6 +666,7 @@ def _reengineer_tools(
             content=content,
             parent=parent or None,
             provenance_source=provenance_source or None,
+            provenance_sources=provenance_sources or None,
             derived_from=[source_id] if source_id else None,
             intent="create",
             project_key=identity.get("project_key"),
@@ -671,6 +713,11 @@ def _reengineer_tools(
                 "content": text,
                 "parent": {"type": "string", "description": "Parent element id"},
                 "provenance_source": {"type": "string", "description": "file:line"},
+                "provenance_sources": {
+                    "type": "array",
+                    "items": text,
+                    "description": "Every source file path the element is built from",
+                },
             },
             ["aspect", "element_type", "title"],
         ),
@@ -695,13 +742,63 @@ def _reengineer_tools(
 
     async def call_tool(name: str, arguments: dict) -> dict:
         if name not in handlers:
-            return {"status": "error", "message": f"unknown tool: {name}"}
-        try:
-            return await handlers[name](**arguments)
-        except Exception as exc:  # noqa: BLE001 - the model reads it and goes on
-            return {"status": "error", "message": f"{name}: {exc}"}
+            result = {"status": "error", "message": f"unknown tool: {name}"}
+        else:
+            try:
+                result = await handlers[name](**arguments)
+            except Exception as exc:  # noqa: BLE001 - the model reads it and goes on
+                result = {"status": "error", "message": f"{name}: {exc}"}
+        _note_tool_outcome(name, result)
+        return result
 
     return defs, call_tool
+
+
+@implements("REQ-490")
+def _filter_reengineer_doc(doc: Any, where: str) -> tuple[Any, list[str]]:
+    """Strip tool-own elements and links targeting them from a reengineer answer."""
+    from src.roles.self_improvement import reengineer_tool_own_element_refusal
+
+    if not isinstance(doc, dict):
+        return doc, []
+    raw_elements = doc.get("elements") or []
+    if not isinstance(raw_elements, list) or not raw_elements:
+        return doc, []
+    allowed: list[Any] = []
+    blocked_titles: set[str] = set()
+    refusals: list[str] = []
+    for el in raw_elements:
+        if isinstance(el, dict):
+            refusal = reengineer_tool_own_element_refusal(
+                str(el.get("aspect") or ""),
+                str(el.get("element_type") or ""),
+                element_id=str(el.get("id") or ""),
+                attributes=(
+                    el.get("attributes")
+                    if isinstance(el.get("attributes"), dict)
+                    else None
+                ),
+            )
+            if refusal is not None:
+                refusals.append(f"{where}: {refusal}")
+                if el.get("title"):
+                    blocked_titles.add(_norm(str(el["title"])))
+                continue
+        allowed.append(el)
+    if not refusals:
+        return doc, []
+    links = [
+        lk
+        for lk in (doc.get("links") or [])
+        if not (
+            isinstance(lk, dict)
+            and (
+                _norm(str(lk.get("source") or "")) in blocked_titles
+                or _norm(str(lk.get("target") or "")) in blocked_titles
+            )
+        )
+    ]
+    return {**doc, "elements": allowed, "links": links}, refusals
 
 
 @implements(
@@ -712,7 +809,9 @@ def _reengineer_tools(
     "COM-2656",
     "COM-2824",
     "COM-2747",
-    note="coverage, further passes; the same coverage shortfall is partial on both routes.; (index, orphans) now, and before a connectivity pass.; a connectivity pass is told the gaps to close.",
+    "COM-2903",
+    "REQ-490",
+    note="coverage, further passes; the same coverage shortfall is partial on both routes.; (index, orphans) now, and before a connectivity pass.; a connectivity pass is told the gaps to close.; unnamed source files passes name the largest unnamed files.",
 )
 async def run_open_core_reengineer(
     storage: Any,
@@ -738,6 +837,14 @@ async def run_open_core_reengineer(
 
     """
     from src.config.methodology import get_hierarchy
+    from src.llm.gateway import new_run_id
+    from src.roles.self_improvement import (
+        REENGINEER_BLOCKED_ASPECTS,
+        REENGINEER_BLOCKED_TYPES,
+        role_layer,
+    )
+    from src.roles.self_improvement import _emit as _emit_role_event
+    from src.tracing import drain_op_events
 
     unknown = [p for p in phases if p not in REENGINEER_PHASES]
     if unknown or not phases:
@@ -753,10 +860,12 @@ async def run_open_core_reengineer(
     types: list[str] = []
     relations: set[str] = set()
     for aspect in methodology.aspects:
-        if aspect.name == "sources":
+        if aspect.name in REENGINEER_BLOCKED_ASPECTS:
             continue
         parents = get_hierarchy(methodology, aspect.name) or {}
         for t in aspect.element_types:
+            if t.name in REENGINEER_BLOCKED_TYPES:
+                continue
             parent = parents.get(t.name)
             under = f" (parent: a {parent})" if parent else ""
             types.append(f"{aspect.name}/{t.name}{under}")
@@ -765,6 +874,7 @@ async def run_open_core_reengineer(
     # reengineer_coverage; a short counter takes another pass of its phases.
     from src.agents.reengineer_coverage import (
         build_connectivity_pass_task,
+        build_unnamed_files_pass_task,
         connectivity_gap,
         coverage,
         end_reason,
@@ -773,152 +883,190 @@ async def run_open_core_reengineer(
         partial_reason,
         shortfall,
         shortfall_note,
+        unnamed_source_files,
         validate_reengineer_pass,
         validation_note,
     )
 
-    run_source_id = ensure_reengineer_source(storage, methodology, code_dir) or ""
-    written: list[str] = []
-    merged: list[str] = []
-    problems: list[str] = []
-    completed: set[str] = set()
-    invalid: list[str] = []
-    tools, call_tool = _reengineer_tools(
-        storage,
-        methodology,
-        files,
-        project_path,
-        written,
-        merged,
-        source_id=run_source_id,
-    )
-    requested = [p for p in REENGINEER_PHASES if p in phases]
-    due = list(requested)
-    failed = False
-    passes = 0
-    cov: dict = {}
-    gap: dict[str, int] | None = None
-    ended = ""
-    short_note: list[str] = []
-    connectivity: tuple[float, int] | None = None
-    before_pass: tuple[float, int] | None = None
-    tasks = {**REENGINEER_PHASES, "connectivity": _CONNECTIVITY_TASK}
-    while True:
-        passes += 1
-        if passes > 1:
-            report(f"pass {passes}: {', '.join(due)}")
-        for phase in due:
-            report(f"phase: {phase}")
-            before = len(problems)
-            for number, batch in enumerate(batches, 1):
-                report(f"code batch {number}/{len(batches)}: {len(batch)} files")
-                where = f"pass {passes} {phase} batch {number}"
-                context = {
-                    "source_id": run_source_id,
-                    "source_title": f"code of the project, batch {number}/{len(batches)}",
-                    "source_text": "\n".join(
-                        [
-                            f"Model this code. Phase {phase}: {tasks[phase]}",
-                            f"Allowed aspect/element_type pairs: {', '.join(types)}.",
-                            f"Relationship types: {', '.join(sorted(relations))}.",
-                            "A parent is the id of an existing element or the title of "
-                            "an element listed earlier in your answer.",
-                            "To add to an existing element, repeat its exact title.",
-                            *short_note,
-                            *(f"--- {name}\n{text}" for name, text in batch),
-                        ]
-                    ),
-                    "existing": [f"{s.id} {s.title}" for s in storage.list_all()],
-                    "tools": tools,
-                    "call_tool": call_tool,
-                    "project_path": project_path,
-                }
-                try:
-                    doc = await run_analyst("reengineer", context)
-                except ValueError as exc:  # the answer is not a JSON document
-                    problems.append(f"{where}: unreadable answer: {exc}")
-                    continue
-                except Exception as exc:  # noqa: BLE001 - a provider failure ends the run
-                    problems.append(f"{where}: {exc}")
-                    failed = True
-                    break
-                check = check_analysis_doc(storage, doc)
-                if not check["ok"]:
-                    problems.append(f"{where}: {'; '.join(check['violations'])}")
-                    continue
-                applied = await apply_analysis_doc(
-                    storage,
-                    methodology,
-                    doc,
-                    run_source_id,
-                    project_path,
-                    require_estimate=False,
-                )
-                written += applied["written"]
-                merged += applied["merged"]
-                problems += [f"{where}: {f['message']}" for f in applied["failed"]]
-            if failed:
-                break
-            if len(problems) == before:
-                completed.add(phase)
-        if hasattr(storage, "relocate_element_files"):
-            storage.relocate_element_files()
-        elements = [storage.read_element(s.id) for s in storage.list_all()]
-        cov = coverage(code_dir, elements, methodology)
-        if failed:
-            ended = f"runner failed: {problems[-1]}"
-            break
-        invalid = validate_reengineer_pass(
-            storage, methodology, set(written) | set(merged)
-        )
-        previous, gap = gap, shortfall(cov)
-        due = [p for p in requested if p not in finished_phases(requested, cov)]
-        # No requested phase owns a short counter: another pass cannot move it.
-        connectivity = None
-        if ci_threshold is not None and not gap:
-            from src.mcp.metrics import compute_metrics
+    run_id = new_run_id("reengineer")
+    layer_cm: Any = nullcontext()
+    if project_path and (Path(project_path) / "project.yaml").is_file():
+        _emit_role_event(project_path, "run/start", "reengineer", {}, run_id)
+        layer_cm = role_layer(project_path, "reengineer", run_id=run_id)
 
-            metrics = compute_metrics(storage)
-            connectivity = (metrics.connectivity_index, metrics.orphan_elements)
-        ended = end_reason(
-            gap,
-            passes,
-            max_passes,
-            gap if not due else previous,
-            connectivity=connectivity,
-            threshold=ci_threshold,
-            previous_connectivity=before_pass,
+    with layer_cm as layer:
+        run_source_id = ensure_reengineer_source(storage, methodology, code_dir) or ""
+        written: list[str] = []
+        merged: list[str] = []
+        problems: list[str] = []
+        completed: set[str] = set()
+        invalid: list[str] = []
+        tools, call_tool = _reengineer_tools(
+            storage,
+            methodology,
+            files,
+            project_path,
+            written,
+            merged,
+            source_id=run_source_id,
         )
-        if passes >= max_passes or (ended and not invalid):
-            break
-        if invalid:
-            due = due or list(requested)
+        requested = [p for p in REENGINEER_PHASES if p in phases]
+        due = list(requested)
+        failed = False
+        passes = 0
+        cov: dict = {}
+        gap: dict[str, int] | None = None
+        ended = ""
+        short_note: list[str] = []
+        connectivity: tuple[float, int] | None = None
+        before_pass: tuple[float, int] | None = None
+        unnamed_report: dict[str, Any] | None = None
+        unnamed_share: float | None = None
+        before_unnamed_share: float | None = None
+        tasks = {
+            **REENGINEER_PHASES,
+            "unnamed_files": _UNNAMED_FILES_TASK,
+            "connectivity": _CONNECTIVITY_TASK,
+        }
+        while True:
+            passes += 1
+            if passes > 1:
+                report(f"pass {passes}: {', '.join(due)}")
+            for phase in due:
+                report(f"phase: {phase}")
+                before = len(problems)
+                for number, batch in enumerate(batches, 1):
+                    report(f"code batch {number}/{len(batches)}: {len(batch)} files")
+                    where = f"pass {passes} {phase} batch {number}"
+                    context = {
+                        "source_id": run_source_id,
+                        "source_title": f"code of the project, batch {number}/{len(batches)}",
+                        "source_text": "\n".join(
+                            [
+                                f"Model this code. Phase {phase}: {tasks[phase]}",
+                                f"Allowed aspect/element_type pairs: {', '.join(types)}.",
+                                f"Relationship types: {', '.join(sorted(relations))}.",
+                                "A parent is the id of an existing element or the title of "
+                                "an element listed earlier in your answer.",
+                                "To add to an existing element, repeat its exact title.",
+                                *short_note,
+                                *(f"--- {name}\n{text}" for name, text in batch),
+                            ]
+                        ),
+                        "existing": [f"{s.id} {s.title}" for s in storage.list_all()],
+                        "tools": tools,
+                        "call_tool": call_tool,
+                        "project_path": project_path,
+                    }
+                    try:
+                        doc = await run_analyst("reengineer", context)
+                    except ValueError as exc:  # the answer is not a JSON document
+                        problems.append(f"{where}: unreadable answer: {exc}")
+                        continue
+                    except Exception as exc:  # noqa: BLE001 - a provider failure ends the run
+                        problems.append(f"{where}: {exc}")
+                        failed = True
+                        break
+                    doc, blocked = _filter_reengineer_doc(doc, where)
+                    problems.extend(blocked)
+                    check = check_analysis_doc(storage, doc)
+                    if not check["ok"]:
+                        problems.append(f"{where}: {'; '.join(check['violations'])}")
+                        continue
+                    applied = await apply_analysis_doc(
+                        storage,
+                        methodology,
+                        doc,
+                        run_source_id,
+                        project_path,
+                        require_estimate=False,
+                    )
+                    written += applied["written"]
+                    merged += applied["merged"]
+                    problems += [f"{where}: {f['message']}" for f in applied["failed"]]
+                if failed:
+                    break
+                if len(problems) == before:
+                    completed.add(phase)
+            if hasattr(storage, "relocate_element_files"):
+                storage.relocate_element_files()
+            elements = [storage.read_element(s.id) for s in storage.list_all()]
+            cov = coverage(code_dir, elements, methodology)
+            if failed:
+                ended = f"runner failed: {problems[-1]}"
+                break
+            invalid = validate_reengineer_pass(
+                storage, methodology, set(written) | set(merged)
+            )
+            previous, gap = gap, shortfall(cov)
+            due = [p for p in requested if p not in finished_phases(requested, cov)]
+            # No requested phase owns a short counter: another pass cannot move it.
+            connectivity = None
+            unnamed_report = None
+            unnamed_share = None
+            if not gap:
+                unnamed_report = unnamed_source_files(code_dir, elements)
+                unnamed_share = float(unnamed_report["share"])
+                if ci_threshold is not None:
+                    from src.mcp.metrics import compute_metrics
+
+                    metrics = compute_metrics(storage)
+                    connectivity = (metrics.connectivity_index, metrics.orphan_elements)
+            ended = end_reason(
+                gap,
+                passes,
+                max_passes,
+                gap if not due else previous,
+                connectivity=connectivity,
+                threshold=ci_threshold,
+                previous_connectivity=before_pass,
+                unnamed_share=unnamed_share,
+                previous_unnamed_share=before_unnamed_share,
+            )
+            if passes >= max_passes or (ended and not invalid):
+                break
+            if invalid:
+                due = due or list(requested)
+                before_pass = None
+                before_unnamed_share = None
+                short_note = (
+                    [shortfall_note(code_dir, elements, gap)] if gap else []
+                ) + [validation_note(invalid)]
+                continue
+            if not gap and unnamed_report and unnamed_report["unnamed"] > 0:
+                due = ["unnamed_files"]
+                before_unnamed_share = unnamed_share
+                before_pass = None
+                short_note = [build_unnamed_files_pass_task(unnamed_report)]
+                continue
+            if not gap and ci_threshold is not None:
+                due, before_pass = ["connectivity"], connectivity
+                before_unnamed_share = None
+                short_note = [
+                    build_connectivity_pass_task(metrics, elements, ci_threshold)
+                ]
+                continue
             before_pass = None
-            short_note = ([shortfall_note(code_dir, elements, gap)] if gap else []) + [
-                validation_note(invalid)
+            before_unnamed_share = None
+            short_note = [
+                shortfall_note(code_dir, elements, gap),
+                "Take only this remaining scope; search before create and do not "
+                "rewrite existing elements.",
             ]
-            continue
-        if not gap and ci_threshold is not None:
-            due, before_pass = ["connectivity"], connectivity
-            short_note = [build_connectivity_pass_task(metrics, elements, ci_threshold)]
-            continue
-        before_pass = None
-        short_note = [
-            shortfall_note(code_dir, elements, gap),
-            "Take only this remaining scope; search before create and do not "
-            "rewrite existing elements.",
-        ]
-    reason = partial_reason(gap or {}, invalid, passes, ended)
-    if reason:
-        problems.append(reason)
-    if not gap and connectivity_gap(connectivity, ci_threshold):
-        problems.append(ended)  # names connectivity and the unmet index or orphans
-    if not written and not merged:
-        problems.append("reengineer wrote no elements")
-    if failed or not (written or merged):
-        status = "error"
-    else:
-        status = "partial" if problems else "ok"
+        reason = partial_reason(gap or {}, invalid, passes, ended)
+        if reason:
+            problems.append(reason)
+        if not gap and connectivity_gap(connectivity, ci_threshold):
+            problems.append(ended)  # names connectivity and the unmet index or orphans
+        if not written and not merged:
+            problems.append("reengineer wrote no elements")
+        if failed or not (written or merged):
+            status = "error"
+        else:
+            status = "partial" if problems else "ok"
+        if layer is not None:
+            layer.positive = status == "ok"
+            drain_op_events()
     per_aspect: dict[str, int] = {}
     for element_id in written:
         aspect_name = storage.read_element(element_id).aspect
@@ -942,6 +1090,11 @@ async def run_open_core_reengineer(
             "orphans": connectivity[1],
             "threshold": ci_threshold,
         },
+        **(
+            {"unnamed_source_files": unnamed_report}
+            if unnamed_report is not None
+            else {}
+        ),
         **({"validation_errors": len(invalid)} if invalid else {}),
     }
 

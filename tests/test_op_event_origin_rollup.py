@@ -22,19 +22,24 @@ def test_origin_stamp_order(monkeypatch):
 
 
 def test_rollup_counts_only_live_and_query_answers(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date()
+    day = (today - timedelta(days=1)).isoformat()
+    since = (today - timedelta(days=5)).isoformat()
     conn = store.connect_op_store(tmp_path)
-    _insert(conn, "2026-11-10T01:00:00", "COM-1", "ok", "live")
-    _insert(conn, "2026-11-10T02:00:00", "COM-1", "error", "live")
-    _insert(conn, "2026-11-11T02:00:00", "COM-2", "ok", "model_edit")
+    _insert(conn, f"{day}T01:00:00", "COM-1", "ok", "live")
+    _insert(conn, f"{day}T02:00:00", "COM-1", "error", "live")
+    _insert(conn, f"{today.isoformat()}T02:00:00", "COM-2", "ok", "model_edit")
     conn.commit()
     assert store.rollup_op_events(conn) == 1
     assert conn.execute(
         "SELECT runs, ok, error, last_outcome FROM op_daily_rollup"
     ).fetchall() == [(2, 1, 1, "error")]
     conn.close()
-    ran = store.element_ran_since(tmp_path, "COM-1", "2026-11-01")
+    ran = store.element_ran_since(tmp_path, "COM-1", since)
     assert ran["ran"] and ran["outcome"] == "error"
-    assert not store.element_ran_since(tmp_path, "COM-2", "2026-11-01")["ran"]
+    assert not store.element_ran_since(tmp_path, "COM-2", since)["ran"]
 
 
 def test_finish_operation_event_outcome_level_and_reason(monkeypatch):
@@ -66,6 +71,11 @@ def test_finish_operation_event_outcome_level_and_reason(monkeypatch):
 
 def test_rollup_migrates_legacy_11_column_table(tmp_path):
     """Legacy op_daily_rollup tables without first_ts migrate in place with explicit columns."""
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date()
+    old_day = (today - timedelta(days=10)).isoformat()
+    new_day = (today - timedelta(days=1)).isoformat()
     conn = store.connect_op_store(tmp_path)
     conn.execute(
         "CREATE TABLE op_daily_rollup ("
@@ -77,10 +87,11 @@ def test_rollup_migrates_legacy_11_column_table(tmp_path):
     )
     conn.execute(
         "INSERT INTO op_daily_rollup VALUES "
-        "('2026-12-01', 'COM-OLD', 'op', 1, 1, 0, 0, 0, 2.0, '2026-12-01T05:00:00', 'ok')"
+        "(?, 'COM-OLD', 'op', 1, 1, 0, 0, 0, 2.0, ?, 'ok')",
+        (old_day, f"{old_day}T05:00:00"),
     )
-    _insert(conn, "2026-12-11T01:00:00", "COM-NEW", "ok", "live")
-    _insert(conn, "2026-12-11T02:00:00", "COM-NEW", "error", "live")
+    _insert(conn, f"{new_day}T01:00:00", "COM-NEW", "ok", "live")
+    _insert(conn, f"{new_day}T02:00:00", "COM-NEW", "error", "live")
     conn.commit()
 
     assert store.rollup_op_events(conn) == 1
@@ -90,8 +101,8 @@ def test_rollup_migrates_legacy_11_column_table(tmp_path):
             "SELECT element_id, first_ts, last_ts, last_outcome FROM op_daily_rollup"
         ).fetchall()
     }
-    assert rows["COM-OLD"] == ("2026-12-01T05:00:00", "2026-12-01T05:00:00", "ok")
-    assert rows["COM-NEW"] == ("2026-12-11T01:00:00", "2026-12-11T02:00:00", "error")
+    assert rows["COM-OLD"] == (f"{old_day}T05:00:00", f"{old_day}T05:00:00", "ok")
+    assert rows["COM-NEW"] == (f"{new_day}T01:00:00", f"{new_day}T02:00:00", "error")
     conn.close()
 
 

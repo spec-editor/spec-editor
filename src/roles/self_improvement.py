@@ -876,6 +876,41 @@ _WINDOWS = {
 }
 
 
+#: Consecutive failures of one tool in one run that record an installation finding.
+TOOL_FAILURE_FINDING_THRESHOLD = 3
+REENGINEER_BLOCKED_ASPECTS = frozenset({"sources", "roles", "runs"})
+REENGINEER_BLOCKED_TYPES = frozenset({"source", "role", "kpi", "run"})
+
+
+@implements("REQ-490")
+def reengineer_tool_own_element_refusal(
+    aspect: str = "",
+    element_type: str = "",
+    *,
+    element_id: str = "",
+    attributes: dict | None = None,
+) -> str | None:
+    """Return a refusal message when a reengineer write targets a tool-own element
+    that must stay in the installation store rather than project aspects."""
+    norm_aspect = (aspect or "").strip().lower()
+    norm_type = (element_type or "").strip().lower()
+    norm_id = (element_id or "").strip().upper()
+    if norm_aspect == "sources" or norm_type == "source" or norm_id.startswith("SRC-"):
+        return "the run writes no sources"
+    if (
+        norm_aspect in REENGINEER_BLOCKED_ASPECTS
+        or norm_type in REENGINEER_BLOCKED_TYPES
+        or norm_id.startswith(("ROLE-", "KPI-", "RUN-"))
+        or (isinstance(attributes, dict) and bool(attributes.get("owner_role")))
+    ):
+        kind = f"{aspect}/{element_type}".strip("/") or element_id or "tool-own"
+        return (
+            f"tool-own element ({kind}) belongs in the installation store, "
+            "not in project aspects"
+        )
+    return None
+
+
 @implements("REQ-490")
 def _tool_store_dir(project_path) -> Path:
     """The installation's own store dir of one project (never inside the project)."""
@@ -915,7 +950,7 @@ def _save_role_kpi_store(project_path, kpis: dict[str, dict]) -> None:
 
 @implements("REQ-490", "COM-2076")
 def record_tool_finding(
-    project_path, tool: str, role: str, detail: str, *, once_key: str = ""
+    project_path, tool: str, role: str, detail: str, *, once_key: str | None = None
 ) -> None:
     """Record a finding about a spec-editor tool, role or run (e.g. a tool that
     fails repeatedly) in the installation's store, never as a project element.
@@ -927,7 +962,7 @@ def record_tool_finding(
 
     path = _tool_store_dir(project_path) / "findings.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    if once_key and path.exists():
+    if once_key is not None and path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             seen = json.loads(line)
             if seen["tool"] == tool and seen.get("once_key") == once_key:
@@ -938,7 +973,7 @@ def record_tool_finding(
         "role": role,
         "detail": detail[:400],
     }
-    if once_key:
+    if once_key is not None:
         row["once_key"] = once_key
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")

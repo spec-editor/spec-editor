@@ -411,3 +411,105 @@ def test_question_store_tmp_ignored(tmp_path, monkeypatch):
     files = audit.public_tree_files()
     assert "README.md" in files
     assert "questions.jsonl.123.tmp" not in files
+
+
+@verifies(
+    "COM-2674",
+    note="--json prints [] with exit 0 on a clean tree and [{file, line, rule}] with exit 1 on violations.",
+)
+def test_public_tree_json_mode_clean_and_violation(tmp_path, monkeypatch, capsys):
+    (tmp_path / "README.md").write_text("Clean documentation.\n", encoding="utf-8")
+    _quiet(monkeypatch, tmp_path, "README.md")
+
+    assert audit.main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    (tmp_path / "README.md").write_text(
+        f"Clean line\nspec-editor {PAID_NAME}\n", encoding="utf-8"
+    )
+    assert audit.main(["--json"]) == 1
+    findings = json.loads(capsys.readouterr().out)
+    assert isinstance(findings, list) and len(findings) >= 1
+    for item in findings:
+        assert {"file", "line", "rule"}.issubset(item.keys())
+        assert isinstance(item["file"], str) and item["file"]
+        assert isinstance(item["line"], int) and item["line"] >= 1
+        assert isinstance(item["rule"], str) and item["rule"]
+    assert any(
+        item["file"] == "README.md" and item["line"] == 2 and "banned" in item["rule"]
+        for item in findings
+    )
+
+
+@verifies(
+    "COM-2674",
+    note="--json supports positional file arguments and --files in either order.",
+)
+@pytest.mark.parametrize(
+    "argv_factory",
+    [
+        lambda target: ["--json", target],
+        lambda target: ["--json", "--files", target],
+        lambda target: ["--files", target, "--json"],
+    ],
+    ids=["positional", "json-then-files", "files-then-json"],
+)
+def test_public_tree_json_mode_scoped_files(
+    tmp_path, monkeypatch, capsys, argv_factory
+):
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "bad.py").write_text(f"a = 1\n# {PAID_NAME}\n", encoding="utf-8")
+    _quiet(monkeypatch, tmp_path, "clean.py", "bad.py")
+
+    assert audit.main(argv_factory("clean.py")) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    assert audit.main(argv_factory("bad.py")) == 1
+    findings = json.loads(capsys.readouterr().out)
+    assert findings
+    assert all(item["file"] == "bad.py" for item in findings)
+    assert any(item["line"] == 2 for item in findings)
+
+
+@verifies(
+    "COM-2674",
+    note="subprocess CLI --json works with external file paths and exit codes 0/1.",
+)
+def test_public_tree_json_mode_cli_subprocess(tmp_path):
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parent.parent
+    script = repo_root / "scripts" / "check_public_tree.py"
+    clean = tmp_path / "clean.py"
+    clean.write_text("def ok():\n    return 1\n", encoding="utf-8")
+    dirty = tmp_path / "dirty.md"
+    dirty.write_text(f"header\nuse {PAID_NAME} here\n", encoding="utf-8")
+
+    res_clean = subprocess.run(
+        [sys.executable, str(script), "--json", str(clean)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_clean.returncode == 0, res_clean.stderr
+    assert json.loads(res_clean.stdout) == []
+
+    res_dirty = subprocess.run(
+        [sys.executable, str(script), "--json", str(dirty)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_dirty.returncode == 1, res_dirty.stderr
+    findings = json.loads(res_dirty.stdout)
+    assert findings
+    assert any(
+        item["file"] == str(dirty)
+        and item["line"] == 2
+        and isinstance(item["rule"], str)
+        and bool(item["rule"])
+        for item in findings
+    )

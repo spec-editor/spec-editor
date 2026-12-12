@@ -791,15 +791,50 @@ def agents_start(
     if blocked:
         from src.agents.registry import AgentRegistry
 
-        for name in sorted(AgentRegistry.load(project).config.agents):
-            if name not in blocked:
-                _finish(_call("worker_start", path, role=name))
+        unblocked = [
+            name
+            for name in sorted(AgentRegistry.load(project).config.agents)
+            if name not in blocked
+        ]
+        if unblocked:
+            _ensure_mcp_ready(project)
+        for name in unblocked:
+            _finish(_call("worker_start", path, role=name))
         return None
-    from src.mcp.control_contour import ensure_control_contour
-
-    control = ensure_control_contour(Path(path).resolve())
+    control = _ensure_mcp_ready(project)
     _finish({**_call("worker_start", path), "control_contour": control})
     return None
+
+
+def _ensure_mcp_ready(project: Path) -> str:
+    """Ensure the project's MCP control contour is up and answering /capabilities."""
+    from src.mcp.control_contour import (
+        control_port,
+        ensure_control_contour,
+        wait_for_control_contour,
+    )
+
+    control = ensure_control_contour(project)
+    if control == "port_busy":
+        _finish(
+            {
+                "status": "error",
+                "message": (
+                    f"MCP port {control_port(project)} is held by another project "
+                    "or foreign process; cannot attach agents to MCP."
+                ),
+            }
+        )
+    if control in ("started", "restarted", "starting"):
+        ok, detail = wait_for_control_contour(project)
+        if not ok:
+            _finish(
+                {
+                    "status": "error",
+                    "message": f"MCP control contour failed to become ready: {detail}",
+                }
+            )
+    return control
 
 
 #: Final statuses other than ``done``: the wait returns on any of them, a

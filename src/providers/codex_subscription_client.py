@@ -7,10 +7,12 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,55 @@ from src.providers.mcp_access import build_mcp_access
 from src.providers.pricing import PriceTable
 from src.providers.provider_setup import resolve_role_tool_set
 from src.tracing import emit_op_event, implements, isolate_coding_op_events
+
+RUNNER_DISPATCH_DIR_ENV = "SPEC_EDITOR_RUNNER_DISPATCH_DIR"
+_RUNNER_DISPATCH_POLL_S = 0.05
+_CI_TOKEN_ENV_KEYS = frozenset(
+    {
+        "CI_JOB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GITLAB_PRIVATE_TOKEN",
+        "GITLAB_TOKEN",
+    }
+)
+_CI_TOKEN_ENV_SUFFIXES = ("_CI_TOKEN", "_GITHUB_TOKEN", "_GITLAB_TOKEN")
+
+
+def _strip_ci_tokens(env: dict[str, str]) -> dict[str, str]:
+    for key in list(env):
+        if key == "SPEC_EDITOR_CHATGPT_ACCESS_TOKEN":
+            continue
+        upper = key.upper()
+        if upper in _CI_TOKEN_ENV_KEYS or upper.endswith(_CI_TOKEN_ENV_SUFFIXES):
+            env.pop(key, None)
+    return env
+
+
+def _write_dispatch_response(path: Path, payload: dict[str, Any]) -> None:
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def _build_dispatcher_host_env(project_path: Path) -> dict[str, str]:
+    from src.config.process_env import TEST_PROCESS_ENV, is_test_process
+
+    host_env = dict(os.environ)
+    for key in (
+        RUNNER_DISPATCH_DIR_ENV,
+        "CODEX_SANDBOX",
+        "CODEX_SANDBOX_NETWORK_DISABLED",
+        "SPEC_EDITOR_CODER_SANDBOX",
+        "SPEC_EDITOR_CODER_PROVIDER",
+        "SPEC_EDITOR_CODER_POLICY",
+    ):
+        host_env.pop(key, None)
+    host_env.setdefault("SPEC_EDITOR_PROJECT", str(project_path))
+    if is_test_process():
+        host_env[TEST_PROCESS_ENV] = "1"
+    return host_env
 
 
 @implements("COM-1466")
@@ -290,48 +341,62 @@ class CodexSubscriptionClient:
             servers[name] = spec
         from src.config.process_env import mark_test_process_env
 
-        env = mark_test_process_env(build_child_env(None))
+        dispatch_dir = Path(
+            tempfile.mkdtemp(prefix=f"coder-runner-dispatch-{os.getpid()}-")
+        ).resolve()
+        os.chmod(dispatch_dir, 0o700)
+        dispatch_stop = asyncio.Event()
+        dispatch_task: asyncio.Task[None] | None = None
+        effective_run_id = context.get("run_id") or self.task_id or ""
+        dispatcher_cmd = self._resolve_runner_dispatcher(effective_run_id)
+
+        env = _strip_ci_tokens(mark_test_process_env(build_child_env(None)))
         env["CODEX_HOME"] = str(self.home)
         env["SPEC_EDITOR_CHATGPT_ACCESS_TOKEN"] = token
         env["SPEC_EDITOR_CODER_PROVIDER"] = CHATGPT_SUBSCRIPTION
         env["SPEC_EDITOR_CODER_SANDBOX"] = "workspace-write"
-        if self.tool_policy is not None:
-            fd, path = tempfile.mkstemp(
-                prefix=f"coder-policy-{os.getpid()}-", suffix=".json", dir=self.home
-            )
-            with os.fdopen(fd, "w") as handle:
-                json.dump(self.tool_policy, handle)
-            self._policy_path = Path(path)
-            env["SPEC_EDITOR_CODER_POLICY"] = path
-            hook = Path(__file__).with_name("codex_tool_policy_hook.py")
-            command = (
-                shlex.join([sys.executable, str(hook)]) + ' "$SPEC_EDITOR_CODER_POLICY"'
-            )
-            # Hooks are discovered from actual configuration layers; unlike
-            # ordinary settings, a -c hooks override is not loaded by Codex.
-            # The hook definition is stable; the run-specific path travels in
-            # the environment so concurrent runs cannot replace each other's policy.
-            config_path = self.home / "config.toml"
-            existing = config_path.read_text() if config_path.exists() else ""
-            start, end = (
-                "# spec-editor coder policy start",
-                "# spec-editor coder policy end",
-            )
-            if start in existing:
-                prefix, _, rest = existing.partition(start)
-                _, _, suffix = rest.partition(end)
-                existing = prefix + suffix
-            section = (
-                f'\n{start}\n[[hooks.PreToolUse]]\nmatcher = ".*"\n'
-                '[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
-                f"command = {json.dumps(command)}\ntimeout = 10\n{end}\n"
-            )
-            from src.storage.atomic_write import atomic_write_text
-
-            atomic_write_text(
-                config_path, existing.rstrip() + section, prefix=".policy-config-"
-            )
+        env[RUNNER_DISPATCH_DIR_ENV] = str(dispatch_dir)
         try:
+            if self.tool_policy is not None:
+                fd, path = tempfile.mkstemp(
+                    prefix=f"coder-policy-{os.getpid()}-", suffix=".json", dir=self.home
+                )
+                with os.fdopen(fd, "w") as handle:
+                    json.dump(self.tool_policy, handle)
+                self._policy_path = Path(path)
+                env["SPEC_EDITOR_CODER_POLICY"] = path
+                hook = Path(__file__).with_name("codex_tool_policy_hook.py")
+                command = (
+                    shlex.join([sys.executable, str(hook)])
+                    + ' "$SPEC_EDITOR_CODER_POLICY"'
+                )
+                # Hooks are discovered from actual configuration layers; unlike
+                # ordinary settings, a -c hooks override is not loaded by Codex.
+                # The hook definition is stable; the run-specific path travels in
+                # the environment so concurrent runs cannot replace each other's policy.
+                config_path = self.home / "config.toml"
+                existing = config_path.read_text() if config_path.exists() else ""
+                start, end = (
+                    "# spec-editor coder policy start",
+                    "# spec-editor coder policy end",
+                )
+                if start in existing:
+                    prefix, _, rest = existing.partition(start)
+                    _, _, suffix = rest.partition(end)
+                    existing = prefix + suffix
+                section = (
+                    f'\n{start}\n[[hooks.PreToolUse]]\nmatcher = ".*"\n'
+                    '[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
+                    f"command = {json.dumps(command)}\ntimeout = 10\n{end}\n"
+                )
+                from src.storage.atomic_write import atomic_write_text
+
+                atomic_write_text(
+                    config_path, existing.rstrip() + section, prefix=".policy-config-"
+                )
+            dispatch_task = asyncio.create_task(
+                self._serve_runner_dispatch(dispatch_dir, dispatcher_cmd, dispatch_stop)
+            )
             self.proc = await asyncio.create_subprocess_exec(
                 *self.command(servers),
                 cwd=self.workspace_path,
@@ -378,7 +443,7 @@ class CodexSubscriptionClient:
                 "approvalPolicy": "never",
                 "sandboxPolicy": {
                     "type": "workspaceWrite",
-                    "writableRoots": [str(self.workspace_path)],
+                    "writableRoots": [str(self.workspace_path), str(dispatch_dir)],
                     "networkAccess": False,
                 },
             }
@@ -422,9 +487,138 @@ class CodexSubscriptionClient:
             raise
         finally:
             await self.close()
+            dispatch_stop.set()
+            if dispatch_task is not None:
+                await asyncio.gather(dispatch_task, return_exceptions=True)
+            shutil.rmtree(dispatch_dir, ignore_errors=True)
             if self._policy_path:
                 cleanup_run_policy_files(self._policy_path)
                 self._policy_path = None
+
+    @implements("REQ-512")
+    def _resolve_runner_dispatcher(self, run_id: str) -> list[str] | None:
+        policy = self.tool_policy or {}
+        configured = policy.get("runner_dispatcher") or policy.get("shell_router")
+        if isinstance(configured, (list, tuple)) and configured:
+            return [str(part) for part in configured]
+        if isinstance(configured, str) and configured.strip():
+            return shlex.split(configured)
+        try:
+            from src.extensions.registry import get_extension
+
+            build_hook = get_extension("plugin_symbols").resolve(
+                "deploy.coder_shell", "hook_command"
+            )
+        except Exception:  # noqa: BLE001
+            build_hook = None
+        if callable(build_hook):
+            return [
+                str(part)
+                for part in build_hook(
+                    self.project_path,
+                    self.workspace_path,
+                    run_id=run_id or None,
+                    provider=CHATGPT_SUBSCRIPTION,
+                    sandboxed=True,
+                )
+            ]
+        return None
+
+    @implements("REQ-512")
+    async def _handle_runner_dispatch_request(
+        self,
+        claim_path: Path,
+        res_path: Path,
+        dispatcher_cmd: list[str] | None,
+    ) -> None:
+        if not dispatcher_cmd:
+            if res_path.parent.is_dir():
+                _write_dispatch_response(
+                    res_path,
+                    {
+                        "status": "error",
+                        "error": "no out-of-sandbox runner dispatcher configured",
+                    },
+                )
+            claim_path.unlink(missing_ok=True)
+            return
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *dispatcher_cmd,
+                "--dispatch-request",
+                str(claim_path),
+                "--dispatch-response",
+                str(res_path),
+                cwd=self.workspace_path,
+                env=_build_dispatcher_host_env(self.project_path),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            _stdout, stderr = await proc.communicate()
+            if not res_path.is_file() and res_path.parent.is_dir():
+                detail = (
+                    stderr.decode("utf-8", "replace").strip() if stderr else ""
+                ) or f"runner dispatcher exited with {proc.returncode}"
+                _write_dispatch_response(res_path, {"status": "error", "error": detail})
+        except BaseException:
+            if proc is not None and proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), 2)
+                except TimeoutError:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    await proc.wait()
+            raise
+        finally:
+            claim_path.unlink(missing_ok=True)
+
+    @implements("REQ-512")
+    async def _serve_runner_dispatch(
+        self,
+        dispatch_dir: Path,
+        dispatcher_cmd: list[str] | None,
+        stop_event: asyncio.Event,
+    ) -> None:
+        in_flight: set[asyncio.Task[None]] = set()
+        try:
+            while not stop_event.is_set():
+                if not dispatch_dir.is_dir():
+                    break
+                for req_path in sorted(dispatch_dir.glob("*.req.json")):
+                    stem = req_path.name[: -len(".req.json")]
+                    claim_path = dispatch_dir / f"{stem}.run.json"
+                    res_path = dispatch_dir / f"{stem}.res.json"
+                    try:
+                        os.replace(req_path, claim_path)
+                    except FileNotFoundError:
+                        continue
+                    task = asyncio.create_task(
+                        self._handle_runner_dispatch_request(
+                            claim_path, res_path, dispatcher_cmd
+                        )
+                    )
+                    in_flight.add(task)
+                    task.add_done_callback(in_flight.discard)
+                try:
+                    await asyncio.wait_for(
+                        stop_event.wait(), timeout=_RUNNER_DISPATCH_POLL_S
+                    )
+                except TimeoutError:
+                    pass
+        finally:
+            for task in list(in_flight):
+                task.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight, return_exceptions=True)
 
     async def _send(self, message: dict[str, Any]) -> None:
         assert self.proc and self.proc.stdin

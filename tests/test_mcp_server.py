@@ -3118,6 +3118,90 @@ def test_reengineer_tool_failure_finding_stays_in_installation(tmp_path, monkeyp
     assert snapshot() == before
 
 
+@verifies("REQ-490")
+def test_reengineer_mcp_blocks_tool_own_element_writes(tmp_path, monkeypatch):
+    """MCP reengineer sessions refuse writes of tool-own elements into project aspects."""
+    import shutil
+
+    from src.mcp.server import _session_header
+
+    shutil.copy(
+        Path(__file__).resolve().parent.parent
+        / "data"
+        / "methodologies"
+        / "waterfall.yaml",
+        tmp_path / "methodology.yaml",
+    )
+    aspects = tmp_path / "aspects"
+    aspects.mkdir(parents=True, exist_ok=True)
+
+    def snapshot():
+        return {
+            str(path.relative_to(aspects)): path.read_bytes()
+            for path in aspects.rglob("*")
+            if path.is_file()
+        }
+
+    before = snapshot()
+    handler = MCPHandler(project_path=tmp_path)
+    monkeypatch.setattr("src.tracing.emit_op_event", lambda *args, **kwargs: None)
+    token = _session_header.set(
+        {
+            "project_key": handler._project_key,
+            "role": "reengineer",
+            "run_id": "RUN-block-tool-own",
+        }
+    )
+    try:
+        attempts = [
+            {
+                "aspect": "metrics",
+                "element_type": "kpi",
+                "title": "Reengineer cost per run",
+                "intent": "create",
+                "provenance_source": "app.py:1",
+            },
+            {
+                "aspect": "sources",
+                "element_type": "source",
+                "title": "tool search_code fails repeatedly",
+                "intent": "create",
+                "provenance_source": "app.py:1",
+            },
+            {
+                "aspect": "roles",
+                "element_type": "role",
+                "title": "reengineer",
+                "intent": "create",
+                "provenance_source": "app.py:1",
+            },
+            {
+                "aspect": "runs",
+                "element_type": "run",
+                "title": "reengineer run",
+                "intent": "create",
+                "provenance_source": "app.py:1",
+            },
+        ]
+        for args in attempts:
+            res = handler.handle_request(
+                "tools/call", {"name": "write_element", "arguments": args}
+            )
+            assert res["isError"], args
+        batch = handler.handle_request(
+            "tools/call",
+            {
+                "name": "write_elements",
+                "arguments": {"elements": [attempts[0]]},
+            },
+        )
+        assert batch["isError"]
+    finally:
+        _session_header.reset(token)
+
+    assert snapshot() == before
+
+
 @pytest.mark.parametrize("spacing", [1.0, 30.0])
 @verifies("COM-2405")
 def test_call_burst_one_finding(tmp_path, monkeypatch, spacing):

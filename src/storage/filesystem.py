@@ -39,6 +39,7 @@ from src.storage.models import (
     NonElementIdError,
     PointsOnConfirmedSourceRefusedError,
     RelationshipEntry,
+    SelfViolatesRefusedError,
     StatusChangeActorMissingError,
     WriteResult,
     content_fingerprint,
@@ -1567,7 +1568,7 @@ class FilesystemStorage(StorageAdapter):
         "COM-2199",
         note="validate addresses before persisting a write.; COM-1946 -- count human plan/task status interventions.; drop_removed_attribute: a removed attribute is",
     )
-    @implements("COM-447", "COM-2902")
+    @implements("COM-447", "COM-2902", "COM-2458")
     def _write_element_locked(
         self,
         element: Element,
@@ -1850,6 +1851,8 @@ class FilesystemStorage(StorageAdapter):
                 f"as attributes."
             )
 
+        self._refuse_self_violates(element)
+
         # Deduplication: if creating a new element (no old_path), check for existing
         # element with same title in same aspect (case-insensitive). If found, merge.
         if old_path is None and dedupe_by_title:
@@ -1903,6 +1906,7 @@ class FilesystemStorage(StorageAdapter):
                         dup.provenance = merge_provenance(
                             dup.provenance, element.provenance
                         )
+                    self._refuse_self_violates(dup)
                     self._refuse_dependency_cycle(dup)
                     with self._rebuild_lock:
                         self._discard_index_path(dup.id)
@@ -1971,7 +1975,7 @@ class FilesystemStorage(StorageAdapter):
                     except Exception:
                         pass
                     return WriteResult(element_id=dup.id, merged=True)
-                except DependencyCycleRefusedError:
+                except (DependencyCycleRefusedError, SelfViolatesRefusedError):
                     raise
                 except Exception as exc:
                     logger.warning("dedup_merge_error", error=str(exc))
@@ -3247,6 +3251,16 @@ class FilesystemStorage(StorageAdapter):
             self._summary_version += 1
 
             logger.debug("index_rebuilt", count=len(self._index))
+
+    @implements("COM-2458")
+    def _refuse_self_violates(self, element: Element) -> None:
+        """Refuse a violates link from an element to itself."""
+        from src.storage.violates import refuse_self_violates
+
+        for entry in (element.relationships or {}).get("violates", []):
+            refusal = refuse_self_violates(element.id, entry.target)
+            if refusal:
+                raise SelfViolatesRefusedError(element.id, refusal)
 
     @implements("COM-2857", "COM-2857.refuse_dependency_cycle")
     def _refuse_dependency_cycle(self, element: Element) -> None:

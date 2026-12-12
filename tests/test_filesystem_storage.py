@@ -4922,33 +4922,81 @@ def _violates_store(
 
 
 @verifies(
-    "COM-2458", note="a violates self-link is refused and existing ones are removed."
+    "COM-2458",
+    note="a violates self-link is refused across every write path while other relationship types stay unaffected.",
 )
 def test_refuse_self_violates(tmp_path):
     """"""
     import asyncio
 
-    from src.agents.tools import add_relationship_tool
+    from src.agents.tools import (
+        add_relationship_tool,
+        system_caller,
+        write_element_tool,
+    )
+    from src.config._data_path import data_path
+    from src.config.methodology import load_methodology
     from src.journal.reader import JournalReader
-    from src.storage.models import RelationshipEntry
-    from src.storage.violates import remove_self_violates
+    from src.storage.models import RelationshipEntry, SelfViolatesRefusedError
 
+    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
     store = FilesystemStorage(tmp_path)
     store.write_element(_com519_el("CON-112", "Self"), intent="create")
+    store.write_element(_com519_el("MOD-002", "Other"), intent="create")
+
+    # 1. add_relationship_tool refuses self-violates and writes nothing.
     before = JournalReader(tmp_path).last_seq()
     result = asyncio.run(add_relationship_tool(store, "CON-112", "violates", "CON-112"))
     assert result["status"] == "error"
+    assert "CON-112" in result["message"]
     assert "violates" not in store.read_element("CON-112").relationships
     assert JournalReader(tmp_path).last_seq() == before
 
+    # 2. FilesystemStorage.write_element refuses self-violates and writes nothing.
     el = store.read_element("CON-112")
     el.relationships["violates"] = [
         RelationshipEntry(role="violates", target="CON-112")
     ]
-    store.write_element(el)
-    assert remove_self_violates(store) == ["CON-112"]
+    with pytest.raises(SelfViolatesRefusedError, match="CON-112"):
+        store.write_element(el)
     assert "violates" not in store.read_element("CON-112").relationships
-    assert remove_self_violates(store) == []
+    assert JournalReader(tmp_path).last_seq() == before
+
+    # 3. write_element_tool refuses self-violates and writes nothing.
+    with system_caller(str(tmp_path)):
+        tool_res = asyncio.run(
+            write_element_tool(
+                store,
+                methodology,
+                aspect="modules",
+                element_type="module",
+                id="CON-112",
+                title="Self",
+                intent="update",
+                relationships={"violates": [{"role": "violates", "target": "CON-112"}]},
+            )
+        )
+    assert tool_res["status"] == "error"
+    assert "CON-112" in tool_res["message"]
+    assert "violates" not in store.read_element("CON-112").relationships
+    assert JournalReader(tmp_path).last_seq() == before
+
+    # Other relationship types and non-self violates links remain unaffected.
+    ok_other_type = asyncio.run(
+        add_relationship_tool(store, "CON-112", "relates_to", "CON-112")
+    )
+    assert ok_other_type["status"] == "ok"
+    assert [
+        e.target for e in store.read_element("CON-112").relationships["relates_to"]
+    ] == ["CON-112"]
+
+    ok_non_self = asyncio.run(
+        add_relationship_tool(store, "CON-112", "violates", "MOD-002")
+    )
+    assert ok_non_self["status"] == "ok"
+    assert [
+        e.target for e in store.read_element("CON-112").relationships["violates"]
+    ] == ["MOD-002"]
 
 
 @verifies(
@@ -5123,3 +5171,71 @@ def test_refuse_non_element_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(KeyError) as missing:
         store.read_element("MOD-999")
     assert not isinstance(missing.value, NonElementIdError)
+
+
+@verifies(
+    "COM-2458",
+    note="existing violates self-links (like CON-112) are removed through remove_relationship_tool and journalled.",
+)
+def test_remove_self_violates_links(tmp_path, monkeypatch):
+    """"""
+    import src.agents.tools as agent_tools
+    from src.journal.reader import JournalReader
+    from src.storage.models import RelationshipEntry
+    from src.storage.parser import write_md_file
+    from src.storage.violates import remove_self_violates
+
+    store = FilesystemStorage(tmp_path)
+    store.write_element(_com519_el("CON-112", "Self"), intent="create")
+    store.write_element(_com519_el("REQ-001", "Target"), intent="create")
+
+    # Plant an existing violates self-link on disk (like legacy CON-112) alongside
+    # a non-self violates link and another relationship type.
+    legacy = store.read_element("CON-112")
+    legacy.relationships["violates"] = [
+        RelationshipEntry(role="violates", target="CON-112"),
+        RelationshipEntry(role="violates", target="REQ-001"),
+    ]
+    legacy.relationships["relates_to"] = [
+        RelationshipEntry(role="relates_to", target="REQ-001")
+    ]
+    md_path = tmp_path / "aspects" / store._index["CON-112"]
+    write_md_file(md_path, legacy)
+    store = FilesystemStorage(tmp_path)
+
+    calls: list[tuple[str, str, str]] = []
+    real_remove = agent_tools.remove_relationship_tool
+
+    async def _spy_remove(storage, source_id, rel_type, target_id):
+        calls.append((source_id, rel_type, target_id))
+        return await real_remove(storage, source_id, rel_type, target_id)
+
+    monkeypatch.setattr(agent_tools, "remove_relationship_tool", _spy_remove)
+
+    before = JournalReader(tmp_path).last_seq()
+    assert remove_self_violates(store) == ["CON-112"]
+    assert calls == [("CON-112", "violates", "CON-112")]
+
+    # No element has a violates link to itself afterwards; non-self links stay.
+    for summary in store.list_all():
+        el = store.read_element(summary.id)
+        assert all(e.target != el.id for e in el.relationships.get("violates", []))
+    after_el = store.read_element("CON-112")
+    assert [e.target for e in after_el.relationships.get("violates", [])] == ["REQ-001"]
+    assert [e.target for e in after_el.relationships.get("relates_to", [])] == [
+        "REQ-001"
+    ]
+
+    # Removal was journalled as an element/changed event on CON-112.
+    assert JournalReader(tmp_path).last_seq() > before
+    events = [
+        e
+        for e in JournalReader(tmp_path).iter_events(
+            kinds=["element/changed"], min_seq=before + 1
+        )
+        if e.payload.get("element_id") == "CON-112"
+    ]
+    assert events
+
+    # Idempotent once cleared.
+    assert remove_self_violates(store) == []

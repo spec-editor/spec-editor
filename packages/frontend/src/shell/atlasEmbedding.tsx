@@ -11,6 +11,7 @@
  * @implements WID-126 — Traces follows the tree: a tree click rescopes it (the plugin is not handed the selection, so it never switches to the model view), the tree filter narrows the paths and a fresh catalogue makes the first remaining path the selected one; with no selection and no filter the aspect connectivity diagram (WID-077) replaces the graph.
  * @implements WID-088 — with nothing selected Traces also shows the coverage matrix of the whole model under that diagram; it is the matrix's only home.
  * @implements CON-143 — a click on a Code location button opens a read-only view of the file at the line, the line highlighted.
+ * @implements CON-209 — atlas status variables include --se-atlas-status-tested.
  * @implements REQ-178 — both tiles share this component and expose their active host view without changing the plugin's identity.
  */
 import { createElement, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type MouseEvent } from "react";
@@ -61,6 +62,7 @@ export const ATLAS_HOST_THEME_TOKENS: Record<string, string> = {
   "--se-atlas-button-border": "var(--border)",
   "--se-atlas-status-confirmed": "var(--status-ok)",
   "--se-atlas-status-reviewed": "var(--status-info)",
+  // @implements CON-209
   "--se-atlas-status-tested": "var(--accent)",
   "--se-atlas-status-draft": "var(--status-warn)",
   "--se-atlas-status-blocked": "var(--status-fail)",

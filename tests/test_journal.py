@@ -1966,12 +1966,16 @@ def test_stale_projection_read_no_write(tmp_path: Path) -> None:
 
 @verifies(
     "COM-2721",
-    note="A1: card rows of a store with events are built from stored projections in short batches, then follow each event.",
+    note="A1: card rows of a store with 1000 events are built from stored projections in short batches, then follow each event.",
 )
 def test_card_rows_build_existing_store(tmp_path: Path, monkeypatch) -> None:
     """"""
     from src.journal.models import JournalEvent
-    from src.journal.projections import card_rows, save_projection
+    from src.journal.projections import (
+        card_rows,
+        run_projection_writer,
+        save_projection,
+    )
     from src.journal.projections.element_versions import ElementVersionsProjection
     from src.tracing import drain_op_events
 
@@ -1979,32 +1983,107 @@ def test_card_rows_build_existing_store(tmp_path: Path, monkeypatch) -> None:
         ElementVersionsProjection, "count_owner_versions", lambda *a: None
     )
 
-    def event(kind: str, **payload) -> JournalEvent:
+    def make_event(seq: int, kind: str, elements: list[str], **payload) -> JournalEvent:
         return JournalEvent(
-            seq=1,
+            seq=seq,
             ts="2030-01-01T00:00:00Z",
             kind=kind,
-            elements=["E-1"] if kind == "element/changed" else [],
+            elements=elements,
             payload={"project": tmp_path.name, **payload},
         )
 
-    def change(after: str) -> JournalEvent:
-        return event(
+    def change(after: str, element_id: str = "E-1", seq: int = 1) -> JournalEvent:
+        return make_event(
+            seq,
             "element/changed",
-            element_id="E-1",
+            [element_id],
+            element_id=element_id,
             action="update",
             before_hash="a",
             after_hash=after,
         )
 
-    store.append_event(tmp_path, change("b"))
-    store.append_event(
-        tmp_path,
-        event("plan/applied", plan_id="P", tasks=[{"id": "P::1", "goal": "do it"}]),
-    )
+    # Seed 1000 existing events directly into journal_events (card tables empty,
+    # no card_rows_seq in journal_meta — a store predating the card tables).
+    seeded: list[JournalEvent] = [
+        make_event(
+            1,
+            "plan/applied",
+            [],
+            plan_id="P",
+            tasks=[{"id": "P::1", "goal": "do it"}],
+        ),
+        make_event(
+            2,
+            "task/done",
+            ["E-1"],
+            task_id="P::1",
+            attempt=1,
+            status="ok",
+        ),
+    ]
+    for seq in range(3, 1001):
+        eid = "E-1" if seq == 3 else f"E-{seq % 50}"
+        seeded.append(change(f"h-{seq}", element_id=eid, seq=seq))
+
+    conn = store.connect(tmp_path)
+    assert conn is not None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO journal_events (seq, ts, data) VALUES (?, ?, ?)",
+            [(e.seq, e.ts, e.model_dump_json()) for e in seeded],
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
     for key in ("element_versions", "task_records", "card_details"):
         save_projection(tmp_path, key)
-    # The store predates the card tables: no rows, no applied seq.
+    drain_op_events()  # the saves journal their missing-slot incidents (COM-2734)
+
+    # Card tables are still empty and card_rows_seq is absent.
+    conn = store.connect(tmp_path, create=False)
+    try:
+        assert card_rows.applied_seq(conn) == 0
+        for table in ("card_task_rows", "card_element_rows", "card_plan_rows"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # One event newer than the stored projections so both copy and follow run.
+    store.append_event(tmp_path, change("c"))
+    head = JournalReader(tmp_path).last_seq()
+    assert head >= 1000
+
+    assert card_rows.build_card_rows(tmp_path, batch=100) == head
+    conn = store.connect(tmp_path, create=False)
+    try:
+        assert card_rows.applied_seq(conn) == head
+        assert (
+            conn.execute("SELECT COUNT(*) FROM card_element_rows").fetchone()[0] == 999
+        )
+        assert conn.execute("SELECT COUNT(*) FROM card_plan_rows").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM card_task_rows").fetchone()[0] == 1
+        rows = card_rows.read_slice(conn, "E-1", "P")
+        assert rows["versions"][0]["after_hash"] == "h-3"
+        assert rows["versions"][-1]["after_hash"] == "c"
+        assert rows["facts"] == {"P::1": {"goal": "do it", "fix_rounds": 0}}
+        assert len(rows["tasks"]) == 1
+    finally:
+        conn.close()
+
+    # Next event is applied in its own transaction by card_rows.apply_in_transaction.
+    last = store.append_event(tmp_path, change("d"))
+    conn = store.connect(tmp_path, create=False)
+    try:
+        assert card_rows.applied_seq(conn) == last.seq
+        versions = card_rows.read_slice(conn, "E-1", "P")["versions"]
+        assert versions[-1]["after_hash"] == "d"
+    finally:
+        conn.close()
+
+    # Projection writer also builds and catches up a lagging store.
     conn = store.connect(tmp_path, create=False)
     try:
         for table in ("card_task_rows", "card_element_rows", "card_plan_rows"):
@@ -2012,26 +2091,17 @@ def test_card_rows_build_existing_store(tmp_path: Path, monkeypatch) -> None:
         conn.execute("DELETE FROM journal_meta WHERE key = ?", (card_rows.SEQ_KEY,))
     finally:
         conn.close()
-    drain_op_events()  # the saves journal their missing-slot incidents (COM-2734)
-    store.append_event(tmp_path, change("c"))  # newer than the stored projections
-    head = JournalReader(tmp_path).last_seq()
 
-    assert card_rows.build_card_rows(tmp_path, batch=1) == head
+    run_projection_writer(tmp_path, once=True)
+    head_after_writer = JournalReader(tmp_path).last_seq()
     conn = store.connect(tmp_path, create=False)
     try:
-        assert card_rows.applied_seq(conn) == head
-        rows = card_rows.read_slice(conn, "E-1", "P")
-        assert [v["after_hash"] for v in rows["versions"]] == ["b", "c"]
-        assert rows["facts"] == {"P::1": {"goal": "do it", "fix_rounds": 0}}
-    finally:
-        conn.close()
-
-    last = store.append_event(tmp_path, change("d"))  # followed in its own transaction
-    conn = store.connect(tmp_path, create=False)
-    try:
-        assert card_rows.applied_seq(conn) == last.seq
-        versions = card_rows.read_slice(conn, "E-1", "P")["versions"]
-        assert [v["after_hash"] for v in versions] == ["b", "c", "d"]
+        assert card_rows.applied_seq(conn) == head_after_writer
+        assert (
+            conn.execute("SELECT COUNT(*) FROM card_element_rows").fetchone()[0] == 1000
+        )
+        assert conn.execute("SELECT COUNT(*) FROM card_plan_rows").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM card_task_rows").fetchone()[0] == 1
     finally:
         conn.close()
 
@@ -2076,13 +2146,24 @@ def test_card_rows_lag_finding(tmp_path: Path, monkeypatch) -> None:
 
     assert card_rows.report_card_rows_lag(tmp_path, now=1000.0) is None
     assert card_rows.report_card_rows_lag(tmp_path, now=1059.0) is None
+    assert card_rows.report_card_rows_lag(tmp_path, now=1060.0) is None
     assert [a for a, _ in emitted if a[0] == "duty/finding"] == []
+    assert QuestionList(tmp_path).list_open() == []
 
     finding = card_rows.report_card_rows_lag(tmp_path, now=1061.0)
     assert finding
     assert card_rows.report_card_rows_lag(tmp_path, now=1200.0) == finding
-    assert [a[0] for a, _ in emitted if a[0] == "duty/finding"] == ["duty/finding"]
-    assert [q.id for q in QuestionList(tmp_path).list_open()] == [finding]
+    finding_events = [a for a, _ in emitted if a[0] == "duty/finding"]
+    assert len(finding_events) == 1
+    evidence = finding_events[0][3]["evidence"]
+    assert evidence["card_rows_seq"] == 0
+    assert evidence["journal_head"] == 1
+    assert evidence["lag_seconds"] == 61.0
+    open_questions = QuestionList(tmp_path).list_open()
+    assert [q.id for q in open_questions] == [finding]
+    assert open_questions[0].context["card_rows_seq"] == 0
+    assert open_questions[0].context["journal_head"] == 1
+    assert open_questions[0].context["lag_seconds"] == 61.0
 
     card_rows.build_card_rows(tmp_path)
     assert card_rows.report_card_rows_lag(tmp_path, now=1300.0) is None
@@ -2942,3 +3023,237 @@ def test_gate_limit_ignores_pass_lengthened_by_gate_wait(tmp_path, monkeypatch):
     holder_thread.join(10)
     timer.join(10)
     assert cache_module.writer_gate_wait_limit_s() > limit_before
+
+
+@verifies(
+    "COM-2723",
+    note="after catch-up closes the finding, a new lag over one minute raises one new finding; repeated checks raise none.",
+)
+def test_card_rows_lag_finding_reopens(tmp_path: Path, monkeypatch) -> None:
+    """"""
+    import src.tracing as tracing
+    from src.agents.questions import QuestionList
+    from src.journal.models import JournalEvent
+    from src.journal.projections import card_rows
+
+    emitted: list[tuple] = []
+    monkeypatch.setattr(
+        tracing, "emit_op_event", lambda *a, **k: emitted.append((a, k))
+    )
+    card_rows._lag_since.clear()
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2030-01-01T00:00:00Z",
+            kind="element/changed",
+            elements=["E-1"],
+            payload={
+                "project": tmp_path.name,
+                "element_id": "E-1",
+                "action": "update",
+                "before_hash": "a",
+                "after_hash": "b",
+            },
+        ),
+    )
+    conn = store.connect(tmp_path, create=False)
+    try:
+        conn.execute("DELETE FROM journal_meta WHERE key = ?", (card_rows.SEQ_KEY,))
+    finally:
+        conn.close()
+
+    assert card_rows.report_card_rows_lag(tmp_path, now=1000.0) is None
+    first_finding = card_rows.report_card_rows_lag(tmp_path, now=1061.0)
+    assert first_finding
+    assert [q.id for q in QuestionList(tmp_path).list_open()] == [first_finding]
+    assert len([a for a, _ in emitted if a[0] == "duty/finding"]) == 1
+
+    card_rows.build_card_rows(tmp_path)
+    assert card_rows.report_card_rows_lag(tmp_path, now=1200.0) is None
+    assert QuestionList(tmp_path).list_open() == []
+    assert card_rows.report_card_rows_lag(tmp_path, now=1400.0) is None
+    assert QuestionList(tmp_path).list_open() == []
+    assert len([a for a, _ in emitted if a[0] == "duty/finding"]) == 1
+
+    conn = store.connect(tmp_path, create=False)
+    try:
+        caught_up_seq = card_rows.applied_seq(conn)
+    finally:
+        conn.close()
+    assert caught_up_seq > 0
+
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=caught_up_seq + 1,
+            ts="2030-01-01T00:10:00Z",
+            kind="element/changed",
+            elements=["E-1"],
+            payload={
+                "project": tmp_path.name,
+                "element_id": "E-1",
+                "action": "update",
+                "before_hash": "b",
+                "after_hash": "c",
+            },
+        ),
+    )
+    conn = store.connect(tmp_path, create=False)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO journal_meta (key, value) VALUES (?, ?)",
+            (card_rows.SEQ_KEY, str(caught_up_seq)),
+        )
+        (new_head,) = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM journal_events"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert new_head > caught_up_seq
+
+    assert card_rows.report_card_rows_lag(tmp_path, now=2000.0) is None
+    assert card_rows.report_card_rows_lag(tmp_path, now=2059.0) is None
+    assert QuestionList(tmp_path).list_open() == []
+    assert len([a for a, _ in emitted if a[0] == "duty/finding"]) == 1
+
+    second_finding = card_rows.report_card_rows_lag(tmp_path, now=2061.0)
+    assert second_finding
+    assert second_finding != first_finding
+    assert card_rows.report_card_rows_lag(tmp_path, now=2150.0) == second_finding
+    assert card_rows.report_card_rows_lag(tmp_path, now=2300.0) == second_finding
+
+    finding_events = [a for a, _ in emitted if a[0] == "duty/finding"]
+    assert len(finding_events) == 2
+    evidence = finding_events[1][3]["evidence"]
+    assert evidence["card_rows_seq"] == caught_up_seq
+    assert evidence["journal_head"] == new_head
+    assert evidence["lag_seconds"] == 61.0
+    open_questions = QuestionList(tmp_path).list_open()
+    assert [q.id for q in open_questions] == [second_finding]
+    assert open_questions[0].context["card_rows_seq"] == caught_up_seq
+    assert open_questions[0].context["journal_head"] == new_head
+    assert open_questions[0].context["lag_seconds"] == 61.0
+
+
+@verifies(
+    "COM-2721",
+    note="E1: build_card_rows releases the journal write lock between batches so an append_event issued mid-build commits and is folded.",
+)
+def test_card_rows_build_batches_release_lock(tmp_path: Path, monkeypatch) -> None:
+    """"""
+    import threading
+    from contextlib import contextmanager
+
+    from src.journal.models import JournalEvent
+    from src.journal.projections import card_rows
+    from src.journal.projections.element_versions import ElementVersionsProjection
+
+    monkeypatch.setattr(
+        ElementVersionsProjection, "count_owner_versions", lambda *a: None
+    )
+
+    def change(element_id: str, after: str, seq: int = 1) -> JournalEvent:
+        return JournalEvent(
+            seq=seq,
+            ts="2030-01-01T00:00:00Z",
+            kind="element/changed",
+            elements=[element_id],
+            payload={
+                "project": tmp_path.name,
+                "element_id": element_id,
+                "action": "update",
+                "before_hash": "a",
+                "after_hash": after,
+            },
+        )
+
+    # Seed 1000 events directly into journal_events with empty card tables.
+    conn = store.connect(tmp_path)
+    assert conn is not None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany(
+            "INSERT INTO journal_events (seq, ts, data) VALUES (?, ?, ?)",
+            [
+                (
+                    seq,
+                    "2030-01-01T00:00:00Z",
+                    change(f"E-{seq % 200}", f"h-{seq}", seq=seq).model_dump_json(),
+                )
+                for seq in range(1, 1001)
+            ],
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+    real_short_write = card_rows._short_write
+    batches_completed = 0
+    concurrent_result: dict[str, object] = {}
+
+    @contextmanager
+    def observing_short_write(db_conn):
+        nonlocal batches_completed
+        with real_short_write(db_conn):
+            yield
+        batches_completed += 1
+        # After batch #3 commits (1 delete + 2 event batches), the write lock
+        # must be free while the build still has hundreds of events left.
+        if batches_completed == 3:
+            assert not db_conn.in_transaction
+            mid_applied = card_rows.applied_seq(db_conn)
+            concurrent_result["mid_applied"] = mid_applied
+            errors: list[BaseException] = []
+
+            def _append_from_other_thread() -> None:
+                try:
+                    stamped = store.append_event(
+                        tmp_path, change("E-CONCURRENT", "mid-build")
+                    )
+                    concurrent_result["appended_seq"] = stamped.seq
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            worker = threading.Thread(target=_append_from_other_thread)
+            worker.start()
+            worker.join(timeout=5.0)
+            assert not worker.is_alive(), "append_event blocked on build_card_rows lock"
+            assert not errors, errors
+
+    monkeypatch.setattr(card_rows, "_short_write", observing_short_write)
+
+    built_seq = card_rows.build_card_rows(tmp_path, batch=100)
+    head = JournalReader(tmp_path).last_seq()
+
+    assert batches_completed >= 10
+    assert 0 < int(concurrent_result["mid_applied"]) < 1000
+    assert concurrent_result["appended_seq"] == 1001
+    assert head == 1001
+    assert built_seq == head
+
+    conn = store.connect(tmp_path, create=False)
+    try:
+        assert card_rows.applied_seq(conn) == head
+        concurrent_versions = card_rows.read_slice(conn, "E-CONCURRENT", None)[
+            "versions"
+        ]
+        assert [v["after_hash"] for v in concurrent_versions] == ["mid-build"]
+        assert concurrent_versions[0]["seq"] == 1001
+    finally:
+        conn.close()
+
+    # Subsequent event after catch-up is applied in its own transaction.
+    after = store.append_event(tmp_path, change("E-CONCURRENT", "post-build"))
+    conn = store.connect(tmp_path, create=False)
+    try:
+        assert card_rows.applied_seq(conn) == after.seq
+        concurrent_versions = card_rows.read_slice(conn, "E-CONCURRENT", None)[
+            "versions"
+        ]
+        assert [v["after_hash"] for v in concurrent_versions] == [
+            "mid-build",
+            "post-build",
+        ]
+    finally:
+        conn.close()

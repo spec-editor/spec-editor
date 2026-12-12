@@ -35,6 +35,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -111,6 +112,27 @@ def supervisor_pid(project: str | Path) -> int | None:
     return pid if isinstance(pid, int) and _alive(pid) else None
 
 
+def control_contour_log_path(project: str | Path) -> Path:
+    """Log file where the supervised control contour writes stdout/stderr."""
+    return Path(project).resolve() / "logs" / "control-contour.log"
+
+
+def _log_tail_snippet(log_path: Path, max_lines: int = 10) -> str:
+    try:
+        lines = [
+            line
+            for line in log_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+            if line.strip()
+        ]
+    except OSError:
+        return ""
+    if not lines:
+        return ""
+    return "\n" + "\n".join(lines[-max_lines:])
+
+
 @implements("COM-773.agents_start_full_system")
 def ensure_control_contour(
     project: str | Path,
@@ -120,43 +142,59 @@ def ensure_control_contour(
 ) -> str:
     """Start ``project``'s control contour unless one is already up.
 
-    Returns ``"running"`` when this project's contour is up (nothing is
-    started or restarted), ``"port_busy"`` when the control port is held
-    by another project's server or a foreign listener (nothing is started:
-    it could not bind), ``"restarted"`` when this project's recorded
-    contour had exited and was started again, ``"started"`` otherwise.
+    Returns ``"running"`` when this project's contour is up and answering
+    (nothing is started or restarted), ``"starting"`` when this project's
+    supervisor is already alive and still warming up its HTTP listener,
+    ``"port_busy"`` when the control port is held by another project's
+    server or a foreign listener (nothing is started: it could not bind),
+    ``"restarted"`` when this project's recorded contour had exited and
+    was started again, ``"started"`` otherwise.
 
 
     """
     project = str(Path(project).resolve())
     port = control_port(project) if port is None else port
-    if supervisor_pid(project) is not None or (is_running is not None and is_running()):
+    if is_running is not None and is_running():
         return "running"
+    if supervisor_pid(project) is not None:
+        return "running" if _port_answers(port) else "starting"
     if _port_answers(port):
         return "running" if served_project(port) == project else "port_busy"
     record = supervisor_file(project)
     had_record = record.exists()
-    proc = subprocess.Popen(  # noqa: S603 — our own argv
-        [
-            sys.executable,
-            "-m",
-            "src.main",
-            "mcp",
-            "-p",
-            project,
-            "--transport",
-            "http",
-            "--port",
-            str(port),
-            # Restarts the server whenever it exits with EXIT_RESTART.
-            "--supervised",
-        ],
-        start_new_session=True,
-        # COM-772: plugin discovery serves -p even from another cwd.
-        env={**os.environ, "SPEC_EDITOR_PROJECT": project},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    log_path = control_contour_log_path(project)
+    log_fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("a", encoding="utf-8")
+    except OSError:
+        log_fh = None
+    try:
+        proc = subprocess.Popen(  # noqa: S603 — our own argv
+            [
+                sys.executable,
+                "-m",
+                "src.main",
+                "mcp",
+                "-p",
+                project,
+                "--transport",
+                "http",
+                "--port",
+                str(port),
+                # Restarts the server whenever it exits with EXIT_RESTART.
+                "--supervised",
+            ],
+            start_new_session=True,
+            # COM-772: plugin discovery serves -p even from another cwd.
+            env={**os.environ, "SPEC_EDITOR_PROJECT": project},
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh if log_fh is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_fh is not None else subprocess.DEVNULL,
+        )
+    finally:
+        if log_fh is not None:
+            log_fh.close()
     wait = getattr(proc, "wait", None)
     if callable(wait):
         threading.Thread(target=wait, daemon=True).start()
@@ -166,6 +204,48 @@ def ensure_control_contour(
         encoding="utf-8",
     )
     return "restarted" if had_record else "started"
+
+
+def wait_for_control_contour(
+    project: str | Path,
+    *,
+    port: int | None = None,
+    timeout: float = 120.0,
+    poll_interval: float = 1.0,
+) -> tuple[bool, str]:
+    """Wait until ``project``'s MCP control contour answers ``/capabilities``.
+
+    Returns ``(True, "ready")`` once the project's MCP server answers on
+    ``port``, or ``(False, reason)`` if another project holds ``port``, the
+    supervised process exits before listening, or ``timeout`` expires.
+    """
+    resolved = str(Path(project).resolve())
+    resolved_port = control_port(resolved) if port is None else port
+    log_path = control_contour_log_path(resolved)
+    deadline = time.monotonic() + timeout
+    while True:
+        if _port_answers(resolved_port):
+            served = served_project(resolved_port)
+            if served == resolved:
+                return True, "ready"
+            if served is not None:
+                return (
+                    False,
+                    f"MCP port {resolved_port} is serving another project ({served}), not {resolved}",
+                )
+        if supervisor_pid(resolved) is None:
+            return (
+                False,
+                f"MCP control contour exited before listening on port {resolved_port} "
+                f"(see {log_path}){_log_tail_snippet(log_path)}",
+            )
+        if time.monotonic() >= deadline:
+            return (
+                False,
+                f"MCP control contour did not answer /capabilities on port {resolved_port} "
+                f"within {timeout:.0f}s (see {log_path})",
+            )
+        time.sleep(poll_interval)
 
 
 def stop_control_contour(project: str | Path) -> bool:

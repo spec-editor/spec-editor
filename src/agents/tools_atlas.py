@@ -267,7 +267,7 @@ def _rule_violation(
     return None
 
 
-@implements("COM-1515")
+@implements("COM-1515", "COM-2458")
 async def atlas_add_relationship_tool(
     storage: StorageAdapter,
     expected_revision: str,
@@ -291,6 +291,11 @@ async def atlas_add_relationship_tool(
         target = storage.read_element(target_id)
     except KeyError as exc:
         return _refusal("not_found", f"Element {exc} not found")
+    if rel_type == "violates":
+        from src.storage.violates import refuse_self_violates
+
+        if refusal_msg := refuse_self_violates(source_id, target_id):
+            return _refusal("self_violates", refusal_msg)
     if rule := _rule_violation(storage, methodology, source, target, rel_type):
         return _refusal("methodology_rule", rule)
     entry = RelationshipEntry(

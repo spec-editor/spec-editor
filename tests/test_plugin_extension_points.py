@@ -631,6 +631,32 @@ class TestFrontendManifestAndStatic:
         status, _, _ = _get(http_server.port, "/plugins/faketestplugin/ui/only-tree.js")
         assert status == 404
 
+    @verifies(
+        "COM-1509",
+        note="missing pinned bundle suppresses manifest and capabilities url.",
+    )
+    def test_plugin_manifest_omitted_when_pinned_bundle_missing(
+        self, http_server, tmp_path, monkeypatch
+    ):
+        """"""
+        import src.mcp.server as server_mod
+
+        tree = tmp_path / "tree" / "plugins" / "cyc" / "dist"
+        build = tmp_path / "build"
+        tree.mkdir(parents=True)
+        build.mkdir(parents=True)
+        (tree / "app.js").write_bytes(b"working-tree")
+        monkeypatch.setattr(server_mod, "_plugin_build_root", lambda: build)
+        http_server.plugin._static_dir = tree
+
+        status, body, _ = _get(http_server.port, "/capabilities")
+        assert status == 200
+        entry = _plugin_entry(json.loads(body), "faketestplugin")
+        assert entry["ui"]["manifest_url"] is None
+
+        status, _, _ = _get(http_server.port, "/plugins/faketestplugin/manifest.json")
+        assert status == 404
+
     def test_static_asset_path_traversal_rejected(self, http_server):
         status, _, _ = _get(
             http_server.port, "/plugins/faketestplugin/ui/../../../secret.txt"

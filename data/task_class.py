@@ -237,6 +237,7 @@ def _has_estimate(analyst_estimate: Mapping[str, Any] | None) -> bool:
     )
 
 
+@implements("COM-2609")
 def assign_task_class(
     *,
     role: str,
@@ -255,8 +256,6 @@ def assign_task_class(
     verified count, only those at the smallest distance are read, and each
     facet is their most common known value (ties break on the value). A
     facet stays unknown only when neither source gives it.
-
-    @implements COM-2609
     """
 
     task_class = classify(

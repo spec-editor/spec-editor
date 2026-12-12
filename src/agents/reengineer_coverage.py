@@ -393,6 +393,7 @@ def unnamed_source_files(
             "largest": [],
             "unnamed_files": [],
         }
+    resolved_root = root.resolve()
     recorded_set = {
         norm
         for element in elements
@@ -411,6 +412,9 @@ def unnamed_source_files(
             rel = rel_dir / name
             if rel.suffix not in _SOURCE_SUFFIXES or _is_test_source(rel):
                 continue
+            file_path = Path(dirpath) / name
+            if file_path.resolve() != resolved_root / rel:
+                continue
             total += 1
             relpath = rel.as_posix()
             if relpath in recorded_set or any(
@@ -418,7 +422,7 @@ def unnamed_source_files(
             ):
                 continue
             try:
-                size = (Path(dirpath) / name).stat().st_size
+                size = file_path.stat().st_size
             except OSError:
                 size = 0
             unnamed.append((relpath, size))
@@ -1102,6 +1106,8 @@ def ensure_reengineer_source(
     from src.config.methodology import get_aspect
     from src.storage.models import Element, ElementStatus
 
+    if methodology is None:
+        return None
     aspect_def = get_aspect(methodology, "sources")
     if aspect_def is None or not aspect_def.element_types:
         return None

@@ -221,20 +221,26 @@ def test_status_summary_json(runner, status_project):
     import json
 
     proj, ids = status_project
-    for extra in ((), ("--metrics",)):
-        out = _status_output(runner, proj, "--json", *extra)
-        data = json.loads(out)
-        assert data["project"] == str(proj.resolve())
-        assert data["pipeline"]["state"] == "stopped"
-        assert data["elements_by_status"] == {"confirmed": 1, "draft": 49}
-        assert data["elements_by_aspect"] == {
-            "implementation": 1,
-            "modules": 25,
-            "user_scenarios": 24,
-        }
-        assert data["metrics"]["total_elements"] == 50
-        assert "elements" not in data
-        assert not [i for i in _all_ids(ids) if i in out]
+    out = _status_output(runner, proj, "--json")
+    data = json.loads(out)
+    assert data["project"] == str(proj.resolve())
+    assert data["pipeline"]["state"] == "stopped"
+    assert data["elements_by_status"] == {"confirmed": 1, "draft": 49}
+    assert data["elements_by_aspect"] == {
+        "implementation": 1,
+        "modules": 25,
+        "user_scenarios": 24,
+    }
+    assert data["metrics"]["total_elements"] == 50
+    assert "elements" not in data
+    assert not [i for i in _all_ids(ids) if i in out]
+
+    for flag in ("--metrics", "-m"):
+        result = runner.invoke(cli, ["status", "-p", str(proj), flag])
+        assert result.exit_code == 2, result.output
+        assert "No such option" in result.output and flag in result.output, (
+            result.output
+        )
 
 
 @verifies("COM-2805")

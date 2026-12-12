@@ -253,3 +253,18 @@ def test_made_up_example_path_is_not_a_stale_reference(tmp_path: Path) -> None:
     assert check_description_against_code(text, tmp_path) == []
     defects = check_description_against_code("Edit src/nowhere/x.py.\n", tmp_path)
     assert [d.kind for d in defects] == ["missing_path"]
+
+
+@verifies(
+    "REQ-474",
+    note="``result/timing.txt`` is runner job output, not a working-tree file.",
+)
+def test_runner_result_output_path_is_not_a_code_reference(tmp_path: Path) -> None:
+    _write(tmp_path, "scripts/test-sn1.sh", "#!/usr/bin/env bash\n")
+    text = (
+        "A verification on the runner records the version of the python of its job "
+        "environment: the runner job writes it to result/timing.txt and "
+        "scripts/test-sn1.sh writes it to the python-version file of its output directory.\n"
+    )
+
+    assert check_description_against_code(text, tmp_path) == []

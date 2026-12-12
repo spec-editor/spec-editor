@@ -34,8 +34,22 @@ def test_cancelled_and_repeated_runs_keep_elements(tmp_path):
             title = next(answers)
             if title is None:
                 raise asyncio.CancelledError  # what Ctrl-C raises in the call
+            sources = [
+                line[4:].strip()
+                for line in context["source_text"].splitlines()
+                if line.startswith("--- ")
+            ]
             element = {"aspect": "modules", "element_type": "module"}
-            return {"elements": [{**element, "title": title, "content": title}]}
+            return {
+                "elements": [
+                    {
+                        **element,
+                        "title": title,
+                        "content": title,
+                        "provenance_sources": sources,
+                    }
+                ]
+            }
 
         with system_caller(tmp_path):
             return asyncio.run(

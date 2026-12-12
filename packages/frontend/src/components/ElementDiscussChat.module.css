@@ -4,6 +4,7 @@
 .identity { margin-bottom:10px; }
 .elementChip { border:1px solid var(--border); border-radius:12px; padding:2px 8px; font-family:monospace; background:var(--bg-panel); }
 .elementChip[data-status=reviewed] { border-color:var(--status-info); }
+/* @implements CON-209 */
 .elementChip[data-status=tested] { border-color:var(--accent); }
 .elementChip[data-status=confirmed] { border-color:var(--status-ok); }
 .elementChip[data-status=draft] { border-color:var(--status-warn); }

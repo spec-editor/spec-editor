@@ -145,7 +145,14 @@ if second and pathlib.Path({str(hang)!r}).exists():
     pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))
     time.sleep(600)
 name = pathlib.Path({str(title)!r}).read_text() + (" two" if second else " one")
-element = dict(aspect="modules", element_type="module", title=name, content=name)
+sources = [line[4:].strip() for line in prompt.splitlines() if line.startswith("--- ")]
+element = dict(
+    aspect="modules",
+    element_type="module",
+    title=name,
+    content=name,
+    provenance_sources=sources,
+)
 answer = json.dumps(dict(elements=[element]))
 event = dict(type="result", subtype="success", is_error=False, result=answer)
 print(json.dumps(event))
@@ -378,9 +385,11 @@ def test_core_run_takes_further_passes(
         phase = text.split("Model this code. Phase ")[1].split(":")[0]
         prompts.append((phase, text))
         title, aspect, etype = ("Shop", "modules", "module")
+        extra = {}
         if phase == "api" and models_route and len(prompts) > 5:
             title, aspect, etype = ("/buy", "implementation", "api_endpoint")
-        element = {"aspect": aspect, "element_type": etype, "title": title}
+            extra = {"provenance_source": "api.py:1"}
+        element = {"aspect": aspect, "element_type": etype, "title": title, **extra}
         return {"elements": [{**element, "content": title}]}
 
     storage = FilesystemStorage(tmp_path)
@@ -509,11 +518,13 @@ def test_in_process_runner(tmp_path, monkeypatch):
     (tmp_path / "outside.py").write_text("def outside(): pass\n", encoding="utf-8")
     (code / "link.py").symlink_to(tmp_path / "outside.py")
 
-    def write(aspect, element_type, title, parent=None):
+    def write(aspect, element_type, title, parent=None, provenance_source=None):
         def arguments(results):
             found = {"aspect": aspect, "element_type": element_type, "title": title}
             if parent is not None:
                 found["parent"] = results[parent]["element_id"]
+            if provenance_source is not None:
+                found["provenance_source"] = provenance_source
             return found
 
         return ("write_element", arguments)
@@ -534,7 +545,7 @@ def test_in_process_runner(tmp_path, monkeypatch):
                 ("read_file", {"path": "../outside.py"}),
                 ("read_file", {"path": "link.py"}),
                 ("search_code", {"pattern": "def |TOKEN"}),
-                write("modules", "module", "Shop"),
+                write("modules", "module", "Shop", provenance_source="shop.py:1"),
                 ("search_elements", {"query": "Shop"}),
             ],
             "devops": [write("implementation", "build_artifact", "Package")],
@@ -1126,23 +1137,28 @@ def test_reengineer_element_names_all_source_files(tmp_path):
 )
 def test_reengineer_unnamed_source_files_repeated_run(tmp_path):
     """unnamed_source_files reports the share of unnamed non-test source files
-    ordered largest first; build_unnamed_files_pass_task directs a repeated run
-    to name those files without deleting existing elements."""
+    ordered largest first; build_unnamed_files_pass_task and
+    run_open_core_reengineer execute repeated-run passes on the largest unnamed
+    files without deleting existing elements, stopping on 0 unnamed, no
+    progress, or budget end."""
+    import asyncio
+
+    from src.agents.open_core_analysis import run_open_core_reengineer
     from src.agents.reengineer_coverage import (
         build_unnamed_files_pass_task,
-        end_reason,
         find_elements_for_file,
         unnamed_source_files,
     )
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
     from src.storage.models import Element, ElementStatus, Provenance
 
     code = tmp_path / "code"
-    (code / "src" / "billing").mkdir(parents=True)
-    (code / "src" / "reports").mkdir(parents=True)
-    (code / "src" / "alerts").mkdir(parents=True)
-    (code / "src" / "utils").mkdir(parents=True)
+    (code / "src" / "billing" / "reports").mkdir(parents=True)
+    (code / "src" / "billing" / "alerts").mkdir(parents=True)
+    (code / "src" / "billing" / "utils").mkdir(parents=True)
+    (code / "src" / "billing" / "__tests__").mkdir(parents=True)
     (code / "tests").mkdir(parents=True)
-    (code / "src" / "__tests__").mkdir(parents=True)
     (code / "node_modules" / "pkg").mkdir(parents=True)
 
     # Named multi-file module (3 source files).
@@ -1153,20 +1169,22 @@ def test_reengineer_unnamed_source_files_repeated_run(tmp_path):
     (code / "src" / "billing" / "repo.py").write_text("x = 3\n" * 30, encoding="utf-8")
 
     # Unnamed non-test source files of distinct sizes (largest first: exporter, notifier, format).
-    (code / "src" / "reports" / "exporter.py").write_text(
+    (code / "src" / "billing" / "reports" / "exporter.py").write_text(
         "r = 1\n" * 400, encoding="utf-8"
     )
-    (code / "src" / "alerts" / "notifier.ts").write_text(
+    (code / "src" / "billing" / "alerts" / "notifier.ts").write_text(
         "export const n = 1;\n" * 45, encoding="utf-8"
     )
-    (code / "src" / "utils" / "format.py").write_text("f = 1\n" * 20, encoding="utf-8")
+    (code / "src" / "billing" / "utils" / "format.py").write_text(
+        "f = 1\n" * 20, encoding="utf-8"
+    )
 
     # Test files and skipped directories must be excluded from total/unnamed counts.
     (code / "tests" / "test_billing.py").write_text("t = 1\n" * 900, encoding="utf-8")
-    (code / "src" / "alerts" / "notifier.test.ts").write_text(
+    (code / "src" / "billing" / "alerts" / "notifier.test.ts").write_text(
         "test('n', () => {});\n" * 300, encoding="utf-8"
     )
-    (code / "src" / "__tests__" / "Billing.tsx").write_text(
+    (code / "src" / "billing" / "__tests__" / "Billing.tsx").write_text(
         "export const T = 1;\n" * 200, encoding="utf-8"
     )
     (code / "node_modules" / "pkg" / "index.js").write_text(
@@ -1174,179 +1192,518 @@ def test_reengineer_unnamed_source_files_repeated_run(tmp_path):
     )
     (code / "README.md").write_text("# Docs\n" * 500, encoding="utf-8")
 
-    project = tmp_path / "project"
-    project.mkdir()
-    store = FilesystemStorage(project)
-    store.write_element(
-        Element(
-            id="SRC-001",
-            aspect="sources",
-            element_type="source",
-            title="Reengineer: code",
-            status=ElementStatus.CONFIRMED,
-            content="Source codebase",
+    def seed_project(name: str):
+        project = tmp_path / name
+        project.mkdir()
+        (project / "project.yaml").write_text(
+            f"key: {name}\nid: {name}\n", encoding="utf-8"
         )
-    )
-    store.write_element(
-        Element(
-            id="MOD-001",
-            aspect="modules",
-            element_type="module",
-            title="Billing",
-            status=ElementStatus.REVIEWED,
-            provenance=Provenance(
-                source="src/billing/api.py:1",
-                sources=[
-                    "src/billing/api.py:1",
-                    "src/billing/service.py:1",
-                    "src/billing/repo.py:1",
-                ],
-            ),
-            content="Billing module",
+        shutil.copy(
+            REPO / "data" / "methodologies" / "waterfall.yaml",
+            project / "methodology.yaml",
         )
-    )
+        methodology = load_methodology(project / "methodology.yaml")
+        store = FilesystemStorage(project)
+        store.write_element(
+            Element(
+                id="SRC-001",
+                aspect="sources",
+                element_type="source",
+                title="Reengineer: code",
+                status=ElementStatus.CONFIRMED,
+                content="Source codebase",
+            )
+        )
+        store.write_element(
+            Element(
+                id="MOD-001",
+                aspect="modules",
+                element_type="module",
+                title="Billing",
+                status=ElementStatus.REVIEWED,
+                provenance=Provenance(
+                    source="src/billing/api.py:1",
+                    sources=[
+                        "src/billing/api.py:1",
+                        "src/billing/service.py:1",
+                        "src/billing/repo.py:1",
+                    ],
+                ),
+                content="Billing module",
+            )
+        )
+        return project, methodology, store
 
+    def phase_of(context: dict) -> str:
+        return context["source_text"].split("Model this code. Phase ")[1].split(":")[0]
+
+    # 1. Measure unnamed source files and verify limit/task formatting.
+    project, methodology, store = seed_project("progress")
     before_elements = [store.read_element(s.id) for s in store.list_all()]
+    before_ids = {e.id for e in before_elements}
     report = unnamed_source_files(code, before_elements)
     assert report["total"] == 6
     assert report["named"] == 3
     assert report["unnamed"] == 3
     assert report["share"] == pytest.approx(0.5)
     assert [entry["path"] for entry in report["largest"]] == [
-        "src/reports/exporter.py",
-        "src/alerts/notifier.ts",
-        "src/utils/format.py",
+        "src/billing/reports/exporter.py",
+        "src/billing/alerts/notifier.ts",
+        "src/billing/utils/format.py",
     ]
     sizes = [entry["size"] for entry in report["largest"]]
     assert sizes == sorted(sizes, reverse=True)
-    assert report["unnamed_files"] == [
-        "src/reports/exporter.py",
-        "src/alerts/notifier.ts",
-        "src/utils/format.py",
-    ]
     for excluded in (
         "tests/test_billing.py",
-        "src/alerts/notifier.test.ts",
-        "src/__tests__/Billing.tsx",
+        "src/billing/alerts/notifier.test.ts",
+        "src/billing/__tests__/Billing.tsx",
         "node_modules/pkg/index.js",
         "README.md",
     ):
         assert excluded not in report["unnamed_files"]
 
-    # Limit truncates largest while preserving total/unnamed counts and ordering.
     limited = unnamed_source_files(code, before_elements, limit=2)
-    assert len(limited["largest"]) == 2
     assert [entry["path"] for entry in limited["largest"]] == [
-        "src/reports/exporter.py",
-        "src/alerts/notifier.ts",
+        "src/billing/reports/exporter.py",
+        "src/billing/alerts/notifier.ts",
     ]
-    assert limited["unnamed"] == 3
+    limited_task = build_unnamed_files_pass_task(report, limit=2)
+    assert "3 of 6" in limited_task and "50.0%" in limited_task
+    assert "+1 more" in limited_task and "Delete nothing" in limited_task
 
-    # Pass task names share and largest files in order and forbids deleting existing elements.
-    task = build_unnamed_files_pass_task(report, limit=2)
-    assert "3 of 6" in task
-    assert "50.0%" in task
-    assert task.index("src/reports/exporter.py") < task.index("src/alerts/notifier.ts")
-    assert "+1 more" in task
-    assert "Delete nothing" in task
+    # 2. Repeated run via run_open_core_reengineer progresses across unnamed-files
+    # passes ordered largest first, merges into existing elements without deleting
+    # them, and stops with "coverage met" once 0 unnamed source files remain.
+    progress_prompts: list[tuple[str, str]] = []
 
-    # Stop rule continues on progress and stops on no progress, budget spent, or 0 unnamed.
-    assert end_reason({}, 1, 5, unnamed_share=report["share"]) == ""
-    assert (
-        end_reason(
-            {},
-            2,
-            5,
-            unnamed_share=1 / 6,
-            previous_unnamed_share=report["share"],
+    async def progress_analyst(name, context):
+        phase = phase_of(context)
+        text = context["source_text"]
+        progress_prompts.append((phase, text))
+        if phase == "structure":
+            return {"elements": []}
+        if len(progress_prompts) == 2:
+            # First unnamed_files pass models the largest unnamed file.
+            return {
+                "elements": [
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Reporting",
+                        "content": "Exports billing reports",
+                        "provenance_source": "src/billing/reports/exporter.py:1",
+                    }
+                ]
+            }
+        # Second unnamed_files pass merges format.py into existing Billing and adds Alerts.
+        res = await context["call_tool"](
+            "write_element",
+            {
+                "aspect": "modules",
+                "element_type": "module",
+                "title": "Billing",
+                "content": "Billing module with formatting helper",
+                "provenance_source": "src/billing/utils/format.py:1",
+            },
         )
-        == ""
-    )
-    assert end_reason(
-        {},
-        3,
-        5,
-        unnamed_share=1 / 6,
-        previous_unnamed_share=1 / 6,
-    ).startswith("unnamed source files: no progress")
-    assert end_reason(
-        {},
-        2,
-        2,
-        unnamed_share=1 / 6,
-        previous_unnamed_share=report["share"],
-    ).startswith("unnamed source files: pass budget of 2 spent")
+        assert res["status"] == "ok" and res.get("merged"), res
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Alerts",
+                    "content": "Dispatches billing alerts",
+                    "provenance_source": "src/billing/alerts/notifier.ts:1",
+                }
+            ]
+        }
 
-    # Repeated run pass receives the unnamed files, merges/adds elements naming them,
-    # and deletes no existing element.
-    full_task = build_unnamed_files_pass_task(report)
-    assert "src/reports/exporter.py" in full_task
-    assert "src/alerts/notifier.ts" in full_task
-    assert "src/utils/format.py" in full_task
+    with system_caller(project):
+        result = asyncio.run(
+            run_open_core_reengineer(
+                store,
+                methodology,
+                code,
+                progress_analyst,
+                str(project),
+                phases=("structure",),
+                max_passes=5,
+            )
+        )
 
-    # Merge format.py into existing Billing module and add Reporting & Alerts module.
-    store.write_element(
-        Element(
-            id="MOD-001",
-            aspect="modules",
-            element_type="module",
-            title="Billing",
-            status=ElementStatus.REVIEWED,
-            provenance=Provenance(source="src/utils/format.py:1"),
-            content="Billing module with formatting helper",
-        ),
-        intent="update",
+    assert result["status"] == "ok", result
+    assert result["passes"] == 3, result
+    assert result["end_reason"] == "coverage met", result
+    assert [p for p, _ in progress_prompts] == [
+        "structure",
+        "unnamed_files",
+        "unnamed_files",
+    ]
+    pass2_header = progress_prompts[1][1].split("--- ")[0]
+    assert "3 of 6" in pass2_header and "50.0%" in pass2_header
+    assert pass2_header.index("src/billing/reports/exporter.py") < pass2_header.index(
+        "src/billing/alerts/notifier.ts"
     )
-    store.write_element(
-        Element(
-            id="MOD-002",
-            aspect="modules",
-            element_type="module",
-            title="Reporting and Alerts",
-            status=ElementStatus.REVIEWED,
-            provenance=Provenance(
-                source="src/reports/exporter.py:1",
-                sources=["src/reports/exporter.py:1", "src/alerts/notifier.ts:1"],
-            ),
-            content="Exports reports and dispatches alerts",
-        ),
-        intent="create",
+    assert pass2_header.index("src/billing/alerts/notifier.ts") < pass2_header.index(
+        "src/billing/utils/format.py"
     )
+    assert "Delete nothing" in pass2_header
+    for excluded in (
+        "tests/test_billing.py",
+        "src/billing/alerts/notifier.test.ts",
+        "src/billing/__tests__/Billing.tsx",
+        "node_modules/pkg/index.js",
+        "README.md",
+    ):
+        assert excluded not in pass2_header
+
+    pass3_header = progress_prompts[2][1].split("--- ")[0]
+    assert "2 of 6" in pass3_header and "33.3%" in pass3_header
+    assert pass3_header.index("src/billing/alerts/notifier.ts") < pass3_header.index(
+        "src/billing/utils/format.py"
+    )
+    assert "src/billing/reports/exporter.py" not in pass3_header
 
     after_elements = [store.read_element(s.id) for s in store.list_all()]
     after_ids = {e.id for e in after_elements}
-    assert {e.id for e in before_elements} <= after_ids
-    assert "MOD-002" in after_ids
+    assert before_ids <= after_ids
+    assert result["unnamed_source_files"]["unnamed"] == 0
+    assert result["unnamed_source_files"]["share"] == 0.0
+    assert build_unnamed_files_pass_task(result["unnamed_source_files"]) == ""
 
-    after_report = unnamed_source_files(code, after_elements)
-    assert after_report["total"] == 6
-    assert after_report["named"] == 6
-    assert after_report["unnamed"] == 0
-    assert after_report["share"] == 0.0
-    assert after_report["largest"] == []
-    assert after_report["unnamed_files"] == []
-    assert build_unnamed_files_pass_task(after_report) == ""
-    assert (
-        end_reason(
-            {},
-            2,
-            5,
-            unnamed_share=after_report["share"],
-            previous_unnamed_share=report["share"],
+    billing = store.read_element("MOD-001")
+    assert billing.provenance is not None
+    assert set(billing.provenance.sources) == {
+        "src/billing/api.py:1",
+        "src/billing/service.py:1",
+        "src/billing/repo.py:1",
+        "src/billing/utils/format.py:1",
+    }
+    assert [
+        e.title
+        for e in find_elements_for_file(
+            "src/billing/reports/exporter.py", after_elements
         )
-        == "coverage met"
-    )
-
-    # Every previously unnamed source file now resolves to its element.
+    ] == ["Reporting"]
     assert [
-        e.id for e in find_elements_for_file("src/reports/exporter.py", after_elements)
-    ] == ["MOD-002"]
+        e.title
+        for e in find_elements_for_file(
+            "src/billing/alerts/notifier.ts", after_elements
+        )
+    ] == ["Alerts"]
     assert [
-        e.id for e in find_elements_for_file("src/alerts/notifier.ts", after_elements)
-    ] == ["MOD-002"]
-    assert [
-        e.id for e in find_elements_for_file("src/utils/format.py", after_elements)
+        e.id
+        for e in find_elements_for_file("src/billing/utils/format.py", after_elements)
     ] == ["MOD-001"]
     assert [
         e.id for e in find_elements_for_file("src/billing/repo.py", after_elements)
     ] == ["MOD-001"]
+
+    # 3. Repeated run stops on no progress and keeps existing elements intact.
+    stalled_project, stalled_methodology, stalled_store = seed_project("stalled")
+    stalled_prompts: list[tuple[str, str]] = []
+
+    async def stalled_analyst(name, context):
+        phase = phase_of(context)
+        stalled_prompts.append((phase, context["source_text"]))
+        if phase == "structure":
+            return {
+                "elements": [
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Billing",
+                        "content": "Billing module",
+                    }
+                ]
+            }
+        return {"elements": []}
+
+    with system_caller(stalled_project):
+        stalled = asyncio.run(
+            run_open_core_reengineer(
+                stalled_store,
+                stalled_methodology,
+                code,
+                stalled_analyst,
+                str(stalled_project),
+                phases=("structure",),
+                max_passes=5,
+            )
+        )
+
+    assert stalled["passes"] == 2, stalled
+    assert stalled["end_reason"].startswith("unnamed source files: no progress"), (
+        stalled
+    )
+    assert stalled["unnamed_source_files"]["unnamed"] == 3
+    assert [p for p, _ in stalled_prompts] == ["structure", "unnamed_files"]
+    assert "src/billing/reports/exporter.py" in stalled_prompts[1][1]
+    assert before_ids <= {s.id for s in stalled_store.list_all()}
+
+    # 4. Repeated run stops when pass budget is spent even after making progress,
+    # keeping all existing and newly created elements.
+    budget_project, budget_methodology, budget_store = seed_project("budget")
+    budget_prompts: list[tuple[str, str]] = []
+
+    async def budget_analyst(name, context):
+        phase = phase_of(context)
+        budget_prompts.append((phase, context["source_text"]))
+        if phase == "structure":
+            return {"elements": []}
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Reporting",
+                    "content": "Exports billing reports",
+                    "provenance_source": "src/billing/reports/exporter.py:1",
+                }
+            ]
+        }
+
+    with system_caller(budget_project):
+        budgeted = asyncio.run(
+            run_open_core_reengineer(
+                budget_store,
+                budget_methodology,
+                code,
+                budget_analyst,
+                str(budget_project),
+                phases=("structure",),
+                max_passes=2,
+            )
+        )
+
+    assert budgeted["passes"] == 2, budgeted
+    assert budgeted["end_reason"].startswith(
+        "unnamed source files: pass budget of 2 spent"
+    ), budgeted
+    assert budgeted["unnamed_source_files"]["unnamed"] == 2
+    assert [p for p, _ in budget_prompts] == ["structure", "unnamed_files"]
+    budget_elements = [budget_store.read_element(s.id) for s in budget_store.list_all()]
+    assert before_ids <= {e.id for e in budget_elements}
+    assert [
+        e.title
+        for e in find_elements_for_file(
+            "src/billing/reports/exporter.py", budget_elements
+        )
+    ] == ["Reporting"]
+
+
+@verifies("REQ-490")
+def test_in_process_reengineer_records_kpis_findings_and_blocks_tool_own_writes(
+    tmp_path, monkeypatch
+):
+    """Init + in-process reengineer records role KPIs and repeated tool failures
+    in the installation store while blocking tool-own writes to project aspects."""
+    from src.config.project_registry import registry_home
+    from src.roles.self_improvement import (
+        _tool_store_dir,
+        computed_role_kpis,
+        role_kpi_values,
+    )
+
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+    monkeypatch.setattr("src.cli.commands_agents.agent_runtime_present", lambda: False)
+    monkeypatch.setattr(
+        "src.cli.commands_agents.require_usable_model_pool", lambda *a, **k: None
+    )
+
+    project = tmp_path / "sample"
+    project.mkdir()
+    runner = CliRunner()
+    init_out = runner.invoke(cli, ["init", "-p", str(project), "--non-interactive"])
+    assert init_out.exit_code == 0, init_out.output
+
+    code = project / "code"
+    code.mkdir()
+    (code / "shop.py").write_text("def buy():\n    return 1\n", encoding="utf-8")
+
+    provider = ScriptedToolProvider(
+        {
+            "structure": [
+                ("search_code", {"pattern": "[unclosed-1"}),
+                ("search_code", {"pattern": "[unclosed-2"}),
+                ("search_code", {"pattern": "[unclosed-3"}),
+                (
+                    "write_element",
+                    {
+                        "aspect": "metrics",
+                        "element_type": "kpi",
+                        "title": "Reengineer cost per run",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "roles",
+                        "element_type": "role",
+                        "title": "reengineer",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "runs",
+                        "element_type": "run",
+                        "title": "reengineer run 1",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "sources",
+                        "element_type": "source",
+                        "title": "tool search_code fails repeatedly",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Shop",
+                        "content": "Handles purchases.",
+                        "provenance_source": "shop.py:1",
+                    },
+                ),
+            ],
+            "connectivity": [],
+        }
+    )
+    monkeypatch.setattr(
+        "src.agents.tools._get_provider_for_project", lambda path: provider
+    )
+
+    out = runner.invoke(
+        cli,
+        ["reengineer", str(code), "-p", str(project), "--phases", "structure"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert out.exit_code in (0, 2), out.output
+
+    # The 3 bad regex searches and the 4 tool-own write attempts all failed;
+    # the user-code module write succeeded.
+    assert [r.get("status") for r in provider.results[:3]] == ["error"] * 3
+    assert [r.get("status") for r in provider.results[3:7]] == ["error"] * 4
+    assert provider.results[7]["status"] == "ok"
+
+    # Project aspects hold no role, kpi, run, or tool-finding elements.
+    storage = FilesystemStorage(project)
+    all_elements = [storage.read_element(s.id) for s in storage.list_all()]
+    assert not any(e.element_type in {"role", "kpi", "run"} for e in all_elements)
+    assert not any(
+        "search_code" in (e.title + "\n" + (e.content or "")) for e in all_elements
+    )
+    assert not list((project / "aspects").rglob("*reengineer*"))
+    assert not list((project / "aspects").rglob("KPI-*.md"))
+    assert any(e.aspect == "modules" and e.title == "Shop" for e in all_elements)
+
+    # Reengineer KPIs are readable from the installation store outside the project.
+    store = _tool_store_dir(project)
+    assert store.is_relative_to(registry_home())
+    assert not store.is_relative_to(project)
+    kpis = role_kpi_values(project, "reengineer")
+    assert {entry["key"] for entry in kpis.values()} == {
+        "positive_outcome_share",
+        "cost_per_run",
+    }
+    assert all(entry["value"] is not None for entry in kpis.values())
+    assert set(kpis) <= set(computed_role_kpis(project))
+
+    # Repeated search_code failure was recorded in the installation store.
+    findings_file = store / "findings.jsonl"
+    assert findings_file.is_file()
+    rows = [json.loads(line) for line in findings_file.read_text().splitlines()]
+    search_findings = [r for r in rows if r["tool"] == "search_code"]
+    assert len(search_findings) == 1
+    assert search_findings[0]["role"] == "reengineer"
+    assert "3 times in a row" in search_findings[0]["detail"]
+
+
+@verifies("REQ-490")
+def test_in_process_reengineer_blocks_tool_own_json_doc_elements(tmp_path):
+    """JSON-document answers in run_open_core_reengineer never write tool-own
+    elements into project aspects and still record reengineer KPIs."""
+    import asyncio
+
+    from src.agents.open_core_analysis import run_open_core_reengineer
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
+    from src.roles.self_improvement import role_kpi_values
+
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        tmp_path / "methodology.yaml",
+    )
+    methodology = load_methodology(tmp_path / "methodology.yaml")
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "catalogue.py").write_text("ITEMS = []\n", encoding="utf-8")
+
+    prompts: list[str] = []
+
+    async def analyst(name, context):
+        prompts.append(context["source_text"])
+        return {
+            "elements": [
+                {
+                    "aspect": "metrics",
+                    "element_type": "kpi",
+                    "title": "Reengineer cost per run",
+                    "content": "Tool KPI",
+                },
+                {
+                    "aspect": "sources",
+                    "element_type": "source",
+                    "title": "tool search_code fails repeatedly",
+                    "content": "Tool finding",
+                },
+                {
+                    "aspect": "roles",
+                    "element_type": "role",
+                    "title": "reengineer",
+                    "content": "Tool role",
+                },
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Catalogue",
+                    "content": "Stores catalogue items.",
+                    "provenance_source": "catalogue.py:1",
+                },
+            ]
+        }
+
+    with system_caller(tmp_path):
+        result = asyncio.run(
+            run_open_core_reengineer(
+                FilesystemStorage(tmp_path),
+                methodology,
+                code,
+                analyst,
+                str(tmp_path),
+                ("structure",),
+            )
+        )
+
+    assert prompts
+    assert "metrics/kpi" not in prompts[0]
+    assert result["status"] == "partial"
+    assert "tool-own element" in result["message"]
+    assert "writes no sources" in result["message"]
+
+    storage = FilesystemStorage(tmp_path)
+    all_elements = [storage.read_element(s.id) for s in storage.list_all()]
+    assert not any(e.element_type in {"role", "kpi", "run"} for e in all_elements)
+    assert [e.title for e in all_elements if e.aspect != "sources"] == ["Catalogue"]
+    assert not any("search_code" in e.title for e in all_elements)
+
+    kpis = role_kpi_values(tmp_path, "reengineer")
+    assert {entry["key"] for entry in kpis.values()} == {
+        "positive_outcome_share",
+        "cost_per_run",
+    }

@@ -419,13 +419,11 @@ def _validate_links(path: str, strict: bool) -> None:
     "--aspect", "-a", default=None, help="With --list: only the specified aspect"
 )
 @click.option("--list", "list_elements", is_flag=True, help="List the elements")
-@click.option("--metrics", "-m", is_flag=True, help="Show metrics (always shown)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def status_cmd(
     path: str,
     aspect: str | None,
     list_elements: bool,
-    metrics: bool,
     json_output: bool,
 ) -> None:
     """Show the state of the specification."""

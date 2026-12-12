@@ -9,7 +9,7 @@ import pytest
 from src.agents import tools_atlas as atlas_tools
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("COM-1514", "COM-1515")
 
@@ -234,3 +234,45 @@ def test_atlas_relationship_rule_matches_both_endpoint_aspects(storage):
         )
     )
     assert out["status"] == "ok", out
+
+
+@verifies("COM-2458")
+def test_atlas_refuse_self_violates(storage, tmp_path):
+    from src.journal.reader import JournalReader
+
+    _create(storage, "CON-112", "Self", aspect="user_scenarios", et="step")
+    _create(storage, "STP-1", "One", aspect="user_scenarios", et="step")
+    _create(storage, "STP-2", "Two", aspect="user_scenarios", et="step")
+
+    rev = storage.current_revision()
+    before = JournalReader(tmp_path).last_seq()
+
+    for meth in (METHODOLOGY, None):
+        out = run(
+            atlas_tools.atlas_add_relationship_tool(
+                storage,
+                rev,
+                "CON-112",
+                "violates",
+                "CON-112",
+                methodology=meth,
+            )
+        )
+        assert out["status"] == "refused"
+        assert "CON-112" in out["message"]
+        assert "violates" not in storage.read_element("CON-112").relationships
+        assert storage.current_revision() == rev
+        assert JournalReader(tmp_path).last_seq() == before
+
+    # Other relationship types remain unaffected.
+    ok = run(
+        atlas_tools.atlas_add_relationship_tool(
+            storage,
+            rev,
+            "STP-1",
+            "next_step",
+            "STP-2",
+            methodology=METHODOLOGY,
+        )
+    )
+    assert ok["status"] == "ok", ok

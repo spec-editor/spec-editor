@@ -840,6 +840,7 @@ def source_cleanup(path: str, approve: bool, as_json: bool, dry_run: bool) -> No
     help="http/socket: print the start record as one JSON line "
     "(stdio already speaks JSON-RPC on stdout)",
 )
+@click.pass_context
 @implements("COM-600", note="mcp takes -p/--path and --json like every command")
 @implements("MOD-003", "COM-2543", note="forward to the project's one shared server;")
 @implements("REQ-002")
@@ -847,7 +848,6 @@ def source_cleanup(path: str, approve: bool, as_json: bool, dry_run: bool) -> No
 @implements("COM-307")
 @implements("COM-1022")
 @implements("COM-2812", "COM-2812.keep_stdio_clean")
-@click.pass_context
 def mcp(
     ctx: click.Context,
     path: str | None,

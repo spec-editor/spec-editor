@@ -253,3 +253,37 @@ def test_read_element_no_ast_parse_unchanged(tmp_path, monkeypatch):
     assert parsed_sources == [changed]
     assert "fresh" in {op["name"] for op in operations}
     assert "op7" not in {op["name"] for op in operations}
+
+
+@verifies(
+    "COM-2565",
+    "COM-2926",
+    note="@implements unwraps third-party wrappers before checking whether the target lies in the product tree.",
+)
+def test_implements_unwraps_wrapper_for_product_tree_check(tmp_path, monkeypatch):
+    import warnings
+
+    import click
+
+    from src import tracing
+
+    aspects = tmp_path / "aspects" / "modules" / "MOD-002"
+    aspects.mkdir(parents=True)
+    (aspects / "COM-9997.md").write_text("---\nid: COM-9997\ntitle: X\n---\n")
+    monkeypatch.setitem(
+        tracing._aspects_roots, str(tracing._product_root()), tmp_path / "aspects"
+    )
+    monkeypatch.setattr(tracing, "_found_elements", {})
+    monkeypatch.setattr(tracing, "_missing_elements", {})
+    monkeypatch.setattr(tracing, "_operation_registry", {})
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+
+        @tracing.implements("COM-9997.wrapped_op")
+        @click.pass_context
+        def _wrapped_cmd(ctx):
+            return ctx
+
+    user_warnings = [w for w in caught if issubclass(w.category, UserWarning)]
+    assert user_warnings == [], [str(w.message) for w in user_warnings]

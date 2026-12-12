@@ -66,7 +66,9 @@ from data.routing_calibrator import (
     smoothed_success_probability,
     step_key,
 )
-from data.task_record import UNKNOWN, Outcome, TaskRecord
+from data.task_class import class_key as build_class_key
+from data.task_record import UNKNOWN, Outcome, TaskClass, TaskRecord
+from src.tracing import implements
 
 #: Risk facet values that matter to routing. Anything else is "above low"
 #: for the exploration rule: only a class explicitly marked low explores.
@@ -447,10 +449,13 @@ class FirstStepSelector:
 
     # ── the decision ──
 
+    @implements("COM-098")
     def select(
         self,
         *,
-        class_key: str,
+        class_key: str | None = None,
+        task_class: TaskClass | Mapping[str, Any] | None = None,
+        role: str | None = None,
         task_id: str,
         risk: str = UNKNOWN,
         budget: TaskBudget,
@@ -469,9 +474,27 @@ class FirstStepSelector:
         known class whose priors measured any allowed rung starts on the rung
         of lowest expected cost per confirmed task, ``rung_reason``
         ``estimate`` (COM-098).
-
-        @implements COM-098
         """
+
+        if class_key is None:
+            if task_class is None:
+                raise ValueError("class_key or task_class is required")
+            resolved_class = (
+                task_class
+                if isinstance(task_class, TaskClass)
+                else TaskClass.model_validate(task_class)
+            )
+            class_key = build_class_key(role or "coding", resolved_class)
+            if risk == UNKNOWN and resolved_class.risk != UNKNOWN:
+                risk = resolved_class.risk
+        elif task_class is not None and risk == UNKNOWN:
+            resolved_class = (
+                task_class
+                if isinstance(task_class, TaskClass)
+                else TaskClass.model_validate(task_class)
+            )
+            if resolved_class.risk != UNKNOWN:
+                risk = resolved_class.risk
 
         # Invariant 1 — the attempts ceiling. Checked first because it ends
         # the task: there is no rung to price once there is no attempt left.
@@ -590,12 +613,9 @@ class FirstStepSelector:
 
     # ── internals ──
 
+    @implements("COM-098", "COM-2609")
     def choose_first_step(self, **kwargs: Any) -> FirstStepDecision:
-        """The COM-098 operation name for :meth:`select`.
-
-        @implements COM-098
-        @implements COM-100
-        """
+        """The COM-098 operation name for :meth:`select`."""
 
         return self.select(**kwargs)
 

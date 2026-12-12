@@ -1343,7 +1343,7 @@ def _read_card_slice_rows(
 
 def _stored_rows_usable(project_path: str | Path, key: str) -> bool:
     """Whether the stored rows of large projection ``key`` exist and carry this
-    build's state version, so its rows may be read by key (SRC-BUG-1847)."""
+    build's state version, so its rows may be read by key."""
     from src.journal.projections.cache import LARGE_PROJECTION_KEYS, ProjectionCache
 
     projection = get_merged_projections().get(key)
@@ -1356,28 +1356,16 @@ def _stored_rows_usable(project_path: str | Path, key: str) -> bool:
     return bool(last_seq) and version == projection.initial().get("version")
 
 
-@implements("COM-2127", "REQ-399", "REQ-400")
-def read_card_slice(
-    project_path: str | Path, *, element_id: str, since: str
+@implements("COM-2722")
+def read_card_slice_by_key(
+    project_path: str | Path,
+    *,
+    element_id: str,
+    since: str,
+    part_errors: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """One element's slice of the projections, read by key (COM-2127).
-
-    The projections live folded in memory (the checkpoint file is not parsed
-    here); the slice is taken by element id and by its plan id, never by
-    walking the whole-project state.
-
-
-
-
-    """
-    part_errors: dict[str, str] = {}
-    try:
-        from_rows = _read_card_slice_rows(project_path, element_id, since)
-    except Exception as exc:
-        part_errors["card_rows"] = str(exc)
-        from_rows = None
-    if from_rows is not None:
-        return from_rows
+    """Read one element's card slice by key from stored projection rows when card rows lag."""
+    errors = dict(part_errors) if part_errors is not None else {}
 
     def state(key: str) -> dict[str, Any]:
         try:
@@ -1386,13 +1374,9 @@ def read_card_slice(
                 raise RuntimeError(result["error"])
             return result["state"]
         except Exception as exc:
-            part_errors[key] = str(exc)
+            errors[key] = str(exc)
             return {}
 
-    # Operator hotfix 24.11 (SRC-BUG-1847): the two large projections are read by key
-    # from their stored rows; loading them whole (151 MB) for one card took 5-34 s and
-    # the screen gave up after 3 s. A projection whose stored rows are of another state
-    # version is still loaded whole.
     by_key = {
         key: _stored_rows_usable(project_path, key)
         for key in (
@@ -1418,10 +1402,9 @@ def read_card_slice(
         try:
             return read_projection_rows(project_path, key, section, row_keys)
         except Exception as exc:
-            part_errors[key] = str(exc)
+            errors[key] = str(exc)
             return {}
 
-    # COM-2722: rows lag, so each part is a query by element, plan or task key.
     if by_key["delivery_state"]:
         own = rows("delivery_state", "elements", [element_id]).get(element_id, {})
         plan_id = own.get("plan_id")
@@ -1448,18 +1431,23 @@ def read_card_slice(
         )
         records = {
             "plan_index": {plan_id: task_ids},
-            "task_records": rows("task_records", "task_records", task_ids),
-            "task_last_ts": rows("task_records", "task_last_ts", task_ids),
+            "task_records": (
+                rows("task_records", "task_records", task_ids) if task_ids else {}
+            ),
+            "task_last_ts": (
+                rows("task_records", "task_last_ts", task_ids) if task_ids else {}
+            ),
         }
         if by_key["card_details"]:
-            details["attempt_ts"] = rows("card_details", "attempt_ts", task_ids)
+            details["attempt_ts"] = (
+                rows("card_details", "attempt_ts", task_ids) if task_ids else {}
+            )
     else:
         records = loaded["task_records"]
         if by_key["card_details"]:
-            details["attempt_ts"] = rows(
-                "card_details",
-                "attempt_ts",
-                list(records.get("plan_index", {}).get(plan_id, [])),
+            task_ids = list(records.get("plan_index", {}).get(plan_id, []))
+            details["attempt_ts"] = (
+                rows("card_details", "attempt_ts", task_ids) if task_ids else {}
             )
     if by_key["element_versions"]:
         loaded["element_versions"] = {
@@ -1474,7 +1462,7 @@ def read_card_slice(
     for task_id in records.get("plan_index", {}).get(plan_id, []):
         if last_ts.get(task_id, "") < since:
             continue
-        attempts = task_records[task_id].get("attempts", {})
+        attempts = task_records.get(task_id, {}).get("attempts", {})
         if attempts:
             latest[task_id.partition("::")[2]] = max(
                 attempts.values(), key=lambda r: r["attempt"]
@@ -1500,8 +1488,31 @@ def read_card_slice(
         "latest": latest,
         "costs": costs,
         "tokens": tokens,
-        "part_errors": part_errors,
+        "part_errors": errors,
     }
+
+
+@implements("COM-2127", "REQ-399", "REQ-400")
+def read_card_slice(
+    project_path: str | Path, *, element_id: str, since: str
+) -> dict[str, Any]:
+    """One element's slice of the projections, read by key.
+
+    The projections live folded in memory (the checkpoint file is not parsed
+    here); the slice is taken by element id and by its plan id, never by
+    walking the whole-project state.
+    """
+    part_errors: dict[str, str] = {}
+    try:
+        from_rows = _read_card_slice_rows(project_path, element_id, since)
+    except Exception as exc:
+        part_errors["card_rows"] = str(exc)
+        from_rows = None
+    if from_rows is not None:
+        return from_rows
+    return read_card_slice_by_key(
+        project_path, element_id=element_id, since=since, part_errors=part_errors
+    )
 
 
 _LIVE_COVERAGE_STATES = ("ok", "empty", "refused")

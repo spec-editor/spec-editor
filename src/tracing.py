@@ -248,12 +248,28 @@ def refresh_armed_state(marks: Mapping[str, int]) -> None:
     _apply_marks(marks)
 
 
+_once_per_process_emitted: set[str] = set()
+_once_per_process_lock = threading.Lock()
+
+
+def _claim_once_per_process(address: str) -> bool:
+    """Return True on the first call for `address` after the process project is bound."""
+    if _process_project is None or address in _once_per_process_emitted:
+        return False
+    with _once_per_process_lock:
+        if address in _once_per_process_emitted:
+            return False
+        _once_per_process_emitted.add(address)
+        return True
+
+
 def _wrap_operation(
     address: str,
     func: Callable,
     read_only: bool = False,
     storage_level: bool = False,
     silent: bool = False,
+    once_per_process: bool = False,
 ) -> Callable:
     """Wrap `func` so each call runs inside `start_span(address)`."""
     code = getattr(func, "__code__", None)
@@ -269,6 +285,8 @@ def _wrap_operation(
 
         @functools.wraps(func)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            if once_per_process and not _claim_once_per_process(address):
+                return await func(*args, **kwargs)
             # A silent operation keeps its span: its own event needs the context (COM-1294).
             if silent:
                 with start_span(
@@ -309,6 +327,8 @@ def _wrap_operation(
 
     @functools.wraps(func)
     def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+        if once_per_process and not _claim_once_per_process(address):
+            return func(*args, **kwargs)
         if silent:
             with start_span(
                 address,
@@ -449,6 +469,7 @@ def implements(
     read_only: bool = False,
     storage_level: bool = False,
     silent: bool = False,
+    once_per_process: bool = False,
 ) -> Callable[[T], T]:
     """The only marker that code implements elements (COM-546).
 
@@ -469,7 +490,12 @@ def implements(
 
     def decorator(target: T) -> T:
         if inspect.isfunction(target):
-            source: str | None = target.__code__.co_filename
+            unwrapped = inspect.unwrap(target)
+            source: str | None = (
+                unwrapped.__code__.co_filename
+                if inspect.isfunction(unwrapped)
+                else target.__code__.co_filename
+            )
         else:
             source = getattr(sys.modules.get(target.__module__), "__file__", None)
         token = _marking_source.set(source)
@@ -492,7 +518,7 @@ def implements(
         if not (silent and target.__module__ == __name__):
             for address in addresses:
                 wrapped = _wrap_operation(
-                    address, wrapped, read_only, storage_level, silent
+                    address, wrapped, read_only, storage_level, silent, once_per_process
                 )
         wrapped.__implements__ = primary  # type: ignore[attr-defined]
         wrapped.__implements_ids__ = kept  # type: ignore[attr-defined]
@@ -1810,17 +1836,7 @@ _build_revision_cache: list[str] = []
 _resolved_file_cache: tuple[str, Path] | None = None
 
 
-@implements("COM-2523", "COM-2523.stamp_build_revision", silent=True)
-def stamp_build_revision() -> str:
-    """The revision of the build this server was started from; never an empty string.
-
-    ``SPEC_EDITOR_REVISION`` (set by the build and release launchers), else the
-    name of the pinned build revision directory the module lives in, else the
-    git HEAD of the running source tree (never used for a pinned build).
-
-
-
-    """
+def _resolve_build_revision() -> str:
     global _resolved_file_cache
     env = os.environ.get("SPEC_EDITOR_REVISION", "").strip()
     if env:
@@ -1858,6 +1874,17 @@ def stamp_build_revision() -> str:
                 out = "unversioned"
         _build_revision_cache.append(out)
     return _build_revision_cache[0]
+
+
+@implements("COM-2523", "COM-2523.stamp_build_revision", once_per_process=True)
+def stamp_build_revision() -> str:
+    """The revision of the build this server was started from; never an empty string.
+
+    ``SPEC_EDITOR_REVISION`` (set by the build and release launchers), else the
+    name of the pinned build revision directory the module lives in, else the
+    git HEAD of the running source tree (never used for a pinned build).
+    """
+    return _resolve_build_revision()
 
 
 @implements(
@@ -2018,7 +2045,7 @@ def emit_op_event(
     admitted = _level_index(level) <= _level_index(effective)
     if not journaled and not admitted:
         return None
-    revision = stamp_build_revision()  # COM-2523
+    revision = _resolve_build_revision()  # COM-2523
     if isinstance(payload, dict):
         payload = {**payload, "build_revision": revision}
     elif payload is None:
@@ -2906,11 +2933,14 @@ def _reinit_after_fork_in_child() -> None:
     parent's writer nor writes the parent's pending events a second time.
     """
     global _observation_lock, _element_cache_lock, _native_core_install_lock
+    global _once_per_process_emitted, _once_per_process_lock
     global _op_event_queue, _op_event_writer, _op_event_lock, _op_event_abandon
     global _isolated_op_event_lock, _isolated_op_event_workspaces
     global _dropped_lock, _op_event_producer, _rate_lock
     global _status_refresher, _status_refresher_lock, _status_refresher_wake
     _observation_lock = threading.Lock()
+    _once_per_process_emitted = set()
+    _once_per_process_lock = threading.Lock()
     _element_cache_lock = threading.RLock()
     _native_core_install_lock = threading.RLock()
     _op_event_queue = queue.Queue()
@@ -3300,7 +3330,7 @@ def run_observation_writer(
 
     root = Path(project) if project is not None else _process_project
     header = {
-        "build_revision": stamp_build_revision(),
+        "build_revision": _resolve_build_revision(),
         "host": _recording_host(root, {}) if root is not None else socket.gethostname(),
         "process": os.getpid(),
         "trace_session": _trace_session,

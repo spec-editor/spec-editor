@@ -30,9 +30,9 @@ from src.mcp.server_helpers import (
     _match_plugin_route,
     _maybe_gzip,
     _openai_api_config,
-    _pinned_plugin_static_dir,
     _planka_token,
     _rewrite_manifest_urls,
+    _servable_plugin_static_dir,
     _server_attr,
 )
 from src.tracing import implements, implements_module
@@ -900,7 +900,7 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             )
             self.send_error(404)
             return
-        if not manifest:
+        if not manifest or _servable_plugin_static_dir(plugin) is None:
             self.send_error(404)
             return
         self._send_json(200, _rewrite_manifest_urls(manifest, plugin_name))
@@ -924,25 +924,8 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
-        try:
-            static_dir = plugin.frontend_static_dir()
-        except Exception:
-            _server_attr("logger", logger).warning(
-                "plugin_frontend_static_dir_failed",
-                plugin=type(plugin).__name__,
-                exc_info=True,
-            )
-            self.send_error(404)
-            return
+        static_dir = _servable_plugin_static_dir(plugin)
         if static_dir is None:
-            self.send_error(404)
-            return
-
-        pin_static = _server_attr(
-            "_pinned_plugin_static_dir", _pinned_plugin_static_dir
-        )
-        static_dir = pin_static(Path(static_dir).resolve())
-        if static_dir is None or not static_dir.is_dir():
             self.send_error(404)
             return
 

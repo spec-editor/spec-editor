@@ -55,3 +55,64 @@ def test_port_held_by_another_project_or_foreign_listener(monkeypatch, tmp_path)
     monkeypatch.setattr(cc, "served_project", lambda port: str(tmp_path.resolve()))
     assert cc.ensure_control_contour(tmp_path, port=1) == "running"
     assert spawned == []
+
+
+def test_ensure_control_contour_logs_and_reports_starting(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+    seen_kwargs: list[dict] = []
+
+    def fake_popen(argv, **kw):
+        seen_kwargs.append(kw)
+        return _Proc()
+
+    monkeypatch.setattr(cc.subprocess, "Popen", fake_popen)
+    assert cc.ensure_control_contour(tmp_path, port=1) == "started"
+    log_path = cc.control_contour_log_path(tmp_path)
+    assert log_path.exists()
+    assert seen_kwargs and seen_kwargs[0]["stdin"] == cc.subprocess.DEVNULL
+    assert seen_kwargs[0]["stdout"] is not cc.subprocess.DEVNULL
+    assert seen_kwargs[0]["stderr"] == cc.subprocess.STDOUT
+    assert seen_kwargs[0]["stdout"].closed
+
+    # Supervisor record alive while port does not answer yet -> "starting"
+    monkeypatch.setattr(cc, "supervisor_pid", lambda p: os.getpid())
+    assert cc.ensure_control_contour(tmp_path, port=1) == "starting"
+    # Once port answers -> "running"
+    monkeypatch.setattr(cc, "_port_answers", lambda port: True)
+    assert cc.ensure_control_contour(tmp_path, port=1) == "running"
+
+
+def test_wait_for_control_contour_ready_exited_and_timeout(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    log_path = cc.control_contour_log_path(tmp_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("line1\nboom: failed to bind\n", encoding="utf-8")
+
+    # 1. Succeeds once port answers for this project
+    answers = iter([False, True])
+    monkeypatch.setattr(cc, "supervisor_pid", lambda p: os.getpid())
+    monkeypatch.setattr(cc, "_port_answers", lambda port: next(answers, True))
+    monkeypatch.setattr(cc, "served_project", lambda port: str(tmp_path.resolve()))
+    ok, detail = cc.wait_for_control_contour(
+        tmp_path, port=1, timeout=2.0, poll_interval=0.0
+    )
+    assert ok is True and detail == "ready"
+
+    # 2. Fails fast with log tail if supervisor exited before listening
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+    monkeypatch.setattr(cc, "supervisor_pid", lambda p: None)
+    ok, detail = cc.wait_for_control_contour(
+        tmp_path, port=1, timeout=2.0, poll_interval=0.0
+    )
+    assert ok is False
+    assert "exited before listening" in detail
+    assert "boom: failed to bind" in detail
+
+    # 3. Times out if supervisor stays alive without answering /capabilities
+    monkeypatch.setattr(cc, "supervisor_pid", lambda p: os.getpid())
+    ok, detail = cc.wait_for_control_contour(
+        tmp_path, port=1, timeout=0.0, poll_interval=0.0
+    )
+    assert ok is False
+    assert "did not answer /capabilities" in detail

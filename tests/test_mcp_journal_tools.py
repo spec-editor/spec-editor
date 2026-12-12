@@ -3726,20 +3726,33 @@ def test_card_slice_lagging_reads_by_key(tmp_path: Path, monkeypatch) -> None:
     from src.mcp import journal_tools
 
     read: list[int] = []
+    queried: list[tuple[str, str, list[str]]] = []
     real = cache.read_projection_rows
 
-    def counting(*args, **kwargs):
-        found = real(*args, **kwargs)
+    def counting(project_path, key, section, row_keys):
+        keys = list(row_keys)
+        queried.append((key, section, keys))
+        found = real(project_path, key, section, keys)
         read.append(len(found))
         return found
 
     monkeypatch.setattr(cache, "read_projection_rows", counting)
+    by_key_calls = 0
+    real_by_key = journal_tools.read_card_slice_by_key
+
+    def spy_by_key(*args, **kwargs):
+        nonlocal by_key_calls
+        by_key_calls += 1
+        return real_by_key(*args, **kwargs)
+
+    monkeypatch.setattr(journal_tools, "read_card_slice_by_key", spy_by_key)
     totals = []
     for size, sub in ((3, "small"), (30, "large")):
         path = tmp_path / sub
         path.mkdir()
         per_plan = _lagging_card_store(path, monkeypatch, size, size * 4)
         read.clear()
+        queried.clear()
         got = journal_tools.read_card_slice(path, element_id="E-1", since="")
         assert got["plan_id"] == "P1"
         assert got["versions"] == [{"ts": "1"}]
@@ -3747,9 +3760,13 @@ def test_card_slice_lagging_reads_by_key(tmp_path: Path, monkeypatch) -> None:
         assert got["plan"] == {"status": "x"}
         assert got["costs"] == [1.0] * per_plan
         assert not got["part_errors"]
+        allowed = {"E-1", "P1", *(f"P1::{i}" for i in range(per_plan))}
+        assert queried
+        for _key, _section, keys in queried:
+            assert set(keys) <= allowed
         totals.append(sum(read))
-        monkeypatch.setattr(cache, "read_projection_rows", counting)
-    assert totals[0] == totals[1] - 0 or totals[1] <= totals[0] + 4
+    assert by_key_calls == 2
+    assert totals[0] == totals[1]
 
 
 @verifies("COM-2722", note="A3: the lagging card answers in 2 s on a big store.")
@@ -3759,12 +3776,24 @@ def test_load_card_5000_elements_70000_tasks(tmp_path: Path, monkeypatch) -> Non
 
     from src.mcp import journal_tools
 
+    storage = _make_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="E-42",
+            aspect="implementation",
+            element_type="host",
+            title="Element 42",
+            status=ElementStatus.CONFIRMED,
+        )
+    )
     _lagging_card_store(tmp_path, monkeypatch, 5000, 70000)
     started = time.monotonic()
-    got = journal_tools.read_card_slice(tmp_path, element_id="E-42", since="")
+    card = journal_tools.load_card(tmp_path, storage, element_id="E-42", window="all")
     assert time.monotonic() - started < 2.0
-    assert got["plan_id"] == "P42"
-    assert len(got["costs"]) == 14
+    assert card["available"] is True
+    assert card["own"]["plan"]["plan_id"] == "P42"
+    assert card["economics"]["cost_usd"] == 14.0
+    assert not card["part_errors"]
 
 
 @verifies("COM-915", note="the owner feed decodes only the new tail.")
@@ -4880,3 +4909,231 @@ def test_load_card_live_evidence_and_state_coverage(tmp_path: Path, monkeypatch)
     finally:
         for addr in ("COM-9991.first", "COM-9991.second", "COM-9992.sync"):
             tracing._operation_registry.pop(addr, None)
+
+
+@verifies(
+    "COM-2722",
+    note="with rows lagging, the by-key card equals the whole-projection card.",
+)
+def test_card_slice_lagging_equals_full(tmp_path: Path, monkeypatch) -> None:
+    from src.journal import store
+    from src.journal.models import JournalEvent
+    from src.journal.projections import cache
+    from src.journal.projections.cache import ProjectionCache
+    from src.journal.projections.element_versions import ElementVersionsProjection
+    from src.mcp import journal_tools
+
+    monkeypatch.setattr(
+        ElementVersionsProjection, "count_owner_versions", lambda *a: None
+    )
+    storage = _make_storage(tmp_path)
+    for eid, title, acs in (
+        ("E-1", "Planned element", [{"id": "AC-1"}]),
+        ("E-2", "Other element", []),
+        ("E-3", "Unplanned element", []),
+    ):
+        storage.write_element(
+            Element(
+                id=eid,
+                aspect="implementation",
+                element_type="host",
+                title=title,
+                status=ElementStatus.CONFIRMED,
+                attributes={"acceptance": acs} if acs else {},
+            )
+        )
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2030-01-02T00:00:00Z",
+            kind="element/changed",
+            elements=["E-1"],
+            payload={"project": tmp_path.name, "element_id": "E-1", "action": "update"},
+        ),
+    )
+    states = {
+        "delivery_state": {
+            "version": 1,
+            "elements": {
+                "E-1": {"plan_id": "P1"},
+                "E-2": {"plan_id": "P2"},
+            },
+            "plans": {
+                "P1": {
+                    "status": "in_progress",
+                    "wbs": {"T1": [], "T2": []},
+                    "task_status": {"T1": "done", "T2": "running"},
+                },
+                "P2": {
+                    "status": "done",
+                    "wbs": {"T1": []},
+                    "task_status": {"T1": "done"},
+                },
+            },
+        },
+        "element_versions": {
+            "version": 1,
+            "elements": {
+                "E-1": {"versions": [{"ts": "2030-01-02T00:00:00Z", "agent": "coder"}]},
+                "E-2": {"versions": [{"ts": "2030-01-01T00:00:00Z", "agent": "coder"}]},
+            },
+        },
+        "card_details": {
+            "version": 1,
+            "elements": {
+                "E-1": {
+                    "verify": {
+                        "ts": "2030-01-02T00:00:00Z",
+                        "verdict": "pass",
+                        "acceptance_results": [{"ref": "E-1#AC-1", "passed": True}],
+                    }
+                },
+                "E-2": {},
+            },
+            "plans": {
+                "P1": {"T1": {"goal": "First task"}, "T2": {"goal": "Second task"}},
+                "P2": {"T1": {"goal": "Other task"}},
+            },
+            "attempt_ts": {
+                "P1::T1": {
+                    "1": "2029-01-01T00:00:00Z",
+                    "2": "2030-01-02T00:00:00Z",
+                },
+                "P1::T2": {"1": "2030-01-02T00:00:00Z"},
+                "P2::T1": {"1": "2030-01-02T00:00:00Z"},
+            },
+        },
+        "task_records": {
+            "version": 1,
+            "plan_index": {
+                "P1": ["P1::T1", "P1::T2"],
+                "P2": ["P2::T1"],
+            },
+            "task_last_ts": {
+                "P1::T1": "2030-01-02T00:00:00Z",
+                "P1::T2": "2030-01-02T00:00:00Z",
+                "P2::T1": "2030-01-02T00:00:00Z",
+            },
+            "task_records": {
+                "P1::T1": {
+                    "attempts": {
+                        "1": {
+                            "attempt": 1,
+                            "role": "coder",
+                            "run_id": "R1",
+                            "cost_usd": 0.5,
+                            "tokens": 100,
+                            "element_ids": ["E-1"],
+                        },
+                        "2": {
+                            "attempt": 2,
+                            "role": "coder",
+                            "run_id": "R2",
+                            "cost_usd": 1.25,
+                            "tokens": 250,
+                            "element_ids": ["E-1"],
+                        },
+                    }
+                },
+                "P1::T2": {
+                    "attempts": {
+                        "1": {
+                            "attempt": 1,
+                            "role": "verifier",
+                            "run_id": "R3",
+                            "cost_usd": 2.0,
+                            "tokens": 400,
+                            "element_ids": ["E-OTHER"],
+                        }
+                    }
+                },
+                "P2::T1": {
+                    "attempts": {
+                        "1": {
+                            "attempt": 1,
+                            "role": "coder",
+                            "run_id": "R4",
+                            "cost_usd": 9.0,
+                            "tokens": 900,
+                        }
+                    }
+                },
+            },
+        },
+    }
+    conn = store.connect(tmp_path, create=False)
+    try:
+        proj_cache = ProjectionCache(tmp_path)
+        for key, state in states.items():
+            proj_cache._save_rows(conn, key, state, 1)
+        conn.execute("DELETE FROM journal_meta WHERE key = 'card_rows_seq'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    class _Stored:
+        def initial(self) -> dict:
+            return {"version": 1}
+
+    monkeypatch.setattr(
+        journal_tools,
+        "get_merged_projections",
+        lambda: dict.fromkeys(states, _Stored()),
+    )
+
+    def fail_whole(*_a, **_k):
+        raise AssertionError("whole projection was loaded on the by-key path")
+
+    with monkeypatch.context() as by_key_ctx:
+        by_key_ctx.setattr(journal_tools, "projection_get", fail_whole)
+        by_key_e1_all = journal_tools.read_card_slice(
+            tmp_path, element_id="E-1", since=""
+        )
+        by_key_e1_direct = journal_tools.read_card_slice_by_key(
+            tmp_path, element_id="E-1", since=""
+        )
+        by_key_e1_cut = journal_tools.read_card_slice(
+            tmp_path, element_id="E-1", since="2030-01-01T00:00:00Z"
+        )
+        by_key_e3 = journal_tools.read_card_slice(tmp_path, element_id="E-3", since="")
+        by_key_card_e1 = journal_tools.load_card(
+            tmp_path, storage, element_id="E-1", window="all"
+        )
+        by_key_card_e3 = journal_tools.load_card(
+            tmp_path, storage, element_id="E-3", window="all"
+        )
+
+    def fail_rows(*_a, **_k):
+        raise AssertionError("projection_rows was read on the whole-projection path")
+
+    with monkeypatch.context() as full_ctx:
+        full_ctx.setattr(journal_tools, "_stored_rows_usable", lambda *_a, **_k: False)
+        full_ctx.setattr(cache, "read_projection_rows", fail_rows)
+        full_ctx.setattr(
+            journal_tools,
+            "projection_get",
+            lambda _path, *, key, committed=True: {"state": states[key]},
+        )
+        full_e1_all = journal_tools.read_card_slice(
+            tmp_path, element_id="E-1", since=""
+        )
+        full_e1_cut = journal_tools.read_card_slice(
+            tmp_path, element_id="E-1", since="2030-01-01T00:00:00Z"
+        )
+        full_e3 = journal_tools.read_card_slice(tmp_path, element_id="E-3", since="")
+        full_card_e1 = journal_tools.load_card(
+            tmp_path, storage, element_id="E-1", window="all"
+        )
+        full_card_e3 = journal_tools.load_card(
+            tmp_path, storage, element_id="E-3", window="all"
+        )
+
+    assert by_key_e1_all == full_e1_all
+    assert by_key_e1_direct == full_e1_all
+    assert by_key_e1_cut == full_e1_cut
+    assert by_key_e1_cut["costs"] == [1.25]
+    assert by_key_e1_cut["tokens"] == [250]
+    assert by_key_e3 == full_e3
+    assert by_key_card_e1 == full_card_e1
+    assert by_key_card_e3 == full_card_e3

@@ -48,6 +48,7 @@ POLICY_FIRED = "policy/fired"
 RELEASE_COALESCED = "dispatcher/release-coalesced"
 RELEASE_DEFERRED = "dispatcher/release-deferred"
 LOOP_DRAINED = "delivery/control-loop-drained"
+CLAIM_HANDOVER = "delivery/promotion-claim-handover"
 STAND_DEPLOYED = "project/stand-deployed"
 WINDOW_STOP_PCT = 97.0
 
@@ -277,10 +278,22 @@ class PromotionState:
     coalesced: int = 0
 
 
+@dataclass(frozen=True)
+class PromotionDrainResult:
+    """Outcome of :func:`handover_or_drain_for_promotion`."""
+
+    mode: str
+    runs_finished: int
+    handed_over: tuple[str, ...]
+    cut: tuple[str, ...]
+    waited_s: float
+
+
 @implements(
     "COM-1275",
     "COM-1584",
     "COM-1273",
+    "COM-2947",
     "REQ-218",
     "COM-2512.decide_runtime_origin",
     note="(prunes pinned revisions after a successful promotion); (apply_promotion); (``export_frontend`` re-exports the served frontend within the promotion); with ``project_path`` the project's",
@@ -297,6 +310,8 @@ def apply_promotion(
     drain_file: Path | None = None,
     coding_timeout_seconds: float = 3600.0,
     run_bound: Callable[[str], float] | None = None,
+    handover_claims: Callable[[list[str]], list[str]] | None = None,
+    prefer_handover: bool = False,
     home_dir: str | Path | None = None,
     keep_revisions: int = 3,
     revisions_in_use: Callable[[], set[str]] | None = None,
@@ -357,12 +372,15 @@ def apply_promotion(
         if not loop_idle:
             return False
     else:
-        _drain_loop(
+        handover_or_drain_for_promotion(
             d,
             live_runs,
-            hard_stop,
-            drain_file,
-            run_bound or (lambda _run_id: coding_timeout_seconds),
+            hard_stop=hard_stop,
+            drain_file=drain_file,
+            run_bound=run_bound,
+            coding_timeout_seconds=coding_timeout_seconds,
+            handover_claims=handover_claims,
+            prefer_handover=prefer_handover,
         )
     if export_frontend is not None:
         export_frontend()
@@ -417,40 +435,98 @@ def _installed_code_origin(
     return origin == INSTALLED_CODE
 
 
-@implements("COM-1275")
-def _drain_loop(
+@implements("COM-2947.handover_or_drain_for_promotion", "COM-1275")
+def handover_or_drain_for_promotion(
     d: Dispatcher,
     live_runs: Callable[[], list[str]],
-    hard_stop: Callable[[list[str]], None] | None,
-    drain_file: Path | None,
-    run_bound: Callable[[str], float],
-) -> None:
+    *,
+    hard_stop: Callable[[list[str]], None] | None = None,
+    drain_file: Path | None = None,
+    run_bound: Callable[[str], float] | None = None,
+    coding_timeout_seconds: float = 3600.0,
+    handover_claims: Callable[[list[str]], list[str]] | None = None,
+    prefer_handover: bool = False,
+) -> PromotionDrainResult:
+    """Coordinate claim handover or task-boundary drain within the drain bound.
+
+    Work in flight at a promotion is not cut: either ``handover_claims`` hands
+    running tasks' claims over so the new execution loop takes them over via
+    startup claim recovery, or the loop drains to a task boundary within each
+    run's drain bound. Only a run still live past its bound that could not be
+    handed over is interrupted with ``status: cancelled, reason: restart``.
+    """
     if drain_file is not None:
         drain_file.parent.mkdir(parents=True, exist_ok=True)
         drain_file.write_text(json.dumps({"reason": "promotion"}), encoding="utf-8")
     t0 = d.clock()
-    initial = len(live_runs())
+    bound_fn = run_bound or (lambda _run_id: coding_timeout_seconds)
+    initial_runs = list(live_runs())
+    initial = len(initial_runs)
+    handed_over: list[str] = []
+    handover_tried: set[str] = set()
     cut: list[str] = []
-    while pending := [r for r in live_runs() if r not in cut]:
+
+    def _try_handover(candidates: list[str]) -> list[str]:
+        if handover_claims is None:
+            return []
+        eligible = [
+            r for r in candidates if r not in handover_tried and r not in handed_over
+        ]
+        if not eligible:
+            return []
+        handover_tried.update(eligible)
+        eligible_set = set(eligible)
+        taken = list(
+            dict.fromkeys(r for r in handover_claims(eligible) if r in eligible_set)
+        )
+        if taken:
+            handed_over.extend(taken)
+            d.emit(CLAIM_HANDOVER, {"run_ids": taken, "mode": "claim_handover"})
+        return taken
+
+    if prefer_handover and initial_runs:
+        _try_handover(initial_runs)
+
+    while pending := [r for r in live_runs() if r not in cut and r not in handed_over]:
         waited = d.clock() - t0
-        overdue = [r for r in pending if waited >= run_bound(r)]
+        overdue = [r for r in pending if waited >= bound_fn(r)]
         if not overdue:
             d.sleep(1.0)
             continue
+        _try_handover(overdue)
+        remaining_overdue = [r for r in overdue if r not in handed_over]
+        if not remaining_overdue:
+            continue
         if hard_stop is not None:
-            hard_stop(overdue)
-        for run_id in overdue:
+            hard_stop(remaining_overdue)
+        for run_id in remaining_overdue:
             d.emit(
                 "run/end",
                 {"run_id": run_id, "status": "cancelled", "reason": "restart"},
             )
-        cut += overdue
-    d.emit(
-        LOOP_DRAINED,
-        {
-            "runs_finished": max(initial - len(cut), 0),
-            "waited_s": round(d.clock() - t0, 3),
-        },
+        cut += remaining_overdue
+
+    runs_finished = max(initial - len(cut) - len(handed_over), 0)
+    waited_s = round(d.clock() - t0, 3)
+    drained_payload: dict[str, Any] = {
+        "runs_finished": runs_finished,
+        "waited_s": waited_s,
+    }
+    if handed_over:
+        drained_payload["runs_handed_over"] = len(handed_over)
+    d.emit(LOOP_DRAINED, drained_payload)
+    if handed_over and not cut:
+        mode = "claim_handover"
+    elif not cut:
+        mode = "task_boundary"
+    else:
+        mode = "bound_interrupted"
+    return PromotionDrainResult(
+        mode=mode,
+        runs_finished=runs_finished,
+        handed_over=tuple(handed_over),
+        cut=tuple(cut),
+        waited_s=waited_s,
     )
 
 

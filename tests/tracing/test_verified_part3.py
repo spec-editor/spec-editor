@@ -581,82 +581,223 @@ def test_record_tool_call_error_logged(monkeypatch):
 
 @verifies(
     "COM-2424.roll_up_op_events",
-    note="live rows fold per day; retention follows frequency.",
+    note="rollup holds count by outcome, first and last time per element and survives the hot window.",
 )
 def test_op_event_daily_rollup():
     """"""
     import tempfile
+    from datetime import UTC, datetime, timedelta
 
     from src.journal import store
 
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect_op_store(tmp)
-        for ts, origin in (
-            ("2026-11-10T01:00:00", "live"),
-            ("2026-11-10T02:00:00", "live"),
-            ("2026-11-11T02:00:00", "test_run"),
+        base = (datetime.now(UTC) - timedelta(hours=store.HOT_EVENT_HOURS + 2)).replace(
+            hour=1, minute=0, second=0, microsecond=0
+        )
+        day = base.date().isoformat()
+        ts1 = base.isoformat()
+        ts2 = (base + timedelta(hours=1)).isoformat()
+        ts3 = (base + timedelta(hours=2)).isoformat()
+        ts4 = (base + timedelta(hours=3)).isoformat()
+        for ts, outcome, origin in (
+            (ts1, "ok", "live"),
+            (ts2, "empty", "live"),
+            (ts3, "refused", "live"),
+            (ts4, "error", "live"),
+            (ts4, "ok", "test_run"),
         ):
             conn.execute(
                 "INSERT INTO op_events (ts, element_id, operation, event, level, message, "
                 "outcome, duration_ms, host, origin) VALUES (?, 'COM-1', 'run', 'op/finished', "
-                "'info', 'm', 'ok', 5.0, 'h', ?)",
-                (ts, origin),
+                "'info', 'm', ?, 5.0, 'h', ?)",
+                (ts, outcome, origin),
             )
         conn.commit()
         assert store.rollup_op_events(conn) == 1
         assert store.rollup_op_events(conn) == 1  # idempotent
-        assert conn.execute("SELECT day, runs FROM op_daily_rollup").fetchall() == [
-            ("2026-11-10", 2)
-        ]
+        row = conn.execute(
+            "SELECT day, runs, ok, empty, refused, error, first_ts, last_ts, last_outcome "
+            "FROM op_daily_rollup WHERE element_id = 'COM-1' AND operation = 'run'"
+        ).fetchone()
+        assert row == (day, 4, 1, 1, 1, 1, ts1, ts4, "error")
+        retain = store.rollup_retention_days(conn)[("COM-1", "run")]
+        assert retain is not None and retain > store.HOT_EVENT_HOURS / 24
+        conn.close()
+
+        assert store.archive_hot_events(tmp) >= 4
+        conn = store.connect_op_store(tmp)
         assert (
-            store.rollup_retention_days(conn)[("COM-1", "run")] == store.ROLLUP_MAX_DAYS
+            conn.execute(
+                "SELECT COUNT(*) FROM op_events WHERE origin = 'live'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT day, runs, ok, empty, refused, error, first_ts, last_ts, last_outcome "
+                "FROM op_daily_rollup WHERE element_id = 'COM-1' AND operation = 'run'"
+            ).fetchone()
+            == row
         )
         conn.close()
 
 
 @verifies(
     "COM-2424.roll_up_op_events",
-    note="retention follows each operation's observed interval.",
+    note="retention follows each operation's observed interval and rollups count only live events.",
 )
 def test_op_event_rollup_retention_from_frequency():
     """"""
     import tempfile
-    from datetime import date, timedelta
+    from datetime import UTC, datetime, timedelta
+
+    from src.journal import store
+
+    assert not hasattr(store, "ROLLUP_MIN_DAYS")
+    assert not hasattr(store, "ROLLUP_MAX_DAYS")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = store.connect_op_store(tmp)
+        today = datetime.now(UTC).date()
+        ts_live_1 = f"{today.isoformat()}T01:00:00+00:00"
+        ts_live_2 = f"{today.isoformat()}T05:00:00+00:00"
+        ts_nonlive = f"{today.isoformat()}T09:00:00+00:00"
+        for ts, origin in (
+            (ts_live_1, "live"),
+            (ts_live_2, "live"),
+            (ts_nonlive, "test_run"),
+            (ts_nonlive, "model_edit"),
+        ):
+            conn.execute(
+                "INSERT INTO op_events (ts, element_id, operation, event, level, message, "
+                "outcome, duration_ms, host, origin) VALUES (?, 'E', 'op', 'op/finished', "
+                "'info', 'm', 'ok', 5.0, 'h', ?)",
+                (ts, origin),
+            )
+        conn.commit()
+        store.rollup_op_events(conn)
+        row = conn.execute(
+            "SELECT runs, first_ts, last_ts FROM op_daily_rollup WHERE element_id = 'E'"
+        ).fetchone()
+        assert row == (2, ts_live_1, ts_live_2)
+        conn.execute("DELETE FROM op_events")
+        conn.execute("DELETE FROM op_daily_rollup")
+
+        def put(element, step, n):
+            start = today - timedelta(days=(n - 1) * step)
+            for k in range(n):
+                day = (start + timedelta(days=k * step)).isoformat()
+                ts = f"{day}T12:00:00+00:00"
+                conn.execute(
+                    "INSERT INTO op_daily_rollup VALUES (?, ?, 'op', 1, 1, 0, 0, 0, 1.0, ?, ?, 'ok')",
+                    (day, element, ts, ts),
+                )
+
+        put("daily", 1, 11)  # 10-day span, interval = 1 day
+        put("weekly", 7, 3)  # 14-day span, interval = 7 days
+        put("rare", 400, 3)  # 800-day span, interval = 400 days
+        conn.commit()
+
+        retain = store.rollup_retention_days(conn)
+        assert retain[("daily", "op")] is not None
+        assert retain[("weekly", "op")] is not None
+        assert retain[("rare", "op")] is not None
+        assert retain[("daily", "op")] > store.HOT_EVENT_HOURS / 24
+        assert retain[("weekly", "op")] > 7
+        assert retain[("rare", "op")] > 400
+        assert (
+            retain[("daily", "op")] < retain[("weekly", "op")] < retain[("rare", "op")]
+        )
+
+        store.rollup_op_events(conn)
+        weekly_days = [
+            r[0]
+            for r in conn.execute(
+                "SELECT day FROM op_daily_rollup WHERE element_id = 'weekly' ORDER BY day"
+            ).fetchall()
+        ]
+        assert len(weekly_days) == 3
+        daily_oldest = conn.execute(
+            "SELECT MIN(day) FROM op_daily_rollup WHERE element_id = 'daily'"
+        ).fetchone()[0]
+        assert daily_oldest > (today - timedelta(days=10)).isoformat()
+        conn.close()
+
+
+@verifies(
+    "COM-2424.roll_up_op_events",
+    note="an operation with one observed run keeps its rollup until a second run is observed.",
+)
+def test_op_event_rollup_single_run_kept():
+    """"""
+    import tempfile
+    from datetime import UTC, datetime, timedelta
 
     from src.journal import store
 
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect_op_store(tmp)
-        for ts in ("2026-01-01T01:00:00", "2026-01-01T05:00:00"):
+        today = datetime.now(UTC).date()
+        old_day = (today - timedelta(days=500)).isoformat()
+        old_ts = f"{old_day}T08:00:00+00:00"
+        for element in ("COM-PRUNE", "COM-KEEP"):
             conn.execute(
                 "INSERT INTO op_events (ts, element_id, operation, event, level, message, "
-                "outcome, duration_ms, host, origin) VALUES (?, 'E', 'op', 'op/finished', "
+                "outcome, duration_ms, host, origin) VALUES (?, ?, 'rare', 'op/finished', "
                 "'info', 'm', 'ok', 5.0, 'h', 'live')",
-                (ts,),
+                (old_ts, element),
             )
         conn.commit()
-        store.rollup_op_events(conn)
-        row = conn.execute("SELECT first_ts, last_ts FROM op_daily_rollup").fetchone()
-        assert row == ("2026-01-01T01:00:00", "2026-01-01T05:00:00")
-        conn.execute("DELETE FROM op_daily_rollup")
 
-        def put(element, step, n):
-            for k in range(n):
-                day = (date(2026, 1, 1) + timedelta(days=k * step)).isoformat()
-                conn.execute(
-                    "INSERT INTO op_daily_rollup VALUES (?, ?, 'op', 1, 1, 0, 0, 0, 1.0, ?, ?, 'ok')",
-                    (day, element, day, day),
-                )
-
-        put("daily", 1, 10)
-        put("weekly", 7, 5)
-        put("rare", 200, 3)
-        put("once", 1, 1)
+        assert store.rollup_op_events(conn) == 2
         retain = store.rollup_retention_days(conn)
-        assert retain[("daily", "op")] == store.ROLLUP_MIN_DAYS
-        assert retain[("weekly", "op")] == 210
-        assert retain[("rare", "op")] == store.ROLLUP_MAX_DAYS
-        assert retain[("once", "op")] == store.ROLLUP_MAX_DAYS
+        assert retain[("COM-PRUNE", "rare")] is None
+        assert retain[("COM-KEEP", "rare")] is None
+
+        # Clear hot rows and re-run rollup: single-run rollups still survive.
+        conn.execute("DELETE FROM op_events")
+        conn.commit()
+        store.rollup_op_events(conn)
+        kept = conn.execute(
+            "SELECT element_id, day, runs FROM op_daily_rollup ORDER BY element_id"
+        ).fetchall()
+        assert kept == [("COM-KEEP", old_day, 1), ("COM-PRUNE", old_day, 1)]
+
+        # Observe a second run: COM-PRUNE ran 1 day later (499d ago -> expired);
+        # COM-KEEP ran today (500d interval -> kept).
+        next_day_ts = f"{(today - timedelta(days=499)).isoformat()}T08:00:00+00:00"
+        today_ts = f"{today.isoformat()}T08:00:00+00:00"
+        conn.execute(
+            "INSERT INTO op_events (ts, element_id, operation, event, level, message, "
+            "outcome, duration_ms, host, origin) VALUES (?, 'COM-PRUNE', 'rare', 'op/finished', "
+            "'info', 'm', 'ok', 5.0, 'h', 'live')",
+            (next_day_ts,),
+        )
+        conn.execute(
+            "INSERT INTO op_events (ts, element_id, operation, event, level, message, "
+            "outcome, duration_ms, host, origin) VALUES (?, 'COM-KEEP', 'rare', 'op/finished', "
+            "'info', 'm', 'ok', 5.0, 'h', 'live')",
+            (today_ts,),
+        )
+        conn.commit()
+
+        store.rollup_op_events(conn)
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM op_daily_rollup WHERE element_id = 'COM-PRUNE'"
+            ).fetchone()[0]
+            == 0
+        )
+        keep_days = [
+            r[0]
+            for r in conn.execute(
+                "SELECT day FROM op_daily_rollup WHERE element_id = 'COM-KEEP' ORDER BY day"
+            ).fetchall()
+        ]
+        assert keep_days == [old_day, today.isoformat()]
+        keep_retain = store.rollup_retention_days(conn)[("COM-KEEP", "rare")]
+        assert keep_retain is not None and keep_retain > 500
         conn.close()
 
 
@@ -925,6 +1066,50 @@ def test_build_revision_from_pinned_dir(tmp_path, monkeypatch, op_events):
     tracing.emit_op_event(
         "op/finished", "info", "done", {"a": 1}, element_id="COM-2523", operation="op"
     )
-    [(_event, record)] = op_events
+    [(_event, record)] = [e for e in op_events if e[1]["operation"] == "op"]
     assert record["payload"] == {"a": 1, "build_revision": revision}
     assert record["writer_id"] == {"revision": revision}
+
+
+@verifies(
+    "COM-2523.stamp_build_revision",
+    note="emits one op/finished event with outcome ok per process start.",
+)
+def test_stamp_build_revision_emits_op_finished(monkeypatch, op_events):
+    """COM-2523.stamp_build_revision emits one op/finished event with outcome ok per process start."""
+    from src import tracing
+
+    monkeypatch.setenv("SPEC_EDITOR_REVISION", "rev-process-start")
+    monkeypatch.setattr(tracing, "_once_per_process_emitted", set())
+    ok_index = tracing.stamp_build_revision.__armed_index__ + tracing._OK
+    prev_armed = tracing._armed_state[ok_index]
+    tracing._armed_state[ok_index] = 1
+    try:
+        assert tracing.stamp_build_revision.__emits_op_events__ is True
+        assert tracing.current_code_fingerprint("COM-2523.stamp_build_revision")
+
+        # Before a project is bound, no event is emitted and the process-start emission is preserved.
+        bound = tracing._process_project
+        monkeypatch.setattr(tracing, "_process_project", None)
+        assert tracing.stamp_build_revision() == "rev-process-start"
+        assert op_events == []
+
+        # Once bound, repeated calls emit exactly one op/finished event with outcome ok.
+        monkeypatch.setattr(tracing, "_process_project", bound)
+        assert tracing.stamp_build_revision() == "rev-process-start"
+        assert tracing.stamp_build_revision() == "rev-process-start"
+        assert tracing.stamp_build_revision() == "rev-process-start"
+    finally:
+        tracing._armed_state[ok_index] = prev_armed
+
+    finished = [
+        record
+        for kind, record in op_events
+        if kind == "op/finished"
+        and record["element_id"] == "COM-2523"
+        and record["operation"] == "stamp_build_revision"
+    ]
+    assert len(finished) == 1, op_events
+    assert finished[0]["outcome"] == "ok"
+    assert finished[0]["payload"]["build_revision"] == "rev-process-start"
+    assert finished[0]["writer_id"] == {"revision": "rev-process-start"}

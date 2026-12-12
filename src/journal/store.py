@@ -41,7 +41,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -1566,8 +1566,6 @@ def _move_op_rows(
 
 
 ORIGIN_LIVE = "live"
-ROLLUP_MIN_DAYS = 30
-ROLLUP_MAX_DAYS = 365
 
 _ROLLUP_DDL = (
     "CREATE TABLE IF NOT EXISTS op_daily_rollup (day TEXT NOT NULL, "
@@ -1579,17 +1577,23 @@ _ROLLUP_DDL = (
 )
 
 
+def _parse_iso_ts(ts: str) -> datetime:
+    dt = datetime.fromisoformat(ts)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
 @implements("COM-2424", "COM-2424.roll_up_op_events")
-def rollup_op_events(conn: sqlite3.Connection) -> int:
+def rollup_op_events(
+    conn: sqlite3.Connection, hot_hours: float = HOT_EVENT_HOURS
+) -> int:
     """Fold live op events per (day, element, operation) into ``op_daily_rollup``.
 
     Only rows whose origin is live count; a day is re-folded from the hot rows
     still present, so the call is idempotent. A day past the retention derived
-    from the operation's observed frequency is deleted (:func:`rollup_retention_days`).
+    from the operation's observed run interval and the hot window is deleted
+    (:func:`rollup_retention_days`); operations with a single observed run have
+    no interval yet and are kept until a second run is observed.
     Returns the number of day rows written.
-
-
-
     """
     conn.execute(_ROLLUP_DDL)
     have_cols = {
@@ -1615,7 +1619,11 @@ def rollup_op_events(conn: sqlite3.Connection) -> int:
         "AND operation IS NOT NULL GROUP BY substr(ts, 1, 10), element_id, operation",
         [ORIGIN_LIVE],
     ).rowcount
-    for (element_id, operation), retain in rollup_retention_days(conn).items():
+    for (element_id, operation), retain in rollup_retention_days(
+        conn, hot_hours=hot_hours
+    ).items():
+        if retain is None:
+            continue
         conn.execute(
             "DELETE FROM op_daily_rollup WHERE element_id = ? AND operation = ? "
             "AND day < date('now', ?)",
@@ -1626,25 +1634,35 @@ def rollup_op_events(conn: sqlite3.Connection) -> int:
 
 
 @implements("COM-2424")
-def rollup_retention_days(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
-    """Days to keep each operation's rollup rows, from its observed frequency.
+def rollup_retention_days(
+    conn: sqlite3.Connection, hot_hours: float = HOT_EVENT_HOURS
+) -> dict[tuple[str, str], int | None]:
+    """Days to keep each operation's rollup rows, from its observed run interval.
 
-    The mean gap between active days, in days, times 30, bounded to
-    [``ROLLUP_MIN_DAYS``, ``ROLLUP_MAX_DAYS``]: a daily operation keeps 30 days,
-    a weekly one 210, a rarer one a year.
-
-
+    For each ``(element_id, operation)`` with at least two observed runs, the
+    mean interval between runs is computed from ``MIN(first_ts)``,
+    ``MAX(last_ts)``, and ``SUM(runs)``. Retention is derived from that
+    interval and the hot window (``hot_hours``) with no fixed retention
+    constants, and always exceeds both. A single-run operation has no observed
+    interval yet and maps to ``None`` so its rollup is kept until a second run
+    is observed.
     """
-    out: dict[tuple[str, str], int] = {}
-    for element_id, operation, days, first, last in conn.execute(
-        "SELECT element_id, operation, COUNT(*), MIN(day), MAX(day) "
+    hot_days = hot_hours / 24.0
+    out: dict[tuple[str, str], int | None] = {}
+    for element_id, operation, total_runs, first_ts, last_ts in conn.execute(
+        "SELECT element_id, operation, SUM(runs), MIN(first_ts), MAX(last_ts) "
         "FROM op_daily_rollup GROUP BY element_id, operation"
     ).fetchall():
-        span = (date.fromisoformat(last) - date.fromisoformat(first)).days
-        gap = span / (days - 1) if days > 1 else float(ROLLUP_MAX_DAYS) / 30
-        out[(element_id, operation)] = max(
-            ROLLUP_MIN_DAYS, min(ROLLUP_MAX_DAYS, math.ceil(30 * gap))
+        if not total_runs or total_runs < 2:
+            out[(element_id, operation)] = None
+            continue
+        span_days = max(
+            0.0,
+            (_parse_iso_ts(last_ts) - _parse_iso_ts(first_ts)).total_seconds()
+            / 86400.0,
         )
+        interval_days = span_days / (total_runs - 1)
+        out[(element_id, operation)] = math.ceil(2 * max(hot_days, interval_days))
     return out
 
 
@@ -1857,7 +1875,12 @@ def archive_hot_events(project_path: str | Path, hours: float = HOT_EVENT_HOURS)
                         f"ALTER TABLE arch.op_events ADD COLUMN {name} "
                         f"{decl.replace(' NOT NULL', '')}"
                     )
-            rollup_op_events(conn)  # COM-2424: daily counts outlive the hot rows
+            if hours == HOT_EVENT_HOURS:
+                rollup_op_events(conn)  # COM-2424: daily counts outlive the hot rows
+            else:
+                rollup_op_events(
+                    conn, hot_hours=hours
+                )  # COM-2424: daily counts outlive the hot rows
             moved, limit = 0, ARCHIVE_BATCH_ROWS
             governed = _op_hot_bytes(conn)  # measured outside any write transaction
             while journal_writes_quiet(project_path):

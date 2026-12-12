@@ -324,3 +324,28 @@ it("keeps loaded lineage rows visible and ends a hung refresh despite continuous
   expect(container.querySelector('[data-view-card-id]')?.textContent).toContain("Ready aggregate");
   expect(reads).toBe(2);
 });
+
+/** @implements CON-209 */
+it("renders a tested lineage row with its own status dot selector distinct from draft and confirmed", async () => {
+  callToolJson.mockImplementation(async (tool) =>
+    tool === "load_card"
+      ? { content: "Ready aggregate" }
+      : {
+          elements: [
+            { id: "PARENT", status: "confirmed", children: ["C-TESTED", "C-DRAFT", "C-CONFIRMED"] },
+            { id: "C-TESTED", title: "Tested child", status: "tested", parent: "PARENT" },
+            { id: "C-DRAFT", title: "Draft child", status: "draft", parent: "PARENT" },
+            { id: "C-CONFIRMED", title: "Confirmed child", status: "confirmed", parent: "PARENT" },
+          ],
+        },
+  );
+  await mount();
+  const statusOf = (id: string) =>
+    container.querySelector<HTMLElement>(`[data-testid="lineage-row"][data-element-id="${id}"] .lineage-status`)!;
+  const testedDot = statusOf("C-TESTED");
+  expect(testedDot.getAttribute("data-status")).toBe("tested");
+  expect(testedDot.getAttribute("aria-label")).toBe("tested");
+  expect(testedDot.matches('.lineage-status[data-status="tested"]')).toBe(true);
+  expect(testedDot.getAttribute("data-status")).not.toBe(statusOf("C-DRAFT").getAttribute("data-status"));
+  expect(testedDot.getAttribute("data-status")).not.toBe(statusOf("C-CONFIRMED").getAttribute("data-status"));
+});
