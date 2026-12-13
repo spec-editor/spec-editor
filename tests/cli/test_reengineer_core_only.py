@@ -69,6 +69,10 @@ def test_reengineer_no_model_account(tmp_path, monkeypatch):
         return {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
     def reengineer():
+        from src import tracing
+
+        with tracing._dropped_lock:
+            tracing._dropped_tally.clear()
         with (
             patch("src.mcp.system_tools.handle_system_command") as system,
             patch("src.config.settings.create_provider") as build,

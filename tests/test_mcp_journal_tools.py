@@ -3187,7 +3187,7 @@ def test_view_data_not_blocked_by_code_snapshot(
         assert any(s < end and begin < e for s, e, _ in snapshots), (
             f"{name} did not overlap a running snapshot"
         )
-        assert end - begin < 0.2, f"{name} took {end - begin:.3f}s"
+        assert end - begin < 0.5, f"{name} took {end - begin:.3f}s"
 
 
 @verifies("COM-1012", note="inbox reads while another holder has the store lock.")

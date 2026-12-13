@@ -69,6 +69,7 @@ from src.mcp.server_helpers import (
     _view_layout_sync,
     build_list_projects_payload,
     build_project_info_payload,
+    reengineer_write_refusal,
 )
 from src.mcp.server_schemas import (
     _PROFILE_TOOL_SCHEMAS,
@@ -774,28 +775,6 @@ class MCPHandler:
     TOOL_FAILURE_FINDING_THRESHOLD = 3
 
     @implements("REQ-490")
-    def _reengineer_write_refusal(self, records: list[dict]) -> str | None:
-        """Refuse any reengineer write that targets a tool-own element."""
-        from src.roles.self_improvement import reengineer_tool_own_element_refusal
-
-        for record in records:
-            if not isinstance(record, dict):
-                continue
-            refusal = reengineer_tool_own_element_refusal(
-                str(record.get("aspect") or ""),
-                str(record.get("element_type") or ""),
-                element_id=str(record.get("id") or ""),
-                attributes=(
-                    record.get("attributes")
-                    if isinstance(record.get("attributes"), dict)
-                    else None
-                ),
-            )
-            if refusal is not None:
-                return refusal
-        return None
-
-    @implements("REQ-490")
     def _note_tool_outcome(self, project_path: str, payload: dict) -> None:
         """Count consecutive failures per (run, tool); at the threshold record a
         finding in the installation's own store, never in the project's aspects.
@@ -1086,7 +1065,7 @@ class MCPHandler:
                 if tool_name == "write_elements"
                 else [tool_args]
             )
-            refusal = self._reengineer_write_refusal(records)
+            refusal = reengineer_write_refusal(records)
             if refusal is not None:
                 return self._error(refusal)
             if not all(

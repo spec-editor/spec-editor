@@ -511,14 +511,16 @@ def test_guard_tree_const_mismatch(tmp_path):
     """
     from src.mcp.atlas_snapshot import SCHEMA_VERSION, check_bundle_version
 
-    (tmp_path / "PROVENANCE.md").write_text(
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "PROVENANCE.md").write_text(
         f"Accepted snapshot schemaVersion: {SCHEMA_VERSION + 1}\n", encoding="utf-8"
     )
-    (tmp_path / "old.txt").write_bytes(b"x\n")
-    before = _tree_bytes(tmp_path)
+    (bundle / "old.txt").write_bytes(b"x\n")
+    before = _tree_bytes(bundle)
     with pytest.raises(ValueError, match="mismatch"):
-        check_bundle_version(tmp_path)
-    assert _tree_bytes(tmp_path) == before
+        check_bundle_version(bundle)
+    assert _tree_bytes(bundle) == before
 
 
 @skip_without_own_model

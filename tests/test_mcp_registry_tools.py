@@ -1659,12 +1659,14 @@ def test_agent_health_batches_tail_reads_and_skips_supervisor_log(
     sup_log.write_text("incident/journal-write-refused line\n", encoding="utf-8")
 
     # Warm up caches.
+    monkeypatch.setattr(registry_tools, "AGENT_STATS_REFRESH_S", 3600.0)
     first = registry_tools.agent_health(tmp_path)
     assert first["git_objects"]["objects_bytes"] == 100
 
     # Append an unrelated event so the journal head moves by 1.
     writer.append("engine/rule-ran", {"rule": "tick"})
 
+    target_project = tmp_path.resolve()
     last_seq_calls = 0
     iter_calls = 0
     real_last_seq = JournalReader.last_seq
@@ -1672,12 +1674,14 @@ def test_agent_health_batches_tail_reads_and_skips_supervisor_log(
 
     def counting_last_seq(self):
         nonlocal last_seq_calls
-        last_seq_calls += 1
+        if Path(self._project_path).resolve() == target_project:
+            last_seq_calls += 1
         return real_last_seq(self)
 
     def counting_iter(self, *args, **kwargs):
         nonlocal iter_calls
-        iter_calls += 1
+        if Path(self._project_path).resolve() == target_project:
+            iter_calls += 1
         return real_iter(self, *args, **kwargs)
 
     real_read_text = Path.read_text

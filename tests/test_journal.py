@@ -1221,6 +1221,7 @@ def test_episodic_rebuild_newest_first_no_trim(bound_project) -> None:
 )
 def test_dry_run_index_step_estimate_factor_two(bound_project) -> None:
     """"""
+    import statistics
     import time
 
     import yaml
@@ -1231,20 +1232,27 @@ def test_dry_run_index_step_estimate_factor_two(bound_project) -> None:
 
     (bound_project / "local.yaml").write_text(
         yaml.safe_dump(
-            {"memory": {"episodic": True, "episodic_limits": {"max_bytes": 262144}}}
+            {"memory": {"episodic": True, "episodic_limits": {"max_bytes": 1048576}}}
         )
     )
     with JournalWriter(bound_project) as writer:
         for i in range(1200):
             writer.append("run/start", {"text": f"token{i} " * 300})
-    estimate = expected_step_durations(bound_project)["rebuild_episodic_index"]
-    indexer = project_indexer(bound_project)
-    policy = EpisodicPolicy.load(bound_project)
-    with indexer.exclusive(), indexer.connection(policy) as conn:
-        started = time.perf_counter()
-        rows = indexer.rebuild_retained(policy, conn)
-        real = time.perf_counter() - started
-    assert rows
+    estimates: list[float] = []
+    reals: list[float] = []
+    for _ in range(3):
+        estimates.append(
+            expected_step_durations(bound_project)["rebuild_episodic_index"]
+        )
+        indexer = project_indexer(bound_project)
+        policy = EpisodicPolicy.load(bound_project)
+        with indexer.exclusive(), indexer.connection(policy) as conn:
+            started = time.perf_counter()
+            rows = indexer.rebuild_retained(policy, conn)
+            reals.append(time.perf_counter() - started)
+        assert rows
+    estimate = statistics.median(estimates)
+    real = statistics.median(reals)
     assert real / 2 <= estimate <= real * 2
 
 

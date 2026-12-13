@@ -51,10 +51,10 @@ def test_host_trace_config_accepts_below_info_with_ttl(tmp_path: Path) -> None:
 
 
 def test_host_trace_config_expires_after_ttl(tmp_path: Path) -> None:
-    tc.set_trace(tmp_path, element="COM-1", host="dev", level="trace", ttl=0.05)
+    tc.set_trace(tmp_path, element="COM-1", host="dev", level="trace", ttl=0.5)
     assert tc.get_trace(tmp_path, element="COM-1", host="dev")["level"] == "trace"
 
-    time.sleep(0.1)
+    time.sleep(0.6)
 
     assert tc.get_trace(tmp_path, element="COM-1", host="dev") == {
         "element": "COM-1",

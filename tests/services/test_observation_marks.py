@@ -142,6 +142,7 @@ def test_flush_observation_marks_end_to_end(monkeypatch, tmp_path):
 
     base = _sample.__armed_index__
     tracing.refresh_armed_state({"COM-9992.flushed_live:ok": 1})
+    tracing.run_observation_writer(None)
     try:
         assert _sample() == 42
         result = flush_observation_marks(tmp_path)

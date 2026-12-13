@@ -2762,6 +2762,7 @@ class TestElementPathConflict:
         """
         from src.storage import filesystem
 
+        filesystem.flush_path_conflicts()
         calls: list[tuple[str, dict, dict]] = []
         monkeypatch.setattr(
             filesystem,

@@ -1318,3 +1318,26 @@ def build_project_info_payload(pp: Path, project_key: str) -> dict[str, Any]:
         "element_count": element_count,
         "status_breakdown": status_counts,
     }
+
+
+@implements("REQ-490")
+def reengineer_write_refusal(records: list[dict]) -> str | None:
+    """Refuse any reengineer write that targets a tool-own element."""
+    from src.roles.self_improvement import reengineer_tool_own_element_refusal
+
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        refusal = reengineer_tool_own_element_refusal(
+            str(record.get("aspect") or ""),
+            str(record.get("element_type") or ""),
+            element_id=str(record.get("id") or ""),
+            attributes=(
+                record.get("attributes")
+                if isinstance(record.get("attributes"), dict)
+                else None
+            ),
+        )
+        if refusal is not None:
+            return refusal
+    return None

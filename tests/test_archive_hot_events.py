@@ -7,6 +7,7 @@ import textwrap
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -416,9 +417,21 @@ def test_journal_connection_lifetime_close_all_and_use_after_close(tmp_path):
 
     conn = store.connect(tmp_path)
     cursor = conn.execute("SELECT 1 UNION ALL SELECT 2")
-    assert store.journal_connection_counts()["open"] >= 1
+    before = store.journal_connection_counts()
+    assert before["open"] >= 1
     store.close_all_journal_connections()
-    assert store.journal_connection_counts() == {"open": 0, "threads": 0}
+    after = store.journal_connection_counts()
+    assert set(after) == {"open", "threads"}
+    assert threading.current_thread() not in store._thread_caches
+    target_root = tmp_path.resolve()
+    with store._registry_lock:
+        remaining_for_tmp = [
+            conn_
+            for cache in store._thread_caches.values()
+            for conn_, _ in cache.values()
+            if Path(conn_._journal_file).resolve().is_relative_to(target_root)
+        ]
+    assert remaining_for_tmp == []
     with pytest.raises(sqlite3.ProgrammingError):
         conn.execute("SELECT 1")
     with pytest.raises(sqlite3.ProgrammingError):

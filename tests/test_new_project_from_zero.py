@@ -62,6 +62,7 @@ def installation(tmp_path):
     return project, outside, env
 
 
+@pytest.mark.serial
 @verifies("COM-1384", "COM-2256")
 def test_new_project_from_zero_stdio_restart_and_registry(installation):
     """Check restart and registry routes against init's declared permissions."""
@@ -146,6 +147,7 @@ def _get(url):
         return response.read()
 
 
+@pytest.mark.serial
 def test_new_project_from_zero_ui_command_free_port(installation, tmp_path):
     project, outside, env = installation
     bundle = os.environ.get("SPEC_EDITOR_FRONTEND_DIR")

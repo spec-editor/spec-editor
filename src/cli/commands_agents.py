@@ -407,7 +407,7 @@ def _finish(result: dict[str, Any], as_json: bool = False) -> None:
     if as_json:
         click.echo(json.dumps(result, ensure_ascii=False, default=str))
     elif failed:
-        console.print(f"[red]{result.get('message', 'error')}[/red]")
+        console.print(f"[red]{result.get('message', 'error')}[/red]", soft_wrap=True)
     else:
         console.print(json.dumps(result, ensure_ascii=False, default=str))
     if failed:

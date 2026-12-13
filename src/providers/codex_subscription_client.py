@@ -12,7 +12,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +37,7 @@ from src.providers.coding_limits import (
 from src.providers.mcp_access import build_mcp_access
 from src.providers.pricing import PriceTable
 from src.providers.provider_setup import resolve_role_tool_set
+from src.storage.atomic_write import atomic_write, atomic_write_text
 from src.tracing import emit_op_event, implements, isolate_coding_op_events
 
 RUNNER_DISPATCH_DIR_ENV = "SPEC_EDITOR_RUNNER_DISPATCH_DIR"
@@ -66,9 +66,12 @@ def _strip_ci_tokens(env: dict[str, str]) -> dict[str, str]:
 
 
 def _write_dispatch_response(path: Path, payload: dict[str, Any]) -> None:
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp_path.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(tmp_path, path)
+    atomic_write_text(
+        path,
+        json.dumps(payload),
+        prefix=f".{path.name}.{os.getpid()}.",
+        suffix=".tmp",
+    )
 
 
 def _build_dispatcher_host_env(project_path: Path) -> dict[str, str]:
@@ -358,13 +361,17 @@ class CodexSubscriptionClient:
         env[RUNNER_DISPATCH_DIR_ENV] = str(dispatch_dir)
         try:
             if self.tool_policy is not None:
-                fd, path = tempfile.mkstemp(
-                    prefix=f"coder-policy-{os.getpid()}-", suffix=".json", dir=self.home
-                )
-                with os.fdopen(fd, "w") as handle:
-                    json.dump(self.tool_policy, handle)
-                self._policy_path = Path(path)
-                env["SPEC_EDITOR_CODER_POLICY"] = path
+                with atomic_write(
+                    self.home / "coder-policy.json",
+                    prefix=f"coder-policy-{os.getpid()}-",
+                    suffix=".json",
+                    replace=False,
+                ) as policy_path:
+                    policy_path.write_text(
+                        json.dumps(self.tool_policy), encoding="utf-8"
+                    )
+                self._policy_path = policy_path
+                env["SPEC_EDITOR_CODER_POLICY"] = str(policy_path)
                 hook = Path(__file__).with_name("codex_tool_policy_hook.py")
                 command = (
                     shlex.join([sys.executable, str(hook)])
@@ -389,8 +396,6 @@ class CodexSubscriptionClient:
                     '[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
                     f"command = {json.dumps(command)}\ntimeout = 10\n{end}\n"
                 )
-                from src.storage.atomic_write import atomic_write_text
-
                 atomic_write_text(
                     config_path, existing.rstrip() + section, prefix=".policy-config-"
                 )

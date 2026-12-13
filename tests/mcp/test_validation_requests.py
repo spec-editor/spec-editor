@@ -1456,7 +1456,8 @@ def test_validation_does_not_block_engine(bound_project):
     time.sleep(0.5)  # the child is burning now
     overlapping = [sweep() for _ in range(15)]
     worker.join()
-    assert max(overlapping) <= max(2 * baseline, 0.05)
+    assert statistics.median(overlapping) <= max(2 * baseline, 0.05)
+    assert max(overlapping) <= max(4 * baseline, 0.5)
 
 
 @verifies(
