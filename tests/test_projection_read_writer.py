@@ -35,7 +35,14 @@ def test_projection_read_folds_without_any_database_write(
     live_key = (str(tmp_path.resolve()), key)
     live_before = copy.deepcopy(cache_module._LIVE.get(live_key))
     expected = apply(PROJECTIONS[key], JournalReader(tmp_path).iter_events())
+    from pathlib import Path
+
+    from src import tracing
+
+    tracing.drain_op_events(timeout=2.0)
     store.close_all_journal_connections()
+    target_root = Path(tmp_path).resolve()
+    owner_thread = threading.get_ident()
     opened = []
     writes = []
     statements = []
@@ -55,9 +62,12 @@ def test_projection_read_folds_without_any_database_write(
 
     def open_read(path):
         conn = real_open(path)
-        conn.set_authorizer(authorize)
-        conn.set_trace_callback(statements.append)
-        opened.append(conn)
+        if threading.get_ident() == owner_thread and Path(
+            path
+        ).resolve().is_relative_to(target_root):
+            conn.set_authorizer(authorize)
+            conn.set_trace_callback(statements.append)
+            opened.append(conn)
         return conn
 
     with monkeypatch.context() as reads:

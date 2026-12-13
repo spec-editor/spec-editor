@@ -2075,15 +2075,21 @@ class TestJournalSummariesFromProjections:
         _make_storage(tmp_path)
         _append_task_events(tmp_path, 0, 20)
 
+        from src import tracing
+
         load_projection(tmp_path, "task_records")  # economy_get's load
         agent_health(tmp_path)
+        tracing.drain_op_events(timeout=2.0)
+        load_projection(tmp_path, "task_records")
+        agent_health(tmp_path)
+        tracing.drain_op_events(timeout=2.0)
 
         loads = []
         original = ProjectionCache.get
 
-        def _spy(cache, projection, reader):
+        def _spy(cache, projection, reader, *args, **kwargs):
             loads.append(projection.key)
-            return original(cache, projection, reader)
+            return original(cache, projection, reader, *args, **kwargs)
 
         monkeypatch.setattr(ProjectionCache, "get", _spy)
         assert len(task_record_store(tmp_path).records()) == 20

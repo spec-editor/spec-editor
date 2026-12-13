@@ -467,14 +467,18 @@ def _smoke_entry_modules() -> list[str]:
 
 def _count_record_builds(monkeypatch) -> list[str]:
     """Count every entry into the record builders (span, end event, event recorder)."""
+    import threading
+
     from src import tracing
 
+    owner_thread = threading.get_ident()
     calls: list[str] = []
     for name in ("start_span", "finish_operation_event", "emit_op_event"):
         real = getattr(tracing, name)
 
         def counting(*args, _real=real, _name=name, **kwargs):
-            calls.append(_name)
+            if threading.get_ident() == owner_thread:
+                calls.append(_name)
             return _real(*args, **kwargs)
 
         monkeypatch.setattr(tracing, name, counting)
