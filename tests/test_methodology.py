@@ -2205,3 +2205,109 @@ def test_init_empty_folder_no_op_failed(tmp_path: Path, monkeypatch):
     )
     assert res.exit_code == 0, res.output
     assert failed == []
+
+
+@verifies("COM-3005")
+def test_plan_lifecycle_table_loaded_and_extensible(tmp_path: Path):
+    """Methodology declares all 11 plan lifecycle states as data and extends cleanly with custom steps."""
+    from src.config.methodology import (
+        PlanDeadlineKind,
+        load_plan_lifecycle,
+    )
+
+    expected_states = {
+        "analysis_applied",
+        "coding",
+        "deploy_to_test",
+        "verify",
+        "fix",
+        "criteria_retarget",
+        "reverify",
+        "superseded",
+        "tested",
+        "released",
+        "closed",
+    }
+
+    lifecycle = load_plan_lifecycle(data_path("methodologies") / "waterfall.yaml")
+    assert set(lifecycle.states_by_name) == expected_states
+    assert lifecycle.initial_state == "analysis_applied"
+
+    for name in expected_states:
+        state = lifecycle.get_state(name)
+        assert state is not None
+        assert state.owner_role.strip()
+        assert state.deadline is not None
+        if state.terminal:
+            assert state.transitions == []
+            assert state.deadline.kind == PlanDeadlineKind.NONE
+        else:
+            assert state.pending_action and state.pending_action.strip()
+            assert state.transitions
+            for tr in state.transitions:
+                assert tr.to in expected_states
+                assert tr.trigger_event.strip()
+
+    # Extending the table with custom steps (hand_back_judge, code_review)
+    # loads cleanly via methodology data with no engine rule changes.
+    extended_data = {
+        **MINIMAL_METHODOLOGY,
+        "plan_lifecycle": {
+            "states": [
+                {
+                    "name": "coding",
+                    "title": "Coding",
+                    "owner_role": "developer",
+                    "pending_action": "complete_coding_tasks",
+                    "deadline": {"kind": "journal_max"},
+                    "transitions": [
+                        {"to": "code_review", "trigger_event": "task/done"},
+                        {"to": "fix", "trigger_event": "task/failed"},
+                        {"to": "superseded", "trigger_event": "plan/superseded"},
+                        {"to": "closed", "trigger_event": "plan/terminal"},
+                    ],
+                },
+                {
+                    "name": "code_review",
+                    "title": "Code review",
+                    "owner_role": "developer",
+                    "pending_action": "review_code_diff",
+                    "deadline": {"kind": "fixed", "seconds": 1800},
+                    "transitions": [
+                        {"to": "deploy_to_test", "trigger_event": "review/approved"},
+                        {"to": "hand_back_judge", "trigger_event": "review/disputed"},
+                        {"to": "fix", "trigger_event": "review/changes_requested"},
+                    ],
+                },
+                {
+                    "name": "hand_back_judge",
+                    "title": "Hand-back judge",
+                    "owner_role": "project_manager",
+                    "pending_action": "judge_hand_back",
+                    "deadline": {"kind": "fixed", "seconds": 900},
+                    "transitions": [
+                        {"to": "coding", "trigger_event": "judge/return_to_coder"},
+                        {"to": "deploy_to_test", "trigger_event": "judge/accept"},
+                    ],
+                },
+            ],
+        },
+    }
+    ext_path = tmp_path / "methodology.yaml"
+    _write_yaml(ext_path, extended_data)
+
+    ext_lifecycle = load_plan_lifecycle(ext_path)
+    assert expected_states.issubset(set(ext_lifecycle.states_by_name))
+    assert "code_review" in ext_lifecycle.states_by_name
+    assert "hand_back_judge" in ext_lifecycle.states_by_name
+    assert ext_lifecycle.allows_transition("coding", "code_review", "task/done")
+    assert ext_lifecycle.allows_transition(
+        "code_review", "hand_back_judge", "review/disputed"
+    )
+    assert ext_lifecycle.allows_transition(
+        "hand_back_judge", "coding", "judge/return_to_coder"
+    )
+    review_state = ext_lifecycle.get_state("code_review")
+    assert review_state is not None
+    assert review_state.deadline.kind == PlanDeadlineKind.FIXED
+    assert review_state.deadline.seconds == 1800

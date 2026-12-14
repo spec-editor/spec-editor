@@ -60,6 +60,7 @@ implements_module(
     "COM-773",
     "COM-1749",
     "COM-2451",
+    "COM-2985",
 )
 
 
@@ -259,6 +260,7 @@ def agent_runtime_present() -> bool:
     "COM-1704",
     "COM-384.classify_module_ownership",
     "COM-2815.run_reengineer_in_process",
+    "COM-2967",
     note="the coverage line",
     silent=True,
 )
@@ -269,6 +271,7 @@ def _reengineer_in_process(
     as_json: bool,
     deep: bool = False,
     ci_threshold: float | None = None,
+    add_markers: bool = False,
 ) -> None:
     """Run reengineer with the core alone in the foreground; Ctrl-C ends it.
 
@@ -307,6 +310,7 @@ def _reengineer_in_process(
                     tuple(phases),
                     lambda line: click.echo(line, err=as_json),
                     ci_threshold=ci_threshold,
+                    add_markers=add_markers,
                 )
             )
     except KeyboardInterrupt:
@@ -325,6 +329,21 @@ def _reengineer_in_process(
             code_dir, path, deep, result.get("end_reason"), ci_threshold
         )
         result = {**result, "next": result.get("next") or hint}
+    closes = _closes_reengineer(status, result.get("end_reason")) and (
+        ci_threshold is not None
+    )
+    extra_quality: dict[str, Any] | None = None
+    if status in ("ok", "partial") and (as_json or not closes):
+        from src.agents.reengineer_coverage import (
+            compute_reengineer_quality,
+            journal_reengineer_quality,
+        )
+        from src.storage.queries import load_all_elements
+
+        extra_quality = compute_reengineer_quality(code_dir, load_all_elements(storage))
+        journal_reengineer_quality(path, extra_quality)
+        if as_json:
+            result = {**result, "quality": extra_quality}
     if as_json:
         click.echo(json.dumps(result, ensure_ascii=False))
     else:
@@ -342,11 +361,14 @@ def _reengineer_in_process(
             coverage = _coverage_text(result["coverage"]) or "n/a"
             click.echo(f"coverage (modelled/found): {coverage}")
             click.echo(f"passes: {result['passes']}; end: {result['end_reason']}")
+        if extra_quality is not None:
+            from src.agents.reengineer_coverage import format_reengineer_quality_lines
+
+            for line in format_reengineer_quality_lines(extra_quality, indent=""):
+                click.echo(line)
         if status == "partial":
             click.echo(f"next: {result['next']}")
-        if _closes_reengineer(status, result.get("end_reason")) and (
-            ci_threshold is not None
-        ):
+        if closes and ci_threshold is not None:
             print_reengineer_closing(code_dir, path, ci_threshold)
     if status == "partial":
         raise SystemExit(PARTIAL_EXIT_CODE)
@@ -407,7 +429,7 @@ def _finish(result: dict[str, Any], as_json: bool = False) -> None:
     if as_json:
         click.echo(json.dumps(result, ensure_ascii=False, default=str))
     elif failed:
-        console.print(f"[red]{result.get('message', 'error')}[/red]", soft_wrap=True)
+        console.print(f"[red]{result.get('message', 'error')}[/red]")
     else:
         console.print(json.dumps(result, ensure_ascii=False, default=str))
     if failed:
@@ -448,7 +470,7 @@ def _permit_cell(pool: Any) -> str:
     return "-" if pool is None else str(pool)
 
 
-@implements("COM-1748", note="delivery_status nests the role/loop report.")
+@implements("COM-1748", "COM-591", note="delivery_status nests the role/loop report.")
 def _print_status(status: dict[str, Any]) -> None:
 
     status = status.get("agents") or status
@@ -468,7 +490,22 @@ def _print_status(status: dict[str, Any]) -> None:
             state = (
                 val.get("state", val.get("available")) if isinstance(val, dict) else val
             )
-            console.print(f"{key}: {state or 'unavailable'}")
+            addr = (
+                val.get("url") or val.get("address")
+                if isinstance(val, dict) and state
+                else None
+            )
+            log_path = (
+                val.get("log_path") or val.get("log")
+                if isinstance(val, dict) and not state
+                else None
+            )
+            line = f"{key}: {state or 'unavailable'}"
+            if addr:
+                line = f"{line} ({addr})"
+            elif log_path:
+                line = f"{line} (log: {log_path})"
+            console.print(line, soft_wrap=True, markup=False)
     table = Table(title="Roles")
     for col in ("role", "state", "slots", "origin", "in progress", "queued"):
         table.add_column(col)
@@ -502,6 +539,7 @@ def agents_group() -> None:
 @_installation_option
 @_path_option
 @_all_option
+@implements("COM-591")
 def agents_status(
     as_json: bool, installation: bool, path: str, all_projects: bool
 ) -> None:
@@ -851,7 +889,7 @@ _FAILED_FINAL_STATUSES = frozenset(
 )
 
 
-@implements("COM-2289")
+@implements("COM-2289", "COM-2289.find_reengineer_task")
 def _task_item(path: str, task_id: str) -> dict[str, Any] | None:
     """The ``list_tasks`` item of ``task_id``, or None while it is not listed."""
     listing = _call("list_tasks", path, role="reengineer", limit=0)
@@ -872,13 +910,12 @@ def _failure_reason(item: dict[str, Any]) -> str:
 PARTIAL_EXIT_CODE = 2
 
 
+@implements("COM-2985")
 def _coverage_text(coverage: Any) -> str:
     """``counter modelled/found`` pairs of a result's coverage, or an empty string."""
-    if not isinstance(coverage, dict):
-        return ""
-    found = coverage.get("found") or {}
-    modelled = coverage.get("modelled") or {}
-    return ", ".join(f"{key} {modelled.get(key, 0)}/{found[key]}" for key in found)
+    from src.agents.reengineer_coverage import format_coverage_line
+
+    return format_coverage_line(coverage)
 
 
 @implements("COM-2310")
@@ -974,6 +1011,14 @@ def _with_next_hint(
 
 def _ui_port(path: str) -> int | None:
     """The project's web UI port, or None when the project records none."""
+    env_port = os.environ.get("SPEC_EDITOR_UI_PORT", "").strip()
+    if env_port:
+        try:
+            parsed = int(env_port)
+            if 1 <= parsed <= 65535:
+                return parsed
+        except ValueError:
+            pass
     try:
         from src.config.project_registry import project_ports
 
@@ -982,6 +1027,7 @@ def _ui_port(path: str) -> int | None:
         return None
 
 
+@implements("COM-591")
 def _port_listening(port: Any) -> bool:
     """True when something accepts connections on the local ``port``."""
     import socket
@@ -1074,24 +1120,36 @@ def resolve_connectivity_threshold(ci: float | None, path: str) -> float:
     return float(load_settings(Path(path).resolve()).get("reengineer_ci_threshold"))
 
 
-@implements("COM-2821.print_reengineer_closing")
+@implements("COM-2821.print_reengineer_closing", "COM-2992")
 def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None:
     """End a run: model measures against ``threshold``, repeated-run offer, commercial coding.
 
     A run started in the project folder to model it gets short closing hints and continue command.
     """
-    from src.agents.reengineer_coverage import unnamed_source_files
+    from src.agents.reengineer_coverage import (
+        compute_reengineer_quality,
+        format_reengineer_quality_lines,
+        journal_reengineer_quality,
+    )
     from src.mcp.metrics import compute_metrics
     from src.storage.filesystem import shared_storage
     from src.storage.queries import load_all_elements
 
     storage = shared_storage(Path(path).resolve())
     report = compute_metrics(storage)
-    unnamed = unnamed_source_files(code_dir, load_all_elements(storage))
+    elements = load_all_elements(storage)
+    quality = compute_reengineer_quality(code_dir, elements)
+    journal_reengineer_quality(path, quality)
+    sfn = quality["source_files_named"]
     in_folder = _in_project_folder(code_dir, path)
     target = f"{shlex.quote(code_dir)} -p {shlex.quote(path)}"
     reached = report.connectivity_index >= threshold
-    if reached and not report.orphan_elements:
+    orphans = (
+        quality["elements_without_any_link"]
+        if quality["total_elements"] > 0
+        else report.orphan_elements
+    )
+    if reached and not orphans:
         if in_folder:
             connectivity_offer = (
                 "  raise connectivity: spec-editor reengineer --ci N "
@@ -1117,16 +1175,20 @@ def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None
         if in_folder
         else f"  redo a weak part: spec-editor reengineer --phases api {target}"
     )
-    unnamed_pct = unnamed["share"] * 100
+    unnamed_total = sfn["total"]
+    unnamed_count = sfn["unnamed"]
+    unnamed_pct = ((unnamed_count / unnamed_total) if unnamed_total else 0.0) * 100
     unnamed_lines = [
-        f"  unnamed source files: {unnamed['unnamed']} of {unnamed['total']} ({unnamed_pct:.0f}%)"
+        f"  unnamed source files: {unnamed_count} of {unnamed_total} ({unnamed_pct:.0f}%)"
     ]
-    if unnamed["largest"]:
-        shown = [item["path"] for item in unnamed["largest"]]
-        extra = unnamed["unnamed"] - len(shown)
+    largest_unnamed = sfn.get("largest_unnamed") or []
+    if largest_unnamed:
+        shown = [item["path"] for item in largest_unnamed]
+        extra = unnamed_count - len(shown)
         if extra > 0:
             shown.append(f"+{extra} more")
         unnamed_lines.append(f"  largest unnamed source files: {', '.join(shown)}")
+    quality_lines = format_reengineer_quality_lines(quality, include_orphans=False)
     state = "reached" if reached else "not reached"
     for line in (
         "model measures:",
@@ -1135,7 +1197,8 @@ def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None
         f"  links to other aspects: {report.cross_aspect_relationships}",
         f"  connectivity index: {report.connectivity_index:.2f} "
         f"(threshold {threshold:g}, {state})",
-        f"  elements without any link: {report.orphan_elements}",
+        f"  elements without any link: {orphans}",
+        *quality_lines,
         *unnamed_lines,
         "A repeated run can improve these measures; it adds to the model:",
         connectivity_offer,
@@ -1166,9 +1229,31 @@ def _finish_reengineer(
     of one short of the connectivity threshold, ends with its closing.
     """
     status = result.get("status")
+    end = (result.get("task") or {}).get("end_reason") or result.get("end_reason")
+    will_close = (
+        _closes_reengineer(status, end)
+        and code_dir is not None
+        and threshold is not None
+        and not as_json
+    )
+    summary_task = dict(result.get("task") or {})
+    if not will_close and status in ("ok", "partial") and code_dir is not None:
+        from src.agents.reengineer_coverage import (
+            compute_reengineer_quality,
+            journal_reengineer_quality,
+        )
+        from src.storage.filesystem import shared_storage
+        from src.storage.queries import load_all_elements
+
+        storage = shared_storage(Path(path).resolve())
+        quality = compute_reengineer_quality(code_dir, load_all_elements(storage))
+        journal_reengineer_quality(path, quality)
+        summary_task["quality"] = quality
+        if as_json:
+            result = {**result, "quality": quality}
     if not as_json and status == "partial":
         console.print(f"[yellow]{result.get('message')}[/yellow]")
-        for line in _summary_lines(path, result.get("task") or {}):
+        for line in _summary_lines(path, summary_task):
             click.echo(line)
     elif not as_json and status == "error":
         console.print(f"[red]{result.get('message', 'error')}[/red]")
@@ -1182,17 +1267,11 @@ def _finish_reengineer(
     elif status not in ("partial", "error"):
         console.print(json.dumps(result, ensure_ascii=False, default=str))
         if status == "ok":
-            for line in _summary_lines(path, result.get("task") or {}):
+            for line in _summary_lines(path, summary_task):
                 click.echo(line)
     if notice and not as_json:
         click.echo(notice)
-    end = (result.get("task") or {}).get("end_reason") or result.get("end_reason")
-    if (
-        _closes_reengineer(status, end)
-        and code_dir is not None
-        and threshold is not None
-        and not as_json
-    ):
+    if will_close and code_dir is not None and threshold is not None:
         print_reengineer_closing(code_dir, path, threshold)
     if status == "partial":
         raise SystemExit(PARTIAL_EXIT_CODE)
@@ -1253,29 +1332,108 @@ def _abandon_unclaimed(path: str, task_id: str, reason: str) -> dict[str, Any]:
     }
 
 
+def _written_count_for_task(
+    path: str, task_id: str, item: dict[str, Any] | None
+) -> int:
+    """Elements written so far by ``task_id`` (task payload, else journal write events)."""
+    if isinstance(item, dict):
+        for key in ("elements_written", "written"):
+            val = item.get(key)
+            if val is not None:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    pass
+    from src.journal.reader import JournalReader
+
+    try:
+        return sum(
+            1
+            for event in JournalReader(path).iter_events(
+                kinds=["reengineer/write_element"], min_seq=0
+            )
+            if (event.payload or {}).get("task_id") == task_id
+        )
+    except Exception:
+        return 0
+
+
+@implements("COM-2981", "COM-2981.report_reengineer_phase_progress")
 def _wait_for_task(path: str, task_id: str, as_json: bool) -> dict[str, Any]:
     """Poll the queue until the task reaches a final status; no fixed timeout.
 
-    Prints progress (task claimed, each new phase once). Only while the task is
-    not yet claimed it gives up: on a journalled ``config/start-refused`` or
-    when the contour is not up within the start bound.
+    Prints progress (task claimed, phase start and end lines with written
+    element counts). Only while the task is not yet claimed it gives up: on a
+    journalled ``config/start-refused`` or when the contour is not up within
+    the start bound.
     """
     from datetime import datetime
 
+    from src.agents.open_core_analysis import report_reengineer_phase_progress
+    from src.journal.reader import JournalReader
+
+    def emit(line: str) -> None:
+        click.echo(line, err=as_json)
+
     began = time.monotonic()
     since = datetime.now(UTC).isoformat()
-    shown = ""
+    active_phase = ""
+    phase_min_seq = 0
+    saw_journal_phase = False
     claimed = False
+
+    def flush_phase_events(current_item: dict[str, Any] | None) -> None:
+        nonlocal active_phase, phase_min_seq, saw_journal_phase
+        try:
+            events = list(
+                JournalReader(path).iter_events(
+                    kinds=["reengineer/phase"], min_seq=phase_min_seq
+                )
+            )
+        except Exception:
+            return
+        for event in events:
+            if event.seq is not None:
+                phase_min_seq = max(phase_min_seq, int(event.seq) + 1)
+            payload = event.payload or {}
+            if payload.get("task_id") != task_id:
+                continue
+            phase_name = str(payload.get("phase") or "").strip()
+            state = str(payload.get("state") or "").strip()
+            if not phase_name or state not in ("start", "started", "end", "ended"):
+                continue
+            raw_count = payload.get("elements_written")
+            count = (
+                int(raw_count)
+                if raw_count is not None
+                else _written_count_for_task(path, task_id, current_item)
+            )
+            report_reengineer_phase_progress(phase_name, state, count, emit)
+            saw_journal_phase = True
+            if state in ("start", "started"):
+                active_phase = phase_name
+            elif active_phase == phase_name:
+                active_phase = ""
+
     while True:
         item = _task_item(path, task_id)
         status = (item or {}).get("status")
         if item is not None and (
             status in ("done", "partial") or status in _FAILED_FINAL_STATUSES
         ):
+            flush_phase_events(item)
+            if active_phase:
+                report_reengineer_phase_progress(
+                    active_phase,
+                    "ended",
+                    _written_count_for_task(path, task_id, item),
+                    emit,
+                )
+                active_phase = ""
             return _reengineer_outcome(task_id, item)
         if item is not None and status not in _UNCLAIMED_STATUSES and not claimed:
             claimed = True
-            click.echo(f"task claimed: {task_id}", err=as_json)
+            emit(f"task claimed: {task_id}")
         if not claimed:
             refusal = _start_refusal(path, since)
             if refusal:
@@ -1286,10 +1444,18 @@ def _wait_for_task(path: str, task_id: str, as_json: bool) -> dict[str, Any]:
                 if unanswered:
                     reason = f"{reason}: {unanswered}"
                 return _abandon_unclaimed(path, task_id, reason)
-        phase = _phase_text(item)
-        if phase and phase != shown:
-            shown = phase
-            click.echo(f"phase: {phase}", err=as_json)
+        if claimed:
+            flush_phase_events(item)
+            if not saw_journal_phase:
+                phase = _phase_text(item)
+                if phase and phase != active_phase:
+                    written = _written_count_for_task(path, task_id, item)
+                    if active_phase:
+                        report_reengineer_phase_progress(
+                            active_phase, "ended", written, emit
+                        )
+                    report_reengineer_phase_progress(phase, "started", written, emit)
+                    active_phase = phase
         time.sleep(_POLL_SECONDS)
 
 
@@ -1300,41 +1466,152 @@ def _written_per_aspect(path: str, task: dict[str, Any]) -> dict[str, int]:
 
     task_id = str(task.get("id") or task.get("task_id") or "")
     counts: dict[str, int] = {}
+    storage = None
     for event in JournalReader(path).iter_events(kinds=["reengineer/write_element"]):
         payload = event.payload or {}
         if task_id and payload.get("task_id") != task_id:
             continue
-        aspect = str(payload.get("aspect") or "unknown")
-        counts[aspect] = counts.get(aspect, 0) + 1
+        aspect = str(payload.get("aspect") or "").strip()
+        if not aspect:
+            element_id = str(payload.get("element_id") or "").strip()
+            if element_id:
+                try:
+                    if storage is None:
+                        from src.storage.filesystem import shared_storage
+
+                        storage = shared_storage(path)
+                    aspect = storage.read_element(element_id).aspect
+                except Exception:
+                    aspect = ""
+        if aspect:
+            counts[aspect] = counts.get(aspect, 0) + 1
     return counts
 
 
+def _task_run_log(task: dict[str, Any], path: str | None) -> dict[str, Any]:
+    """The task's run_log, falling back to the journalled task/done run_log."""
+    direct = task.get("run_log")
+    run_log = dict(direct) if isinstance(direct, dict) else {}
+    task_id = str(task.get("id") or task.get("task_id") or "")
+    if not path or not task_id:
+        return run_log
+    if run_log.get("total_cost_usd") or run_log.get("equivalent_cost_usd"):
+        return run_log
+    from src.journal.reader import JournalReader
+
+    journal_log: dict[str, Any] = {}
+    try:
+        for event in JournalReader(path).iter_events(kinds=["task/done"]):
+            payload = event.payload or {}
+            if str(payload.get("task_id") or "") == task_id and isinstance(
+                payload.get("run_log"), dict
+            ):
+                journal_log = dict(payload["run_log"])
+    except Exception:
+        return run_log
+    if not journal_log:
+        return run_log
+    merged = {
+        **journal_log,
+        **{k: v for k, v in run_log.items() if v not in (None, "")},
+    }
+    if not merged.get("total_cost_usd") and journal_log.get("total_cost_usd"):
+        merged["total_cost_usd"] = journal_log["total_cost_usd"]
+    if not merged.get("equivalent_cost_usd") and journal_log.get("equivalent_cost_usd"):
+        merged["equivalent_cost_usd"] = journal_log["equivalent_cost_usd"]
+    return merged
+
+
+def _run_log_tokens(task: dict[str, Any], run_log: dict[str, Any]) -> int:
+    direct = task.get("tokens", task.get("total_tokens"))
+    if direct is not None:
+        return int(direct)
+    raw_usage = run_log.get("usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    inp = usage.get("input_tokens")
+    if inp is None:
+        inp = usage.get("prompt_tokens", run_log.get("prompt_tokens"))
+    out = usage.get("output_tokens")
+    if out is None:
+        out = usage.get("completion_tokens", run_log.get("completion_tokens"))
+    if inp is None and out is None:
+        return 0
+    return int(inp or 0) + int(out or 0)
+
+
+def _format_usd(amount: float) -> str:
+    return f"{round(float(amount), 6):g}"
+
+
 @implements("COM-2654")
-def _cost_text(task: dict[str, Any]) -> str:
-    """Money cost; for a subscription account the tokens and window share used."""
-    cost = task.get("cost", task.get("cost_usd"))
-    tokens = task.get("tokens", task.get("total_tokens"))
+def _cost_text(task: dict[str, Any], path: str | None = None) -> str:
+    """Money cost from the run log; subscription accounts mark equivalents or show tokens and window share."""
+    from src.providers.subscriptions import is_subscription_provider
+
+    run_log = _task_run_log(task, path)
+    provider = str(run_log.get("provider") or task.get("provider") or "")
+    is_sub = bool(
+        task.get("subscription")
+        or run_log.get("subscription")
+        or (provider and is_subscription_provider(provider))
+    )
+    direct_cost = task.get("cost")
+    if direct_cost is None:
+        direct_cost = task.get("cost_usd")
+    if direct_cost is None:
+        direct_cost = run_log.get("total_cost_usd")
+    if direct_cost is None:
+        direct_cost = run_log.get("cost_usd")
+    equiv_cost = run_log.get("equivalent_cost_usd")
+
+    if direct_cost is not None and float(direct_cost) > 0:
+        formatted = _format_usd(float(direct_cost))
+        return f"{formatted} (subscription equivalent)" if is_sub else formatted
+    if equiv_cost is not None and float(equiv_cost) > 0:
+        return f"{_format_usd(float(equiv_cost))} (subscription equivalent)"
+
+    tokens = _run_log_tokens(task, run_log)
     share = task.get("window_share")
-    if task.get("subscription") or (not cost and (tokens or share is not None)):
-        parts = [f"{tokens or 0} tokens"]
+    if share is None:
+        share = run_log.get("window_share")
+    if is_sub or tokens or share is not None:
+        parts = [f"{tokens} tokens"]
         if share is not None:
             parts.append(f"{share}% of the window")
         return ", ".join(parts)
-    return str(cost if cost is not None else 0)
+    return _format_usd(float(direct_cost)) if direct_cost is not None else "0"
 
 
-@implements("COM-2654")
+@implements("COM-2654", "COM-591", "COM-2992")
 def _summary_lines(path: str, task: dict[str, Any]) -> list[str]:
-    """Elements written per aspect, coverage, cost and the project UI address."""
+    """Elements written per aspect, coverage, cost, quality metrics and the project UI address."""
     written = _written_per_aspect(path, task)
     per_aspect = ", ".join(f"{k} {v}" for k, v in written.items()) or "none"
     lines = [f"elements written per aspect: {per_aspect}"]
     lines.append(
         f"coverage (modelled/found): {_coverage_text(task.get('coverage')) or 'n/a'}"
     )
-    lines.append(f"cost: {_cost_text(task)}")
+    lines.append(f"cost: {_cost_text(task, path)}")
+    quality = task.get("quality") if isinstance(task, dict) else None
+    if quality is None and isinstance(task, dict):
+        code_dir = task.get("code_dir") or task.get("code_path")
+        if code_dir:
+            from src.agents.reengineer_coverage import compute_reengineer_quality
+            from src.storage.filesystem import shared_storage
+            from src.storage.queries import load_all_elements
+
+            storage = shared_storage(Path(path).resolve())
+            quality = compute_reengineer_quality(code_dir, load_all_elements(storage))
+    if isinstance(quality, dict):
+        from src.agents.reengineer_coverage import format_reengineer_quality_lines
+
+        lines.extend(format_reengineer_quality_lines(quality, indent=""))
     port = _ui_port(path)
-    lines.append(f"project UI: http://127.0.0.1:{port}" if port else "project UI: n/a")
+    lines.append(
+        f"project UI: http://127.0.0.1:{port}"
+        if port and _port_listening(port)
+        else "project UI: n/a"
+    )
     return lines
 
 
@@ -1456,6 +1733,13 @@ def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
     help="Minimum connectivity index the run keeps passing for "
     "(default: the reengineer_ci_threshold setting, first 0.7)",
 )
+@click.option(
+    "--add-markers",
+    "add_markers",
+    is_flag=True,
+    default=False,
+    help="Explicitly consent to adding @implements markers to source files",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 @_path_option
 @dry_run_option
@@ -1471,13 +1755,14 @@ def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
     note="both routes read and refuse --phases alike.; deep includes behaviour on both routes.; the core alone needs the project's own account.",
     silent=True,
 )
-@implements("COM-2815", "COM-2821", "COM-2823")
+@implements("COM-2815", "COM-2821", "COM-2823", "COM-2967", "COM-2971")
 @implements("COM-600", note="--dry-run prints the scope; nothing starts or queues")
 def reengineer(
     code_dir: str,
     deep: bool,
     phases: str,
     ci: float | None,
+    add_markers: bool,
     as_json: bool,
     path: str,
     dry_run: bool,
@@ -1553,7 +1838,15 @@ def reengineer(
         if dry_run:
             _finish({"status": "dry-run", "would_run": "reengineer"}, as_json)
             return
-        _reengineer_in_process(code_dir, chosen, path, as_json, deep, threshold)
+        _reengineer_in_process(
+            code_dir,
+            chosen,
+            path,
+            as_json,
+            deep,
+            threshold,
+            add_markers=add_markers,
+        )
         return
     if not dry_run:
         _require_writable_methodology(path)
@@ -1564,7 +1857,7 @@ def reengineer(
         _finish({"status": "dry-run", "would_queue": "reengineer"}, as_json)
         return
     click.echo("contour starting", err=as_json)
-    started = _call("worker_start", path)
+    started = _call("worker_start", path, roles=["reengineer"])
     if started.get("status") == "error":
         _finish_reengineer(
             {
@@ -1591,6 +1884,8 @@ def reengineer(
         "phases": chosen,
         "ci_threshold": threshold,
     }
+    if add_markers:
+        payload["add_markers"] = True
     if "behaviour" in payload["phases"]:
         flows = model_user_scenarios(payload["code_dir"])["scenarios"]
         if flows:

@@ -107,6 +107,7 @@ def _query_by_elements(
     "COM-464",
     "REQ-214",
     "REQ-392",
+    "WID-037",
     note="summary reads omit bulk payloads and cap the wire size.; limit bounds records; compact reads retain verification facts.",
 )
 def journal_query(
@@ -218,6 +219,8 @@ def journal_query(
 
     events = [event.model_dump() for event in selected]
     if fields == "summary":
+        from src.mcp.loop_down import _pid_alive
+
         # Only fields used by capsules and the run summary/log. In particular,
         # never ship prompts, responses, tool arguments or result bodies here.
         payload_keys = {
@@ -228,6 +231,10 @@ def journal_query(
             "cost_usd",
             "outcome",
             "status",
+            "reason",
+            "loop_pid",
+            "pid",
+            "loop_alive",
             "message",
             "text",
             "tool",
@@ -236,18 +243,30 @@ def journal_query(
             "decision",
             "failed_ac",
         }
+        pid_alive_cache: dict[int, bool] = {}
+
+        def _summary_payload(event: dict[str, Any]) -> dict[str, Any]:
+            summary = {
+                k: v[:300] if isinstance(v, str) else v
+                for k, v in event["payload"].items()
+                if k in payload_keys
+                and (
+                    isinstance(v, (str, int, float, bool))
+                    or (k == "failed_ac" and isinstance(v, list))
+                )
+            }
+            if event.get("kind") == "run/start" and "loop_alive" not in summary:
+                loop_pid = summary.get("loop_pid")
+                if isinstance(loop_pid, int) and not isinstance(loop_pid, bool):
+                    if loop_pid not in pid_alive_cache:
+                        pid_alive_cache[loop_pid] = _pid_alive(loop_pid)
+                    summary["loop_alive"] = pid_alive_cache[loop_pid]
+            return summary
+
         events = [
             {
                 **{k: v for k, v in event.items() if k != "payload" and v is not None},
-                "payload": {
-                    k: v[:300] if isinstance(v, str) else v
-                    for k, v in event["payload"].items()
-                    if k in payload_keys
-                    and (
-                        isinstance(v, (str, int, float, bool))
-                        or (k == "failed_ac" and isinstance(v, list))
-                    )
-                },
+                "payload": _summary_payload(event),
             }
             for event in events
         ]
@@ -3497,6 +3516,14 @@ def delivery_board(
             where["reason"] = plan["stall_reason"]
             where["end_condition"] = plan.get("stall_end_condition", "")
             where["defect"] = bool(plan.get("stall_defect"))
+            if plan.get("reconcile_state") == "running":
+                where["state"] = "running"
+                if plan.get("reconcile_task_id") is not None:
+                    where["task_id"] = plan["reconcile_task_id"]
+                if plan.get("reconcile_heartbeat_age_seconds") is not None:
+                    where["heartbeat_age_seconds"] = plan[
+                        "reconcile_heartbeat_age_seconds"
+                    ]
 
         rows[element_id] = (
             lane,
@@ -3633,7 +3660,7 @@ def delivery_board(
                 )
                 if row_release and not row.get("release"):
                     row["release"] = row_release
-    _add_waiting_badges(project_path, lanes, question_by_element, now)
+    _add_waiting_badges(project_path, lanes, question_by_element, now, storage=storage)
     _add_flow_budgets(
         lanes, project_path=project_path, now=now, flow_projection=flow_projection
     )
@@ -3717,6 +3744,8 @@ def _add_waiting_badges(
     lanes: list[dict[str, Any]],
     question_by_element: dict[str, Any],
     now: datetime,
+    *,
+    storage: Any = None,
 ) -> None:
     """Set ``waiting`` (reason, blocker) on every row that cannot move; a
     running row moves. The blockers belong to the delivery plugin: without it
@@ -3755,7 +3784,9 @@ def _add_waiting_badges(
             )
     if not cards:
         return
-    badges = badges_of(project_path, [card for _, card in cards.values()], now)
+    badges = badges_of(
+        project_path, [card for _, card in cards.values()], now, storage=storage
+    )
     for card_id, badge in badges.items():
         cards[card_id][0]["waiting"] = badge
 

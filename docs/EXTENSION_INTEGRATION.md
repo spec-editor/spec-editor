@@ -309,7 +309,7 @@ per project, and install reports the file and the change. Project-local client
 files containing machine paths and `tasks/` are git-ignored.
 
 Supported clients (`--client` names): claude-code, claude-desktop, codex, gemini,
-cursor, vscode, windsurf, zed, opencode, jetbrains.
+cursor, vscode, windsurf, zed, opencode, jetbrains, antigravity, deepseek-harness.
 
 ## Diff & Change History
 

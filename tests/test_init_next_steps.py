@@ -9,7 +9,7 @@ import yaml
 from click.testing import CliRunner
 
 from src.cli.commands import cli
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("COM-1350")
 
@@ -91,3 +91,39 @@ def test_init_dry_run_writes_nothing_to_disk(tmp_path):
     assert payload["ok"] is True
     assert "Dry run" in payload["output"]
     assert not target.exists(), list(target.rglob("*"))
+
+
+def _quick_start_line(output: str) -> str:
+    lines = output.splitlines()
+    for idx, line in enumerate(lines):
+        if line.strip() == "Quick start:":
+            assert idx + 1 < len(lines), output
+            return lines[idx + 1].strip()
+    raise AssertionError(f"Quick start block not found in output:\n{output}")
+
+
+@verifies("COM-1350")
+def test_init_quick_start_without_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ["init", "--non-interactive"])
+    assert result.exit_code == 0, result.output
+    assert _quick_start_line(result.output) == "spec-editor ui"
+    assert "cd None" not in result.output
+    assert re.search(r"\bNone\b", result.output) is None
+
+
+@verifies("COM-1350")
+def test_init_quick_start_with_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ["init", "my-project", "--non-interactive"])
+    assert result.exit_code == 0, result.output
+    assert _quick_start_line(result.output) == "cd my-project && spec-editor ui"
+    assert "cd None" not in result.output
+    assert re.search(r"\bNone\b", result.output) is None
+
+    result_opt = CliRunner().invoke(
+        cli, ["init", "--path", "other-project", "--non-interactive"]
+    )
+    assert result_opt.exit_code == 0, result_opt.output
+    assert _quick_start_line(result_opt.output) == "cd other-project && spec-editor ui"
+    assert re.search(r"\bNone\b", result_opt.output) is None

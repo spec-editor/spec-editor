@@ -698,7 +698,7 @@ def _role_to_extend(
     return nearest_candidate(tree, vector)
 
 
-@implements("MOD-015", "COM-107")
+@implements("MOD-015", "COM-107", "COM-082")
 def select_role(
     required: SkillVector | RequiredSkillVector | Sequence[str],
     tree: AgentsTree,

@@ -79,6 +79,13 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.config.unknown_fields import skip_unknown_fields
+from src.delegation.composed_journal import (
+    COMPOSED_JOURNAL_KIND,
+    ComposedAction,
+    ComposedJournalEntry,
+    ComposedTrigger,
+    append_entry,
+)
 from src.delegation.role_space import CONFIG_FILE_NAME, CONFIG_SECTION
 from src.delegation.role_spec import (
     Author,
@@ -88,15 +95,20 @@ from src.delegation.role_spec import (
     normalise_skill,
 )
 from src.delegation.role_store import (
+    COMPOSED_AGENTS_KEY,
+    composed_roles_path,
     load_composed_roles,
     resolve_role_name,
     save_composed_roles,
+    write_composed_file,
 )
 from src.delegation.role_switch import (
     CURATOR_DECISION,
     OWNER_CALLER,
+    OWNER_DECISION,
     UnknownComposedRoleError,
     author_for_caller,
+    default_justification,
     set_composed_role_state,
 )
 from src.journal.models import now_ts
@@ -204,6 +216,10 @@ class IdleRole(BaseModel):
     measured_from: str = ""
     days: float = Field(default=0.0, ge=0.0)
     threshold_days: float = Field(default=0.0, ge=0.0)
+    #: Origin recorded on the composed role/agent (e.g. plan/task id or RoleOrigin).
+    origin: str = ""
+    #: Explicit archival reason for non-idle archival (e.g. finished/gone plan).
+    reason: str = ""
 
     @property
     def measurable(self) -> bool:
@@ -226,6 +242,13 @@ class IdleRole(BaseModel):
 
 
         """
+        if self.reason:
+            origin_part = f" (origin {self.origin})" if self.origin else ""
+            return (
+                f"archived by the curator: {self.name}{origin_part} — {self.reason}; "
+                "the record is kept and the role leaves the Agents tree and the "
+                "delegate skill's select step until its owner restores it"
+            )
         used = (
             "last delegated to"
             if self.measured_from == "delegation"
@@ -288,7 +311,11 @@ def idle_role(
         stamp = _moment(role.provenance.composed_at)
         measured_from = "composition"
     if stamp is None:
-        return IdleRole(name=role.name, threshold_days=threshold_days)
+        return IdleRole(
+            name=role.name,
+            threshold_days=threshold_days,
+            origin=role.origin.value,
+        )
 
     elapsed = (reference - stamp).total_seconds() / _SECONDS_PER_DAY
     return IdleRole(
@@ -299,6 +326,7 @@ def idle_role(
         # zero rather than a negative age the model would refuse.
         days=max(0.0, elapsed),
         threshold_days=threshold_days,
+        origin=role.origin.value,
     )
 
 
@@ -335,6 +363,222 @@ def inactive_roles(
     )
 
 
+def _load_composed_document(project_path: str | Path) -> dict[str, Any]:
+    path = composed_roles_path(project_path)
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _extract_task_scope(
+    agent_key: str,
+    raw: Mapping[str, Any],
+    task_index: Mapping[str, Any],
+) -> tuple[str, tuple[str, ...], str] | None:
+    """Extract ``(plan_id, task_ids, origin)`` for a task-scoped composed agent.
+
+    Returns ``None`` when the agent record is not scoped to a delivery plan.
+    """
+    origin_str = str(raw.get("origin") or "").strip()
+    raw_for_tasks = [
+        str(t).strip() for t in (raw.get("for_tasks") or []) if str(t).strip()
+    ]
+    raw_task_id = str(raw.get("task_id") or "").strip()
+    indexed_keys = [
+        str(k).strip()
+        for k, v in task_index.items()
+        if str(v).strip() == agent_key and str(k).strip()
+    ]
+
+    plan_id = ""
+    task_ids: list[str] = []
+
+    def _add_task(tid: str) -> None:
+        cleaned = tid.strip()
+        if cleaned and cleaned not in task_ids:
+            task_ids.append(cleaned)
+
+    for key in indexed_keys:
+        if "::" in key:
+            p, tid = key.split("::", 1)
+            if p.strip() and not plan_id:
+                plan_id = p.strip()
+            _add_task(tid)
+
+    if "::" in origin_str:
+        p, tid = origin_str.split("::", 1)
+        if p.strip() and not plan_id:
+            plan_id = p.strip()
+        _add_task(tid)
+    elif origin_str.startswith("PLAN-"):
+        parts = origin_str.split()
+        if parts and not plan_id:
+            plan_id = parts[0]
+        if len(parts) >= 3 and parts[1].lower() == "task":
+            _add_task(parts[2])
+    elif (raw_for_tasks or raw_task_id) and origin_str and origin_str.lower() != "init":
+        if not plan_id:
+            plan_id = origin_str
+
+    for item in [raw_task_id, *raw_for_tasks]:
+        if not item:
+            continue
+        if "::" in item:
+            p, tid = item.split("::", 1)
+            if p.strip() and not plan_id:
+                plan_id = p.strip()
+            _add_task(tid)
+        else:
+            _add_task(item)
+
+    if not plan_id:
+        return None
+    return plan_id, tuple(task_ids), origin_str or plan_id
+
+
+def _load_delivery_plans(
+    project_path: Path,
+) -> tuple[dict[str, Any], Any] | None:
+    """Load delivery plans and ``plan_task_status`` via ``plugin_symbol``."""
+    from src.extensions.symbols import plugin_symbol
+
+    try:
+        load_plans = plugin_symbol("delivery.plans", "load_plans")
+        plan_task_status = plugin_symbol("delivery.plans", "plan_task_status")
+    except ImportError:
+        return None
+    return load_plans(project_path), plan_task_status
+
+
+def _task_scoped_archive_reason(
+    project_path: Path,
+    plan_id: str,
+    task_ids: tuple[str, ...],
+    plans: Mapping[str, Any],
+    plan_task_status: Any,
+    status_cache: dict[str, dict[str, str]],
+) -> str | None:
+    """Return the archival reason if the plan is gone/closed/superseded or its tasks are done."""
+    plan = plans.get(plan_id)
+    if plan is None:
+        return f"plan {plan_id} is gone"
+    superseded_by = getattr(plan, "superseded_by", None)
+    if superseded_by:
+        return f"plan {plan_id} is superseded by {superseded_by}"
+    if bool(getattr(plan, "terminal", False)):
+        detail = getattr(plan, "terminal_reason", "") or "terminal"
+        return f"plan {plan_id} is closed ({detail})"
+
+    if plan_id not in status_cache:
+        status_cache[plan_id] = plan_task_status(project_path, plan_id, plans=plans)
+    statuses = status_cache[plan_id]
+    if task_ids:
+        if all(statuses.get(tid) == "done" for tid in task_ids):
+            return f"task(s) {', '.join(task_ids)} of plan {plan_id} are done"
+    else:
+        plan_tasks = getattr(plan, "tasks", None) or ()
+        if plan_tasks and all(statuses.get(t.id) == "done" for t in plan_tasks):
+            return f"all tasks of plan {plan_id} are done"
+    return None
+
+
+@implements("COM-082")
+def _sweep_task_scoped_agents(
+    project_path: str | Path,
+    *,
+    reference: str,
+) -> list[IdleRole]:
+    """Archive task-scoped composed agents in ``agents.composed.yaml`` whose
+    tasks are done or whose plan is closed, superseded or gone.
+    """
+    data = _load_composed_document(project_path)
+    agents_raw = data.get(COMPOSED_AGENTS_KEY)
+    if not isinstance(agents_raw, dict) or not agents_raw:
+        return []
+    task_index = data.get("composed_for_tasks")
+    if not isinstance(task_index, dict):
+        task_index = {}
+
+    candidates: list[tuple[str, dict[str, Any], str, tuple[str, ...], str]] = []
+    for agent_key, raw in agents_raw.items():
+        if not isinstance(raw, dict) or bool(raw.get("archived")):
+            continue
+        scope = _extract_task_scope(str(agent_key), raw, task_index)
+        if scope is None:
+            continue
+        plan_id, task_ids, origin_str = scope
+        candidates.append((str(agent_key), raw, plan_id, task_ids, origin_str))
+
+    if not candidates:
+        return []
+
+    project_dir = Path(project_path)
+    loaded = _load_delivery_plans(project_dir)
+    if loaded is None:
+        return []
+    plans, plan_task_status = loaded
+    status_cache: dict[str, dict[str, str]] = {}
+
+    archived: list[IdleRole] = []
+    for agent_key, raw, plan_id, task_ids, origin_str in candidates:
+        reason = _task_scoped_archive_reason(
+            project_dir,
+            plan_id,
+            task_ids,
+            plans,
+            plan_task_status,
+            status_cache,
+        )
+        if reason is None:
+            continue
+
+        entry = IdleRole(name=agent_key, origin=origin_str, reason=reason)
+        task_label = " ".join(task_ids) or str(raw.get("task_title") or "")
+        skills = tuple(
+            str(s)
+            for s in (raw.get("skills") or ())
+            if isinstance(s, str) and s.strip()
+        )
+        try:
+            append_entry(
+                project_path,
+                ComposedJournalEntry(
+                    ts=reference,
+                    kind=COMPOSED_JOURNAL_KIND,
+                    action=ComposedAction.ARCHIVED,
+                    author=CURATOR_DECISION,
+                    role_name=agent_key,
+                    origin=origin_str,
+                    task=task_label,
+                    skills=skills,
+                    justification=entry.justification,
+                    trigger=ComposedTrigger.ARCHIVAL,
+                ),
+            )
+            updated_raw = dict(raw)
+            updated_raw["archived"] = True
+            updated_raw["archived_at"] = reference
+            updated_raw["archived_reason"] = reason
+            write_composed_file(
+                composed_roles_path(project_path),
+                agents={agent_key: updated_raw},
+            )
+        except Exception:
+            logger.warning(
+                "The curator could not archive task-scoped composed agent %r; "
+                "it is left in play and the next sweep will try again.",
+                agent_key,
+                exc_info=True,
+            )
+            continue
+        archived.append(entry)
+    return archived
+
+
 @implements("COM-082")
 def sweep(
     project_path: str | Path,
@@ -342,7 +586,9 @@ def sweep(
     config: CuratorConfig | None = None,
     now: str = "",
 ) -> tuple[IdleRole, ...]:
-    """Archive every composed role idle past the threshold; answer with them.
+    """Archive every composed role idle past the threshold and every
+    task-scoped composed agent whose tasks are done or whose plan is closed,
+    superseded or gone; answer with them.
 
     One run of the curator: the roles are read, the idle ones are picked
     (:func:`inactive_roles`) and each is archived through
@@ -352,6 +598,12 @@ def sweep(
     names :data:`~src.delegation.role_switch.CURATOR_DECISION` as the author
     and :attr:`IdleRole.justification` as the reason, so the owner reading the
     journal sees how long the role had been idle and against which threshold.
+
+    Task-scoped agents in ``agents.composed.yaml`` whose tasks are done or
+    whose plan is closed, superseded or gone are archived in the same pass:
+    their archival is journaled under ``COMPOSED_JOURNAL_KIND`` naming the
+    role, its origin and the reason before the agent record is marked
+    ``archived: true`` with its origin preserved.
 
     ``config`` defaults to the project's own (:func:`load_curator_config`).
     A curator switched off sweeps nothing and says so by answering empty,
@@ -394,6 +646,7 @@ def sweep(
             )
             continue
         archived.append(entry)
+    archived.extend(_sweep_task_scoped_agents(project_path, reference=reference))
     return tuple(archived)
 
 
@@ -443,6 +696,53 @@ def restore_role(
     roles = load_composed_roles(project_path)
     role = roles.get(name)
     if role is None:
+        data = _load_composed_document(project_path)
+        agents_raw = data.get(COMPOSED_AGENTS_KEY)
+        if isinstance(agents_raw, dict):
+            matched_key: str | None = None
+            if role_name in agents_raw:
+                matched_key = role_name
+            else:
+                for key in agents_raw:
+                    if normalise_skill(str(key)) == name:
+                        matched_key = str(key)
+                        break
+            if matched_key is not None and isinstance(agents_raw[matched_key], dict):
+                raw_agent = agents_raw[matched_key]
+                if not bool(raw_agent.get("archived")):
+                    return dict(raw_agent)  # type: ignore[return-value]
+                origin_str = str(raw_agent.get("origin") or "").strip()
+                append_entry(
+                    project_path,
+                    ComposedJournalEntry(
+                        kind=COMPOSED_JOURNAL_KIND,
+                        action=ComposedAction.RESTORED,
+                        author=OWNER_DECISION,
+                        role_name=matched_key,
+                        origin=origin_str,
+                        skills=tuple(
+                            str(s)
+                            for s in (raw_agent.get("skills") or ())
+                            if isinstance(s, str) and s.strip()
+                        ),
+                        justification=(
+                            justification.strip()
+                            or default_justification(
+                                ComposedAction.RESTORED, OWNER_DECISION
+                            )
+                        ),
+                        trigger=ComposedTrigger.ARCHIVAL,
+                    ),
+                )
+                updated_agent = dict(raw_agent)
+                updated_agent["archived"] = False
+                updated_agent.pop("archived_at", None)
+                updated_agent.pop("archived_reason", None)
+                write_composed_file(
+                    composed_roles_path(project_path),
+                    agents={matched_key: updated_agent},
+                )
+                return updated_agent  # type: ignore[return-value]
         raise UnknownComposedRoleError(
             f"{project_path} holds no composed role {name!r}; "
             f"known roles: {', '.join(sorted(roles)) or 'none'}"

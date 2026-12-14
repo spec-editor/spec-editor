@@ -580,8 +580,14 @@ class _SharedConnection(sqlite3.Connection):
             "DELETE",
         ):
             _write_holders[key]["txn"] = sql[:200]
-        elif sql[:6].upper() == "COMMIT" and key in _write_holders:
-            _commit_counts[key] = _commit_counts.get(key, 0) + 1
+        elif sql[:6].upper() == "COMMIT":
+            if key in _write_holders:
+                _commit_counts[key] = _commit_counts.get(key, 0) + 1
+            _write_holders.pop(key, None)
+        elif sql[:8].upper() == "ROLLBACK" and not sql[:11].upper().startswith(
+            "ROLLBACK TO"
+        ):
+            _write_holders.pop(key, None)
         return result
 
     @_journal_operation
@@ -862,6 +868,7 @@ def _cached_connection(path: Path) -> sqlite3.Connection:
             check_same_thread=False,  # all connection/cursor operations share its lock
         )
         conn.execute("PRAGMA mmap_size = 0")
+        conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute(f"PRAGMA wal_autocheckpoint = {_wal_autocheckpoint()}")
         conn.execute(f"PRAGMA journal_size_limit = {_wal_size_limit(conn)}")
         st = path.stat()
@@ -1490,24 +1497,44 @@ def _move_journal_rows(
     """
     from src.journal import continuity
 
+    if (
+        conn.execute(
+            "SELECT 1 FROM main.journal_events WHERE ts < ? LIMIT 1", [cutoff]
+        ).fetchone()
+        is None
+    ):
+        return 0, 0
+
     conn.execute("BEGIN IMMEDIATE")
     try:
-        keep = "(SELECT MAX(seq) FROM main.journal_events)"
-        batch = (
-            f"SELECT seq FROM main.journal_events WHERE seq < {keep} AND ts < ? "
-            f"ORDER BY seq LIMIT {int(limit)}"
-        )
+        (max_seq,) = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM main.journal_events"
+        ).fetchone()
+        candidates = [
+            row[0]
+            for row in conn.execute(
+                "SELECT seq FROM main.journal_events WHERE ts < ? "
+                "ORDER BY ts, seq LIMIT ?",
+                [cutoff, int(limit) + 1],
+            ).fetchall()
+        ]
+        batch_seqs = [seq for seq in candidates if seq < max_seq][: int(limit)]
+        if not batch_seqs:
+            conn.execute("COMMIT")
+            return 0, 0
+        placeholders = ",".join("?" for _ in batch_seqs)
         size = conn.execute(
-            f"SELECT {_JOURNAL_ROW_BYTES} FROM main.journal_events WHERE seq IN ({batch})",
-            [cutoff],
+            f"SELECT {_JOURNAL_ROW_BYTES} FROM main.journal_events WHERE seq IN ({placeholders})",
+            batch_seqs,
         ).fetchone()[0]
         conn.execute(
             "INSERT OR IGNORE INTO jarch.journal_events (seq, ts, data) "
-            f"SELECT seq, ts, data FROM main.journal_events WHERE seq IN ({batch})",
-            [cutoff],
+            f"SELECT seq, ts, data FROM main.journal_events WHERE seq IN ({placeholders})",
+            batch_seqs,
         )
         moved = conn.execute(
-            f"DELETE FROM main.journal_events WHERE seq IN ({batch})", [cutoff]
+            f"DELETE FROM main.journal_events WHERE seq IN ({placeholders})",
+            batch_seqs,
         ).rowcount
         prev = continuity._read_marker_state(project_path)
         if moved and prev is not None:
@@ -1538,25 +1565,42 @@ def _move_op_rows(
 
 
     """
+    if (
+        cutoff is not None
+        and conn.execute(
+            "SELECT 1 FROM main.op_events WHERE ts < ? LIMIT 1", [cutoff]
+        ).fetchone()
+        is None
+    ):
+        return 0, 0
+
     cols = ", ".join(("seq", *OP_EVENT_FIELDS))
     conn.execute("BEGIN IMMEDIATE")
     try:
-        where, args = ("1", []) if cutoff is None else ("ts < ?", [cutoff])
-        batch = (
-            # seq order is write order: the oldest rows come first without a scan.
-            f"SELECT seq FROM main.op_events WHERE {where} "
-            f"ORDER BY seq LIMIT {int(limit)}"
-        )
+        if cutoff is None:
+            batch_sql = "SELECT seq FROM main.op_events ORDER BY seq LIMIT ?"
+            batch_args: list[Any] = [int(limit)]
+        else:
+            batch_sql = (
+                "SELECT seq FROM main.op_events WHERE ts < ? ORDER BY ts, seq LIMIT ?"
+            )
+            batch_args = [cutoff, int(limit)]
+        batch_seqs = [row[0] for row in conn.execute(batch_sql, batch_args).fetchall()]
+        if not batch_seqs:
+            conn.execute("COMMIT")
+            return 0, 0
+        placeholders = ",".join("?" for _ in batch_seqs)
         size = conn.execute(
-            f"SELECT {_OP_ROW_BYTES} FROM main.op_events WHERE seq IN ({batch})", args
+            f"SELECT {_OP_ROW_BYTES} FROM main.op_events WHERE seq IN ({placeholders})",
+            batch_seqs,
         ).fetchone()[0]
         conn.execute(
             f"INSERT OR IGNORE INTO arch.op_events ({cols}) "
-            f"SELECT {cols} FROM main.op_events WHERE seq IN ({batch})",
-            args,
+            f"SELECT {cols} FROM main.op_events WHERE seq IN ({placeholders})",
+            batch_seqs,
         )
         moved = conn.execute(
-            f"DELETE FROM main.op_events WHERE seq IN ({batch})", args
+            f"DELETE FROM main.op_events WHERE seq IN ({placeholders})", batch_seqs
         ).rowcount
         conn.execute("COMMIT")
     except BaseException:

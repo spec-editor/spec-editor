@@ -1,4 +1,5 @@
 /**
+ * @implements WID-037
  * @implements WID-038
  *
  * Color mapping for the Timeline's duration capsules: an incident's color
@@ -11,7 +12,7 @@
  * deploy color.
  *
  * Colors are drawn from the app's existing status palette
- * (`--success`/`--warning`/`--error`/`--accent`/`--text-muted` in
+ * (`--success`/`--warning`/`--error`/`--run-aborted`/`--run-lost`/`--accent`/`--text-muted` in
  * globals.css) so capsules read consistently with every other status
  * indicator in the UI instead of inventing a second color language just for
  * the Timeline.
@@ -23,6 +24,9 @@ export const DEPLOY_CAPSULE_COLOR = "var(--accent)";
  * the record is real, its build is not, hence warning rather than the plain
  * deploy color. */
 export const DEPLOY_UNCONFIRMED_CAPSULE_COLOR = "var(--warning)";
+
+export const RUN_ABORTED_CAPSULE_COLOR = "var(--run-aborted)";
+export const RUN_LOST_CAPSULE_COLOR = "var(--run-lost)";
 
 export function deployCapsuleColor(buildUnconfirmed: boolean): string {
   return buildUnconfirmed ? DEPLOY_UNCONFIRMED_CAPSULE_COLOR : DEPLOY_CAPSULE_COLOR;
@@ -74,16 +78,20 @@ export function incidentPhaseColor(phase: string): string {
 
 /** `stopped_*` (stopped_stall, stopped_repeat, ...) is an open-ended family,
  * not a fixed enum, so it's matched by prefix rather than listed by value —
- * see src/agents/evidence/collector.py's `_STOPPED_RE`. */
+ * see src/agents/evidence/collector.py's `_STOPPED_RE`.
+ * @implements WID-037 */
 export function agentRunOutcomeColor(outcome: string): string {
   const normalized = outcome.toLowerCase();
   if (normalized === "success") return "var(--success)";
   if (normalized === "failed" || normalized === "error_max_turns") return "var(--error)";
+  if (normalized === "aborted") return RUN_ABORTED_CAPSULE_COLOR;
+  if (normalized === "lost") return RUN_LOST_CAPSULE_COLOR;
   if (normalized.startsWith("stopped_")) return "var(--warning)";
   return "var(--text-muted)";
 }
 
 /**
+ * @implements WID-037
  * @implements REQ-056 — the Timeline's legend explains colours in the same
  * buckets the capsules are coloured by, so the legend key and the colour are
  * decided in one place: an open-ended phase/outcome family maps onto exactly
@@ -91,6 +99,8 @@ export function agentRunOutcomeColor(outcome: string): string {
  */
 export const DEPLOY_LEGEND_KEY = "deploy";
 export const DEPLOY_UNCONFIRMED_LEGEND_KEY = "deploy:unconfirmed";
+export const RUN_ABORTED_LEGEND_KEY = "run:aborted";
+export const RUN_LOST_LEGEND_KEY = "run:lost";
 
 /** Same one decision as `incidentLegendKey` makes for a phase: the legend
  * entry follows the colour the deploy capsule is actually painted with, so the
@@ -113,10 +123,13 @@ export function incidentLegendKey(phase: string): string {
   return "incident:open";
 }
 
+// @implements WID-037
 export function agentRunLegendKey(outcome: string): string {
   const normalized = outcome.toLowerCase();
   if (normalized === "success") return "run:success";
   if (normalized === "failed" || normalized === "error_max_turns") return "run:failed";
+  if (normalized === "aborted") return RUN_ABORTED_LEGEND_KEY;
+  if (normalized === "lost") return RUN_LOST_LEGEND_KEY;
   if (normalized.startsWith("stopped_")) return "run:stopped";
   return "run:unknown";
 }

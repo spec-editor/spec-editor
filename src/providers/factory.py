@@ -582,6 +582,7 @@ def build_provider_for_decision(
             role=role or decision.role,
         ),
         project_path=project_path,
+        account_id=decision.account_id,
     )
     provider.account_id = decision.account_id
     return provider

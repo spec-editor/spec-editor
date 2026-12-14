@@ -27,6 +27,7 @@ from src.delegation.manager_skill import (
     with_delegate_skill,
 )
 from src.delegation.role_spec import RoleSpec as ComposedRoleSpec
+from src.delegation.role_spec import normalise_skill
 from src.delegation.role_store import (
     load_composed_roles,
     write_composed_file,
@@ -788,35 +789,59 @@ def _infer_role_refs(
     return result
 
 
-@implements("COM-2195")
-def _load_composed_config(
+def _archived_role_names(data: dict[str, Any]) -> set[str]:
+    """Canonical names of composed roles marked ``archived: true`` in ``roles:``."""
+    roles_raw = data.get("roles")
+    if not isinstance(roles_raw, dict):
+        return set()
+    archived: set[str] = set()
+    for role_key, raw in roles_raw.items():
+        if isinstance(raw, dict) and bool(raw.get("archived")):
+            name = normalise_skill(str(raw.get("name") or role_key))
+            if name:
+                archived.add(name)
+            key_norm = normalise_skill(str(role_key))
+            if key_norm:
+                archived.add(key_norm)
+    return archived
+
+
+def _is_archived_composed_entry(
+    key: str, raw: dict[str, Any], archived_roles: set[str]
+) -> bool:
+    """Whether a composed agent entry is archived itself or tied to an archived role."""
+    if bool(raw.get("archived")):
+        return True
+    if not archived_roles:
+        return False
+    for ref in (key, raw.get("role"), raw.get("role_ref")):
+        if isinstance(ref, str) and ref and normalise_skill(ref) in archived_roles:
+            return True
+    return False
+
+
+def _split_composed_config(
     project_path: str | Path,
-) -> tuple[dict[str, AgentSpec], list[TeamSpec]]:
-    """Load ``<project_path>/agents.composed.yaml`` — the machine-owned
-    file :meth:`AgentRegistry.save_composed` writes to and
-    :meth:`AgentRegistry.remove_composed` edits. Same top-level shape as
-    a v2 ``agents:``/``teams:`` (optional). Every agent loaded from this
-    file is force-tagged ``source="composed"`` regardless of its own
-    content, since this file only ever holds agents the registry itself
-    composed via :meth:`AgentRegistry.instantiate_role`. Never raises —
-    an absent or unreadable file simply contributes nothing.
-
-
-    """
+) -> tuple[dict[str, AgentSpec], list[TeamSpec], dict[str, AgentSpec]]:
     path = Path(project_path) / "agents.composed.yaml"
     if not path.exists():
-        return {}, []
+        return {}, [], {}
     data = _load_yaml_dict(path)
     if not data:
-        return {}, []
+        return {}, [], {}
 
+    archived_roles = _archived_role_names(data)
     agents: dict[str, AgentSpec] = {}
+    archived_agents: dict[str, AgentSpec] = {}
     agents_raw = data.get("agents") or {}
     if isinstance(agents_raw, dict):
         for key, raw in agents_raw.items():
-            agents[key] = _build_agent_spec(
-                key, raw if isinstance(raw, dict) else {}, source="composed"
-            )
+            raw_dict = raw if isinstance(raw, dict) else {}
+            spec = _build_agent_spec(key, raw_dict, source="composed")
+            if _is_archived_composed_entry(key, raw_dict, archived_roles):
+                archived_agents[key] = spec
+            else:
+                agents[key] = spec
 
     teams: list[TeamSpec] = []
     teams_raw = data.get("teams") or []
@@ -829,9 +854,30 @@ def _load_composed_config(
                     key=t["key"],
                     name=t["name"] if "name" in t else t["key"],
                     description=t.get("description", ""),
-                    agents=list(t.get("agents", [])),
+                    agents=[a for a in t.get("agents", []) if a not in archived_agents],
                 )
             )
+    return agents, teams, archived_agents
+
+
+@implements("COM-2195", "COM-082")
+def _load_composed_config(
+    project_path: str | Path,
+) -> tuple[dict[str, AgentSpec], list[TeamSpec]]:
+    """Load ``<project_path>/agents.composed.yaml`` — the machine-owned
+    file :meth:`AgentRegistry.save_composed` writes to and
+    :meth:`AgentRegistry.remove_composed` edits. Same top-level shape as
+    a v2 ``agents:``/``teams:`` (optional). Every agent loaded from this
+    file is force-tagged ``source="composed"`` regardless of its own
+    content, since this file only ever holds agents the registry itself
+    composed via :meth:`AgentRegistry.instantiate_role`. Archived entries
+    (``archived: true`` or tied to an archived role in ``roles:``) are
+    omitted from the active agents map while remaining in the file.
+    Never raises — an absent or unreadable file simply contributes nothing.
+
+
+    """
+    agents, teams, _archived = _split_composed_config(project_path)
     return agents, teams
 
 
@@ -1003,6 +1049,7 @@ class AgentRegistry:
         config: RegistryConfig,
         project_path: str | Path | None = None,
         composed_roles: dict[str, ComposedRoleSpec] | None = None,
+        archived_agents: dict[str, AgentSpec] | None = None,
     ) -> None:
         self.config = config
         self.project_path = Path(project_path) if project_path else None
@@ -1011,6 +1058,9 @@ class AgentRegistry:
         #: empty when there is no project path or no such section.
         #: Not to be confused with ``config.roles`` — the *declared* roles.
         self.composed_roles: dict[str, ComposedRoleSpec] = composed_roles or {}
+        #: Composed agents omitted from ``config.agents`` because they (or
+        #: their composed role) are archived (COM-082).
+        self.archived_agents: dict[str, AgentSpec] = archived_agents or {}
 
     # -- construction --------------------------------------------------
 
@@ -1089,7 +1139,9 @@ class AgentRegistry:
             update={"agents": agents, "roles": roles, "role_llm": role_llm}
         )
 
-        composed_agents, composed_teams = _load_composed_config(project_path)
+        composed_agents, composed_teams, archived_agents = _split_composed_config(
+            project_path
+        )
         if composed_agents:
             merged_agents = dict(config.agents)
             merged_agents.update(composed_agents)
@@ -1105,6 +1157,7 @@ class AgentRegistry:
             config,
             project_path=project_path,
             composed_roles=load_composed_roles(project_path),
+            archived_agents=archived_agents,
         )
 
     @classmethod
@@ -1191,10 +1244,34 @@ class AgentRegistry:
         agent = self.get_agent(agent_key)
         return self.resolve_role_llm(agent.role if agent is not None else "")
 
+    def _is_archived_role(self, name: str | None) -> bool:
+        if not name or not self.composed_roles:
+            return False
+        role = self.composed_roles.get(name) or self.composed_roles.get(
+            normalise_skill(name)
+        )
+        return role is not None and role.archived
+
+    def _is_archived_target(self, key: str) -> bool:
+        if key in self.archived_agents:
+            return True
+        if self._is_archived_role(key):
+            return True
+        target = self.get_agent(key)
+        if target is None:
+            return False
+        if bool(target.extra.get("archived")):
+            return True
+        return self._is_archived_role(target.role) or self._is_archived_role(
+            target.role_ref
+        )
+
+    @implements("COM-082")
     def can_delegate(self, from_key: str, to_key: str) -> bool:
         """Whether ``from_key`` may delegate to ``to_key``.
 
-        An agent can never delegate to itself. Two ways to qualify:
+        An agent can never delegate to itself, nor to an archived composed
+        role or agent (COM-082). Two ways to qualify:
 
         1. ``to_key`` matches one of ``from_key``'s
            ``delegation.may_delegate_to`` ``fnmatch`` glob patterns (the
@@ -1220,6 +1297,8 @@ class AgentRegistry:
             return False
         agent = self.get_agent(from_key)
         if agent is None:
+            return False
+        if self._is_archived_target(to_key):
             return False
         if any(
             fnmatch.fnmatch(to_key, pattern)

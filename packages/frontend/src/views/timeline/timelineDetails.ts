@@ -31,6 +31,8 @@ export interface TimelineElementDetails {
   elementId?: string;
   duration?: string;
   outcome?: string;
+  /** Why the run ended with that outcome (e.g. `run/aborted` reason, WID-037). */
+  reason?: string;
   cost?: string;
   /** The model a run called — shown for run capsules. */
   model?: string;
@@ -56,7 +58,13 @@ export function renderDetailFields(
     fields.push({ label: uiText(details.kind === "run" ? "timelineDetailRole" : "timelineDetailWho"), value: details.who });
   }
   if (details.duration) fields.push({ label: uiText("timelineDetailDuration"), value: details.duration });
-  if (details.outcome) fields.push({ label: uiText("timelineDetailOutcome"), value: details.outcome });
+  if (details.outcome) {
+    const value =
+      details.reason && !details.outcome.includes(details.reason)
+        ? `${details.outcome} (${details.reason})`
+        : details.outcome;
+    fields.push({ label: uiText("timelineDetailOutcome"), value });
+  }
   if (details.cost) fields.push({ label: uiText("timelineDetailCost"), value: details.cost });
   if (details.model) fields.push({ label: uiText("timelineDetailModel"), value: formatModel(details.model) });
   return fields;

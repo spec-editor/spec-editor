@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /**
  * @implements WID-092
+ * @implements WID-112
  * @implements CON-082
  * @implements WID-102
  * @implements WID-161
@@ -94,6 +95,43 @@ describe("AgentsPipelineHeader", () => {
     for (const model of [...models, ...names]) {
       for (const row of rows) expect(row).not.toContain(model);
     }
+  });
+
+  it("active composed agent shown once under base role team", async () => {
+    answers.registry_get = async () => ({
+      memory_backend: "local",
+      agents: [
+        { key: "devops", role: "devops", team: "project", model: "claude-sonnet-5-5", composed: false, source_role: null },
+        { key: "devops-1", role: "devops", team: "", model: "claude-sonnet-5-5", composed: true, source_role: "devops" },
+      ],
+    });
+    await render(<AgentsPipelineHeader />);
+
+    const groups = container.querySelectorAll('[data-testid="pipeline-team-group"]');
+    expect(groups).toHaveLength(1);
+    const projectGroup = container.querySelector('[data-testid="pipeline-team-group"][data-team="project"]');
+    expect(projectGroup).not.toBeNull();
+    expect(projectGroup?.querySelector('[data-testid="pipeline-team-label"]')?.textContent).toBe("Project team");
+    expect(container.querySelector('[data-testid="pipeline-team-group"][data-team="other"]')).toBeNull();
+
+    const rows = Array.from(projectGroup!.querySelectorAll('[data-testid="pipeline-role-row"]'));
+    expect(rows).toHaveLength(2);
+
+    const plainDevopsRows = rows.filter(
+      (row) => row.getAttribute("data-composed") !== "true" && row.textContent === "devops",
+    );
+    expect(plainDevopsRows).toHaveLength(1);
+    expect(rows[0].getAttribute("data-agent")).toBe("devops");
+    expect(rows[0].textContent).toBe("devops");
+    expect(rows[0].querySelector('[data-testid="pipeline-role-composed"]')).toBeNull();
+
+    const composedRows = rows.filter((row) => row.getAttribute("data-composed") === "true");
+    expect(composedRows).toHaveLength(1);
+    expect(rows[1].getAttribute("data-agent")).toBe("devops-1");
+    expect(rows[1].getAttribute("data-source-role")).toBe("devops");
+    expect(rows[1].querySelector('[data-testid="pipeline-role-composed"]')?.textContent).toContain("composed from devops");
+    expect(rows[1].textContent).toBe("devops-1 (composed from devops)");
+    expect(rows[1].textContent).not.toContain("claude-sonnet-5-5");
   });
 
   it("shows skeleton rows while loading, not the word Loading", async () => {

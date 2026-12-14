@@ -40,6 +40,54 @@ def test_journal_summary_omits_bulk_but_keeps_capsule_fields(bound_project):
     assert result["events"][0]["elements"] == ["REQ-214"]
 
 
+@verifies("WID-037")
+def test_journal_summary_keeps_abort_reason_and_loop_pid_liveness(
+    bound_project, monkeypatch
+):
+    import os
+
+    from src.mcp import loop_down
+
+    monkeypatch.setattr(loop_down, "_pid_alive", lambda pid: pid == os.getpid())
+    writer = JournalWriter(bound_project)
+    writer.append(
+        "run/start",
+        {"label": "Dead loop", "task_id": "T1", "loop_pid": 999999},
+        run_id="r-dead",
+        agent="coding",
+    )
+    writer.append(
+        "run/aborted",
+        {
+            "task_id": "T2",
+            "reason": "loop_down",
+            "outcome": "failed",
+            "loop_pid": 999999,
+        },
+        run_id="r-aborted",
+        agent="devops",
+    )
+    writer.append(
+        "loop/stopped",
+        {"pid": 999999, "reason": "signal"},
+    )
+    result = journal_query(bound_project, fields="summary", order="asc", limit=50)
+    payloads = {e["kind"]: e["payload"] for e in result["events"]}
+    assert payloads["run/start"] == {
+        "label": "Dead loop",
+        "task_id": "T1",
+        "loop_pid": 999999,
+        "loop_alive": False,
+    }
+    assert payloads["run/aborted"] == {
+        "task_id": "T2",
+        "reason": "loop_down",
+        "outcome": "failed",
+        "loop_pid": 999999,
+    }
+    assert payloads["loop/stopped"] == {"pid": 999999, "reason": "signal"}
+
+
 def test_summary_budget_counts_unicode_and_mcp_escaping(bound_project):
     writer = JournalWriter(bound_project)
     for n in range(10):

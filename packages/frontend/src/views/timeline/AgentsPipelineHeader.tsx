@@ -2,6 +2,7 @@
 
 /**
  * @implements WID-092
+ * @implements WID-112 — groups active agents by team and marks composed roles with their base role
  * @implements WID-161 — header role rows show the role and its slots, no model name
  * @implements REQ-190
  * @implements CON-082 — collapsible pool accounts table and stand block beside the lanes
@@ -34,14 +35,35 @@ function Gate({ id, block, children }: { id: string; block: Block<unknown>; chil
   return <>{children}</>;
 }
 
+function nonEmptyText(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+function agentId(a: Rec): string {
+  return nonEmptyText(a.key) ?? nonEmptyText(a.role) ?? nonEmptyText(a.id) ?? "—";
+}
+
+function composedSourceRole(a: Rec): string | undefined {
+  if (a.composed !== true) return undefined;
+  return nonEmptyText(a.source_role) ?? nonEmptyText(a.role);
+}
+
 /** @implements REQ-214 — compact metadata, no account-name line or health probes. */
 export function AgentsPipelineHeader({ onShowPool, poolOpen = false }: { onShowPool?: () => void; poolOpen?: boolean }) {
   const { state, reason } = usePipelineState();
   const health = useTool("registry_get", { fields: "timeline" }, true, 0, REGISTRY_JOURNAL_KINDS);
   const agents = health.state === "ok" ? agentRows(health.data.agents) : [];
   const teamOf = useAgentTeams();
-  const roleName = (a: Rec) => text(a.role ?? a.id);
-  const groups = groupAgentsByTeam(agents.map(roleName), teamOf);
+  const byId = new Map<string, Rec>();
+  const ids: string[] = [];
+  for (const a of agents) {
+    const id = agentId(a);
+    if (!byId.has(id)) {
+      byId.set(id, a);
+      ids.push(id);
+    }
+  }
+  const groups = groupAgentsByTeam(ids, teamOf);
   return (
     <div className="agents-pipeline-header" data-spec-id="WID-092" data-testid="agents-pipeline-header">
       <div className="agents-pipeline-state" data-testid="agents-pipeline-state" data-state={state} title={reason} data-tip={reason}>
@@ -58,14 +80,32 @@ export function AgentsPipelineHeader({ onShowPool, poolOpen = false }: { onShowP
         {agents.length === 0 ? <div data-testid="pipeline-roles-empty">No data.</div> : (
           <div className="agents-pipeline-roles" data-spec-id="WID-161">
             {groups.map((g, gi) => (
-              <div key={g.key} className="agents-pipeline-group" data-testid="pipeline-team-group" data-team={g.key}
+              <div key={g.key} className="agents-pipeline-group" data-spec-id="WID-112" data-testid="pipeline-team-group" data-team={g.key}
                 style={gi > 0 ? { borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 4 } : undefined}>
                 <div className="agents-pipeline-group-label" data-testid="pipeline-team-label">{g.label}</div>
-                {agents.filter((a) => g.roles.includes(roleName(a))).map((a, i) => (
-                  <div key={i} className="agents-pipeline-role" data-testid="pipeline-role-row">
-                    <span className="agents-pipeline-role-name">{roleName(a)}</span>{a.busy !== undefined && <>: {text(a.busy)}/{text(a.total ?? a.slots)} slots</>}
-                  </div>
-                ))}
+                {g.roles.map((id) => {
+                  const a = byId.get(id)!;
+                  const composed = a.composed === true;
+                  const sourceRole = composedSourceRole(a);
+                  return (
+                    <div
+                      key={id}
+                      className="agents-pipeline-role"
+                      data-testid="pipeline-role-row"
+                      data-agent={id}
+                      data-composed={composed ? "true" : undefined}
+                      data-source-role={sourceRole}
+                    >
+                      <span className="agents-pipeline-role-name">{id}</span>
+                      {composed && (
+                        <span className="agents-pipeline-role-composed" data-testid="pipeline-role-composed">
+                          {" "}({sourceRole ? `composed from ${sourceRole}` : "composed"})
+                        </span>
+                      )}
+                      {a.busy !== undefined && <>: {text(a.busy)}/{text(a.total ?? a.slots)} slots</>}
+                    </div>
+                  );
+                })}
               </div>
             ))}
           </div>

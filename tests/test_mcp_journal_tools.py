@@ -2075,21 +2075,15 @@ class TestJournalSummariesFromProjections:
         _make_storage(tmp_path)
         _append_task_events(tmp_path, 0, 20)
 
-        from src import tracing
-
         load_projection(tmp_path, "task_records")  # economy_get's load
         agent_health(tmp_path)
-        tracing.drain_op_events(timeout=2.0)
-        load_projection(tmp_path, "task_records")
-        agent_health(tmp_path)
-        tracing.drain_op_events(timeout=2.0)
 
         loads = []
         original = ProjectionCache.get
 
-        def _spy(cache, projection, reader, *args, **kwargs):
+        def _spy(cache, projection, reader):
             loads.append(projection.key)
-            return original(cache, projection, reader, *args, **kwargs)
+            return original(cache, projection, reader)
 
         monkeypatch.setattr(ProjectionCache, "get", _spy)
         assert len(task_record_store(tmp_path).records()) == 20
@@ -3193,7 +3187,7 @@ def test_view_data_not_blocked_by_code_snapshot(
         assert any(s < end and begin < e for s, e, _ in snapshots), (
             f"{name} did not overlap a running snapshot"
         )
-        assert end - begin < 0.5, f"{name} took {end - begin:.3f}s"
+        assert end - begin < 0.2, f"{name} took {end - begin:.3f}s"
 
 
 @verifies("COM-1012", note="inbox reads while another holder has the store lock.")

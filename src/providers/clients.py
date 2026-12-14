@@ -20,7 +20,8 @@ Every builder imports its client lazily: a process that only ever talks to
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from src.tracing import implements_module
 
@@ -109,6 +110,10 @@ def build_litellm_provider(
     model: str,
     *,
     api_key: str | None = None,
+    api_base: str | None = None,
+    request_timeout: int | None = None,
+    account_id: str = "",
+    project_path: str | Path | None = None,
 ) -> LLMProvider:
     """The API-key client for every provider that is not ``claude-code``.
 
@@ -118,9 +123,18 @@ def build_litellm_provider(
     """
     from src.providers.litellm_provider import LiteLLMProvider
 
+    kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "account_id": account_id,
+        "project_path": project_path,
+    }
+    if api_base:
+        kwargs["api_base"] = api_base
+    if request_timeout is not None:
+        kwargs["request_timeout"] = request_timeout
     return LiteLLMProvider(
         model=model,
-        api_key=api_key,
+        **kwargs,
     )
 
 

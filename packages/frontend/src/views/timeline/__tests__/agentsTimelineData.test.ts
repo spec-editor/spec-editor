@@ -14,7 +14,13 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { buildAgentsTimeline, buildRunDetails, type AgentsJournalEvent } from "../agentsTimelineData";
+import {
+  RUN_KINDS,
+  buildAgentsTimeline,
+  buildRunDetails,
+  type AgentsJournalEvent,
+} from "../agentsTimelineData";
+import { renderDetailFields } from "../timelineDetails";
 import { TimelineRunDetails } from "../TimelineRunDetails";
 
 const mcp = vi.hoisted(() => ({ callToolJson: vi.fn() }));
@@ -102,6 +108,230 @@ describe("agents timeline: buildAgentsTimeline", () => {
     expect(data.agentRuns).toEqual([]);
     expect(data.details.size).toBe(0);
     expect(data).not.toHaveProperty("noTime");
+  });
+
+  // @implements WID-037
+  it("aborted and task-done runs end at their terminal event", () => {
+    expect(RUN_KINDS).toEqual(
+      expect.arrayContaining(["run/start", "run/end", "run/aborted", "task/done", "task/failed"]),
+    );
+    const now = T0 + 60 * 60_000;
+    const data = buildAgentsTimeline({
+      events: [
+        {
+          ts: at(0),
+          kind: "run/start",
+          run_id: "PLAN-COM-2782::deploy-test",
+          agent: "devops",
+          payload: {
+            label: "devops:PLAN-COM-2782::deploy-test",
+            task_id: "PLAN-COM-2782::deploy-test",
+            loop_pid: 71001,
+          },
+        },
+        {
+          ts: at(15),
+          kind: "run/aborted",
+          run_id: "PLAN-COM-2782::deploy-test",
+          agent: "devops",
+          payload: {
+            task_id: "PLAN-COM-2782::deploy-test",
+            reason: "loop_down",
+            outcome: "failed",
+            loop_pid: 71001,
+          },
+        },
+        {
+          ts: at(5),
+          kind: "run/start",
+          run_id: "PLAN-COM-874::T1",
+          agent: "coding",
+          payload: {
+            label: "coding:PLAN-COM-874::T1",
+            task_id: "PLAN-COM-874::T1",
+            loop_pid: 81604,
+          },
+        },
+        {
+          ts: at(22),
+          kind: "task/done",
+          elements: ["COM-874"],
+          payload: {
+            task_id: "PLAN-COM-874::T1",
+            role: "coding",
+            status: "ok",
+          },
+        },
+        {
+          ts: at(10),
+          kind: "run/start",
+          run_id: "r-task-failed",
+          agent: "coding",
+          payload: {
+            label: "coding:PLAN-COM-874::T2",
+            task_id: "PLAN-COM-874::T2",
+          },
+        },
+        {
+          ts: at(18),
+          kind: "task/failed",
+          payload: {
+            task_id: "PLAN-COM-874::T2",
+            role: "coding",
+            status: "failed",
+          },
+        },
+        {
+          ts: at(12),
+          kind: "run/start",
+          run_id: "r-with-run-end",
+          agent: "coding",
+          payload: { task_id: "PLAN-COM-874::T3" },
+        },
+        {
+          ts: at(16),
+          kind: "run/end",
+          run_id: "r-with-run-end",
+          agent: "coding",
+          payload: { status: "ok" },
+        },
+        {
+          ts: at(17),
+          kind: "task/done",
+          payload: { task_id: "PLAN-COM-874::T3", status: "ok" },
+        },
+      ],
+      windowStart: T0,
+      now,
+    });
+
+    const aborted = data.agentRuns.find((r) => r.id === "PLAN-COM-2782::deploy-test")!;
+    expect(aborted).toMatchObject({
+      start: Date.parse(at(0)),
+      end: Date.parse(at(15)),
+      outcome: "aborted",
+      reason: "loop_down",
+    });
+    const abortedDetails = data.details.get("PLAN-COM-2782::deploy-test")!;
+    expect(abortedDetails).toMatchObject({
+      outcome: "aborted",
+      reason: "loop_down",
+      duration: "15m 0s",
+    });
+    expect(renderDetailFields(abortedDetails)).toContainEqual({
+      label: "Outcome",
+      value: "aborted (loop_down)",
+    });
+
+    const taskDone = data.agentRuns.find((r) => r.id === "PLAN-COM-874::T1")!;
+    expect(taskDone).toMatchObject({
+      start: Date.parse(at(5)),
+      end: Date.parse(at(22)),
+      outcome: "success",
+    });
+    expect(data.details.get("PLAN-COM-874::T1")).toMatchObject({
+      outcome: "success",
+      duration: "17m 0s",
+      relatedIds: ["COM-874"],
+    });
+
+    const taskFailed = data.agentRuns.find((r) => r.id === "r-task-failed")!;
+    expect(taskFailed).toMatchObject({
+      start: Date.parse(at(10)),
+      end: Date.parse(at(18)),
+      outcome: "failed",
+    });
+
+    const withRunEnd = data.agentRuns.find((r) => r.id === "r-with-run-end")!;
+    expect(withRunEnd).toMatchObject({
+      start: Date.parse(at(12)),
+      end: Date.parse(at(16)),
+      outcome: "success",
+    });
+  });
+
+  // @implements WID-037
+  it("run with dead loop pid ends at last event as lost", () => {
+    const now = T0 + 60 * 60_000;
+    const data = buildAgentsTimeline({
+      events: [
+        {
+          ts: at(0),
+          kind: "run/start",
+          run_id: "r-dead",
+          agent: "coding",
+          payload: { label: "Dead loop run", loop_pid: 81604 },
+        },
+        {
+          ts: at(7),
+          kind: "llm/call-finished",
+          run_id: "r-dead",
+          agent: "coding",
+          payload: { model: "claude-sonnet-5-5", cost_usd: 0.05 },
+        },
+        {
+          ts: at(3),
+          kind: "run/start",
+          run_id: "r-live",
+          agent: "coding",
+          payload: { label: "Live loop run", loop_pid: 92000 },
+        },
+        {
+          ts: at(8),
+          kind: "llm/call-finished",
+          run_id: "r-live",
+          agent: "coding",
+          payload: { model: "claude-sonnet-5-5", cost_usd: 0.02 },
+        },
+        {
+          ts: at(2),
+          kind: "run/start",
+          run_id: "r-stopped",
+          agent: "tester",
+          payload: { label: "Stopped loop run", loop_pid: 92001 },
+        },
+        {
+          ts: at(9),
+          kind: "llm/call-finished",
+          run_id: "r-stopped",
+          agent: "tester",
+          payload: { model: "claude-sonnet-5-5", cost_usd: 0.01 },
+        },
+        {
+          ts: at(14),
+          kind: "loop/stopped",
+          payload: { pid: 92001 },
+        },
+      ],
+      windowStart: T0,
+      now,
+      liveLoopPids: [92000, 92001],
+    });
+
+    const dead = data.agentRuns.find((r) => r.id === "r-dead")!;
+    expect(dead).toMatchObject({
+      start: Date.parse(at(0)),
+      end: Date.parse(at(7)),
+      outcome: "lost",
+    });
+    expect(data.details.get("r-dead")).toMatchObject({
+      outcome: "lost",
+      duration: "7m 0s",
+    });
+
+    const live = data.agentRuns.find((r) => r.id === "r-live")!;
+    expect(live).toMatchObject({
+      start: Date.parse(at(3)),
+      end: now,
+      outcome: "running",
+    });
+
+    const stopped = data.agentRuns.find((r) => r.id === "r-stopped")!;
+    expect(stopped).toMatchObject({
+      start: Date.parse(at(2)),
+      end: Date.parse(at(9)),
+      outcome: "lost",
+    });
   });
 });
 

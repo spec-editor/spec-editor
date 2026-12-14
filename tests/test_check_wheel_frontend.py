@@ -31,16 +31,23 @@ def test_wheel_with_index_passes(tmp_path):
 
 
 def test_wheel_without_index_fails(tmp_path):
-    wheel = _wheel(tmp_path / "b.whl", ["src/ui/scan.py"])
+    wheel = _wheel(tmp_path / "b.whl", ["spec_editor/ui/scan.py"])
     assert check.main([str(wheel)]) == 1
 
 
 @verifies("COM-1341")
 def test_wheel_missing_data_file_fails(tmp_path, capsys):
-    assert "src/mcp/snapshot.schema.json" in check.REQUIRED_DATA_FILES
+    assert "spec_editor/mcp/snapshot.schema.json" in check.REQUIRED_DATA_FILES
     for rel in check.REQUIRED_DATA_FILES:
         if rel != check.INDEX:
-            assert (_ROOT / rel).is_file(), f"required data file missing in repo: {rel}"
+            repo_rel = (
+                f"src/{rel.removeprefix('spec_editor/')}"
+                if rel.startswith("spec_editor/")
+                else rel
+            )
+            assert (_ROOT / repo_rel).is_file(), (
+                f"required data file missing in repo: {rel}"
+            )
 
     complete = _wheel(tmp_path / "complete.whl", list(check.REQUIRED_DATA_FILES))
     assert check.main([str(complete)]) == 0

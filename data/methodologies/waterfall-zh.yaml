@@ -670,8 +670,8 @@ aspects:
       title: 可以绑定该环境端口的角色
     - name: transport
       type: string
-      values: [ssh, github-actions]
-      title: "到主机的传输方式：ssh（默认）或 github-actions"
+      values: [ssh, github-actions, gitlab-ci]
+      title: "到主机的传输方式：ssh（默认）、github-actions 或 gitlab-ci"
       when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
     - name: repository
       type: string

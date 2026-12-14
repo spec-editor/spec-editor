@@ -86,9 +86,14 @@ describe("org graph legend keys", () => {
 describe("timeline legend keys", () => {
   it("maps run outcomes onto config entries and never yields deploy, incident or no-time", () => {
     const keys = timelineLegendKeys({
-      agentRuns: [{ outcome: "success" }, { outcome: "stopped_stall" }],
+      agentRuns: [
+        { outcome: "success" },
+        { outcome: "stopped_stall" },
+        { outcome: "aborted" },
+        { outcome: "lost" },
+      ],
     });
-    expect(keys).toEqual(new Set(["run:success", "run:stopped"]));
+    expect(keys).toEqual(new Set(["run:success", "run:stopped", "run:aborted", "run:lost"]));
     const known = new Set(legendKeys("timeline"));
     for (const key of keys) expect(known).toContain(key);
   });

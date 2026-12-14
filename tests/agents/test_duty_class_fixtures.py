@@ -6,9 +6,10 @@ import pytest
 
 from src.agents import operator_on_duty as duty
 from src.agents.questions import Question, QuestionList
+from src.journal.writer import JournalWriter
 from src.tracing import implements_module, verifies
 
-implements_module("COM-1571", "COM-2100")
+implements_module("COM-1571", "COM-2100", "COM-2925")
 
 
 CLASS_FIXTURES = [
@@ -242,3 +243,212 @@ def test_duty_failure_and_round_limit_notify_operator(tmp_path, monkeypatch):
     assert q_limit.id in notes[q_limit.id]["summary"]
     assert notes[q_limit.id]["answer"] == "retry"
     assert "setting" not in notes[q_limit.id]
+
+
+@verifies("COM-2925")
+def test_duty_no_replan_for_live_plan(tmp_path, monkeypatch):
+    events = _events(monkeypatch)
+    jw = JournalWriter(tmp_path)
+    ql = QuestionList(tmp_path)
+
+    def _ask_plan(plan_id: str, *, include_ctx_plan: bool = True) -> Question:
+        ctx = {"plan_id": plan_id} if include_ctx_plan else {}
+        return ql.ask(
+            "pm",
+            f"Plan {plan_id} had a task failure; decide next step.",
+            options=["replan", "acknowledge"],
+            audience="team",
+            category="technical",
+            context=ctx,
+        )
+
+    # 1. Claimed task blocks replan, but non-replan decision ("acknowledge") is allowed.
+    jw.append("task/queued", {"task_id": "PLAN-CLAIMED::T1", "role": "coding"})
+    jw.append("task/claimed", {"task_id": "PLAN-CLAIMED::T1", "role": "coding"})
+    q_claimed = _ask_plan("PLAN-CLAIMED")
+    assert duty.guard_live_plan_replan(tmp_path, "PLAN-CLAIMED", decision="replan")
+    assert (
+        duty.propose_from_duty_agent(
+            ql, q_claimed.id, lambda _q: (_reply("3a", "replan"), 0.0)
+        )
+        is None
+    )
+    assert not [p for e, p in events if e == "duty/decision"]
+    reloaded = next(x for x in ql.list_open() if x.id == q_claimed.id)
+    assert "proposal" not in (reloaded.context or {})
+
+    ack = duty.propose_from_duty_agent(
+        ql, q_claimed.id, lambda _q: (_reply("3a", "acknowledge"), 0.0)
+    )
+    assert ack is not None and ack["answer"] == "acknowledge"
+
+    # 2. Running task (run/start without run/end) blocks replan; once run/end lands, replan is allowed.
+    jw.append(
+        "run/start",
+        {"plan_id": "PLAN-RUNNING", "task_id": "T1"},
+        run_id="run-live-1",
+    )
+    q_running = _ask_plan("PLAN-RUNNING", include_ctx_plan=False)
+    assert (
+        duty.propose_from_duty_agent(
+            ql, q_running.id, lambda _q: (_reply("3a", "replan"), 0.0)
+        )
+        is None
+    )
+    jw.append("run/end", {}, run_id="run-live-1")
+    allowed_after_end = duty.propose_from_duty_agent(
+        ql, q_running.id, lambda _q: (_reply("3a", "replan"), 0.0)
+    )
+    assert allowed_after_end is not None and allowed_after_end["answer"] == "replan"
+
+    # 3. Queued task blocks replan.
+    jw.append("task/queued", {"task_id": "PLAN-QUEUED::T2", "role": "coding"})
+    q_queued = _ask_plan("PLAN-QUEUED")
+    assert (
+        duty.propose_from_duty_agent(
+            ql, q_queued.id, lambda _q: (_reply("3a", "replan"), 0.0)
+        )
+        is None
+    )
+
+    # 4. Queued test deployment blocks replan even if an earlier coding task failed.
+    jw.append("task/queued", {"task_id": "PLAN-DEPLOY::T1", "role": "coding"})
+    jw.append("task/failed", {"task_id": "PLAN-DEPLOY::T1", "role": "coding"})
+    jw.append("task/queued", {"task_id": "PLAN-DEPLOY::deploy-test", "role": "devops"})
+    q_deploy = _ask_plan("PLAN-DEPLOY")
+    reason = duty.guard_live_plan_replan(tmp_path, "PLAN-DEPLOY", decision="replan")
+    assert reason is not None and "deploy-test=queued" in reason
+    assert (
+        duty.propose_from_duty_agent(
+            ql, q_deploy.id, lambda _q: (_reply("3a", "replan"), 0.0)
+        )
+        is None
+    )
+
+    # 5. Plan with only settled tasks (done/failed) allows replan.
+    jw.append("task/queued", {"task_id": "PLAN-IDLE::T1", "role": "coding"})
+    jw.append("task/done", {"task_id": "PLAN-IDLE::T1", "role": "coding"})
+    jw.append("task/queued", {"task_id": "PLAN-IDLE::T2", "role": "coding"})
+    jw.append("task/failed", {"task_id": "PLAN-IDLE::T2", "role": "coding"})
+    q_idle = _ask_plan("PLAN-IDLE")
+    assert duty.guard_live_plan_replan(tmp_path, "PLAN-IDLE", decision="replan") is None
+    proposal = duty.propose_from_duty_agent(
+        ql, q_idle.id, lambda _q: (_reply("3a", "replan"), 0.0)
+    )
+    assert proposal is not None and proposal["answer"] == "replan"
+
+
+@pytest.mark.parametrize(
+    ("expected_cls", "text", "options"),
+    [
+        (
+            "3f",
+            "[team:analysis][SRC-1] The previous answer named no existing model elements -- please give the ids of the elements this source affects.",
+            ["analyze", "not_a_bug", "duplicate"],
+        ),
+        (
+            "acknowledge_notice",
+            "Delivery coordinator fails on every run: environment HOST-sn1 timeout",
+            ["acknowledge"],
+        ),
+        (
+            "acknowledge_notice",
+            "Task T1 of plan PLAN-X is out of attempts; it will not be re-queued.",
+            ["acknowledge"],
+        ),
+        (
+            "duty_limit_pause",
+            "re-dispatch: hourly ceiling of 30 applied duty actions reached; raise duty.action_ceiling_per_hour or leave the class paused?",
+            ["leave unchanged", "handle manually"],
+        ),
+        (
+            "confirmed_element_change",
+            "[team:analysis][SRC-BUG-2003][COM-1588] Applying the analysis of SRC-BUG-2003 would change the confirmed COM-1588.",
+            [
+                "apply (the new statement holds)",
+                "keep (the confirmed element holds; the analyst revises)",
+                "both (split into two elements)",
+            ],
+        ),
+        (
+            "acceptance_failure",
+            "[team:delivery][COM-2968] acceptance keeps failing: plan PLAN-COM-2967, attempt 4",
+            ["retry", "refine", "close"],
+        ),
+        (
+            "failed_plan_no_remedy",
+            "Plan PLAN-COM-2111 failed and reconciliation posted no task or plan as a remedy.",
+            ["replan", "acknowledge"],
+        ),
+        (
+            "promotion_remedy",
+            "2 consecutive blue promotions failed: native_core_benchmark_failed",
+            ["apply remedy", "hand to operator"],
+        ),
+        (
+            "idle_plan_resumed",
+            "Element COM-786 was resumed 3 times with the same result and intake did nothing: no plan or task came of it (idle_plan).",
+            ["replan", "park"],
+        ),
+    ],
+)
+def test_other_subtypes_and_3f_followup_classify(expected_cls, text, options):
+    assert expected_cls in duty.FIXED_CLASSES
+    q = Question(question=text, options=options)
+    assert duty.classify_escalation(q) == expected_cls
+
+
+def test_historical_other_proposals_partitioned_per_subtype(tmp_path, monkeypatch):
+    _events(monkeypatch)
+    ql = QuestionList(tmp_path)
+
+    for i in range(20):
+        q_ack = _ask(ql, f"Notice {i}", options=("acknowledge",))
+        duty.propose_from_duty_agent(
+            ql, q_ack.id, lambda _q: (_reply("other", "acknowledge"), 0.0)
+        )
+        ql.answer(q_ack.id, "acknowledge")
+
+        q_rem = _ask(
+            ql,
+            f"Plan PLAN-F-{i} failed and reconciliation posted no task or plan as a remedy.",
+            options=("replan", "acknowledge"),
+        )
+        duty.propose_from_duty_agent(
+            ql, q_rem.id, lambda _q: (_reply("other", "replan"), 0.0)
+        )
+        ql.answer(q_rem.id, "acknowledge")
+
+    # Unknown class on an ECONNREFUSED question must still stay in "other".
+    q_unk = _ask(ql, "Task T-9 failed: ECONNREFUSED")
+    duty.propose_from_duty_agent(
+        ql, q_unk.id, lambda _q: (_reply("made-up", "retry"), 0.0)
+    )
+    ql.answer(q_unk.id, "retry")
+
+    agreements = duty.class_agreements(ql)
+    assert agreements["acknowledge_notice"] == [True] * 20
+    assert agreements["failed_plan_no_remedy"] == [False] * 20
+    assert agreements["other"] == [True]
+
+    enabled = duty.class_enabled_map(ql)
+    assert enabled["acknowledge_notice"] is True
+    assert enabled["failed_plan_no_remedy"] is False
+
+
+def test_duty_prompt_lists_fixed_classes_and_suggestion():
+    q = Question(
+        id="Q-10",
+        question="[team:analysis][SRC-BUG-2003][COM-1588] Applying the analysis would change the confirmed COM-1588.",
+        options=[
+            "apply (the new statement holds)",
+            "keep (the confirmed element holds; the analyst revises)",
+            "both (split into two elements)",
+        ],
+        context={"element_id": "COM-1588"},
+    )
+    prompt = duty.duty_prompt(q, budget_tokens=2000)
+    assert "Suggested class: confirmed_element_change" in prompt
+    for cls in duty.OTHER_SUBTYPE_CLASSES:
+        assert cls in prompt
+    assert len(prompt) / 4 <= 2000

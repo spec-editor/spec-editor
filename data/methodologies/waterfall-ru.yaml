@@ -664,8 +664,8 @@ aspects:
         title: Role that may bind the stand's ports
       - name: transport
         type: string
-        values: [ssh, github-actions]
-        title: "Транспорт до хоста: ssh (по умолчанию) или github-actions"
+        values: [ssh, github-actions, gitlab-ci]
+        title: "Транспорт до хоста: ssh (по умолчанию), github-actions или gitlab-ci"
         when_absent: "Локальное выполнение на этой машине при отсутствии address либо ssh для удалённого хоста с address"
       - name: repository
         type: string

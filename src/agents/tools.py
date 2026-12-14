@@ -217,12 +217,32 @@ def _element_operation_list(storage: StorageAdapter, element: Any) -> list[dict]
     return build_operation_list(element, code_operation_addresses(root))
 
 
+def _element_code_location_anchors(
+    storage: StorageAdapter, element: Any
+) -> dict[str, Any] | None:
+    """COM-2968: resolve symbol and @implements code-location anchors."""
+    from src.code_index.bindings import held_index
+    from src.storage.code_locations import resolve_code_location_anchor
+
+    aspects = getattr(storage, "_aspects_path", None)
+    root = Path(aspects).parent if aspects else getattr(storage, "_project_path", None)
+    if not root or not Path(root).is_dir():
+        return None
+    resolution = resolve_code_location_anchor(
+        element, Path(root), marker_index=held_index(root)
+    )
+    if not resolution["resolved"] and not resolution["stale"]:
+        return None
+    return resolution
+
+
 @implements(
     "AE-004",
     "FIE-027",
     "FIE-033",
     "WID-063",
     "COM-2565",
+    "COM-2968",
     note="suspect state per relationship, joined against; a link whose snapshot hasn't been migrated; has_suspect_relationships badge aggregate.",
 )
 async def read_element(
@@ -241,6 +261,9 @@ async def read_element(
         operations = _element_operation_list(storage, element)
         if operations:
             result["attributes"] = {**result["attributes"], "operations": operations}
+        anchors = _element_code_location_anchors(storage, element)
+        if anchors is not None:
+            result["code_location_anchors"] = anchors
 
         # the already-loaded summary cache (no extra element content reads).
 
@@ -1759,6 +1782,8 @@ def _live_child_refusal(
     "COM-702",
     "COM-979",
     "COM-2458",
+    "COM-2654",
+    "COM-2967",
     note="id generated from the type prefix, aspect and; evidence-based confidence, not the 1.0 default; typed storage refusals keep their type name",
 )
 async def write_element_tool(
@@ -1776,6 +1801,8 @@ async def write_element_tool(
     status: str | None = None,
     provenance_source: str | None = None,
     provenance_sources: list[str] | None = None,
+    provenance_symbol: str | None = None,
+    provenance_symbols: list[str] | None = None,
     provenance_confidence: float | None = None,
     derived_from: list[str] | None = None,
     attributes: dict[str, Any] | None = None,
@@ -2034,7 +2061,12 @@ async def write_element_tool(
                     inherited_relationships = existing.relationships
                 if status is None:
                     status = existing.status.value
-                if provenance_source is None and not provenance_sources:
+                if (
+                    provenance_source is None
+                    and not provenance_sources
+                    and provenance_symbol is None
+                    and not provenance_symbols
+                ):
                     inherited_provenance = existing.provenance
                 if tags is None and existing.tags:
                     tags = existing.tags
@@ -2156,18 +2188,34 @@ async def write_element_tool(
 
         status = status or "draft"
         prov = inherited_provenance
-        if provenance_source or provenance_sources:
+        if (
+            provenance_source
+            or provenance_sources
+            or provenance_symbol
+            or provenance_symbols
+        ):
             sources_list = list(provenance_sources or [])
             primary = provenance_source or (sources_list[0] if sources_list else "")
-            prov = (
-                Provenance(source=primary, sources=sources_list)
-                if provenance_confidence is None
-                else Provenance(
-                    source=primary,
-                    sources=sources_list,
-                    confidence=provenance_confidence,
-                )
+            symbols_list = list(provenance_symbols or [])
+            primary_symbol = provenance_symbol or (
+                symbols_list[0] if symbols_list else ""
             )
+            if is_update and existing is not None and existing.provenance is not None:
+                if not primary and not sources_list:
+                    primary = existing.provenance.source
+                    sources_list = list(existing.provenance.sources)
+                if not primary_symbol and not symbols_list:
+                    primary_symbol = existing.provenance.symbol
+                    symbols_list = list(existing.provenance.symbols)
+            prov_kwargs: dict[str, Any] = {
+                "source": primary,
+                "sources": sources_list,
+                "symbol": primary_symbol,
+                "symbols": symbols_list,
+            }
+            if provenance_confidence is not None:
+                prov_kwargs["confidence"] = provenance_confidence
+            prov = Provenance(**prov_kwargs)
 
         element = Element(
             aspect=aspect,
@@ -2227,6 +2275,7 @@ async def write_element_tool(
             return {
                 "status": "ok",
                 "element_id": id,
+                "aspect": element.aspect,
                 "merged": True,
                 "kept_fields": list(result.kept_fields),
                 "message": f"Merged into existing element '{id}'; no new element created",
@@ -2282,6 +2331,7 @@ async def write_element_tool(
         return {
             "status": "ok",
             "element_id": id,
+            "aspect": element.aspect,
             "merged": False,
             "kept_fields": list(result.kept_fields),
             "message": f"Element '{id}' written",
@@ -2520,6 +2570,30 @@ async def delete_element_tool(
             "element_id": element_id,
             "message": "Element not found",
         }
+
+
+@implements("COM-1803")
+async def stale_code_paths_tool(storage: StorageAdapter) -> dict:
+    """Report elements whose code_locations or provenance.source name nonexistent files."""
+    from src.storage.code_locations import stale_report
+
+    project_path = getattr(storage, "_project_path", None)
+    if project_path is None:
+        return {"error": "storage has no project path"}
+    return stale_report(storage, Path(project_path))
+
+
+@implements("COM-1803")
+async def sync_code_locations_tool(
+    storage: StorageAdapter, drop_missing: bool = False
+) -> dict:
+    """Repair moved code_locations and provenance.source paths, keeping deleted files reported by default."""
+    from src.storage.code_locations import sync_code_locations
+
+    project_path = getattr(storage, "_project_path", None)
+    if project_path is None:
+        return {"error": "storage has no project path"}
+    return sync_code_locations(storage, Path(project_path), drop_missing=drop_missing)
 
 
 @implements("COM-928", "MOD-001.cleanup_deprecated_sources")
@@ -3106,6 +3180,11 @@ RO_TOOLS: list[ToolDef] = [
         description="[Spec] Model/code divergence sections of the coverage report.",
         parameters=_params({}),
     ),
+    ToolDef(
+        name="stale_code_paths",
+        description="[Spec] Report elements whose declared code_locations or provenance.source name nonexistent files.",
+        parameters=_params({}),
+    ),
     # get_context_for_file: both schema AND handler are
     # plugin-owned — a plugin's own register_mcp_tool_schemas() adds them
     # back (readonly=True) when installed, so tools/list genuinely shows
@@ -3177,6 +3256,20 @@ RW_TOOLS: list[ToolDef] = [
                 "provenance_source": {
                     "type": "string",
                     "description": "Source file of the requirement (for traceability)",
+                },
+                "provenance_sources": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Every source file path the element is built from",
+                },
+                "provenance_symbol": {
+                    "type": "string",
+                    "description": "Primary stable symbol anchor (path::symbol, path::Class.method, or path::METHOD /route)",
+                },
+                "provenance_symbols": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Every stable symbol anchor the element is anchored to",
                 },
                 "derived_from": {
                     "type": "array",
@@ -3303,6 +3396,18 @@ RW_TOOLS: list[ToolDef] = [
                 },
             },
             ["source_id", "rel_type", "target_id", "confirmed_by"],
+        ),
+    ),
+    ToolDef(
+        name="sync_code_locations",
+        description="[Spec] Repair moved code_locations and provenance.source paths when a single matching file exists, keeping deleted files reported.",
+        parameters=_params(
+            {
+                "drop_missing": {
+                    "type": "boolean",
+                    "description": "Drop nonexistent code_locations entries instead of keeping them reported (default false)",
+                },
+            }
         ),
     ),
     ToolDef(
@@ -3490,6 +3595,7 @@ def build_read_only_handlers(
         "coverage_divergence": lambda aspect=None, **__: coverage_divergence_tool(
             storage, aspect
         ),
+        "stale_code_paths": lambda **__: stale_code_paths_tool(storage),
     }
     add_question_tools_handlers(handlers, sd)
     # The explicit way into levels 2 and 3 of the skills catalog (COM-051).
@@ -3596,6 +3702,9 @@ def build_all_handlers(
             "remove_relationship": lambda **kw: remove_relationship_tool(storage, **kw),
             "confirm_relationship": lambda **kw: confirm_relationship_tool(
                 storage, **kw
+            ),
+            "sync_code_locations": lambda drop_missing=False, **__: (
+                sync_code_locations_tool(storage, drop_missing=drop_missing)
             ),
         }
     )

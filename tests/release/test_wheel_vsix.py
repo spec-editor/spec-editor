@@ -26,8 +26,8 @@ def package_tree(tmp_path):
     for name in ("pyproject.toml", "setup.py", "MANIFEST.in", "VERSION"):
         shutil.copy2(ROOT / name, root / name)
     (root / "README.md").write_text("Release packaging test\n", encoding="utf-8")
-    (root / "src").mkdir()
-    (root / "src/__init__.py").write_text("", encoding="utf-8")
+    (root / "spec_editor").mkdir()
+    (root / "spec_editor/__init__.py").write_text("", encoding="utf-8")
     (root / "VERSION").write_text("2.0\n", encoding="utf-8")
     (root / VSIX_DIR).mkdir(parents=True)
     return root

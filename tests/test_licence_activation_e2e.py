@@ -17,7 +17,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -255,10 +254,11 @@ def test_wheel_vsix_is_the_version_build_or_none(tmp_path, monkeypatch, built):
         ) as vsix:
             vsix.writestr("extension/package.json", json.dumps({"version": version}))
     captured: dict = {}
-    monkeypatch.setitem(
-        sys.modules, "setuptools", types.SimpleNamespace(setup=captured.update)
-    )
-    runpy.run_path(str(tmp_path / "setup.py"))
+    import setuptools
+
+    monkeypatch.setattr(setuptools, "setup", captured.update)
+    monkeypatch.setattr(setuptools, "find_namespace_packages", lambda *a, **kw: [])
+    runpy.run_path(str(tmp_path / "setup.py"), run_name="__main__")
     expected = [f"{VSIX_DIR}/spec-editor-vscode-2.0.0.vsix"] if built else []
     assert captured["data_files"] == [("share/spec-editor", expected)]
 
@@ -279,7 +279,7 @@ def test_core_wheel_has_frontend(tmp_path):
     assert "check_wheel_frontend.py" in release
     for names, expected in (
         (list(check_mod.REQUIRED_DATA_FILES), 0),
-        (["src/ui/scan.py"], 1),
+        (["spec_editor/ui/scan.py"], 1),
     ):
         wheel = tmp_path / f"w{expected}.whl"
         with ZipFile(wheel, "w") as archive:
@@ -297,7 +297,7 @@ def test_core_wheel_has_frontend(tmp_path):
 _PROBE_PLUGIN = """\
 from pathlib import Path
 
-from src.hooks import SpecEditorPlugin
+from spec_editor.hooks import SpecEditorPlugin
 
 
 class ProbePlugin(SpecEditorPlugin):
@@ -334,7 +334,11 @@ def _write_wheel(
 
 
 def _core_wheel(path: Path) -> Path:
-    """The core wheel: src/ and data/ as packaged, with the frontend export in ui/frontend_dist."""
+    """The core wheel: spec_editor/ and data/ as packaged, with the frontend export in ui/frontend_dist."""
+    spec = importlib.util.spec_from_file_location("core_setup", ROOT / "setup.py")
+    assert spec is not None and spec.loader is not None
+    setup_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup_mod)
     files: dict[str, bytes] = {}
     for top in ("src", "data"):
         for file in (ROOT / top).rglob("*"):
@@ -344,12 +348,27 @@ def _core_wheel(path: Path) -> Path:
                 and "__pycache__" not in rel.parts
                 and rel.parts[:2] != ("src", "plugins")
             ):
-                files[rel.as_posix()] = file.read_bytes()
-    files["src/ui/frontend_dist/index.html"] = (
+                target = (
+                    Path("spec_editor", *rel.parts[1:]).as_posix()
+                    if top == "src"
+                    else rel.as_posix()
+                )
+                data = (
+                    setup_mod.rewrite_core_source(
+                        file.read_text(encoding="utf-8")
+                    ).encode("utf-8")
+                    if file.suffix == ".py"
+                    else file.read_bytes()
+                )
+                files[target] = data
+    files["spec_editor/ui/frontend_dist/index.html"] = (
         b"<html><head></head><body>spec-editor frontend</body></html>"
     )
     return _write_wheel(
-        path, "spec_editor", files, "[console_scripts]\nspec-editor = src.main:cli\n"
+        path,
+        "spec_editor",
+        files,
+        "[console_scripts]\nspec-editor = spec_editor.main:cli\n",
     )
 
 
@@ -372,7 +391,9 @@ def _fresh_venv(root: Path) -> Path:
             and "[spec_editor.plugins]" in entry_points.read_text()
         )
         own = (
-            plugin or name == "src" or name.startswith(("spec_editor-", "__editable__"))
+            plugin
+            or name in ("src", "spec_editor")
+            or name.startswith(("spec_editor-", "spec_editor_core", "__editable__"))
         )
         if not own and entry.suffix != ".pth":
             (deps / entry.name).symlink_to(entry)

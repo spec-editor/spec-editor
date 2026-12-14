@@ -17,6 +17,8 @@
     --warning-soft-text: #784000;
     --error: #c62828;
     --info: #7b1fa2;
+    --run-aborted: #7b1fa2;
+    --run-lost: #006064;
     --error-bg: #fde8e8;
     --error-text: #8a1c1c;
     --on-accent: #fff;
@@ -86,6 +88,8 @@
     --warning-soft-text: #ffd08a;
     --error: #f44336;
     --info: #ab47bc;
+    --run-aborted: #ce93d8;
+    --run-lost: #4dd0e1;
     --error-bg: #3e1a1a;
     --error-text: #faa;
     --on-accent: #000;
@@ -147,6 +151,8 @@
     --warning-soft-text: #ffd08a;
     --error: #f44336;
     --info: #ab47bc;
+    --run-aborted: #ce93d8;
+    --run-lost: #4dd0e1;
     --error-bg: #3e1a1a;
     --error-text: #faa;
     --on-accent: #000;
@@ -207,6 +213,8 @@
     --warning-soft-text: #784000;
     --error: #c62828;
     --info: #7b1fa2;
+    --run-aborted: #7b1fa2;
+    --run-lost: #006064;
     --error-bg: #fde8e8;
     --error-text: #8a1c1c;
     --on-accent: #fff;
@@ -1040,6 +1048,211 @@ html, body, #__next {
     border-radius: var(--radius-sm);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+/* WID-163: Support spec-editor header control, bonus progress indicator and limits/activity dialog. */
+.support-spec-editor {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.support-control-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.support-control-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    flex-shrink: 0;
+}
+.support-control-btn.active .support-control-dot {
+    background: var(--success);
+}
+.support-control-state {
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    background: var(--bg-input);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+}
+.support-control-btn.active .support-control-state {
+    background: var(--bg-input);
+    color: var(--success);
+    border-color: var(--success);
+}
+.support-bonus-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 7px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.support-bonus-track {
+    width: 44px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+    display: inline-block;
+}
+.support-bonus-fill {
+    display: block;
+    height: 100%;
+    background: var(--success);
+}
+.support-bonus-text {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+.support-dialog-intro {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    margin: 0;
+}
+.support-toggle-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.support-toggle-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.support-toggle-hint {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.support-toggle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    white-space: nowrap;
+}
+.support-limits-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+.support-limits-grid .edit-form-row--full {
+    grid-column: 1 / -1;
+}
+.support-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+}
+.support-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.support-saved-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.support-saved-notice {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--success);
+}
+.support-activity-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+.support-metric-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.support-metric-label {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+.support-metric-value {
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+.support-bonus-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.support-bonus-bar {
+    width: 100%;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+}
+.support-bonus-bar-fill {
+    height: 100%;
+    background: var(--success);
+}
+.support-bonus-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.support-bonus-hint {
+    font-size: 11px;
+    color: var(--text-muted);
 }
 /* Main content area */
 .main-content {
@@ -6380,6 +6593,7 @@ html, body, #__next {
     background: var(--bg-input); font-family: var(--font-mono); font-size: 12px;
 }
 .agents-pipeline-role-name { color: var(--text); font-weight: 600; }
+.agents-pipeline-role-composed { color: var(--text-muted); font-weight: 400; }
 .agents-pipeline-side {
     width: 300px; flex-shrink: 0; overflow: auto; padding: 8px 12px;
     border-left: 1px solid var(--border); background: var(--bg-panel);

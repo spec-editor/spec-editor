@@ -55,8 +55,8 @@ from src.mcp.server_helpers import (
     _query_runtime_sync,
     _read_operator_kpis_sync,
     _ReadCoalescer,
+    _reengineer_step_error_reason,
     _registry_get_sync,
-    _result_text,
     _run_transcript_get_sync,
     _runtime_summary_sync,
     _server_attr,
@@ -67,8 +67,10 @@ from src.mcp.server_helpers import (
     _tree_sync,
     _usage_sums_get_sync,
     _view_layout_sync,
+    anchor_reengineer_record,
     build_list_projects_payload,
     build_project_info_payload,
+    record_reengineer_step,
     reengineer_write_refusal,
 )
 from src.mcp.server_schemas import (
@@ -692,12 +694,17 @@ class MCPHandler:
                 result = self._error("tool call interrupted")
                 try:
                     result = self._dispatch_tool(params)
-                    if is_reengineer_role(session.get("role", "")):
-                        self._record_reengineer_step(params, result, session)
                 except Exception as exc:
                     result = self._error(f"{type(exc).__name__}: {exc}")
                     raise
                 finally:
+                    if is_reengineer_role(session.get("role", "")):
+                        try:
+                            self._record_reengineer_step(params, result, session)
+                        except Exception:
+                            _server_attr("logger", logger).debug(
+                                "reengineer_step_emit_failed", exc_info=True
+                            )
                     self._record_tool_call(params, result, started, session=session)
             return result
 
@@ -709,67 +716,18 @@ class MCPHandler:
 
         return self._error(f"Unknown method: {method}")
 
-    @implements("COM-1702", "COM-2267")
+    @implements("COM-1702", "COM-2267", "COM-2654", "COM-1047")
     def _record_reengineer_step(
         self, params: dict, result: dict, session: dict
     ) -> None:
         """Journal scans and successful writes made by an MCP reengineer."""
-        from src.tracing import emit_op_event
-
-        tool = params.get("name", "")
-        if tool not in {
-            "get_file_tree",
-            "search_code",
-            "search_symbol",
-            "search_semantic",
-            "read_file",
-            "search_elements",
-            "write_element",
-            "write_elements",
-            "add_relationship",
-        }:
-            return
-        body = {}
-        for item in result.get("content", []):
-            if item.get("type") == "text":
-                try:
-                    body = json.loads(item["text"])
-                except (ValueError, TypeError):
-                    pass
-                break
-        ok = (
-            not result.get("isError")
-            and isinstance(body, dict)
-            and not body.get("error")
-            and body.get("status") != "error"
+        record_reengineer_step(
+            params,
+            result,
+            session,
+            storage=self._storage,
+            project_path=self._project_path,
         )
-        arguments = params.get("arguments") or {}
-        body = body if isinstance(body, dict) else {}
-        records = body.get("results", []) if tool == "write_elements" else [body]
-        name = "file_tree" if tool == "get_file_tree" else tool
-        if tool == "write_elements":
-            name = "write_element"
-        for record in records:
-            if name == "write_element" and (not ok or record.get("status") != "ok"):
-                continue
-            emit_op_event(
-                f"reengineer/{name}",
-                "info" if ok else "warning",
-                f"reengineer/{name}",
-                {
-                    "task_id": session.get("task_id", ""),
-                    "ok": ok,
-                    "tool": tool,
-                    "element_id": record.get("element_id") or arguments.get("id", ""),
-                    "merged": bool(record.get("merged")),
-                    "aspect": record.get("aspect") or arguments.get("aspect", ""),
-                    "path": arguments.get("file_path") or arguments.get("path", ""),
-                },
-                element_id="COM-1702",
-                delivery=True,
-                operation=f"reengineer/{name}",
-                project_path=self._project_path,
-            )
 
     #: Consecutive failures of one tool in one run that make a finding.
     TOOL_FAILURE_FINDING_THRESHOLD = 3
@@ -844,7 +802,7 @@ class MCPHandler:
                 "kind": kind,
             }
             if not payload["ok"]:
-                payload["error"] = _result_text(result)[:300]
+                payload["error"] = _reengineer_step_error_reason(result)
                 _server_attr("logger", logger).error(
                     "mcp_tool_failed tool=%s role=%s run_id=%s error=%s",
                     tool_name,
@@ -972,8 +930,11 @@ class MCPHandler:
         "COM-1514",
         "COM-398",
         "COM-1047",
+        "COM-2780",
         "COM-2787",
         "COM-2743",
+        "COM-1803",
+        "COM-2967",
         note="explicit --read-only enforcement for HTTP clients; schema-declared arguments only, refused by name; the atlas tools take no identity of their own;; every code tool of this run stays in the; one grading for the single and the batch; the write tools check the caller's path in their own; atlas_* tools share this one dispatch for MCP and HTTP.; model answers survive repeated calls;; the recording boundary logs this error.; write_recovered_status: whatever a skill; a write record stores link types unchecked;",
     )
     def _dispatch_tool(self, params: dict) -> dict:
@@ -1055,10 +1016,7 @@ class MCPHandler:
             # text says, a recovered element is stored as reviewed; the
             # evidence grade only sets its confidence (COM-2295).
             from src.journal.reader import JournalReader
-            from src.providers.mcp_access import (
-                REENGINEER_STATUS_REVIEWED,
-                reengineer_evidence_grade,
-            )
+            from src.providers.mcp_access import reengineer_evidence_grade
 
             records = (
                 tool_args.get("elements") or []
@@ -1069,10 +1027,16 @@ class MCPHandler:
             if refusal is not None:
                 return self._error(refusal)
             if not all(
-                isinstance(r, dict) and r.get("provenance_source") for r in records
+                isinstance(r, dict)
+                and (
+                    r.get("provenance_source")
+                    or r.get("provenance_symbol")
+                    or r.get("provenance_symbols")
+                )
+                for r in records
             ):
                 return self._error(
-                    "Reengineer elements require provenance_source=file:line"
+                    "Reengineer elements require provenance_source or provenance_symbol"
                 )
             # add_relationship checks them against the methodology.
             if any(r.get("relationships") for r in records):
@@ -1087,20 +1051,53 @@ class MCPHandler:
                 )
                 if e.payload.get("task_id") == session.get("task_id", "")
             }
-            from src.agents.reengineer_coverage import ensure_reengineer_source
+            from src.agents.reengineer_coverage import (
+                ensure_reengineer_source,
+                find_existing_element_for_reengineer,
+                guard_reengineer_write,
+            )
 
+            storage_obj = state.get("storage")
             run_source_id = (
-                ensure_reengineer_source(
-                    state["storage"], state["methodology"], code_root
-                )
-                if state.get("storage") and state.get("methodology")
+                ensure_reengineer_source(storage_obj, state["methodology"], code_root)
+                if storage_obj and state.get("methodology")
                 else None
             )
             for record in records:
+                anchor_reengineer_record(record, code_root)
                 record["provenance_confidence"] = reengineer_evidence_grade(
-                    record["provenance_source"], read, code_root
+                    str(record.get("provenance_source") or ""), read, code_root
                 )[1]
-                record["status"] = REENGINEER_STATUS_REVIEWED
+                existing = (
+                    find_existing_element_for_reengineer(
+                        storage_obj,
+                        element_id=str(
+                            record.get("id") or record.get("element_id") or ""
+                        ),
+                        aspect=str(record.get("aspect") or ""),
+                        title=str(record.get("title") or ""),
+                    )
+                    if storage_obj is not None
+                    else None
+                )
+                guard = guard_reengineer_write(
+                    existing=existing,
+                    requested_status=record.get("status"),
+                    title=str(record.get("title") or ""),
+                    content=str(record.get("content") or ""),
+                    provenance_source=record.get("provenance_source"),
+                    provenance_sources=record.get("provenance_sources"),
+                    change_reason=str(
+                        record.pop("change_reason", "") or record.get("note") or ""
+                    ),
+                    change_evidence=str(record.pop("change_evidence", "") or ""),
+                    code_dir=code_root,
+                )
+                if not guard["ok"]:
+                    return self._error(guard["error"])
+                record["status"] = guard["status"]
+                if guard["changed_fields"]:
+                    record["content"] = guard["content"]
                 if run_source_id:
                     existing_derived = list(record.get("derived_from") or [])
                     if run_source_id not in existing_derived:
@@ -1176,6 +1173,7 @@ class MCPHandler:
                     "add_relationship",
                     "remove_relationship",
                     "confirm_relationship",
+                    "sync_code_locations",
                 }
                 if tool_name in _WRITE_TOOLS or tool_name == "set_trace":
                     from src.agents.tools import set_tool_caller

@@ -1,0 +1,19 @@
+# Cordis bundle patch for DeepSeek Harness (dsh)
+# Connects the Spec Editor MCP server and mounts its bundled SKILL.md library.
+- insert:
+    - id: spec-editor-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: spec-editor
+        command: uvx
+        args:
+          - --from
+          - spec-editor==2.0
+          - spec-editor
+          - mcp
+          - -p
+          - .
+        failOnStartupError: false
+    - id: spec-editor-skills
+      name: dsh-plugin-spec-editor

@@ -543,6 +543,7 @@ def _failure_class_and_reason(payload: Mapping[str, Any]) -> dict[str, Any]:
     return fields
 
 
+@implements("COM-2959", "COM-2959.record_policy_hook_refusals")
 def run_log_metrics(log: Mapping[str, Any]) -> dict[str, Any]:
     """The cost-and-volume group of a record, read off one coder run log.
 
@@ -560,6 +561,7 @@ def run_log_metrics(log: Mapping[str, Any]) -> dict[str, Any]:
         "edits": _int(log.get("edits")),
         "files_changed": _files_changed(log.get("files_changed")),
         "subagents": _subagents(log.get("subagent_stats")),
+        "policy_hook_refusals": _int(log.get("policy_hook_refusals")),
         **_run_prompt_tokens(log),
     }
 
@@ -671,7 +673,7 @@ def _verify(kind: str, payload: Mapping[str, Any]) -> VerifyResult | None:
     return VerifyResult(verdict=verdict, failed_ac=_strings(payload.get("failed_ac")))
 
 
-@implements("COM-2889")
+@implements("COM-2889", "COM-2959")
 def record_from_event(
     event: JournalEvent, *, difficulty_policy: DifficultyPolicy | None = None
 ) -> TaskRecord | None:
@@ -754,6 +756,10 @@ def record_from_event(
         # payload nests it and read off the payload itself when it does not.
         log = payload.get("run_log")
         fields.update(run_log_metrics(log if isinstance(log, Mapping) else payload))
+        if fields.get("policy_hook_refusals") is None:
+            refusals = _int(payload.get("policy_hook_refusals"))
+            if refusals is not None:
+                fields["policy_hook_refusals"] = refusals
 
     if event.kind == "task/failed":
         if fields["outcome"] is None:

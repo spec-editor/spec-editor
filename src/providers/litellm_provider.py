@@ -206,7 +206,7 @@ class LiteLLMProvider(LLMProvider):
             try:
                 return await asyncio.wait_for(
                     self._call_litellm(kwargs),
-                    timeout=_REQUEST_TIMEOUT,
+                    timeout=self._request_timeout,
                 )
             except ProviderError:
                 raise
@@ -254,7 +254,7 @@ class LiteLLMProvider(LLMProvider):
             else:
                 code = ProviderErrorCode.TRANSPORT
         if isinstance(exc, TimeoutError):
-            message = f"LLM request timed out after {_REQUEST_TIMEOUT}s"
+            message = f"LLM request timed out after {self._request_timeout}s"
         else:
             message = f"LiteLLM {self._model}: {name}: {str(exc)[:200]}"
         return ProviderError(

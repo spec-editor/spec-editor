@@ -37,6 +37,7 @@ _READ_TOOLS = frozenset(
         "get_methodology",
         "run_metrics",
         "coverage_divergence",
+        "stale_code_paths",
         "code_bindings",
         "git_history",
         "git_diff",
@@ -94,6 +95,7 @@ _WRITE_TOOLS = frozenset(
         "add_relationship",
         "delete_element",
         "cleanup_deprecated_sources",
+        "sync_code_locations",
         "remove_relationship",
         "confirm_relationship",
         "set_trace",
@@ -121,6 +123,7 @@ _READ_ONLY_BLOCKED_TOOLS = frozenset(
         "delete_element",
         "add_relationship",
         "remove_relationship",
+        "sync_code_locations",
         "set_view_layout",
     }
 )
@@ -139,6 +142,7 @@ _READ_ONLY_TOOLS = frozenset(
         "run_metrics",
         "code_bindings",
         "coverage_divergence",
+        "stale_code_paths",
         "export_srs",
         "verify_traceability",
         "verify_implements",

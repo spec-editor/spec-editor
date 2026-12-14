@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { uiText } from "@/config/uiPresentation";
+import { legendEntries, uiText } from "@/config/uiPresentation";
 import {
   DEPLOY_CAPSULE_COLOR,
   DEPLOY_UNCONFIRMED_CAPSULE_COLOR,
+  RUN_ABORTED_CAPSULE_COLOR,
+  RUN_ABORTED_LEGEND_KEY,
+  RUN_LOST_CAPSULE_COLOR,
+  RUN_LOST_LEGEND_KEY,
+  agentRunLegendKey,
   agentRunOutcomeColor,
   deployCapsuleColor,
   deployLegendKey,
@@ -80,8 +85,49 @@ describe("agentRunOutcomeColor", () => {
     expect(agentRunOutcomeColor("error_max_turns")).toBe("var(--error)");
   });
 
+  // @implements WID-037
+  it("styles aborted and lost outcomes distinctly from running and other outcomes", () => {
+    expect(agentRunOutcomeColor("aborted")).toBe(RUN_ABORTED_CAPSULE_COLOR);
+    expect(agentRunOutcomeColor("ABORTED")).toBe("var(--run-aborted)");
+    expect(agentRunOutcomeColor("lost")).toBe(RUN_LOST_CAPSULE_COLOR);
+    expect(agentRunOutcomeColor("LOST")).toBe("var(--run-lost)");
+
+    const colors = [
+      agentRunOutcomeColor("success"),
+      agentRunOutcomeColor("failed"),
+      agentRunOutcomeColor("stopped_stall"),
+      agentRunOutcomeColor("aborted"),
+      agentRunOutcomeColor("lost"),
+      agentRunOutcomeColor("running"),
+    ];
+    expect(new Set(colors).size).toBe(colors.length);
+  });
+
   it("falls back to a neutral color for an unrecognized outcome", () => {
     expect(agentRunOutcomeColor("mystery")).toBe("var(--text-muted)");
+  });
+});
+
+// @implements WID-037
+// @implements REQ-056
+describe("agentRunLegendKey", () => {
+  it("maps aborted, lost and other outcomes to matching timeline legend entries and colors", () => {
+    expect(agentRunLegendKey("success")).toBe("run:success");
+    expect(agentRunLegendKey("failed")).toBe("run:failed");
+    expect(agentRunLegendKey("error_max_turns")).toBe("run:failed");
+    expect(agentRunLegendKey("stopped_stall")).toBe("run:stopped");
+    expect(agentRunLegendKey("aborted")).toBe(RUN_ABORTED_LEGEND_KEY);
+    expect(agentRunLegendKey("ABORTED")).toBe("run:aborted");
+    expect(agentRunLegendKey("lost")).toBe(RUN_LOST_LEGEND_KEY);
+    expect(agentRunLegendKey("LOST")).toBe("run:lost");
+    expect(agentRunLegendKey("mystery")).toBe("run:unknown");
+
+    for (const outcome of ["success", "failed", "stopped_stall", "aborted", "lost", "mystery"]) {
+      const key = agentRunLegendKey(outcome);
+      const entries = legendEntries("timeline", [key]);
+      expect(entries, `missing timeline legend entry for ${outcome} -> ${key}`).toHaveLength(1);
+      expect(entries[0].color).toBe(agentRunOutcomeColor(outcome));
+    }
   });
 });
 

@@ -436,13 +436,13 @@ aspects:
             type: number
             title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
             when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
-          # @implements REQ-242 -- transport of a remote host: ssh (default) or
-          # github-actions; no secret is stored here, the token comes from the
-          # environment of the process that calls the GitHub API.
+          # @implements REQ-242 -- transport of a remote host: ssh (default),
+          # github-actions or gitlab-ci; no secret is stored here, the token
+          # comes from the environment or keychain item named in secret_ref.
           - name: transport
             type: string
-            values: [ssh, github-actions]
-            title: "Transport to the host: ssh (default) or github-actions"
+            values: [ssh, github-actions, gitlab-ci]
+            title: "Transport to the host: ssh (default), github-actions or gitlab-ci"
             when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
           - name: repository
             type: string
@@ -691,3 +691,179 @@ kpi_templates:
     tolerance: 20
     owner_role: project_manager
     review_every: 7d
+
+# @implements COM-3005 — declarative plan lifecycle state machine table.
+# Every plan state declares its owner role, required pending action, deadline
+# definition, and allowed outgoing transitions with their trigger events.
+# Extending the lifecycle with a new step (e.g. code_review, hand_back_judge)
+# is done by adding entries here or in a project methodology rather than by
+# adding engine rules that infer state.
+plan_lifecycle:
+  initial_state: analysis_applied
+  states:
+    - name: analysis_applied
+      title: Analysis applied
+      owner_role: project_manager
+      pending_action: queue_coding_task
+      deadline:
+        kind: journal_max
+        description: Longest observed stretch from plan/applied to coding dispatch
+      transitions:
+        - to: coding
+          trigger_event: task/queued
+        - to: deploy_to_test
+          trigger_event: deploy/queued
+        - to: verify
+          trigger_event: verify/queued
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: coding
+      title: Coding
+      owner_role: developer
+      pending_action: complete_coding_tasks
+      deadline:
+        kind: journal_max
+        description: Longest observed coding stretch before deploy or verify
+      transitions:
+        - to: deploy_to_test
+          trigger_event: task/done
+        - to: verify
+          trigger_event: verify/queued
+        - to: fix
+          trigger_event: task/failed
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: deploy_to_test
+      title: Deploy to test
+      owner_role: devops
+      pending_action: deploy_test_stand
+      deadline:
+        kind: journal_max
+        description: Longest observed test-stand deployment
+      transitions:
+        - to: verify
+          trigger_event: deploy/succeeded
+        - to: fix
+          trigger_event: deploy/failed
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: verify
+      title: Verify
+      owner_role: tester
+      pending_action: run_acceptance_verification
+      deadline:
+        kind: journal_max
+        description: Longest observed acceptance verification run
+      transitions:
+        - to: tested
+          trigger_event: verify/passed
+        - to: fix
+          trigger_event: verify/failed
+        - to: criteria_retarget
+          trigger_event: verify/criteria_retarget_requested
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: fix
+      title: Fix
+      owner_role: developer
+      pending_action: apply_fix_task
+      deadline:
+        kind: journal_max
+        description: Longest observed fix cycle after failed coding, deploy or verify
+      transitions:
+        - to: deploy_to_test
+          trigger_event: task/done
+        - to: reverify
+          trigger_event: verify/queued
+        - to: criteria_retarget
+          trigger_event: verify/criteria_retarget_requested
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: criteria_retarget
+      title: Criteria retarget
+      owner_role: analyst
+      pending_action: retarget_acceptance_criteria
+      deadline:
+        kind: journal_max
+        description: Longest observed acceptance criteria retargeting
+      transitions:
+        - to: reverify
+          trigger_event: analysis/applied
+        - to: coding
+          trigger_event: plan/applied
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: reverify
+      title: Reverify
+      owner_role: tester
+      pending_action: rerun_acceptance_verification
+      deadline:
+        kind: journal_max
+        description: Longest observed re-verification run
+      transitions:
+        - to: tested
+          trigger_event: verify/passed
+        - to: fix
+          trigger_event: verify/failed
+        - to: criteria_retarget
+          trigger_event: verify/criteria_retarget_requested
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: superseded
+      title: Superseded
+      owner_role: project_manager
+      pending_action: null
+      terminal: true
+      deadline:
+        kind: none
+        description: Terminal state; no pending action deadline
+      transitions: []
+    - name: tested
+      title: Tested
+      owner_role: devops
+      pending_action: promote_to_release
+      deadline:
+        kind: journal_max
+        description: Longest observed wait from tested to release promotion
+      transitions:
+        - to: released
+          trigger_event: release/promoted
+        - to: fix
+          trigger_event: release/failed
+        - to: superseded
+          trigger_event: plan/superseded
+        - to: closed
+          trigger_event: plan/terminal
+    - name: released
+      title: Released
+      owner_role: project_manager
+      pending_action: close_plan
+      deadline:
+        kind: journal_max
+        description: Longest observed wait from release promotion to plan close
+      transitions:
+        - to: closed
+          trigger_event: plan/terminal
+    - name: closed
+      title: Closed
+      owner_role: project_manager
+      pending_action: null
+      terminal: true
+      deadline:
+        kind: none
+        description: Terminal state; no pending action deadline
+      transitions: []

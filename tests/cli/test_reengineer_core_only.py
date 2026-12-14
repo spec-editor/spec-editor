@@ -69,10 +69,6 @@ def test_reengineer_no_model_account(tmp_path, monkeypatch):
         return {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
     def reengineer():
-        from src import tracing
-
-        with tracing._dropped_lock:
-            tracing._dropped_tally.clear()
         with (
             patch("src.mcp.system_tools.handle_system_command") as system,
             patch("src.config.settings.create_provider") as build,
@@ -320,12 +316,18 @@ def test_reengineer_public_core_end_to_end(tmp_path):
     result = json.loads(run.stdout.splitlines()[-1])
     assert result["status"] == "partial", result
     assert [line for line in run.stderr.splitlines() if line.startswith("phase: ")] == [
-        "phase: structure",
-        "phase: devops",
-        "phase: api",
-        "phase: ui",
-        "phase: behaviour",
-        "phase: api",
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (1 elements written)",
+        "phase: devops started (1 elements written)",
+        "phase: devops ended (1 elements written)",
+        "phase: api started (1 elements written)",
+        "phase: api ended (1 elements written)",
+        "phase: ui started (1 elements written)",
+        "phase: ui ended (1 elements written)",
+        "phase: behaviour started (1 elements written)",
+        "phase: behaviour ended (1 elements written)",
+        "phase: api started (1 elements written)",
+        "phase: api ended (1 elements written)",
     ], output
     assert result["phases_completed"] == [
         "structure",
@@ -624,7 +626,20 @@ def test_in_process_runner(tmp_path, monkeypatch):
     phases = ["structure", "devops", "api", "ui", "behaviour", "connectivity"]
     assert provider.phases == phases
     printed = [x for x in out.output.splitlines() if x.startswith("phase: ")]
-    assert printed == [f"phase: {p}" for p in phases]
+    assert printed == [
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (1 elements written)",
+        "phase: devops started (1 elements written)",
+        "phase: devops ended (2 elements written)",
+        "phase: api started (2 elements written)",
+        "phase: api ended (3 elements written)",
+        "phase: ui started (3 elements written)",
+        "phase: ui ended (5 elements written)",
+        "phase: behaviour started (5 elements written)",
+        "phase: behaviour ended (7 elements written)",
+        "phase: connectivity started (7 elements written)",
+        "phase: connectivity ended (7 elements written)",
+    ]
     assert {"get_file_tree", "read_file", "search_code", "write_element"} <= (
         provider.tools
     )
@@ -656,15 +671,11 @@ def test_in_process_runner(tmp_path, monkeypatch):
         "user_interface 2, user_scenarios 2"
     ) in out.output
     # coverage of the plugin summary (COM-2654), from the public counters
-    from src.agents.reengineer_coverage import coverage
+    from src.agents.reengineer_coverage import coverage, format_coverage_line
 
     expected = coverage(code, found, None)
-    counters = ", ".join(
-        f"{k} {expected['modelled'].get(k, 0)}/{v}"
-        for k, v in expected["found"].items()
-    )
     assert "routes" in expected["found"] and "screens" in expected["found"]
-    assert f"coverage (modelled/found): {counters}" in out.output
+    assert f"coverage (modelled/found): {format_coverage_line(expected)}" in out.output
     assert "passes: 2; end: connectivity: no progress" in out.output
 
 
@@ -1308,6 +1319,7 @@ def test_reengineer_unnamed_source_files_repeated_run(tmp_path):
                 "title": "Billing",
                 "content": "Billing module with formatting helper",
                 "provenance_source": "src/billing/utils/format.py:1",
+                "change_reason": "Add formatting helper source file to Billing module",
             },
         )
         assert res["status"] == "ok" and res.get("merged"), res
@@ -1711,3 +1723,1317 @@ def test_in_process_reengineer_blocks_tool_own_json_doc_elements(tmp_path):
         "positive_outcome_share",
         "cost_per_run",
     }
+
+
+@verifies("COM-2967", "COM-2967.anchor_reengineer_element")
+def test_reengineer_writes_symbol_anchor(tmp_path, monkeypatch):
+    """anchor_reengineer_element, open-core reengineer (tool and JSON-doc write
+    paths), and the reengineer MCP guard write each element with a stable symbol
+    anchor (module path plus function, route, or class) rather than only a line
+    number, persist it through frontmatter/storage, and survive line shifts."""
+    import asyncio
+
+    from src.agents.open_core_analysis import (
+        anchor_reengineer_element,
+        provider_analyst,
+        run_open_core_reengineer,
+    )
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
+    from src.mcp.server_handler import MCPHandler
+    from src.storage.code_locations import resolve_code_location_anchor
+    from src.storage.models import Element, ElementStatus, Provenance
+    from src.storage.parser import element_to_frontmatter, frontmatter_to_element
+
+    code = tmp_path / "code"
+    (code / "src" / "billing").mkdir(parents=True)
+    api_py = code / "src" / "billing" / "api.py"
+    api_py.write_text(
+        '@app.post("/invoices")\ndef create_invoice(amount: int) -> int:\n    return amount\n',
+        encoding="utf-8",
+    )
+    service_py = code / "src" / "billing" / "service.py"
+    service_py.write_text(
+        "class InvoiceService:\n    def bill(self, amount: int) -> int:\n        return amount\n",
+        encoding="utf-8",
+    )
+    cart_ts = code / "src" / "billing" / "cart.ts"
+    cart_ts.write_text(
+        "export function checkout(): boolean {\n  return true;\n}\n",
+        encoding="utf-8",
+    )
+
+    # 1. Direct anchor_reengineer_element on a multi-file fixture.
+    route_anchor = anchor_reengineer_element(
+        code_dir=code,
+        provenance_source="src/billing/api.py:1",
+        title="/invoices",
+        element_type="api_endpoint",
+    )
+    assert route_anchor["provenance_symbol"] == "src/billing/api.py::POST /invoices"
+    assert route_anchor["provenance_symbols"] == [
+        "src/billing/api.py::POST /invoices",
+        "src/billing/api.py::create_invoice",
+    ]
+
+    method_anchor = anchor_reengineer_element(
+        code_dir=code,
+        provenance_source="src/billing/service.py:2",
+        title="Billing Service",
+        element_type="module",
+    )
+    assert (
+        method_anchor["provenance_symbol"]
+        == "src/billing/service.py::InvoiceService.bill"
+    )
+
+    class_anchor = anchor_reengineer_element(
+        code_dir=code,
+        provenance_source="src/billing/service.py:1",
+        title="InvoiceService",
+        element_type="module",
+    )
+    assert class_anchor["provenance_symbol"] == "src/billing/service.py::InvoiceService"
+
+    ts_anchor = anchor_reengineer_element(
+        code_dir=code,
+        provenance_source="src/billing/cart.ts:1",
+        title="Cart",
+        element_type="module",
+    )
+    assert ts_anchor["provenance_symbol"] == "src/billing/cart.ts::checkout"
+
+    sym_only = anchor_reengineer_element(
+        code_dir=code,
+        provenance_symbol="src/billing/api.py::create_invoice",
+    )
+    assert sym_only["provenance_symbol"] == "src/billing/api.py::create_invoice"
+    assert sym_only["provenance_source"] == "src/billing/api.py:2"
+
+    explicit_plus_extra = anchor_reengineer_element(
+        code_dir=code,
+        provenance_source="src/billing/api.py:1",
+        provenance_sources=["src/billing/api.py:1", "src/billing/service.py:2"],
+        provenance_symbol="src/billing/api.py::POST /invoices",
+    )
+    assert (
+        explicit_plus_extra["provenance_symbol"] == "src/billing/api.py::POST /invoices"
+    )
+    assert explicit_plus_extra["provenance_symbols"] == [
+        "src/billing/api.py::POST /invoices",
+        "src/billing/service.py::InvoiceService.bill",
+    ]
+
+    # 2. End-to-end run_open_core_reengineer via tool-calling write_element path.
+    tool_proj = tmp_path / "tool_proj"
+    tool_proj.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        tool_proj / "methodology.yaml",
+    )
+    methodology = load_methodology(tool_proj / "methodology.yaml")
+    provider = ScriptedToolProvider(
+        {
+            "structure": [
+                (
+                    "write_element",
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Billing Service",
+                        "content": "Bills invoices.",
+                        "provenance_source": "src/billing/service.py:2",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Billing Service",
+                        "content": "Bills invoices.",
+                        "provenance_source": "src/billing/api.py:2",
+                    },
+                ),
+                (
+                    "write_element",
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Cart",
+                        "content": "Cart checkout.",
+                        "provenance_source": "src/billing/cart.ts:1",
+                        "provenance_symbol": "src/billing/cart.ts::checkout",
+                    },
+                ),
+            ],
+            "api": [
+                (
+                    "write_element",
+                    {
+                        "aspect": "implementation",
+                        "element_type": "api_endpoint",
+                        "title": "/invoices",
+                        "content": "Creates an invoice.",
+                        "provenance_source": "src/billing/api.py:1",
+                    },
+                ),
+            ],
+        }
+    )
+    tool_storage = FilesystemStorage(tool_proj)
+    with system_caller(tool_proj):
+        asyncio.run(
+            run_open_core_reengineer(
+                tool_storage,
+                methodology,
+                code,
+                provider_analyst(provider),
+                str(tool_proj),
+                phases=("structure", "api"),
+                max_passes=1,
+            )
+        )
+
+    # Re-read from fresh FilesystemStorage to verify frontmatter persistence on disk.
+    reloaded = FilesystemStorage(tool_proj)
+    by_title = {
+        reloaded.read_element(s.id).title: reloaded.read_element(s.id)
+        for s in reloaded.list_all()
+        if s.aspect != "sources"
+    }
+    assert set(by_title) == {"Billing Service", "Cart", "/invoices"}
+
+    billing_el = by_title["Billing Service"]
+    assert billing_el.provenance is not None
+    assert billing_el.provenance.source == "src/billing/service.py:2"
+    assert billing_el.provenance.symbol == "src/billing/service.py::InvoiceService.bill"
+    assert billing_el.provenance.symbols == [
+        "src/billing/service.py::InvoiceService.bill",
+        "src/billing/api.py::create_invoice",
+    ]
+
+    cart_el = by_title["Cart"]
+    assert cart_el.provenance is not None
+    assert cart_el.provenance.symbol == "src/billing/cart.ts::checkout"
+
+    route_el = by_title["/invoices"]
+    assert route_el.provenance is not None
+    assert route_el.provenance.source == "src/billing/api.py:1"
+    assert route_el.provenance.symbol == "src/billing/api.py::POST /invoices"
+    assert route_el.provenance.symbols == [
+        "src/billing/api.py::POST /invoices",
+        "src/billing/api.py::create_invoice",
+    ]
+
+    # 3. End-to-end run_open_core_reengineer via JSON-doc apply_analysis_doc path.
+    doc_proj = tmp_path / "doc_proj"
+    doc_proj.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        doc_proj / "methodology.yaml",
+    )
+
+    async def doc_analyst(_name, _context):
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Billing API",
+                    "content": "Creates invoices.",
+                    "provenance_source": "src/billing/api.py:2",
+                },
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Invoice Class",
+                    "content": "Invoice service class.",
+                    "provenance_source": "src/billing/service.py:1",
+                },
+            ]
+        }
+
+    doc_storage = FilesystemStorage(doc_proj)
+    with system_caller(doc_proj):
+        asyncio.run(
+            run_open_core_reengineer(
+                doc_storage,
+                methodology,
+                code,
+                doc_analyst,
+                str(doc_proj),
+                phases=("structure",),
+                max_passes=1,
+            )
+        )
+    doc_reloaded = FilesystemStorage(doc_proj)
+    doc_by_title = {
+        doc_reloaded.read_element(s.id).title: doc_reloaded.read_element(s.id)
+        for s in doc_reloaded.list_all()
+        if s.aspect != "sources"
+    }
+    assert doc_by_title["Billing API"].provenance is not None
+    assert (
+        doc_by_title["Billing API"].provenance.symbol
+        == "src/billing/api.py::create_invoice"
+    )
+    assert doc_by_title["Invoice Class"].provenance is not None
+    assert (
+        doc_by_title["Invoice Class"].provenance.symbol
+        == "src/billing/service.py::InvoiceService"
+    )
+
+    # Every reengineered element's anchor resolves live and survives line shifts.
+    for el in (*by_title.values(), *doc_by_title.values()):
+        resolved = resolve_code_location_anchor(el, code, include_markers=False)
+        assert resolved["is_stale"] is False, (el.title, resolved)
+        assert resolved["resolved"], (el.title, resolved)
+
+    api_py.write_text(
+        "# shift 1\n# shift 2\n# shift 3\n# shift 4\n# shift 5\n"
+        + api_py.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    shifted_route = resolve_code_location_anchor(route_el, code, include_markers=False)
+    assert shifted_route["is_stale"] is False
+    assert shifted_route["resolved"][0]["symbol"] == "POST /invoices"
+    assert shifted_route["resolved"][0]["line"] == 7
+
+    # 4. Reengineer MCP guard accepts and preserves symbol anchors alongside file paths.
+    mcp_proj = tmp_path / "mcp_proj"
+    mcp_proj.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        mcp_proj / "methodology.yaml",
+    )
+    monkeypatch.setenv("SPEC_EDITOR_MCP_ROLE", "reengineer")
+    monkeypatch.setenv("SPEC_EDITOR_MCP_CODE_DIR", str(code))
+    handler = MCPHandler(project_path=mcp_proj)
+
+    def _mcp_write_raw(args: dict) -> dict:
+        return handler._dispatch_tool({"name": "write_element", "arguments": args})
+
+    def _mcp_write(args: dict) -> dict:
+        resp = _mcp_write_raw(args)
+        assert not resp.get("isError"), resp
+        return json.loads(resp["content"][0]["text"])
+
+    refused = _mcp_write_raw(
+        {
+            "aspect": "modules",
+            "element_type": "module",
+            "title": "No Provenance",
+            "content": "Missing code reference.",
+            "intent": "create",
+        }
+    )
+    assert refused.get("isError") is True
+    assert "provenance" in refused["content"][0]["text"].lower()
+
+    by_line = _mcp_write(
+        {
+            "aspect": "modules",
+            "element_type": "module",
+            "title": "MCP Billing",
+            "content": "MCP written with line ref only.",
+            "provenance_source": "src/billing/service.py:2",
+            "intent": "create",
+        }
+    )
+    assert by_line["status"] == "ok", by_line
+
+    by_symbol_only = _mcp_write(
+        {
+            "aspect": "modules",
+            "element_type": "module",
+            "title": "MCP Symbol Only",
+            "content": "MCP written with symbol anchor only.",
+            "provenance_symbol": "src/billing/api.py::create_invoice",
+            "intent": "create",
+        }
+    )
+    assert by_symbol_only["status"] == "ok", by_symbol_only
+
+    mcp_storage = FilesystemStorage(mcp_proj)
+    mcp_line_el = mcp_storage.read_element(by_line["element_id"])
+    assert mcp_line_el.provenance is not None
+    assert (
+        mcp_line_el.provenance.symbol == "src/billing/service.py::InvoiceService.bill"
+    )
+    mcp_sym_el = mcp_storage.read_element(by_symbol_only["element_id"])
+    assert mcp_sym_el.provenance is not None
+    assert mcp_sym_el.provenance.symbol == "src/billing/api.py::create_invoice"
+    assert mcp_sym_el.provenance.source == "src/billing/api.py:7"
+
+    # 5. Frontmatter omits symbol keys when absent and parses YAML null cleanly.
+    plain = Element(
+        id="MOD-901",
+        aspect="modules",
+        element_type="module",
+        title="Plain",
+        status=ElementStatus.REVIEWED,
+        provenance=Provenance(source="src/plain.py:1"),
+        content="Plain module.",
+    )
+    plain_fm = element_to_frontmatter(plain)
+    assert "symbol" not in plain_fm["provenance"]
+    assert "symbols" not in plain_fm["provenance"]
+    parsed_null = frontmatter_to_element(
+        {
+            **plain_fm,
+            "provenance": {
+                "source": "src/only.py:1",
+                "sources": None,
+                "symbol": None,
+                "symbols": None,
+            },
+        },
+        "",
+    )
+    assert parsed_null.provenance is not None
+    assert parsed_null.provenance.symbol == ""
+    assert parsed_null.provenance.symbols == []
+
+
+@verifies("COM-2967", "COM-2967.apply_marker_consent")
+def test_reengineer_markers_require_consent(tmp_path, monkeypatch):
+    """apply_marker_consent and spec-editor reengineer leave customer source
+    files untouched unless explicit consent is supplied via CLI flag or an
+    affirmative answer, and add idempotent @implements comment markers only
+    when consent is explicitly given."""
+    import asyncio
+
+    from src.agents.open_core_analysis import (
+        apply_marker_consent,
+        run_open_core_reengineer,
+    )
+    from src.agents.tools import system_caller
+    from src.code_index.markers import resolve_marker_symbol, scan_comment_markers
+    from src.config.methodology import load_methodology
+    from src.storage.models import Element, ElementStatus, Provenance
+
+    # 1. Direct apply_marker_consent gating on a fixture with Python + TS files.
+    project = tmp_path / "proj"
+    project.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        project / "methodology.yaml",
+    )
+    code = tmp_path / "code"
+    code.mkdir()
+    py_file = code / "shop.py"
+    py_original = '@app.get("/buy")\ndef buy():\n    return 1\n'
+    py_file.write_text(py_original, encoding="utf-8")
+    ts_file = code / "cart.ts"
+    ts_original = "export function checkout() {\n  return true;\n}\n"
+    ts_file.write_text(ts_original, encoding="utf-8")
+
+    storage = FilesystemStorage(project)
+    storage.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Shop",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(
+                source="shop.py:2",
+                symbol="shop.py::buy",
+            ),
+            content="Handles purchases.",
+        )
+    )
+    storage.write_element(
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Cart",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(
+                source="cart.ts:1",
+                symbol="cart.ts::checkout",
+            ),
+            content="Handles cart checkout.",
+        )
+    )
+
+    # Without consent (default, False, negative answer, or explicit refusal),
+    # customer source files remain completely untouched.
+    for kwargs in (
+        {},
+        {"consent": False},
+        {"answer": "no"},
+        {"consent": False, "answer": "yes"},
+    ):
+        outcome = apply_marker_consent(storage, code, ["MOD-001", "MOD-002"], **kwargs)
+        assert outcome["consented"] is False
+        assert outcome["marked"] == []
+        assert outcome["files_modified"] == []
+        assert py_file.read_text(encoding="utf-8") == py_original
+        assert ts_file.read_text(encoding="utf-8") == ts_original
+
+    # Explicit affirmative answer adds valid, symbol-anchored @implements markers.
+    outcome = apply_marker_consent(storage, code, ["MOD-001", "MOD-002"], answer="yes")
+    assert outcome["consented"] is True
+    assert set(outcome["files_modified"]) == {"cart.ts", "shop.py"}
+    py_marked = py_file.read_text(encoding="utf-8")
+    ts_marked = ts_file.read_text(encoding="utf-8")
+    ast.parse(py_marked)
+    py_markers = scan_comment_markers(py_marked)
+    ts_markers = scan_comment_markers(ts_marked)
+    assert [
+        (m.element_id, resolve_marker_symbol(py_marked, m.line)) for m in py_markers
+    ] == [("MOD-001", "buy")]
+    assert [
+        (m.element_id, resolve_marker_symbol(ts_marked, m.line)) for m in ts_markers
+    ] == [("MOD-002", "checkout")]
+
+    # Re-applying with consent=True is idempotent and does not duplicate markers.
+    repeat = apply_marker_consent(storage, code, ["MOD-001", "MOD-002"], consent=True)
+    assert repeat["consented"] is True
+    assert repeat["marked"] == []
+    assert repeat["files_modified"] == []
+    assert {s["reason"] for s in repeat["skipped"]} == {"already_marked"}
+    assert py_file.read_text(encoding="utf-8") == py_marked
+    assert ts_file.read_text(encoding="utf-8") == ts_marked
+
+    # 2. run_open_core_reengineer leaves files untouched unless add_markers=True.
+    run_proj = tmp_path / "run_proj"
+    run_proj.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        run_proj / "methodology.yaml",
+    )
+    run_code = tmp_path / "run_code"
+    run_code.mkdir()
+    billing_py = run_code / "billing.py"
+    billing_original = "def create_invoice():\n    return 42\n"
+    billing_py.write_text(billing_original, encoding="utf-8")
+
+    async def analyst(_name, _context):
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Billing",
+                    "content": "Creates invoices.",
+                    "provenance_source": "billing.py:1",
+                }
+            ]
+        }
+
+    run_storage = FilesystemStorage(run_proj)
+    methodology = load_methodology(run_proj / "methodology.yaml")
+    with system_caller(run_proj):
+        no_consent = asyncio.run(
+            run_open_core_reengineer(
+                run_storage,
+                methodology,
+                run_code,
+                analyst,
+                str(run_proj),
+                phases=("structure",),
+                max_passes=1,
+            )
+        )
+    assert no_consent["markers"]["consented"] is False
+    assert billing_py.read_text(encoding="utf-8") == billing_original
+
+    with system_caller(run_proj):
+        with_consent = asyncio.run(
+            run_open_core_reengineer(
+                run_storage,
+                methodology,
+                run_code,
+                analyst,
+                str(run_proj),
+                phases=("structure",),
+                max_passes=1,
+                add_markers=True,
+            )
+        )
+    assert with_consent["markers"]["consented"] is True
+    assert with_consent["markers"]["files_modified"] == ["billing.py"]
+    billing_marked = billing_py.read_text(encoding="utf-8")
+    ast.parse(billing_marked)
+    billing_markers = scan_comment_markers(billing_marked)
+    assert len(billing_markers) == 1
+    assert (
+        resolve_marker_symbol(billing_marked, billing_markers[0].line)
+        == "create_invoice"
+    )
+
+    # 3. CLI flag --add-markers gates marker insertion on core-only and queued routes.
+    cli_proj = tmp_path / "cli_proj"
+    cli_proj.mkdir()
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        cli_proj / "methodology.yaml",
+    )
+    cli_code = tmp_path / "cli_code"
+    cli_code.mkdir()
+    orders_py = cli_code / "orders.py"
+    orders_original = "def place_order():\n    return 'ok'\n"
+    orders_py.write_text(orders_original, encoding="utf-8")
+
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+    monkeypatch.setattr("src.extensions.registry._registered", {})
+    monkeypatch.setattr("src.extensions.registry._discovery_attempted", True)
+    monkeypatch.setattr("src.cli.commands_agents.agent_runtime_present", lambda: False)
+    monkeypatch.setattr(
+        "src.cli.commands_agents.require_usable_model_pool", lambda *a, **kw: None
+    )
+
+    class _OrdersProvider(LLMProvider):
+        def supports_tools(self):
+            return False
+
+        async def complete(
+            self, messages, tools=None, temperature=0.7, max_tokens=4096
+        ):
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "elements": [
+                            {
+                                "aspect": "modules",
+                                "element_type": "module",
+                                "title": "Orders",
+                                "content": "Places orders.",
+                                "provenance_source": "orders.py:1",
+                            }
+                        ]
+                    }
+                )
+            )
+
+    with patch(
+        "src.agents.tools._get_provider_for_project", return_value=_OrdersProvider()
+    ):
+        default_run = CliRunner().invoke(
+            cli,
+            [
+                "reengineer",
+                str(cli_code),
+                "-p",
+                str(cli_proj),
+                "--phases",
+                "structure",
+                "--json",
+            ],
+            env={"SPEC_EDITOR_QUIET": "1"},
+        )
+        assert default_run.exit_code in (0, 2), default_run.output
+        assert orders_py.read_text(encoding="utf-8") == orders_original
+
+        consented_run = CliRunner().invoke(
+            cli,
+            [
+                "reengineer",
+                str(cli_code),
+                "-p",
+                str(cli_proj),
+                "--phases",
+                "structure",
+                "--add-markers",
+                "--json",
+            ],
+            env={"SPEC_EDITOR_QUIET": "1"},
+        )
+        assert consented_run.exit_code in (0, 2), consented_run.output
+        orders_marked = orders_py.read_text(encoding="utf-8")
+        assert "@implements" in orders_marked
+        ast.parse(orders_marked)
+
+    # Queued/plugin route forwards add_markers only when --add-markers is passed.
+    queued_payloads: list[dict] = []
+
+    def fake_system_cmd(arguments: dict) -> dict:
+        cmd = arguments.get("command")
+        if cmd == "worker_start":
+            return {"status": "ok", "started": True}
+        if cmd == "enqueue_task":
+            queued_payloads.append(dict(arguments.get("payload") or {}))
+            return {"status": "ok", "task_id": "t-1"}
+        return {"status": "ok"}
+
+    monkeypatch.setattr("src.cli.commands_agents.agent_runtime_present", lambda: True)
+    monkeypatch.setattr(
+        "src.cli.commands_agents._require_reengineer_agent", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        "src.cli.commands_agents.wait_for_project_mcp", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        "src.cli.commands_agents._wait_for_task",
+        lambda *a, **kw: {"status": "ok", "written": [], "merged": []},
+    )
+    monkeypatch.setattr(
+        "src.cli.commands_agents._finish_reengineer", lambda *a, **kw: None
+    )
+
+    with patch(
+        "src.mcp.system_tools.handle_system_command", side_effect=fake_system_cmd
+    ):
+        res_without = CliRunner().invoke(
+            cli,
+            ["reengineer", str(cli_code), "-p", str(cli_proj), "--phases", "structure"],
+            env={"SPEC_EDITOR_QUIET": "1"},
+        )
+        assert res_without.exit_code == 0, res_without.output
+        res_with = CliRunner().invoke(
+            cli,
+            [
+                "reengineer",
+                str(cli_code),
+                "-p",
+                str(cli_proj),
+                "--phases",
+                "structure",
+                "--add-markers",
+            ],
+            env={"SPEC_EDITOR_QUIET": "1"},
+        )
+        assert res_with.exit_code == 0, res_with.output
+
+    assert len(queued_payloads) == 2
+    assert "add_markers" not in queued_payloads[0]
+    assert queued_payloads[1].get("add_markers") is True
+
+
+@verifies("COM-2655.find_stack_items", "COM-2655")
+def test_reengineer_plain_node_routes_found(tmp_path):
+    """A plain Node HTTP server with three path-and-method checks yields routes found 3."""
+    from src.agents.reengineer_coverage import found_counts, found_items
+
+    code = tmp_path / "node_app"
+    (code / "server").mkdir(parents=True)
+    (code / "server" / "index.js").write_text(
+        "const http = require('http');\n"
+        "http.createServer((req, res) => {\n"
+        "  const url = new URL(req.url, 'http://localhost');\n"
+        "  const path = url.pathname;\n"
+        "  if (path === '/api/users' && req.method === 'GET') { return res.end('ok'); }\n"
+        "  if (req.method === 'POST' && path === '/api/orders') { return res.end('ok'); }\n"
+        "  if (url.pathname.startsWith('/api/items/') && req.method === 'DELETE') { return res.end('ok'); }\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (code / "server" / "index.test.js").write_text(
+        "if (path === '/api/ignored' && req.method === 'GET') {}\n",
+        encoding="utf-8",
+    )
+
+    items = found_items(code)
+    counts = found_counts(code)
+    assert counts["routes"] == 3
+    assert items["routes"] == ["server/index.js"] * 3
+
+
+@verifies("COM-2655.find_stack_items", "COM-2655")
+def test_reengineer_sql_create_table_entities_found(tmp_path):
+    """Two SQL CREATE TABLE statements in migration and code files yield entities found 2."""
+    from src.agents.reengineer_coverage import found_counts, found_items
+
+    code = tmp_path / "sql_app"
+    (code / "migrations").mkdir(parents=True)
+    (code / "server").mkdir(parents=True)
+    (code / "migrations" / "001_init.sql").write_text(
+        "CREATE TABLE IF NOT EXISTS users (\n"
+        "  id INTEGER PRIMARY KEY,\n"
+        "  email TEXT NOT NULL\n"
+        ");\n",
+        encoding="utf-8",
+    )
+    (code / "server" / "db.js").write_text(
+        "function init(db) {\n"
+        "  db.exec(`CREATE TABLE orders (id TEXT PRIMARY KEY, user_id INTEGER)`);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (code / "server" / "db.test.js").write_text(
+        "db.exec('CREATE TABLE test_only (id INT)');\n",
+        encoding="utf-8",
+    )
+
+    items = found_items(code)
+    counts = found_counts(code)
+    assert counts["entities"] == 2
+    assert sorted(items["entities"]) == ["migrations/001_init.sql", "server/db.js"]
+
+
+@verifies("COM-2985.format_coverage_line", "COM-2985")
+def test_reengineer_coverage_line_unrecognised_stack(tmp_path):
+    """An unrecognised stack reports that on the coverage line instead of zero found."""
+    from src.agents.reengineer_coverage import coverage, format_coverage_line
+    from src.cli.commands_agents import _coverage_text, _reengineer_outcome
+
+    code = tmp_path / "rust_app"
+    (code / "src").mkdir(parents=True)
+    (code / "src" / "main.rs").write_text(
+        'fn main() { println!("hello"); }\n', encoding="utf-8"
+    )
+
+    cov = coverage(code, [])
+    assert cov["stack_recognised"] is False
+    line = format_coverage_line(cov)
+    assert "unrecognised stack" in line
+    assert "0/0" not in line
+    assert _coverage_text(cov) == line
+
+    outcome = _reengineer_outcome(
+        "T-1", {"status": "partial", "reason": "done", "coverage": cov}
+    )
+    assert "coverage (modelled/found): unrecognised stack" in outcome["message"]
+    assert "routes 0/0" not in outcome["message"]
+    assert "entities 0/0" not in outcome["message"]
+
+    # Recognised stack still formats modelled/found counts normally.
+    node_code = tmp_path / "node_app"
+    (node_code / "server").mkdir(parents=True)
+    (node_code / "server" / "index.js").write_text(
+        "if (path === '/api/ping' && req.method === 'GET') {}\n",
+        encoding="utf-8",
+    )
+    node_cov = coverage(node_code, [])
+    assert node_cov["stack_recognised"] is True
+    node_line = format_coverage_line(node_cov)
+    assert "routes 0/1" in node_line
+    assert "unrecognised stack" not in node_line
+
+
+@verifies(
+    "COM-2994.build_quality_gap_pass_task",
+    "COM-2994.quality_metrics_progress",
+    "COM-2994",
+)
+def test_reengineer_repeated_run_quality_gap_pass(tmp_path):
+    """A repeated reengineer run on a project with coverage met and endpoints
+    without entity links runs a quality-gap pass naming that gap without
+    deleting existing elements, raises that metric after the pass, and stops
+    when a pass leaves every E1 metric unchanged or the pass budget ends."""
+    import asyncio
+
+    from src.agents.open_core_analysis import run_open_core_reengineer
+    from src.agents.reengineer_coverage import (
+        build_quality_gap_pass_task,
+        end_reason,
+        quality_metrics_progress,
+        reengineer_quality_metrics,
+    )
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
+    from src.storage.models import (
+        Element,
+        ElementStatus,
+        Provenance,
+        RelationshipEntry,
+    )
+
+    # 1. Unit checks for quality_metrics_progress, build_quality_gap_pass_task, end_reason.
+    base_metrics = {
+        "unlinked_elements": 0,
+        "graph_components": 1,
+        "largest_component_share": 1.0,
+        "non_field_cross_aspect_share": 1.0,
+        "steps_linked_to_screen_or_endpoint": None,
+        "screens_linked_to_endpoint": None,
+        "endpoints_linked_to_module": 1.0,
+        "endpoints_linked_to_entity": 0.0,
+        "modules_linked_to_entity": 1.0,
+        "code_ref_valid_share": 1.0,
+        "source_files_named_share": 1.0,
+        "recent_commits_named_share": None,
+    }
+    improved_metrics = {**base_metrics, "endpoints_linked_to_entity": 0.5}
+    perfect_metrics = {**base_metrics, "endpoints_linked_to_entity": 1.0}
+
+    assert quality_metrics_progress(base_metrics, base_metrics) is False
+    assert quality_metrics_progress(base_metrics, improved_metrics) is True
+    assert quality_metrics_progress(improved_metrics, base_metrics) is False
+    assert (
+        quality_metrics_progress(
+            {**base_metrics, "unlinked_elements": 2},
+            {**base_metrics, "unlinked_elements": 1},
+        )
+        is True
+    )
+
+    task_text = build_quality_gap_pass_task(base_metrics)
+    assert "endpoints linked to an entity" in task_text
+    assert "0.0%" in task_text
+    assert "Delete nothing" in task_text
+    assert build_quality_gap_pass_task(perfect_metrics) == ""
+
+    assert end_reason({}, 1, 5, quality_metrics=base_metrics) == ""
+    assert (
+        end_reason(
+            {},
+            2,
+            5,
+            quality_metrics=improved_metrics,
+            previous_quality_metrics=base_metrics,
+        )
+        == ""
+    )
+    stalled_reason = end_reason(
+        {},
+        3,
+        5,
+        quality_metrics=improved_metrics,
+        previous_quality_metrics=improved_metrics,
+    )
+    assert stalled_reason.startswith("quality metrics: no progress,")
+    assert "endpoints linked to an entity" in stalled_reason
+    budget_reason = end_reason(
+        {},
+        5,
+        5,
+        quality_metrics=improved_metrics,
+        previous_quality_metrics=base_metrics,
+    )
+    assert budget_reason.startswith("quality metrics: pass budget of 5 spent,")
+    assert end_reason({}, 2, 5, quality_metrics=perfect_metrics) == "coverage met"
+
+    # 2. End-to-end repeated run via run_open_core_reengineer.
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "api.py").write_text(
+        '@app.get("/orders")\n'
+        "def list_orders():\n"
+        "    return []\n\n"
+        '@app.post("/orders")\n'
+        "def create_order():\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    (code / "models.py").write_text(
+        "class Order(Base):\n    id = 1\n",
+        encoding="utf-8",
+    )
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "project.yaml").write_text("key: qgap\nid: qgap\n", encoding="utf-8")
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        project / "methodology.yaml",
+    )
+    methodology = load_methodology(project / "methodology.yaml")
+    store = FilesystemStorage(project)
+
+    store.write_element(
+        Element(
+            id="SRC-001",
+            aspect="sources",
+            element_type="source",
+            title="Reengineer: code",
+            status=ElementStatus.CONFIRMED,
+            content="Source codebase",
+        )
+    )
+    store.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(
+                source="api.py:1", sources=["api.py:1", "models.py:1"]
+            ),
+            relationships={
+                "operates_on": [RelationshipEntry(target="ENT-001", role="operates_on")]
+            },
+            content="Orders module",
+        )
+    )
+    store.write_element(
+        Element(
+            id="ENT-001",
+            aspect="data_entities",
+            element_type="entity",
+            title="Order",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="models.py:1", sources=["models.py:1"]),
+            content="Order entity",
+        )
+    )
+    store.write_element(
+        Element(
+            id="API-001",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="GET /orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="api.py:1", sources=["api.py:1"]),
+            relationships={
+                "implements": [RelationshipEntry(target="MOD-001", role="implements")]
+            },
+            content="List orders",
+        )
+    )
+    store.write_element(
+        Element(
+            id="API-002",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="POST /orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="api.py:5", sources=["api.py:5"]),
+            relationships={
+                "implements": [RelationshipEntry(target="MOD-001", role="implements")]
+            },
+            content="Create order",
+        )
+    )
+
+    before_elements = [store.read_element(s.id) for s in store.list_all()]
+    before_ids = {e.id for e in before_elements}
+    before_quality = reengineer_quality_metrics(code, before_elements)
+    assert before_quality["endpoints_linked_to_entity"] == 0.0
+    assert before_quality["endpoints_linked_to_module"] == 1.0
+    assert before_quality["source_files_named_share"] == 1.0
+
+    prompts: list[tuple[str, str]] = []
+
+    async def analyst(_name, context):
+        text = context["source_text"]
+        phase = text.split("Model this code. Phase ")[1].split(":")[0]
+        prompts.append((phase, text))
+        if phase == "api":
+            return {"elements": []}
+        if len(prompts) == 2:
+            # First quality_gaps pass links one endpoint (API-001) to ENT-001.
+            res = await context["call_tool"](
+                "add_relationship",
+                {
+                    "source_id": "ENT-001",
+                    "rel_type": "tested_by",
+                    "target_id": "API-001",
+                },
+            )
+            assert res["status"] == "ok", res
+            return {"elements": []}
+        # Second quality_gaps pass leaves all E1 metrics unchanged -> run must stop.
+        return {"elements": []}
+
+    with system_caller(project):
+        result = asyncio.run(
+            run_open_core_reengineer(
+                store,
+                methodology,
+                code,
+                analyst,
+                str(project),
+                phases=("api",),
+                max_passes=5,
+            )
+        )
+
+    assert result["status"] == "ok", result
+    assert result["passes"] == 3, result
+    assert [p for p, _ in prompts] == ["api", "quality_gaps", "quality_gaps"]
+
+    pass2_header = prompts[1][1].split("--- ")[0]
+    assert "endpoints linked to an entity" in pass2_header
+    assert "0.0%" in pass2_header
+    assert "API-001" in pass2_header and "API-002" in pass2_header
+    assert "Delete nothing" in pass2_header
+
+    pass3_header = prompts[2][1].split("--- ")[0]
+    assert "endpoints linked to an entity" in pass3_header
+    assert "50.0%" in pass3_header
+    assert "API-002" in pass3_header
+
+    assert result["end_reason"].startswith("quality metrics: no progress,")
+    assert "endpoints linked to an entity" in result["end_reason"]
+    assert result["quality_metrics"]["endpoints_linked_to_entity"] == pytest.approx(0.5)
+
+    after_elements = [store.read_element(s.id) for s in store.list_all()]
+    assert before_ids <= {e.id for e in after_elements}
+    after_quality = reengineer_quality_metrics(code, after_elements)
+    assert after_quality["endpoints_linked_to_entity"] == pytest.approx(0.5)
+
+
+@verifies(
+    "COM-2992.compute_reengineer_quality",
+    "COM-2992",
+    "COM-2821.print_reengineer_closing",
+)
+def test_reengineer_quality_metrics_summary_and_journal(tmp_path, capsys):
+    """compute_reengineer_quality, print_reengineer_closing and _summary_lines
+    compute and print every E1 quality metric with expected values and record
+    one reengineer/quality journal event containing all of them."""
+    from src.agents.reengineer_coverage import (
+        REENGINEER_QUALITY_KIND,
+        compute_reengineer_quality,
+    )
+    from src.cli.commands_agents import _summary_lines, print_reengineer_closing
+    from src.storage.models import Element, ElementStatus, Provenance, RelationshipEntry
+
+    code = tmp_path / "code"
+    (code / "src" / "ui").mkdir(parents=True)
+    (code / "tests").mkdir(parents=True)
+    (code / "src" / "orders.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (code / "src" / "api.py").write_text("r = 1\ns = 2\n", encoding="utf-8")
+    (code / "src" / "ui" / "Orders.tsx").write_text(
+        "export const Orders = () => null;\nexport const Row = () => null;\n",
+        encoding="utf-8",
+    )
+    (code / "src" / "unused.py").write_text("u = 1\nv = 2\n", encoding="utf-8")
+    (code / "tests" / "test_orders.py").write_text("assert True\n", encoding="utf-8")
+    (code / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(code), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    _git("init")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test User")
+    _git(
+        "add",
+        "src/orders.py",
+        "src/api.py",
+        "src/ui/Orders.tsx",
+        "tests/test_orders.py",
+    )
+    _git("commit", "-m", "modelled code")
+    _git("add", "src/unused.py")
+    _git("commit", "-m", "unmodelled code")
+    _git("add", "README.md")
+    _git("commit", "-m", "docs only")
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "project.yaml").write_text("key: demo\nid: demo\n", encoding="utf-8")
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        project / "methodology.yaml",
+    )
+    store = FilesystemStorage(project)
+    elements = [
+        Element(
+            id="SRC-001",
+            aspect="sources",
+            element_type="source",
+            title="Reengineer: code",
+            status=ElementStatus.CONFIRMED,
+            content="Source codebase",
+        ),
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/orders.py:1"),
+            relationships={
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="operates on orders")
+                ]
+            },
+            content="Orders module",
+        ),
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Billing",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:2"),
+            content="Billing module without entity link",
+        ),
+        Element(
+            id="ENT-001",
+            aspect="data_entities",
+            element_type="entity",
+            title="Order",
+            status=ElementStatus.REVIEWED,
+            children=["FIE-001"],
+            provenance=Provenance(source="src/orders.py:2"),
+            content="Order entity",
+        ),
+        Element(
+            id="FIE-001",
+            aspect="data_entities",
+            element_type="field",
+            title="Amount",
+            status=ElementStatus.REVIEWED,
+            parent="ENT-001",
+            provenance=Provenance(source="src/orders.py:3"),
+            content="Order amount field",
+        ),
+        Element(
+            id="END-001",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="POST /orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:1"),
+            relationships={
+                "implements": [
+                    RelationshipEntry(target="MOD-001", role="implemented by orders")
+                ],
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="creates order")
+                ],
+            },
+            content="Create order endpoint",
+        ),
+        Element(
+            id="END-002",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="GET /billing",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:2"),
+            relationships={
+                "implements": [
+                    RelationshipEntry(target="MOD-002", role="implemented by billing")
+                ]
+            },
+            content="Billing endpoint without entity link",
+        ),
+        Element(
+            id="SCR-001",
+            aspect="user_interface",
+            element_type="screen",
+            title="Orders Screen",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:1"),
+            relationships={
+                "uses": [RelationshipEntry(target="END-001", role="calls create order")]
+            },
+            content="Orders screen",
+        ),
+        Element(
+            id="SCR-002",
+            aspect="user_interface",
+            element_type="screen",
+            title="Orphan Screen",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:99"),
+            content="Screen with no links and invalid line ref",
+        ),
+        Element(
+            id="STP-001",
+            aspect="user_scenarios",
+            element_type="step",
+            title="Place order",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:2"),
+            relationships={
+                "interacts_with": [
+                    RelationshipEntry(target="SCR-001", role="uses orders screen")
+                ]
+            },
+            content="Step linked to screen",
+        ),
+        Element(
+            id="STP-002",
+            aspect="user_scenarios",
+            element_type="step",
+            title="Review confirmation",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/orders.py:1"),
+            relationships={
+                "follows": [
+                    RelationshipEntry(target="STP-001", role="follows place order")
+                ]
+            },
+            content="Step linked only within user_scenarios",
+        ),
+    ]
+    for el in elements:
+        store.write_element(el)
+
+    quality = compute_reengineer_quality(code, elements)
+    assert quality["total_elements"] == 10
+    assert quality["elements_without_any_link"] == 1
+    assert quality["graph_components"] == 3
+    assert quality["largest_component_size"] == 7
+    assert quality["largest_component_share"] == pytest.approx(0.7)
+    assert quality["non_field_cross_aspect"] == {
+        "linked": 7,
+        "total": 9,
+        "share": pytest.approx(7 / 9),
+    }
+    assert quality["steps_to_screen_or_endpoint"] == {
+        "linked": 1,
+        "total": 2,
+        "share": 0.5,
+    }
+    assert quality["screens_to_endpoint"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert quality["endpoints_to_module"] == {"linked": 2, "total": 2, "share": 1.0}
+    assert quality["endpoints_to_entity"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert quality["modules_to_entity"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert quality["valid_code_refs"] == {"valid": 9, "total": 10, "share": 0.9}
+    assert quality["source_files_named"]["named"] == 3
+    assert quality["source_files_named"]["total"] == 4
+    assert quality["source_files_named"]["unnamed"] == 1
+    assert quality["source_files_named"]["share"] == pytest.approx(0.75)
+    assert quality["recent_commits_named"] == {"named": 1, "total": 2, "share": 0.5}
+
+    print_reengineer_closing(str(code), str(project), threshold=0.5)
+    closing_out = capsys.readouterr().out
+    expected_lines = (
+        "elements without any link: 1",
+        "graph components: 3 (largest: 70%, 7 of 10)",
+        "non-field elements linked to another aspect: 7 of 9 (78%)",
+        "steps linked to screen or endpoint: 1 of 2 (50%)",
+        "screens linked to endpoint: 1 of 2 (50%)",
+        "endpoints linked to module: 2 of 2 (100%)",
+        "endpoints linked to entity: 1 of 2 (50%)",
+        "modules linked to entity: 1 of 2 (50%)",
+        "valid code references: 9 of 10 (90%)",
+        "source files named by model: 3 of 4 (75%)",
+        "recent code commits named by model: 1 of 2 (50%)",
+    )
+    for expected in expected_lines:
+        assert expected in closing_out, f"missing {expected!r} in:\n{closing_out}"
+
+    summary_text = "\n".join(
+        _summary_lines(str(project), {"code_dir": str(code), "coverage": {}})
+    )
+    for expected in expected_lines:
+        assert expected in summary_text, f"missing {expected!r} in:\n{summary_text}"
+
+    events = list(JournalReader(project).iter_events(kinds=[REENGINEER_QUALITY_KIND]))
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["total_elements"] == 10
+    assert payload["elements_without_any_link"] == 1
+    assert payload["graph_components"] == 3
+    assert payload["largest_component_size"] == 7
+    assert payload["largest_component_share"] == pytest.approx(0.7)
+    assert payload["non_field_cross_aspect"] == {
+        "linked": 7,
+        "total": 9,
+        "share": pytest.approx(7 / 9),
+    }
+    assert payload["steps_to_screen_or_endpoint"] == {
+        "linked": 1,
+        "total": 2,
+        "share": 0.5,
+    }
+    assert payload["screens_to_endpoint"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert payload["endpoints_to_module"] == {"linked": 2, "total": 2, "share": 1.0}
+    assert payload["endpoints_to_entity"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert payload["modules_to_entity"] == {"linked": 1, "total": 2, "share": 0.5}
+    assert payload["valid_code_refs"] == {"valid": 9, "total": 10, "share": 0.9}
+    assert payload["source_files_named"] == {
+        "named": 3,
+        "total": 4,
+        "unnamed": 1,
+        "share": pytest.approx(0.75),
+    }
+    assert payload["recent_commits_named"] == {"named": 1, "total": 2, "share": 0.5}

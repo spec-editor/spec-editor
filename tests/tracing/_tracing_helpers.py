@@ -307,7 +307,7 @@ def _run_op_burst(monkeypatch, tmp_path):
     burst = 100_000
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(tracing, "_process_project", tmp_path)
-    monkeypatch.setattr(tracing, "_OP_EVENT_RATE_CAP", burst + 10_000)
+    monkeypatch.setattr(tracing, "_OP_EVENT_RATE_CAP", burst)
     monkeypatch.setattr(tracing, "_rate_window", [0.0, 0, False])
     # A writer of this test's own, so the batches it writes can be observed.
     monkeypatch.setattr(tracing, "_op_event_queue", queue.Queue())
@@ -467,18 +467,14 @@ def _smoke_entry_modules() -> list[str]:
 
 def _count_record_builds(monkeypatch) -> list[str]:
     """Count every entry into the record builders (span, end event, event recorder)."""
-    import threading
-
     from src import tracing
 
-    owner_thread = threading.get_ident()
     calls: list[str] = []
     for name in ("start_span", "finish_operation_event", "emit_op_event"):
         real = getattr(tracing, name)
 
         def counting(*args, _real=real, _name=name, **kwargs):
-            if threading.get_ident() == owner_thread:
-                calls.append(_name)
+            calls.append(_name)
             return _real(*args, **kwargs)
 
         monkeypatch.setattr(tracing, name, counting)

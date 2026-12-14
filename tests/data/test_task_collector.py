@@ -167,6 +167,7 @@ def test_metrics_the_log_does_not_report_stay_none_not_zero():
         "edits": None,
         "files_changed": None,
         "subagents": None,
+        "policy_hook_refusals": None,
         "cache_read_tokens": None,
         "fresh_prompt_tokens": None,
     }
@@ -543,3 +544,96 @@ def test_task_done_outcome_success():
     records = stored_records(state)
     assert len(records) == 1
     assert records[0].outcome is Outcome.SUCCESS
+
+
+@verifies("COM-2959")
+def test_policy_hook_refusals_in_run_metrics(tmp_path):
+    import json
+
+    from src.providers.codex_subscription_client import CodexSubscriptionClient
+    from src.providers.codex_tool_policy_hook import is_policy_hook_validation_refusal
+
+    assert is_policy_hook_validation_refusal(
+        "Coder policy could not be validated during shell_router: timed out"
+    )
+    assert not is_policy_hook_validation_refusal(
+        "Command is excluded by the configured coder policy"
+    )
+
+    assert run_log_metrics({})["policy_hook_refusals"] is None
+    assert run_log_metrics({"policy_hook_refusals": 0})["policy_hook_refusals"] == 0
+    assert run_log_metrics({"policy_hook_refusals": 3})["policy_hook_refusals"] == 3
+
+    nested_done = record_from_event(
+        _ev(
+            1,
+            "task/done",
+            {
+                "task_id": "T-2959-1",
+                "attempt": 1,
+                "status": "ok",
+                "run_log": {"edits": 1, "policy_hook_refusals": 2},
+            },
+        )
+    )
+    assert nested_done is not None
+    assert nested_done.policy_hook_refusals == 2
+
+    top_level_codex = record_from_event(
+        _ev(
+            2,
+            "task/failed",
+            {
+                "task_id": "T-2959-2",
+                "attempt": 1,
+                "run_log": "/tmp/run.jsonl",
+                "policy_hook_refusals": 4,
+            },
+        )
+    )
+    assert top_level_codex is not None
+    assert top_level_codex.policy_hook_refusals == 4
+
+    collector = TaskRecordCollector()
+    collector.observe(
+        _ev(3, "run/start", {"task_id": "T-2959-3", "attempt": 1, "role": "coder"})
+    )
+    collector.observe(
+        _ev(
+            4,
+            "run/end",
+            {
+                "task_id": "T-2959-3",
+                "attempt": 1,
+                "run_log": {"num_turns": 5, "policy_hook_refusals": 0},
+            },
+        )
+    )
+    stored = collector.store.get("T-2959-3", 1)
+    assert stored is not None
+    assert stored.policy_hook_refusals == 0
+
+    client = CodexSubscriptionClient(
+        tmp_path, account_id="default", home=tmp_path / "home"
+    )
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text("{}", encoding="utf-8")
+    policy_path.with_suffix(".audit").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {"tool": "Bash", "denied": True, "validation_refusal": False}
+                ),
+                json.dumps(
+                    {"tool": "Bash", "denied": True, "validation_refusal": True}
+                ),
+                json.dumps(
+                    {"tool": "Bash", "denied": True, "validation_refusal": True}
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    client._policy_path = policy_path
+    assert client.policy_hook_refusals == 2

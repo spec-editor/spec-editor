@@ -3,9 +3,11 @@
 /**
  * The header actions of the main page: while the server names a newer version,
  * «Update available» takes the place of the bug report action — or that same
- * place, first among the actions, when no extension registered one.
+ * place, first among the actions, when no extension registered one. In the free
+ * version without a newer release, «Support spec-editor» holds that slot.
  *
  * @implements WID-162
+ * @implements WID-163
  * @implements WID-027
  */
 import { Fragment, useState } from "react";
@@ -13,8 +15,10 @@ import { createPortal } from "react-dom";
 import { AccessibleModal } from "@/components/ui/AccessibleModal";
 import { Button } from "@/components/ui";
 import { uiText } from "@/config/uiPresentation";
+import { usePluginsReady } from "@/shell/pluginLoader";
 import { isReportBugAction } from "@/shell/registry";
 import type { HeaderActionComponent } from "@/shell/types";
+import { SupportSpecEditor } from "./SupportSpecEditor";
 import { useWebUpdate, type UpdateStatus } from "./useWebUpdate";
 
 const PROGRESS: Partial<Record<UpdateStatus["state"], string>> = {
@@ -24,12 +28,15 @@ const PROGRESS: Partial<Record<UpdateStatus["state"], string>> = {
 };
 
 // @implements WID-162.show_update_button
+// @implements WID-163.render_support_control
 export function HeaderActions({ actions }: { actions: HeaderActionComponent[] }) {
   const update = useWebUpdate();
+  const pluginsReady = usePluginsReady();
   const [open, setOpen] = useState(false);
   const available = !!(update.status?.newer || update.target);
 
   const items = actions.map((Action, i) => <Action key={i} />);
+  const reportAt = actions.findIndex(isReportBugAction);
   if (available) {
     const button = (
       <Fragment key="update">
@@ -51,8 +58,9 @@ export function HeaderActions({ actions }: { actions: HeaderActionComponent[] })
           )}
       </Fragment>
     );
-    const reportAt = actions.findIndex(isReportBugAction);
     items.splice(Math.max(reportAt, 0), reportAt < 0 ? 0 : 1, button);
+  } else if (reportAt < 0 && pluginsReady) {
+    items.splice(0, 0, <SupportSpecEditor key="support" />);
   }
   return (
     <>

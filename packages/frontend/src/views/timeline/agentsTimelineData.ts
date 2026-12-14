@@ -10,9 +10,12 @@
  * Data of the core Agents timeline (design × dynamic, tab «Agents»): turns
  * the journal into agent-run capsules and the detail fields of every placed
  * item, with core tools only (`journal_query` and the shell's element tree).
- * Only agent runs are items: `run/start`…`run/end` → a capsule coloured by
- * outcome. A run without `run/start` has no start time and is not an item;
- * deployments and incidents are not resolved here. A run with a
+ * Only agent runs are items: a run starts at `run/start` and ends at `run/end`,
+ * or at `run/aborted` (`aborted` with its reason), or — when neither exists —
+ * at `task/done` or `task/failed` of the same task; a run with none of those
+ * end events is drawn as `running` only while its loop is live, else up to its
+ * last event as `lost`. A run without `run/start` has no start time and is not
+ * an item; deployments and incidents are not resolved here. A run with a
  * `parent_run_id` is drawn as a subagent branch on its parent's capsule.
  * The session is `payload.session_id` when the run names one, else the
  * agent that ran it.
@@ -70,7 +73,19 @@ export interface AgentsTimelineData {
   details: Map<string, AgentsItemDetails>;
 }
 
-export const RUN_KINDS = ["run/start", "run/end", "llm/call-finished"] as const;
+// @implements WID-037
+export const RUN_KINDS = [
+  "run/start",
+  "run/end",
+  "run/aborted",
+  "task/done",
+  "task/failed",
+  "llm/call-finished",
+  "loop/started",
+  "loop/stopped",
+  "loop/down",
+  "loop/up",
+] as const;
 /** Everything the lanes are built from, in one window query (COM-464). */
 export const WINDOW_KINDS = [...RUN_KINDS];
 const WINDOW_PAGE_LIMIT = 200;
@@ -89,6 +104,15 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+function pidOf(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
 /** `run/end`'s `outcome`/`status` → the three outcome families the capsule
  * colours know (success / stopped_* / failed). */
 export function runOutcome(payload: Record<string, unknown> | undefined): string {
@@ -98,6 +122,17 @@ export function runOutcome(payload: Record<string, unknown> | undefined): string
   if (SUCCESS.has(value)) return "success";
   if (FAILED.has(value)) return "failed";
   return value;
+}
+
+function taskOutcome(kind: "task/done" | "task/failed", payload: Record<string, unknown>): string {
+  if (kind === "task/failed") {
+    const raw = text(payload.outcome) ?? text(payload.status);
+    if (!raw) return "failed";
+    const value = raw.toLowerCase();
+    if (FAILED.has(value) || SUCCESS.has(value)) return "failed";
+    return value.startsWith("stopped_") ? value : "failed";
+  }
+  return runOutcome(payload);
 }
 
 export function formatDuration(ms: number): string {
@@ -117,10 +152,17 @@ interface RunAcc {
   agent?: string;
   parent?: string;
   session?: string;
+  taskId?: string;
   label?: string;
   start?: number;
-  end?: number;
-  outcome?: string;
+  lastTs?: number;
+  loopPid?: number;
+  loopAlive?: boolean;
+  loopGone?: boolean;
+  replacedByLoopStart?: boolean;
+  runEnd?: { ts: number; outcome: string };
+  abortedEnd?: { ts: number; reason?: string };
+  taskEnd?: { ts: number; outcome: string };
   cost: number;
   model?: string;
   elements: Set<string>;
@@ -132,6 +174,9 @@ export interface BuildAgentsTimelineInput {
   /** Left edge of the window: a run that started before it is clipped here. */
   windowStart: number;
   now: number;
+  /** Live execution-loop pids (or predicate) when known to the caller (WID-037). */
+  liveLoopPids?: Iterable<number>;
+  isLoopPidAlive?: (pid: number) => boolean;
 }
 
 /** The selected element plus all its descendants, by the tree's `parent` links. */
@@ -150,17 +195,29 @@ export function scopeOfElement(selectedId: string, elements: readonly AgentsTime
   return scope;
 }
 
+// @implements WID-037
 export function buildAgentsTimeline({
   events,
-  elements = [],
-  windowStart,
+  elements: _elements = [],
+  windowStart: _windowStart,
   now,
+  liveLoopPids,
+  isLoopPidAlive,
 }: BuildAgentsTimelineInput): AgentsTimelineData {
-  const sorted = [...events].sort((a, b) => (parseTs(a.ts) ?? 0) - (parseTs(b.ts) ?? 0));
+  const livePids = liveLoopPids !== undefined ? new Set(liveLoopPids) : undefined;
+  const kindRank = (kind: string): number => (kind === "run/start" ? 0 : 1);
+  const sorted = [...events].sort(
+    (a, b) =>
+      (parseTs(a.ts) ?? 0) - (parseTs(b.ts) ?? 0) ||
+      (a.seq !== undefined && b.seq !== undefined ? a.seq - b.seq : 0) ||
+      kindRank(a.kind) - kindRank(b.kind),
+  );
   const details = new Map<string, AgentsItemDetails>();
 
   // ── Agent sessions: runs and their subagents ──
   const runs = new Map<string, RunAcc>();
+  const latestRunByTask = new Map<string, RunAcc>();
+  const downLoopPids = new Set<number>();
   const runOf = (id: string): RunAcc => {
     let acc = runs.get(id);
     if (!acc) {
@@ -170,32 +227,175 @@ export function buildAgentsTimeline({
     return acc;
   };
 
-  sorted.forEach((ev, index) => {
+  for (const ev of sorted) {
     const payload = ev.payload ?? {};
-    if (!ev.run_id) return;
+    const ts = parseTs(ev.ts);
+
+    if (ev.kind === "loop/stopped") {
+      const pid = pidOf(payload.pid ?? payload.loop_pid);
+      if (pid !== undefined) {
+        downLoopPids.add(pid);
+        for (const r of runs.values()) {
+          if (r.loopPid === pid && r.start !== undefined && (ts === undefined || ts >= r.start)) {
+            r.loopGone = true;
+          }
+        }
+      }
+      continue;
+    }
+    if (ev.kind === "loop/down") {
+      const pid = pidOf(payload.pid ?? payload.loop_pid);
+      if (pid !== undefined) downLoopPids.add(pid);
+      continue;
+    }
+    if (ev.kind === "loop/up" || ev.kind === "loop/heartbeat") {
+      const pid = pidOf(payload.pid ?? payload.loop_pid);
+      if (pid !== undefined) downLoopPids.delete(pid);
+      continue;
+    }
+    if (ev.kind === "loop/started" || ev.kind === "loop/restarted") {
+      const newPid = pidOf(payload.pid ?? payload.new_pid);
+      const oldPid = pidOf(payload.old_pid);
+      if (newPid !== undefined) downLoopPids.delete(newPid);
+      if (oldPid !== undefined) {
+        downLoopPids.add(oldPid);
+        for (const r of runs.values()) {
+          if (r.loopPid === oldPid && r.start !== undefined && (ts === undefined || ts >= r.start)) {
+            r.loopGone = true;
+          }
+        }
+      }
+      if (newPid !== undefined) {
+        for (const r of runs.values()) {
+          if (
+            r.loopPid !== undefined &&
+            r.loopPid !== newPid &&
+            r.start !== undefined &&
+            ts !== undefined &&
+            r.start < ts
+          ) {
+            r.replacedByLoopStart = true;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (ev.kind === "task/done" || ev.kind === "task/failed") {
+      const taskId = text(payload.task_id);
+      const target =
+        (ev.run_id ? runs.get(ev.run_id) : undefined) ??
+        (taskId ? latestRunByTask.get(taskId) : undefined);
+      if (target && ts !== undefined && (target.start === undefined || ts >= target.start)) {
+        for (const id of ev.elements ?? []) target.elements.add(id);
+        target.taskEnd ??= { ts, outcome: taskOutcome(ev.kind, payload) };
+      }
+      continue;
+    }
+
+    if (!ev.run_id) continue;
     const run = runOf(ev.run_id);
     run.agent ??= ev.agent ?? undefined;
     if (ev.parent_run_id) run.parent ??= ev.parent_run_id;
     for (const id of ev.elements ?? []) run.elements.add(id);
+    if (ts !== undefined) {
+      run.lastTs = run.lastTs === undefined ? ts : Math.max(run.lastTs, ts);
+    }
+    const evLoopPid = pidOf(payload.loop_pid);
+    if (evLoopPid !== undefined) run.loopPid ??= evLoopPid;
+    if (typeof payload.loop_alive === "boolean") run.loopAlive = payload.loop_alive;
+
     if (ev.kind === "run/start") {
-      run.start = parseTs(ev.ts);
-      run.label = text(payload.label) ?? text(payload.task_id) ?? run.label;
+      if (ts !== undefined) {
+        if (run.runEnd && run.runEnd.ts < ts) run.runEnd = undefined;
+        if (run.abortedEnd && run.abortedEnd.ts < ts) run.abortedEnd = undefined;
+        if (run.taskEnd && run.taskEnd.ts < ts) run.taskEnd = undefined;
+        run.lastTs = run.start !== undefined && run.start < ts ? ts : Math.max(run.lastTs ?? ts, ts);
+        run.start = ts;
+      }
+      if (evLoopPid !== undefined) {
+        run.loopPid = evLoopPid;
+        downLoopPids.delete(evLoopPid);
+      }
+      run.loopGone = false;
+      run.replacedByLoopStart = false;
+      const taskId = text(payload.task_id);
+      if (taskId) {
+        run.taskId = taskId;
+        latestRunByTask.set(taskId, run);
+      }
+      latestRunByTask.set(run.id, run);
+      run.label = text(payload.label) ?? taskId ?? run.label;
       run.session = text(payload.session_id) ?? run.session;
       run.model ??= text(payload.model);
     } else if (ev.kind === "run/end") {
-      run.end = parseTs(ev.ts);
-      run.outcome = runOutcome(payload);
+      if (ts !== undefined) {
+        run.runEnd = { ts, outcome: runOutcome(payload) };
+      }
+    } else if (ev.kind === "run/aborted") {
+      if (ts !== undefined) {
+        run.abortedEnd = { ts, reason: text(payload.reason) };
+      }
     } else if (ev.kind === "llm/call-finished") {
       const cost = Number(payload.cost_usd);
       if (Number.isFinite(cost)) run.cost += cost;
       run.model = text(payload.model) ?? run.model;
     }
-  });
+  }
 
-  const placedRun = (run: RunAcc) => {
+  const loopOwnerOf = (run: RunAcc): RunAcc => {
+    let current = run;
+    const seen = new Set<string>([run.id]);
+    while (
+      current.loopPid === undefined &&
+      current.loopAlive === undefined &&
+      !current.loopGone &&
+      current.parent &&
+      runs.has(current.parent) &&
+      !seen.has(current.parent)
+    ) {
+      seen.add(current.parent);
+      current = runs.get(current.parent)!;
+    }
+    return current;
+  };
+
+  const isRunLoopAlive = (run: RunAcc): boolean => {
+    const owner = loopOwnerOf(run);
+    const pid = owner.loopPid;
+    if (owner.loopGone || (pid !== undefined && downLoopPids.has(pid))) return false;
+    if (pid !== undefined) {
+      if (isLoopPidAlive) return isLoopPidAlive(pid);
+      if (livePids) return livePids.has(pid);
+      if (owner.loopAlive !== undefined) return owner.loopAlive;
+      if (owner.replacedByLoopStart) return false;
+      return true;
+    }
+    if (owner.loopAlive !== undefined) return owner.loopAlive;
+    return true;
+  };
+
+  const placedRun = (run: RunAcc): { start: number; end: number; outcome: string; reason?: string } => {
     const start = run.start!;
-    const end = run.end ?? Math.max(now, start);
-    return { start, end: Math.max(end, start), outcome: run.end === undefined ? "running" : (run.outcome ?? "success") };
+    if (run.runEnd) {
+      return { start, end: Math.max(run.runEnd.ts, start), outcome: run.runEnd.outcome };
+    }
+    if (run.abortedEnd) {
+      return {
+        start,
+        end: Math.max(run.abortedEnd.ts, start),
+        outcome: "aborted",
+        ...(run.abortedEnd.reason ? { reason: run.abortedEnd.reason } : {}),
+      };
+    }
+    if (run.taskEnd) {
+      return { start, end: Math.max(run.taskEnd.ts, start), outcome: run.taskEnd.outcome };
+    }
+    if (!isRunLoopAlive(run)) {
+      const last = run.lastTs ?? start;
+      return { start, end: Math.max(last, start), outcome: "lost" };
+    }
+    return { start, end: Math.max(now, start), outcome: "running" };
   };
   /** The capsule a subagent hangs from: its nearest ancestor present in the window. */
   const capsuleOf = (run: RunAcc): RunAcc => {
@@ -217,7 +417,15 @@ export function buildAgentsTimeline({
     if (parent !== run) {
       calls.set(parent.id, [
         ...(calls.get(parent.id) ?? []),
-        { id: run.id, start: span.start, end: span.end, outcome: span.outcome, label: run.label ?? run.agent ?? run.id, model: run.model },
+        {
+          id: run.id,
+          start: span.start,
+          end: span.end,
+          outcome: span.outcome,
+          ...(span.reason ? { reason: span.reason } : {}),
+          label: run.label ?? run.agent ?? run.id,
+          model: run.model,
+        },
       ]);
       continue;
     }
@@ -228,6 +436,7 @@ export function buildAgentsTimeline({
       start: span.start,
       end: span.end,
       outcome: span.outcome,
+      ...(span.reason ? { reason: span.reason } : {}),
       label: run.label ?? run.id,
       model: run.model,
     });
@@ -246,6 +455,7 @@ export function buildAgentsTimeline({
       who: run.agent,
       duration: formatDuration(capsule.end - capsule.start),
       outcome: capsule.outcome,
+      ...(capsule.reason ? { reason: capsule.reason } : {}),
       cost: cost > 0 ? formatCost(cost) : undefined,
       model: run.model,
       relatedIds: [...run.elements],
@@ -377,6 +587,7 @@ function logLine(ev: AgentsJournalEvent, formatModel: ModelFormatter, utc = fals
     text(p.text) ??
     text(p.tool) ??
     (ev.kind === "llm/call-finished" ? [formatModel(text(p.model)), p.cost_usd !== undefined ? formatCost(Number(p.cost_usd)) : undefined].filter(Boolean).join(" ") : undefined) ??
+    text(p.reason) ??
     text(p.status) ??
     text(p.outcome) ??
     (ev.elements ?? []).join(", ");

@@ -142,6 +142,7 @@ implements_module(
     "COM-235",
     "COM-978",
     "COM-1596",
+    "COM-3006",
     note="COM-2198 COM-2199; ).; @implements COM-2206: SOUL version belongs in config/version.; ). This is what fills the ``verify`` group of; ). Exactly one pair per pause.; ). Exactly one pair per trip.; ) — and every other; ):; ): per prefix, dirs removed and bytes freed.; ). ``routing/updated`` is also",
 )
 
@@ -546,6 +547,14 @@ KNOWN_KINDS: frozenset[str] = frozenset(
         # The owner picked a remedy for a plan that did not move after two
         # automatic retries: plan id, stall class, option (
         "plan/stall-remedy",
+        # One allowed change of a plan's state, taken by the transition gate:
+        # plan id, from/to states, the requesting rule and the triggering
+        # event — see delivery.plan_transition (
+        "plan/transition-recorded",
+        # One transition the gate refused: everything the record carries plus
+        # the refusal reason; the plan stays in its current state — see
+        # delivery.plan_transition (
+        "plan/transition-refused",
         # A stall/health rule met a superseded, cancelled or delivered plan and
         # left it alone: plan id, reason, rule — once per plan and rule, see
         # delivery.skip_dead_plan (

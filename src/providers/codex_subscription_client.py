@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -27,6 +28,7 @@ from src.providers.chatgpt_auth import (
     TokenSource,
 )
 from src.providers.chatgpt_subscription_provider import SubscriptionResponseError
+from src.providers.codex_tool_policy_hook import is_policy_hook_validation_refusal
 from src.providers.coding_limits import (
     CodingRunLimits,
     CodingRunStoppedError,
@@ -196,6 +198,7 @@ class CodexSubscriptionClient:
         self._last_activity: str = ""
         self._completed_calls = CompletedToolCalls()
         self._refusals = 0
+        self._policy_hook_refusals = 0
         self._model = ""
         self._prices: PriceTable | None = None
 
@@ -263,13 +266,14 @@ class CodexSubscriptionClient:
     @implements("COM-1819")
     def _journal_error(self, code: str, *, retried: bool) -> None:
         """"""
+        safe_code = _safe_error_code(code) or "app_server_error"
         emit_op_event(
             "codex/turn_failed",
             "warn",
             "codex_turn_failed",
             {
-                "error_class": error_class(code),
-                "code": code,
+                "error_class": error_class(safe_code),
+                "code": safe_code,
                 "task_id": self.task_id,
                 "account_id": self.account_id,
                 "retried": retried,
@@ -289,7 +293,7 @@ class CodexSubscriptionClient:
         with isolate_coding_op_events(self.workspace_path):
             return await self._run_once_isolated(task, model, effort, session_id)
 
-    @implements("REQ-512")
+    @implements("REQ-512", "COM-2958")
     async def _run_once_isolated(
         self, task: str, model: str, effort: str, session_id: str
     ) -> dict[str, Any]:
@@ -301,6 +305,7 @@ class CodexSubscriptionClient:
         self._model_calls, self._last_edit_call = 0, None
         self._last_progress_call, self._last_activity = None, ""
         self._completed_calls, self._refusals = CompletedToolCalls(), 0
+        self._policy_hook_refusals = 0
         self._model = model
         self._prices = PriceTable.load(self.project_path) if self.limits else None
         token = await asyncio.to_thread(self.tokens.access_token)
@@ -361,15 +366,27 @@ class CodexSubscriptionClient:
         env[RUNNER_DISPATCH_DIR_ENV] = str(dispatch_dir)
         try:
             if self.tool_policy is not None:
+                from src.providers.codex_tool_policy_hook import (
+                    derive_policy_hook_timeout,
+                    derive_shell_router_timeout,
+                )
+
+                policy_payload = dict(self.tool_policy)
+                if policy_payload.get("shell_router_timeout") is None:
+                    router_timeout = derive_shell_router_timeout(
+                        project=policy_payload.get("project") or self.project_path
+                    )
+                    policy_payload["shell_router_timeout"] = router_timeout
+                else:
+                    router_timeout = float(policy_payload["shell_router_timeout"])
+                hook_timeout = derive_policy_hook_timeout(router_timeout)
                 with atomic_write(
                     self.home / "coder-policy.json",
                     prefix=f"coder-policy-{os.getpid()}-",
                     suffix=".json",
                     replace=False,
                 ) as policy_path:
-                    policy_path.write_text(
-                        json.dumps(self.tool_policy), encoding="utf-8"
-                    )
+                    policy_path.write_text(json.dumps(policy_payload), encoding="utf-8")
                 self._policy_path = policy_path
                 env["SPEC_EDITOR_CODER_POLICY"] = str(policy_path)
                 hook = Path(__file__).with_name("codex_tool_policy_hook.py")
@@ -394,7 +411,7 @@ class CodexSubscriptionClient:
                 section = (
                     f'\n{start}\n[[hooks.PreToolUse]]\nmatcher = ".*"\n'
                     '[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
-                    f"command = {json.dumps(command)}\ntimeout = 10\n{end}\n"
+                    f"command = {json.dumps(command)}\ntimeout = {hook_timeout}\n{end}\n"
                 )
                 atomic_write_text(
                     config_path, existing.rstrip() + section, prefix=".policy-config-"
@@ -472,16 +489,21 @@ class CodexSubscriptionClient:
                     detect_changed_files, self.workspace_path, before
                 )
             )
+            audit = self._policy_audit()
+            policy_hook_refusals = max(
+                self._policy_hook_refusals,
+                sum(bool(item.get("validation_refusal")) for item in audit),
+            )
+            self._policy_hook_refusals = policy_hook_refusals
             return {
                 "output": self.final_answer(),
                 "files_changed": sorted(self._changed),
                 "usage": self._usage,
                 "tool_trace": self._trace,
                 "session_id": self.thread_id,
-                "policy_checks": len(self._policy_audit()),
-                "policy_denials": sum(
-                    bool(item.get("denied")) for item in self._policy_audit()
-                ),
+                "policy_checks": len(audit),
+                "policy_denials": sum(bool(item.get("denied")) for item in audit),
+                "policy_hook_refusals": policy_hook_refusals,
             }
         except BaseException:
             self._changed.update(
@@ -497,6 +519,7 @@ class CodexSubscriptionClient:
                 await asyncio.gather(dispatch_task, return_exceptions=True)
             shutil.rmtree(dispatch_dir, ignore_errors=True)
             if self._policy_path:
+                self._policy_hook_refusals = self.policy_hook_refusals
                 cleanup_run_policy_files(self._policy_path)
                 self._policy_path = None
 
@@ -808,7 +831,10 @@ class CodexSubscriptionClient:
                     word in json.dumps(item.get("error") or {}).lower()
                     for word in ("approval", "denied", "refused", "blocked")
                 )
-                shell_refused = is_shell_refusal(json.dumps(item, default=str))
+                item_blob = json.dumps(item, default=str)
+                if is_policy_hook_validation_refusal(item_blob):
+                    self._policy_hook_refusals += 1
+                shell_refused = is_shell_refusal(item_blob)
                 if refused and not shell_refused:
                     self._refusals += 1
                 if kind == "commandExecution":
@@ -914,6 +940,14 @@ class CodexSubscriptionClient:
     def turns(self) -> int:
         return self._model_calls
 
+    @property
+    @implements("COM-2959", "COM-2959.record_policy_hook_refusals")
+    def policy_hook_refusals(self) -> int:
+        audit_count = sum(
+            bool(item.get("validation_refusal")) for item in self._policy_audit()
+        )
+        return max(self._policy_hook_refusals, audit_count)
+
     def _policy_audit(self) -> list[dict]:
         if not self._policy_path:
             return []
@@ -969,8 +1003,100 @@ def _toml_value(value: Any) -> str:
     return json.dumps(value)
 
 
+_SAFE_ERROR_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+_SECRET_CODE_PREFIXES = (
+    "sk-",
+    "pk-",
+    "eyJ",
+    "ghp_",
+    "gho_",
+    "glpat-",
+    "xox",
+    "AKIA",
+)
+_OPAQUE_ERROR_CODES = frozenset({"other", "unknown", "error"})
+
+
+def _safe_error_code(value: Any) -> str | None:
+    """Accept a short structured code token; reject prose and secret-like strings."""
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or not _SAFE_ERROR_CODE_RE.match(candidate):
+        return None
+    if candidate.startswith(_SECRET_CODE_PREFIXES):
+        return None
+    return candidate
+
+
+def _specific_error_code(value: Any) -> str | None:
+    code = _safe_error_code(value)
+    if code is None or code.lower() in _OPAQUE_ERROR_CODES:
+        return None
+    return code
+
+
+def _embedded_json_dicts(text: Any) -> list[dict[str, Any]]:
+    if not isinstance(text, str) or "{" not in text:
+        return []
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    pos = 0
+    for _ in range(4):
+        start = text.find("{", pos)
+        if start < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except ValueError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+        pos = max(end, start + 1)
+    return found
+
+
+def _extract_structured_code(obj: dict[str, Any], depth: int = 0) -> str | None:
+    if depth > 3:
+        return None
+    for key in ("code", "error_code", "errorCode"):
+        found = _specific_error_code(obj.get(key))
+        if found:
+            return found
+    for key in ("error", "detail", "data", "additionalDetails"):
+        nested = obj.get(key)
+        if isinstance(nested, dict):
+            found = _extract_structured_code(nested, depth + 1)
+            if found:
+                return found
+        elif isinstance(nested, str):
+            for embedded in _embedded_json_dicts(nested):
+                found = _extract_structured_code(embedded, depth + 1)
+                if found:
+                    return found
+    for embedded in _embedded_json_dicts(obj.get("message")):
+        found = _extract_structured_code(embedded, depth + 1)
+        if found:
+            return found
+    return _specific_error_code(obj.get("type"))
+
+
+def _http_status_code(obj: dict[str, Any]) -> int | None:
+    for key in ("httpStatusCode", "status_code", "status"):
+        value = obj.get(key)
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and 100 <= value <= 599
+        ):
+            return value
+    return None
+
+
+@implements("COM-1819")
 def _error_code(error: dict[str, Any]) -> str:
-    """Preserve known limit signals without recording arbitrary echoed text."""
+    """Preserve known signals and structured provider codes without echoing arbitrary text."""
     text = json.dumps(error)
     for code in (
         "token_expired",
@@ -982,10 +1108,41 @@ def _error_code(error: dict[str, Any]) -> str:
     ):
         if code in text:
             return code
+    structured = _extract_structured_code(error)
+    if structured:
+        return structured
     info = error.get("codexErrorInfo")
-    return info if isinstance(info, str) else "app_server_error"
+    if isinstance(info, dict):
+        nested = _extract_structured_code(info)
+        if nested:
+            return nested
+        if len(info) == 1:
+            variant, payload = next(iter(info.items()))
+            safe_variant = _specific_error_code(variant)
+            if isinstance(payload, dict):
+                payload_code = _extract_structured_code(payload)
+                if payload_code:
+                    return payload_code
+                status = _http_status_code(payload)
+                if status is not None:
+                    return (
+                        f"{safe_variant}_{status}" if safe_variant else f"http_{status}"
+                    )
+            if safe_variant:
+                return safe_variant
+    elif isinstance(info, str):
+        safe_info = _specific_error_code(info)
+        if safe_info:
+            return safe_info
+    status = _http_status_code(error)
+    if status is not None:
+        return f"http_{status}"
+    if isinstance(info, str) and info.strip().lower() == "other":
+        return "other"
+    return "app_server_error"
 
 
+@implements("COM-1819")
 def error_class(code: str) -> str:
     """Coarse class of a Codex error code: token_expired, usage_limit, overload, other."""
     if code == "token_expired":

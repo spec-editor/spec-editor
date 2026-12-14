@@ -1,6 +1,7 @@
 "use client";
 
 /**
+ * @implements WID-037
  * @implements WID-038
  * @implements WID-140
  *
@@ -99,6 +100,7 @@ export interface TimelineAgentSubagentCall {
   start: number;
   end: number;
   outcome?: string;
+  reason?: string;
   label?: string;
 }
 
@@ -113,6 +115,7 @@ export interface TimelineAgentRunCapsule {
   start: number;
   end: number;
   outcome: string;
+  reason?: string;
   label: string;
   /** Subagent invocations and parallel calls made during this run, rendered
    * as branches/thin bars under the capsule rather than as their own lane. */
@@ -180,6 +183,7 @@ const LANE_KIND_AGENT_SESSION = "agent-session";
 interface RenderCapsule {
   color: string;
   label: string;
+  outcome?: string;
   /** The item has no end of its own (an incident still open): the right edge
    * drawn is the window's, not the item's, so it is marked as an open end
    * rather than pretending to be a closed span. */
@@ -187,6 +191,16 @@ interface RenderCapsule {
   /** A point event (a deploy): drawn as a tick at the left edge of its slot
    * with the caption beside it, not as a filled duration capsule. */
   marker?: boolean;
+}
+
+// @implements WID-037
+function formatAbnormalRunOutcome(outcome: string, reason?: string): string | undefined {
+  const normalized = outcome.toLowerCase();
+  if (normalized === "aborted") {
+    return reason && !outcome.includes(reason) ? `aborted (${reason})` : "aborted";
+  }
+  if (normalized === "lost") return "lost";
+  return undefined;
 }
 
 /** A subagent call as it is drawn: its interval clamped into the parent run's
@@ -351,6 +365,7 @@ function renderGroup({
               {...capsuleProps?.(placement.id)}
               className={`timeline-capsule${capsule.openEnded ? " timeline-capsule-open-ended" : ""}`}
               data-testid="timeline-capsule"
+              data-outcome={capsule.outcome}
               data-open-ended={capsule.openEnded ? "true" : undefined}
               aria-label={capsule.label}
               style={style}
@@ -411,7 +426,8 @@ export function TimelineCapsules({
   const runById = new Map<string, RenderCapsule>(
     agentRuns.map((r) => [r.id, {
       color: agentRunOutcomeColor(r.outcome),
-      label: [r.label, formatModel(r.model)].filter(Boolean).join(" · "),
+      label: [r.label, formatModel(r.model), formatAbnormalRunOutcome(r.outcome, r.reason)].filter(Boolean).join(" · "),
+      outcome: r.outcome.toLowerCase(),
     }]),
   );
 
@@ -482,7 +498,7 @@ export function TimelineCapsules({
                 className="timeline-subagent-bar"
                 data-parent-run-id={runId}
                 data-open-ended={placement.openEnded ? "true" : undefined}
-                aria-label={[call.label ?? call.id, formatModel(call.model)].filter(Boolean).join(" · ")}
+                aria-label={[call.label ?? call.id, formatModel(call.model), call.outcome ? formatAbnormalRunOutcome(call.outcome, call.reason) : undefined].filter(Boolean).join(" · ")}
                 style={barStyle}
               />
             </Fragment>

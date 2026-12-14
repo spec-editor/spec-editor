@@ -48,7 +48,7 @@ from src.journal.native_streams import source_policy as _native_source_policy
 from src.journal.projections import load_projection
 
 # must surface instead of silently reporting empty pause metadata.
-from src.mcp.system_tools import get_pause_since, get_pause_state
+from src.mcp.system_tools import get_pause_reasons, get_pause_since, get_pause_state
 from src.providers import model_registry, model_registry_service
 from src.providers.role_llm import RoleLLMConfigError
 from src.tracing import implements, implements_module
@@ -186,9 +186,11 @@ def _resolved_llm(
 
 @implements(
     "WID-035",
+    "COM-082",
     "COM-915",
     "REQ-214",
     "WID-140",
+    "WID-112",
     note="timeline metadata avoids routing, health scans and host probes.; expose registry display names to the shared formatter.",
 )
 def registry_get(project_path: str | Path, *, fields: str = "full") -> dict[str, Any]:
@@ -253,8 +255,11 @@ def registry_get(project_path: str | Path, *, fields: str = "full") -> dict[str,
                     else spec.llm.model
                     if spec.llm
                     else None,
+                    "composed": prov["composed"],
+                    "source_role": prov["source_role"],
                 }
                 for key, spec in config.agents.items()
+                for prov in (composed_provenance(spec),)
             ],
             "memory_backend": resolve_module_choice("memory", project_path),
         }
@@ -1158,6 +1163,7 @@ def _agent_health_body(
 
     pause_state = get_pause_state(str(project_path))
     pause_since = get_pause_since(str(project_path))
+    pause_reasons = get_pause_reasons(str(project_path))
 
     agents: dict[str, Any] = {}
     for key, spec in config.agents.items():
@@ -1213,6 +1219,9 @@ def _agent_health_body(
             "last_seen_ts": last_seen_ts,
             "paused": paused,
             "paused_since": (pause_since.get(role) or pause_since.get("*"))
+            if paused
+            else None,
+            "paused_reason": (pause_reasons.get(role) or pause_reasons.get("*"))
             if paused
             else None,
             "stale": _is_stale_with_liveness(
@@ -2550,6 +2559,7 @@ def pipeline_status(project_path: str | Path) -> dict[str, Any]:
     roles: dict[str, str] = {}
 
     pause_since = get_pause_since(str(project_path))
+    pause_reasons = get_pause_reasons(str(project_path))
     paused_names = {
         key.removeprefix("agent:")
         for key, paused in pause_state.items()
@@ -2562,9 +2572,9 @@ def pipeline_status(project_path: str | Path) -> dict[str, Any]:
     paused_roles: dict[str, str] = {}
     for role in sorted(paused_names):
         since = pause_since.get(role) or pause_since.get("*")
-        paused_roles[role] = "the agent pause toggle is on" + (
-            f" since {since}" if since else ""
-        )
+        reason = pause_reasons.get(role) or pause_reasons.get("*")
+        base = reason or "the agent pause toggle is on"
+        paused_roles[role] = base + (f" since {since}" if since else "")
     no_account: dict[str, str] = {}
     for key, spec in registry.config.agents.items():
         role = str(getattr(spec, "role", None) or key)

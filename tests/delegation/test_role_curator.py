@@ -12,7 +12,9 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from src.agents.registry import AgentRegistry, _load_composed_config
 from src.delegation.composed_journal import (
+    COMPOSED_JOURNAL_KIND,
     ComposedAction,
     entries_for_role,
     read_journal,
@@ -29,12 +31,16 @@ from src.delegation.role_curator import (
     restore_role,
     sweep,
 )
+from src.delegation.role_selection import AgentsTree, SelectionOutcome, select_role
 from src.delegation.role_spec import (
     AttachedSkill,
     Author,
     OwnerOnlyError,
     RoleProvenance,
     RoleSpec,
+    SkillCatalog,
+    SkillCatalogEntry,
+    SkillScanVerdict,
     mark_delegated,
 )
 from src.delegation.role_store import (
@@ -42,12 +48,15 @@ from src.delegation.role_store import (
     save_composed_roles,
     selectable_roles,
     visible_roles,
+    write_composed_file,
 )
 from src.delegation.role_switch import (
     CURATOR,
     UnknownComposedRoleError,
     set_composed_role_state,
 )
+from src.mcp.registry_tools import registry_get
+from src.tracing import verifies
 
 NOW = "2026-09-24T12:00:00Z"
 
@@ -371,3 +380,338 @@ def test_a_switched_off_curator_does_not_start(tmp_path) -> None:
     curator.start()
 
     assert curator.is_running() is False
+
+
+@verifies("COM-082")
+def test_archived_composed_role_not_chosen_by_delegation(tmp_path) -> None:
+    (tmp_path / "agents.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "teams": [
+                    {
+                        "key": "project",
+                        "name": "Project Team",
+                        "agents": ["project-mgr"],
+                    }
+                ],
+                "agents": {
+                    "project-mgr": {
+                        "name": "Project Mgr",
+                        "team": "project",
+                        "role": "delivery",
+                        "skills": [],
+                        "delegation": {"may_delegate_to": ["*"]},
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    _stored(tmp_path, _role(last_delegated_at="2026-08-01T12:00:00Z"))
+    write_composed_file(
+        tmp_path / "agents.composed.yaml",
+        agents={
+            "physics_modeller-1": {
+                "name": "Physics Modeller 1",
+                "role": "physics_modeller",
+                "role_ref": "physics_modeller",
+                "composed_for": "project-mgr",
+                "origin": "task-physics",
+            },
+            "task_coder-1": {
+                "name": "Task Coder 1",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "plan-closed",
+                "archived": True,
+            },
+            "active_helper-1": {
+                "name": "Active Helper 1",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "task-active",
+            },
+        },
+    )
+
+    (archived,) = sweep(tmp_path, config=CuratorConfig(inactive_after_days=30), now=NOW)
+    assert archived.name == "physics_modeller"
+
+    # The file keeps archived records with their origin readable.
+    raw_composed = yaml.safe_load(
+        (tmp_path / "agents.composed.yaml").read_text(encoding="utf-8")
+    )
+    assert raw_composed["agents"]["task_coder-1"]["archived"] is True
+    assert raw_composed["agents"]["task_coder-1"]["origin"] == "plan-closed"
+    assert raw_composed["agents"]["physics_modeller-1"]["origin"] == "task-physics"
+    assert raw_composed["roles"]["physics_modeller"]["archived"] is True
+
+    # _load_composed_config omits both directly archived agents and agents of archived roles.
+    composed_agents, _composed_teams = _load_composed_config(tmp_path)
+    assert set(composed_agents) == {"active_helper-1"}
+
+    # AgentRegistry.load omits archived entries and blocks delegation to them.
+    registry = AgentRegistry.load(tmp_path, routing=False)
+    assert registry.get_agent("active_helper-1") is not None
+    assert registry.get_agent("physics_modeller-1") is None
+    assert registry.get_agent("task_coder-1") is None
+    assert registry.can_delegate("project-mgr", "active_helper-1") is True
+    assert registry.can_delegate("project-mgr", "physics_modeller") is False
+    assert registry.can_delegate("project-mgr", "physics_modeller-1") is False
+    assert registry.can_delegate("project-mgr", "task_coder-1") is False
+
+    # registry_get omits archived agents and never emits delegation edges to them.
+    full_view = registry_get(tmp_path, fields="full")
+    assert "error" not in full_view
+    full_agent_keys = {a["key"] for a in full_view["agents"]}
+    assert "active_helper-1" in full_agent_keys
+    assert "physics_modeller-1" not in full_agent_keys
+    assert "task_coder-1" not in full_agent_keys
+    edge_targets = {e["to"] for e in full_view["delegation_edges"]}
+    assert "physics_modeller-1" not in edge_targets
+    assert "task_coder-1" not in edge_targets
+    assert "physics_modeller" not in edge_targets
+
+    timeline_view = registry_get(tmp_path, fields="timeline")
+    timeline_keys = {a["key"] for a in timeline_view["agents"]}
+    assert "active_helper-1" in timeline_keys
+    assert "physics_modeller-1" not in timeline_keys
+    assert "task_coder-1" not in timeline_keys
+
+    # select_role excludes the archived composed role even on an exact task/skill match.
+    catalog = SkillCatalog(
+        entries=(
+            SkillCatalogEntry(
+                name="physics",
+                tools=("Solver",),
+                verdict=SkillScanVerdict.SAFE,
+            ),
+        )
+    )
+    tree = AgentsTree.from_registry(registry)
+    selection = select_role(
+        ["physics"],
+        tree,
+        task="task for physics_modeller",
+        catalog=catalog,
+    )
+    assert selection.outcome is SelectionOutcome.COMPOSED
+    assert selection.role != "physics_modeller"
+
+    # Reversibility: restoring the archived role brings it back into active loading and delegation.
+    restore_role(tmp_path, "physics_modeller")
+    restored_registry = AgentRegistry.load(tmp_path, routing=False)
+    assert restored_registry.get_agent("physics_modeller-1") is not None
+    assert restored_registry.can_delegate("project-mgr", "physics_modeller") is True
+    assert restored_registry.can_delegate("project-mgr", "physics_modeller-1") is True
+    restored_selection = select_role(
+        ["physics"],
+        AgentsTree.from_registry(restored_registry),
+        task="task for physics_modeller",
+        catalog=catalog,
+    )
+    assert restored_selection.outcome is SelectionOutcome.REUSED
+    assert restored_selection.role == "physics_modeller"
+
+
+@verifies("COM-082")
+def test_archive_task_scoped_composed_role_when_plan_gone(
+    tmp_path, monkeypatch
+) -> None:
+    from src.delegation import role_curator
+
+    monkeypatch.setattr(
+        role_curator,
+        "_load_delivery_plans",
+        lambda _p: ({}, lambda *_a, **_kw: {}),
+    )
+    (tmp_path / "agents.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "teams": [
+                    {
+                        "key": "project",
+                        "name": "Project Team",
+                        "agents": ["project-mgr", "devops"],
+                    }
+                ],
+                "agents": {
+                    "project-mgr": {
+                        "name": "Project Mgr",
+                        "team": "project",
+                        "role": "delivery",
+                        "skills": [],
+                        "delegation": {"may_delegate_to": ["*"]},
+                    },
+                    "devops": {
+                        "name": "DevOps",
+                        "team": "project",
+                        "role": "devops",
+                        "skills": [],
+                    },
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    write_composed_file(
+        tmp_path / "agents.composed.yaml",
+        agents={
+            "devops-1": {
+                "name": "DevOps 1",
+                "role": "devops",
+                "role_ref": "devops",
+                "composed_for": "project-mgr",
+                "origin": "PLAN-WID-042-1770dfe9::T5",
+                "for_tasks": ["T5"],
+                "task_id": "T5",
+                "task_title": "Deploy task",
+            },
+        },
+    )
+
+    before_keys = {
+        a["key"] for a in registry_get(tmp_path, fields="timeline")["agents"]
+    }
+    assert "devops-1" in before_keys
+
+    (archived,) = sweep(tmp_path, now=NOW)
+    assert archived.name == "devops-1"
+    assert archived.origin == "PLAN-WID-042-1770dfe9::T5"
+    assert "gone" in archived.reason
+
+    # Journaled under COMPOSED_JOURNAL_KIND with role, origin and reason.
+    history = entries_for_role(read_journal(tmp_path), "devops-1")
+    assert len(history) == 1
+    entry = history[0]
+    assert entry.kind == COMPOSED_JOURNAL_KIND
+    assert entry.action is ComposedAction.ARCHIVED
+    assert entry.origin == "PLAN-WID-042-1770dfe9::T5"
+    assert "devops-1" in entry.justification
+    assert "PLAN-WID-042-1770dfe9" in entry.justification
+    assert "gone" in entry.justification
+
+    # Omitted from registry_get timeline agents without restart.
+    after_keys = {a["key"] for a in registry_get(tmp_path, fields="timeline")["agents"]}
+    assert "devops-1" not in after_keys
+    assert "devops" in after_keys
+
+    # Kept in agents.composed.yaml as archived with its origin readable.
+    raw = yaml.safe_load(
+        (tmp_path / "agents.composed.yaml").read_text(encoding="utf-8")
+    )
+    assert raw["agents"]["devops-1"]["archived"] is True
+    assert raw["agents"]["devops-1"]["origin"] == "PLAN-WID-042-1770dfe9::T5"
+
+    # Idempotent on the next sweep.
+    assert sweep(tmp_path, now=NOW) == ()
+    assert len(entries_for_role(read_journal(tmp_path), "devops-1")) == 1
+
+    # Reversible by the owner.
+    restore_role(tmp_path, "devops-1")
+    restored_keys = {
+        a["key"] for a in registry_get(tmp_path, fields="timeline")["agents"]
+    }
+    assert "devops-1" in restored_keys
+    assert [e.action for e in entries_for_role(read_journal(tmp_path), "devops-1")] == [
+        ComposedAction.ARCHIVED,
+        ComposedAction.RESTORED,
+    ]
+
+
+@verifies("COM-082")
+def test_archive_task_scoped_composed_roles_by_plan_and_task_state(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from src.delegation import role_curator
+
+    write_composed_file(
+        tmp_path / "agents.composed.yaml",
+        agents={
+            "live-pending-1": {
+                "name": "Live Pending",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "PLAN-LIVE::T1",
+                "for_tasks": ["T1"],
+            },
+            "live-done-1": {
+                "name": "Live Done",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "PLAN-LIVE::T2",
+                "for_tasks": ["T2"],
+            },
+            "closed-1": {
+                "name": "Closed",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "PLAN-CLOSED::T1",
+                "for_tasks": ["T1"],
+            },
+            "superseded-1": {
+                "name": "Superseded",
+                "role": "coding",
+                "composed_for": "project-mgr",
+                "origin": "PLAN-OLD::T1",
+                "for_tasks": ["T1"],
+            },
+        },
+    )
+
+    fake_plans = {
+        "PLAN-LIVE": SimpleNamespace(
+            plan_id="PLAN-LIVE",
+            terminal=False,
+            terminal_reason="",
+            superseded_by=None,
+            tasks=[SimpleNamespace(id="T1"), SimpleNamespace(id="T2")],
+        ),
+        "PLAN-CLOSED": SimpleNamespace(
+            plan_id="PLAN-CLOSED",
+            terminal=True,
+            terminal_reason="all_confirmed",
+            superseded_by=None,
+            tasks=[SimpleNamespace(id="T1")],
+        ),
+        "PLAN-OLD": SimpleNamespace(
+            plan_id="PLAN-OLD",
+            terminal=False,
+            terminal_reason="",
+            superseded_by="PLAN-NEW",
+            tasks=[SimpleNamespace(id="T1")],
+        ),
+    }
+
+    def fake_task_status(_project_path, plan_id, *, plans=None):
+        if plan_id == "PLAN-LIVE":
+            return {"T1": "claimed", "T2": "done"}
+        return {}
+
+    monkeypatch.setattr(
+        role_curator,
+        "_load_delivery_plans",
+        lambda _p: (fake_plans, fake_task_status),
+    )
+
+    archived = sweep(tmp_path, now=NOW)
+    archived_by_name = {entry.name: entry for entry in archived}
+    assert set(archived_by_name) == {"live-done-1", "closed-1", "superseded-1"}
+    assert "done" in archived_by_name["live-done-1"].reason
+    assert "closed" in archived_by_name["closed-1"].reason
+    assert "superseded" in archived_by_name["superseded-1"].reason
+
+    raw = yaml.safe_load(
+        (tmp_path / "agents.composed.yaml").read_text(encoding="utf-8")
+    )
+    assert not raw["agents"]["live-pending-1"].get("archived")
+    assert raw["agents"]["live-done-1"]["archived"] is True
+    assert raw["agents"]["closed-1"]["archived"] is True
+    assert raw["agents"]["superseded-1"]["archived"] is True

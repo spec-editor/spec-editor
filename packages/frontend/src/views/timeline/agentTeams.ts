@@ -41,15 +41,60 @@ export function laneOrder(groups: readonly AgentTeamGroup[]): string[] {
   return groups.flatMap((g) => g.roles);
 }
 
+function nonEmpty(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+/**
+ * Builds an agent key / role → team map from `registry_get(fields="timeline")` rows.
+ * Composed agents without their own `team` inherit the team of their base `source_role`
+ * (or `role`), falling back to `undefined` («other») when the base role has no team either.
+ */
+export function buildAgentTeamMap(agents: readonly Record<string, unknown>[]): Map<string, string> {
+  const teams = new Map<string, string>();
+  for (const a of agents) {
+    if (a.composed === true) continue;
+    const team = nonEmpty(a.team);
+    if (!team) continue;
+    for (const k of [nonEmpty(a.key), nonEmpty(a.role)]) {
+      if (k && !teams.has(k)) teams.set(k, team);
+    }
+  }
+  for (const a of agents) {
+    if (a.composed !== true) continue;
+    const team = nonEmpty(a.team);
+    if (!team) continue;
+    const target = nonEmpty(a.key) ?? nonEmpty(a.role);
+    if (target && !teams.has(target)) teams.set(target, team);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const a of agents) {
+      if (nonEmpty(a.team)) continue;
+      const key = nonEmpty(a.key);
+      const role = nonEmpty(a.role);
+      const target = key ?? role;
+      if (!target || teams.has(target)) continue;
+      const sourceRole = nonEmpty(a.source_role);
+      const inherited =
+        (sourceRole ? teams.get(sourceRole) : undefined) ??
+        (role ? teams.get(role) : undefined);
+      if (inherited) {
+        teams.set(target, inherited);
+        changed = true;
+      }
+    }
+  }
+  return teams;
+}
+
 /** role (or agent key) → team, from the registry. */
 export function useAgentTeams(): (role: string) => string | undefined {
   const registry = useTool("registry_get", { fields: "timeline" }, true, 0, REGISTRY_JOURNAL_KINDS);
-  const teams = new Map<string, string>();
-  if (registry.state === "ok" && Array.isArray(registry.data.agents)) {
-    for (const a of registry.data.agents as Record<string, unknown>[]) {
-      if (typeof a.team !== "string" || !a.team) continue;
-      for (const k of [a.key, a.role]) if (typeof k === "string" && !teams.has(k)) teams.set(k, a.team);
-    }
-  }
+  const teams =
+    registry.state === "ok" && Array.isArray(registry.data.agents)
+      ? buildAgentTeamMap(registry.data.agents as Record<string, unknown>[])
+      : new Map<string, string>();
   return (role) => teams.get(role);
 }

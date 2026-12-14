@@ -10,6 +10,27 @@ from src.tracing import implements_module
 implements_module("COM-2257", "COM-2864")
 
 
+PROJECT_OWN_PATHS: frozenset[str] = frozenset(
+    {
+        "aspects",
+        "skills",
+        "config",
+        "journal",
+        "runtime",
+        "logs",
+        "sources_raw",
+        ".spec-editor",
+        "project.yaml",
+        "methodology.yaml",
+        "agents.yaml",
+        "agents.composed.yaml",
+        "local.yaml",
+        ".env",
+        ".gitignore",
+    }
+)
+
+
 PIPELINE_RUNTIME_STATE_FILES: tuple[str, ...] = (
     "agents.composed.yaml",
     "agents.composed.yaml.lock",

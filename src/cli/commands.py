@@ -73,25 +73,58 @@ def _get_version() -> str:
         return "unknown"
 
 
-def _quiet_logging() -> None:
-    """Route structlog/logging output to stderr for machine-readable runs.
+def _requested_cli_log_level() -> int:
+    """Return the stdlib logging level for CLI runs.
 
-    Mirrors the configuration ``spec-editor run`` (``src/main.py``) and
-    ``spec-editor mcp`` (``src/mcp/server.py``) already apply: without it,
-    structlog has no explicit configuration on the plain CLI path and
-    falls back to its default ``PrintLoggerFactory``, which writes every
-    call (including ``logger.debug(...)``) straight to stdout — the same
-    stream a ``--json`` command prints its payload to.
+    Defaults to WARNING so product debug lines stay out of stdout and
+    stderr during normal CLI startup unless debug diagnostics are
+    explicitly requested via ``SPEC_EDITOR_DEBUG``,
+    ``SPEC_EDITOR_LOG_LEVEL``, or ``SPEC_EDITOR__LOG_LEVEL``.
     """
     import logging
+    import os
+
+    if os.environ.get("SPEC_EDITOR_DEBUG", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return logging.DEBUG
+    raw = (
+        os.environ.get("SPEC_EDITOR_LOG_LEVEL")
+        or os.environ.get("SPEC_EDITOR__LOG_LEVEL")
+        or ""
+    ).strip()
+    if raw:
+        candidate = getattr(logging, raw.upper(), None)
+        if isinstance(candidate, int):
+            return candidate
+    return logging.WARNING
+
+
+@implements("COM-2982", "COM-2982.suppress_cli_debug_logs", silent=True)
+def suppress_cli_debug_logs() -> None:
+    """Configure CLI logging so product debug lines stay out of console output.
+
+    Without explicit structlog configuration on the plain CLI path,
+    structlog falls back to its default ``PrintLoggerFactory``, which
+    writes every call (including ``logger.debug(...)``) straight to stdout.
+    Routing structlog through stdlib logging on stderr at WARNING by
+    default keeps product debug lines out of both stdout and stderr
+    unless debug diagnostics are explicitly requested.
+    """
+    import logging
+    import sys
 
     import structlog
 
     from src.utils.log_signature import stamp_signature
 
+    level = _requested_cli_log_level()
     for handler in logging.root.handlers[:]:
         logging.root.removeHandler(handler)
-    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    logging.basicConfig(stream=sys.stderr, level=level, format="%(message)s")
 
     structlog.configure(
         processors=[
@@ -202,6 +235,7 @@ class _PluginCommandsGroup(click.Group):
         """Run the command line, then the update notice after all its output."""
         import sys
 
+        suppress_cli_debug_logs()
         argv = list(sys.argv[1:] if args is None else args)
         self._ran_in = ()
         try:
@@ -414,13 +448,11 @@ def cli(ctx, no_menu):
     Prints a "Project: <path>" (or "No project detected") preamble line
     before every subcommand runs — suppressed when ``--json`` appears
     anywhere in the invoked command line (so ``--json`` output stays
-    parseable without slicing), for the ``mcp`` command (COM-2812) or when the ``SPEC_EDITOR_QUIET``
-    environment variable is set to ``"1"``. In that same quiet mode, log
-    output (structlog has no explicit configuration on this path, so it
-    defaults to printing every call straight to stdout) is redirected to
-    stderr instead, the same way ``spec-editor run``/``spec-editor mcp``
-    already configure it — otherwise it would land in the same stream as
-    the JSON payload and break `json.loads` on the caller's end.
+    parseable without slicing), for the ``mcp`` command (COM-2812) or when
+    the ``SPEC_EDITOR_QUIET`` environment variable is set to ``"1"``.
+    Logging is configured on startup for all CLI commands via
+    ``suppress_cli_debug_logs`` so product debug lines stay out of stdout
+    and stderr unless debug diagnostics are explicitly requested.
     """
     import os
     import sys
@@ -428,6 +460,8 @@ def cli(ctx, no_menu):
     from rich.console import Console
 
     from src.config.engine import resolve_project_path
+
+    suppress_cli_debug_logs()
 
     if ctx.invoked_subcommand is None:
         # REQ-157: bare `spec-editor` opens the menu in a TTY, else the usage text.
@@ -454,8 +488,6 @@ def cli(ctx, no_menu):
         or bool(ctx.meta.get("json_output"))
         or os.environ.get("SPEC_EDITOR_QUIET") == "1"
     )
-    if quiet:
-        _quiet_logging()
 
     cwd = Path.cwd()
     project = None
@@ -589,3 +621,11 @@ cli.add_command(account_group)
 from src.cli.commands_profile import profile_group  # noqa: E402
 
 cli.add_command(profile_group)
+
+from src.cli.commands_contribution import configure_contribution_cli  # noqa: E402
+
+configure_contribution_cli(cli)
+
+from src.cli.commands_bonus import configure_bonus_cli  # noqa: E402
+
+configure_bonus_cli(cli)

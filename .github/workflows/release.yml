@@ -133,7 +133,7 @@ jobs:
           SPEC_EDITOR_ACCEPTANCE_INSTALLED: "1"
         run: |
           /tmp/spec-editor-wheel-smoke/bin/pip install pytest pytest-timeout pytest-asyncio
-          export SPEC_EDITOR_FRONTEND_DIR="$(/tmp/spec-editor-wheel-smoke/bin/python -c 'from src.cli.frontend_bundle import locate_frontend_bundle; print(locate_frontend_bundle())')"
+          export SPEC_EDITOR_FRONTEND_DIR="$(/tmp/spec-editor-wheel-smoke/bin/python -c 'from spec_editor.cli.frontend_bundle import locate_frontend_bundle; print(locate_frontend_bundle())')"
           test -f "$SPEC_EDITOR_FRONTEND_DIR/index.html"
           /tmp/spec-editor-wheel-smoke/bin/python -m pytest "$GITHUB_WORKSPACE/tests/test_new_project_from_zero.py" -q -rA
       - name: Publish to PyPI

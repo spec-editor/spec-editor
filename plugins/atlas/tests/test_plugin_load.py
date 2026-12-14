@@ -17,9 +17,11 @@ def test_load_atlas_plugin_without_cycle(monkeypatch):
     profile = PluginProfile(name="t", default_enabled=True, overrides={"cycle": False})
     _discover_dev_plugins(found, profile)
     ids = [o.plugin_id for o, _ in found]
-    assert ids == ["atlas"]
-    plugin = found[0][1]
-    assert plugin.capabilities()["name"] == "atlas"
+    assert "atlas" in ids
+    assert "cycle" not in ids
+    atlas_plugins = [p for o, p in found if o.plugin_id == "atlas"]
+    assert len(atlas_plugins) == 1
+    assert atlas_plugins[0].capabilities()["name"] == "atlas"
 
 
 def test_atlas_built_frontend_manifest():

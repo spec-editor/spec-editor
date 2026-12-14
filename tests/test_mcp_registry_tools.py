@@ -263,6 +263,49 @@ roles:
         assert agents_by_key["coder-1"]["source_role"] is None
         assert agents_by_key["coder-1"]["task"] is None
 
+    @verifies("WID-112")
+    @verifies("COM-082")
+    def test_timeline_fields_expose_active_composed_provenance(
+        self, tmp_path: Path
+    ) -> None:
+        _make_project(tmp_path)
+        _install_example_agents_yaml(tmp_path)
+        (tmp_path / "agents.composed.yaml").write_text(
+            """agents:
+  devops-1:
+    name: DevOps 1
+    role: devops
+    skills: [devops]
+    composed_for: project-mgr
+    for_tasks: [T5]
+  retired-1:
+    name: Retired 1
+    role: devops
+    composed_for: project-mgr
+    archived: true
+""",
+            encoding="utf-8",
+        )
+        handler = MCPHandler(project_path=tmp_path, writable=False)
+        data = _call(
+            handler,
+            "registry_get",
+            {"project_path": str(tmp_path), "fields": "timeline"},
+        )
+
+        agents_by_key = {a["key"]: a for a in data["agents"]}
+        assert "retired-1" not in agents_by_key
+
+        plain = agents_by_key["devops"]
+        assert plain["role"] == "devops"
+        assert plain["composed"] is False
+        assert plain["source_role"] is None
+
+        composed = agents_by_key["devops-1"]
+        assert composed["role"] == "devops"
+        assert composed["composed"] is True
+        assert composed["source_role"] == "devops"
+
 
 # ======================================================================
 # agent_health

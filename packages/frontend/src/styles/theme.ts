@@ -34,6 +34,8 @@ export const colors = {
     success: "var(--success)",
     warning: "var(--warning)",
     error: "var(--error)",
+    aborted: "var(--run-aborted)",
+    lost: "var(--run-lost)",
   },
   interactive: {
     hover: "rgba(74, 144, 217, 0.08)",

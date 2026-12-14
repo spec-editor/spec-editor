@@ -128,7 +128,18 @@ def _journal_failed_call(run: Any, exc: BaseException, try_no: int) -> None:
         pass
 
 
-@implements("COM-1077")
+@implements("COM-2965")
+def is_account_auth_error(exc: BaseException) -> bool:
+    """True when ``exc`` is a provider account authorization error."""
+    from src.providers.chatgpt_auth import ChatGPTAuthError
+    from src.providers.errors import ProviderError, ProviderErrorCode
+
+    return isinstance(exc, ChatGPTAuthError) or (
+        isinstance(exc, ProviderError) and exc.code is ProviderErrorCode.AUTH
+    )
+
+
+@implements("COM-1077", "COM-2965")
 async def complete_with_backoff(
     run: Any,
     messages: Sequence[Any],
@@ -145,8 +156,12 @@ async def complete_with_backoff(
             return await run.complete(messages, **params)
         except Exception as exc:
             _journal_failed_call(run, exc, try_no)
-            # A provider limit is not retried: the account is parked until its
-            # reset and a retry would call it again (COM-2429).
-            if try_no > len(waits) or getattr(exc, "limited", None) is not None:
+            # A provider limit (COM-2429) or account authorization error
+            # is not retried.
+            if (
+                try_no > len(waits)
+                or getattr(exc, "limited", None) is not None
+                or is_account_auth_error(exc)
+            ):
                 raise
             await asyncio.sleep(waits[try_no - 1])

@@ -22,9 +22,10 @@ each answer is written into the model as it arrives.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
@@ -224,7 +225,13 @@ def _consensus(docs: dict[str, dict]) -> tuple[dict, list[dict]]:
     return {"elements": elements, "links": links, "questions": questions}, questions
 
 
-@implements("COM-384.classify_module_ownership", silent=True)
+@implements(
+    "COM-384.classify_module_ownership",
+    "COM-2780",
+    "COM-2787",
+    "COM-2967",
+    silent=True,
+)
 async def apply_analysis_doc(
     storage: Any,
     methodology: Any,
@@ -233,14 +240,20 @@ async def apply_analysis_doc(
     project_path: str,
     *,
     require_estimate: bool = True,
+    reengineer_code_dir: Path | None = None,
 ) -> dict:
     """Write the elements and links of ``doc`` into the model and the
     questions into the Inbox.
 
     """
     from src.agents.questions import QuestionList, QuestionWithoutOptionsError
+    from src.agents.reengineer_coverage import (
+        find_existing_element_for_reengineer,
+        guard_reengineer_write,
+    )
     from src.agents.tools import add_relationship_tool, write_element_tool
     from src.config.project_identity import caller_identity
+    from src.journal.context import run_context, status_provenance
 
     identity = caller_identity(project_path) if project_path else {}
     ids: dict[str, str] = {}
@@ -248,31 +261,93 @@ async def apply_analysis_doc(
     merged: list[str] = []
     failed: list[Any] = []
     for el in doc.get("elements") or []:
-        res = await write_element_tool(
-            storage,
-            methodology,
-            # a parent: an earlier element of the doc (by title) or a model id
-            parent=ids.get(_norm(el.get("parent") or ""), el.get("parent")) or None,
-            aspect=el["aspect"],
-            element_type=el["element_type"],
-            title=el["title"],
-            content=el.get("content", ""),
-            provenance_source=el.get("provenance_source") or None,
-            provenance_sources=el.get("provenance_sources") or None,
-            derived_from=list(
-                dict.fromkeys(
-                    [
-                        *(el.get("derived_from") or []),
-                        *([source_id] if source_id else []),
-                    ]
-                )
+        el_id = str(el.get("id") or "")
+        el_status: str | None = el.get("status")
+        el_content = el.get("content", "")
+        el_intent = "create"
+        prov_source = el.get("provenance_source") or None
+        prov_sources = el.get("provenance_sources") or None
+        prov_symbol = el.get("provenance_symbol") or None
+        prov_symbols = el.get("provenance_symbols") or None
+        if reengineer_code_dir is not None:
+            anchor = anchor_reengineer_element(
+                code_dir=reengineer_code_dir,
+                provenance_source=prov_source,
+                provenance_sources=prov_sources,
+                provenance_symbol=prov_symbol,
+                provenance_symbols=prov_symbols,
+                title=str(el.get("title") or ""),
+                element_type=str(el.get("element_type") or ""),
             )
-            or None,
-            intent="create",
-            project_key=identity.get("project_key"),
-            project_path=project_path or None,
-            require_estimate=require_estimate,
+            prov_source = anchor["provenance_source"] or None
+            prov_sources = anchor["provenance_sources"] or None
+            prov_symbol = anchor["provenance_symbol"] or None
+            prov_symbols = anchor["provenance_symbols"] or None
+            existing = find_existing_element_for_reengineer(
+                storage,
+                element_id=el_id,
+                aspect=str(el.get("aspect") or ""),
+                title=str(el.get("title") or ""),
+            )
+            guard = guard_reengineer_write(
+                existing=existing,
+                requested_status=el_status,
+                title=str(el.get("title") or ""),
+                content=str(el_content or ""),
+                provenance_source=prov_source,
+                provenance_sources=prov_sources,
+                change_reason=str(el.get("change_reason") or el.get("note") or ""),
+                change_evidence=str(el.get("change_evidence") or ""),
+                code_dir=reengineer_code_dir,
+            )
+            if not guard["ok"]:
+                failed.append(
+                    {
+                        "title": el.get("title") or el_id,
+                        "message": guard["error"],
+                    }
+                )
+                continue
+            el_status = guard["status"]
+            if guard["changed_fields"]:
+                el_content = guard["content"]
+            if el_id and existing is not None:
+                el_intent = "update"
+        actor_cm = (
+            run_context(agent="agent:reengineer")
+            if reengineer_code_dir is not None and not status_provenance()["actor"]
+            else nullcontext()
         )
+        with actor_cm:
+            res = await write_element_tool(
+                storage,
+                methodology,
+                id=el_id if el_intent == "update" else "",
+                # a parent: an earlier element of the doc (by title) or a model id
+                parent=ids.get(_norm(el.get("parent") or ""), el.get("parent")) or None,
+                aspect=el["aspect"],
+                element_type=el["element_type"],
+                title=el["title"],
+                content=el_content,
+                status=el_status,
+                provenance_source=prov_source,
+                provenance_sources=prov_sources,
+                provenance_symbol=prov_symbol,
+                provenance_symbols=prov_symbols,
+                derived_from=list(
+                    dict.fromkeys(
+                        [
+                            *(el.get("derived_from") or []),
+                            *([source_id] if source_id else []),
+                        ]
+                    )
+                )
+                or None,
+                intent=el_intent,
+                project_key=identity.get("project_key"),
+                project_path=project_path or None,
+                require_estimate=require_estimate,
+            )
         if res.get("status") == "ok" and res.get("element_id"):
             ids[_norm(el["title"])] = res["element_id"]
             # COM-521: a create merged by title answers the existing id.
@@ -509,6 +584,12 @@ _UNNAMED_FILES_TASK = (
     "or adding missing elements; nothing is deleted."
 )
 
+#: The task of a quality-gap pass; not a selectable phase (COM-2994).
+_QUALITY_GAPS_TASK = (
+    "quality-metric gaps in the existing model (missing links, valid code "
+    "references, or unnamed source files); nothing is deleted."
+)
+
 REENGINEER_PHASES: dict[str, str] = {
     "structure": "modules by function, data entities and one field element per "
     "field of each entity.",
@@ -522,16 +603,17 @@ REENGINEER_PHASES: dict[str, str] = {
 }
 
 
+@implements("COM-2781")
 def _scope_files(root: Path) -> dict[str, Path]:
     """The code and build files of the reengineer scope by relative path.
 
     Nothing else is ever read, so ``.env`` files, keys and certificates are out;
     symlinks are not followed.
     """
-    from src.ui.adapters.standalone import StandaloneAdapter
+    from src.cli.reengineer_scope import walk_reengineer_files
 
     files: dict[str, Path] = {}
-    for rel in StandaloneAdapter().walk_directory(root):
+    for rel in walk_reengineer_files(root):
         file = root / rel
         build = (
             rel.name in _BUILD_FILES
@@ -567,7 +649,15 @@ def _code_batches(files: dict[str, Path]) -> list[list[tuple[str, str]]]:
     return batches
 
 
-@implements("COM-2815.run_reengineer_in_process", "COM-384", "COM-2747", "REQ-490")
+@implements(
+    "COM-2815.run_reengineer_in_process",
+    "COM-384",
+    "COM-2747",
+    "COM-2780",
+    "COM-2787",
+    "COM-2967",
+    "REQ-490",
+)
 def _reengineer_tools(
     storage: Any,
     methodology: Any,
@@ -576,6 +666,8 @@ def _reengineer_tools(
     written: list[str],
     merged: list[str],
     source_id: str = "",
+    code_dir: Path | None = None,
+    linked: list[str] | None = None,
 ) -> tuple[list[ToolDef], Callable[[str, dict], Awaitable[dict]]]:
     """The tools of a reengineer run and their dispatcher.
 
@@ -653,34 +745,90 @@ def _reengineer_tools(
         parent: str = "",
         provenance_source: str = "",
         provenance_sources: list[str] | None = None,
+        provenance_symbol: str = "",
+        provenance_symbols: list[str] | None = None,
+        id: str = "",
+        status: str = "",
+        change_reason: str = "",
+        change_evidence: str = "",
     ) -> dict:
+        from src.agents.reengineer_coverage import (
+            find_existing_element_for_reengineer,
+            guard_reengineer_write,
+        )
+        from src.journal.context import run_context, status_provenance
+
         refusal = reengineer_tool_own_element_refusal(aspect, element_type)
         if refusal is not None:
             return {"status": "error", "message": refusal}
-        res = await model_tools.write_element_tool(
-            storage,
-            methodology,
-            aspect=aspect,
+        anchor = anchor_reengineer_element(
+            code_dir=code_dir,
+            provenance_source=provenance_source or None,
+            provenance_sources=provenance_sources,
+            provenance_symbol=provenance_symbol or None,
+            provenance_symbols=provenance_symbols,
+            title=title,
             element_type=element_type,
+        )
+        eff_source = anchor["provenance_source"] or None
+        eff_sources = anchor["provenance_sources"] or None
+        eff_symbol = anchor["provenance_symbol"] or None
+        eff_symbols = anchor["provenance_symbols"] or None
+        existing = find_existing_element_for_reengineer(
+            storage, element_id=id, aspect=aspect, title=title
+        )
+        guard = guard_reengineer_write(
+            existing=existing,
+            requested_status=status or None,
             title=title,
             content=content,
-            parent=parent or None,
-            provenance_source=provenance_source or None,
-            provenance_sources=provenance_sources or None,
-            derived_from=[source_id] if source_id else None,
-            intent="create",
-            project_key=identity.get("project_key"),
-            project_path=project_path or None,
-            require_estimate=False,
+            provenance_source=eff_source,
+            provenance_sources=eff_sources,
+            change_reason=change_reason,
+            change_evidence=change_evidence,
+            code_dir=code_dir,
         )
+        if not guard["ok"]:
+            return {"status": "error", "message": guard["error"]}
+        effective_content = guard["content"] if guard["changed_fields"] else content
+        intent = "update" if id and existing is not None else "create"
+        actor_cm = (
+            run_context(agent="agent:reengineer")
+            if not status_provenance()["actor"]
+            else nullcontext()
+        )
+        with actor_cm:
+            res = await model_tools.write_element_tool(
+                storage,
+                methodology,
+                id=id if intent == "update" else "",
+                aspect=aspect,
+                element_type=element_type,
+                title=title,
+                content=effective_content,
+                status=guard["status"],
+                parent=parent or None,
+                provenance_source=eff_source,
+                provenance_sources=eff_sources,
+                provenance_symbol=eff_symbol,
+                provenance_symbols=eff_symbols,
+                derived_from=[source_id] if source_id else None,
+                intent=intent,
+                project_key=identity.get("project_key"),
+                project_path=project_path or None,
+                require_estimate=False,
+            )
         if res.get("status") == "ok" and res.get("element_id"):
             (merged if res.get("merged") else written).append(res["element_id"])
         return res
 
     async def add_relationship(source_id: str, rel_type: str, target_id: str) -> dict:
-        return await model_tools.add_relationship_tool(
+        res = await model_tools.add_relationship_tool(
             storage, source_id, rel_type, target_id, methodology=methodology
         )
+        if res.get("status") == "ok" and linked is not None:
+            linked.append(f"{source_id}:{rel_type}:{target_id}")
+        return res
 
     async def read_element(element_id: str) -> dict:
         return await model_tools.read_element(storage, element_id)
@@ -707,16 +855,44 @@ def _reengineer_tools(
             write_element,
             "Create an element, or merge it into the one with the same title.",
             {
+                "id": {
+                    "type": "string",
+                    "description": "Existing element id for updates",
+                },
                 "aspect": text,
                 "element_type": text,
                 "title": text,
                 "content": text,
+                "status": text,
                 "parent": {"type": "string", "description": "Parent element id"},
-                "provenance_source": {"type": "string", "description": "file:line"},
+                "provenance_source": {
+                    "type": "string",
+                    "description": "file:line or file path",
+                },
                 "provenance_sources": {
                     "type": "array",
                     "items": text,
                     "description": "Every source file path the element is built from",
+                },
+                "provenance_symbol": {
+                    "type": "string",
+                    "description": (
+                        "Primary stable symbol anchor (file::symbol, "
+                        "file::Class.method, or file::METHOD /route)"
+                    ),
+                },
+                "provenance_symbols": {
+                    "type": "array",
+                    "items": text,
+                    "description": "Every stable symbol anchor the element is anchored to",
+                },
+                "change_reason": {
+                    "type": "string",
+                    "description": "Required when changing an existing element's status, title or meaning",
+                },
+                "change_evidence": {
+                    "type": "string",
+                    "description": "Code evidence supporting a change to an existing element",
                 },
             },
             ["aspect", "element_type", "title"],
@@ -801,6 +977,531 @@ def _filter_reengineer_doc(doc: Any, where: str) -> tuple[Any, list[str]]:
     return {**doc, "elements": allowed, "links": links}, refusals
 
 
+@implements("COM-2981", "COM-2981.report_reengineer_phase_progress")
+def report_reengineer_phase_progress(
+    phase: str,
+    state: str,
+    written_count: int,
+    emit: Callable[[str], Any] | None = None,
+) -> str:
+    """Format and emit one console line for a reengineer phase start or end."""
+    if state in ("start", "started"):
+        verb = "started"
+    elif state in ("end", "ended"):
+        verb = "ended"
+    else:
+        raise ValueError(f"Unsupported phase state: {state!r}")
+    line = f"phase: {phase} {verb} ({int(written_count)} elements written)"
+    if emit is not None:
+        emit(line)
+    return line
+
+
+_EXPLICIT_CONSENT_ANSWERS = frozenset({"y", "yes", "true", "1", "allow", "approve"})
+_HASH_COMMENT_SUFFIXES = frozenset({".py", ".sh", ".rb", ".yaml", ".yml", ".toml"})
+_SLASH_COMMENT_SUFFIXES = frozenset(
+    {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".kts"}
+)
+_HTML_COMMENT_SUFFIXES = frozenset({".html", ".astro", ".md", ".mdx"})
+_CSS_COMMENT_SUFFIXES = frozenset({".css"})
+_SOURCE_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+)(?:-\d+)?$")
+
+
+def _has_explicit_marker_consent(
+    consent: bool | None = None,
+    answer: str | bool | None = None,
+) -> bool:
+    """True only when explicit consent was given via flag or affirmative answer."""
+    if consent is True:
+        return True
+    if consent is False:
+        return False
+    if isinstance(answer, bool):
+        return answer
+    if isinstance(answer, str):
+        return answer.strip().lower() in _EXPLICIT_CONSENT_ANSWERS
+    return False
+
+
+def _format_implements_comment(file_path: Path, element_id: str) -> str | None:
+    suffix = file_path.suffix.lower()
+    if suffix in _HASH_COMMENT_SUFFIXES:
+        return f"# @implements {element_id}"
+    if suffix in _SLASH_COMMENT_SUFFIXES:
+        return f"// @implements {element_id}"
+    if suffix in _HTML_COMMENT_SUFFIXES:
+        return f"<!-- @implements {element_id} -->"
+    if suffix in _CSS_COMMENT_SUFFIXES:
+        return f"/* @implements {element_id} */"
+    return None
+
+
+def _parse_source_ref(ref: str) -> tuple[str, int | None]:
+    cleaned = ref.strip()
+    match = _SOURCE_LINE_RE.match(cleaned)
+    if match:
+        return match.group("path").strip(), int(match.group("line"))
+    return cleaned, None
+
+
+def _strip_dot_slash(raw: str) -> str:
+    cleaned = str(raw or "").strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def _python_symbol_entries(text: str) -> list[tuple[int, int, str, list[str]]]:
+    """Return ``(start_line, end_line, qualname, routes)`` for Python defs."""
+    from src.storage.code_locations import _extract_route_anchors
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    entries: list[tuple[int, int, str, list[str]]] = []
+
+    def _visit(body: list[ast.stmt], scope: list[str]) -> None:
+        for node in body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                decs = getattr(node, "decorator_list", None) or []
+                start = min((d.lineno for d in decs), default=node.lineno)
+                end = node.end_lineno or node.lineno
+                qual = ".".join([*scope, node.name])
+                routes = _extract_route_anchors(node)
+                entries.append((start, end, qual, routes))
+                if isinstance(node, ast.ClassDef):
+                    _visit(node.body, [*scope, node.name])
+
+    _visit(tree.body, [])
+    return entries
+
+
+def _route_matches_title(route: str, title: str) -> bool:
+    cleaned = title.strip().lower()
+    if not cleaned:
+        return False
+    parts = route.split(" ", 1)
+    route_path = parts[1].lower() if len(parts) == 2 else route.lower()
+    return route.lower() == cleaned or route_path == cleaned or route_path in cleaned
+
+
+def _resolve_python_anchors(
+    rel_path: str,
+    text: str,
+    line_num: int | None,
+    title: str,
+    element_type: str,
+) -> list[str]:
+    entries = _python_symbol_entries(text)
+    if not entries:
+        return []
+    prefer_route = element_type == "api_endpoint"
+
+    def _format(qual: str, routes: list[str]) -> list[str]:
+        matched_routes = [r for r in routes if _route_matches_title(r, title)]
+        if routes and (prefer_route or matched_routes):
+            primary_route = matched_routes[0] if matched_routes else routes[0]
+            return [f"{rel_path}::{primary_route}", f"{rel_path}::{qual}"]
+        return [f"{rel_path}::{qual}"]
+
+    if line_num is not None:
+        enclosing = [e for e in entries if e[0] <= line_num <= e[1]]
+        if enclosing:
+            best = min(enclosing, key=lambda e: (e[1] - e[0], -e[0]))
+            return _format(best[2], best[3])
+
+    cleaned_title = title.strip().lower()
+    if cleaned_title:
+        for _start, _end, qual, routes in entries:
+            for route in routes:
+                if _route_matches_title(route, title):
+                    return [f"{rel_path}::{route}", f"{rel_path}::{qual}"]
+        for _start, _end, qual, routes in entries:
+            short = qual.split(".")[-1].lower()
+            if cleaned_title in (qual.lower(), short):
+                return _format(qual, routes)
+
+    if line_num is not None:
+        after = [e for e in entries if e[0] >= line_num]
+        chosen = after[0] if after else entries[-1]
+        return _format(chosen[2], chosen[3])
+    return _format(entries[0][2], entries[0][3])
+
+
+def _resolve_non_python_anchors(
+    rel_path: str,
+    file_path: Path,
+    line_num: int | None,
+    title: str,
+) -> list[str]:
+    from src.code_index import symbol_search
+
+    symbols: list[tuple[int, str]] = []
+    symbol_search._load_parsers()
+    parser_entry = symbol_search._cache_parsers.get(file_path.suffix.lower())
+    if parser_entry is not None:
+        _lang, parse_fn = parser_entry
+        try:
+            _, parsed = parse_fn(file_path)
+            symbols = sorted(
+                ((int(sym.line), str(sym.name)) for sym in parsed if sym.name),
+                key=lambda item: item[0],
+            )
+        except Exception:
+            symbols = []
+    if not symbols:
+        from src.code_index.markers import _DEF_RE
+
+        for lineno, line in enumerate(_read_text(file_path).splitlines(), 1):
+            match = _DEF_RE.match(line)
+            if match:
+                symbols.append((lineno, match.group(2)))
+    if not symbols:
+        return []
+
+    if line_num is not None:
+        for ln, name in symbols:
+            if ln == line_num:
+                return [f"{rel_path}::{name}"]
+        before = [item for item in symbols if item[0] <= line_num]
+        chosen = before[-1] if before else symbols[0]
+        return [f"{rel_path}::{chosen[1]}"]
+
+    cleaned_title = title.strip().lower()
+    if cleaned_title:
+        for _ln, name in symbols:
+            if name.lower() == cleaned_title:
+                return [f"{rel_path}::{name}"]
+    return [f"{rel_path}::{symbols[0][1]}"]
+
+
+@implements("COM-2967", "COM-2967.anchor_reengineer_element")
+def anchor_reengineer_element(
+    *,
+    code_dir: Path | str | None = None,
+    provenance_source: str | None = None,
+    provenance_sources: list[str] | None = None,
+    provenance_symbol: str | None = None,
+    provenance_symbols: list[str] | None = None,
+    title: str = "",
+    element_type: str = "",
+) -> dict[str, Any]:
+    """Resolve and normalize stable symbol anchors for an element written by reengineer.
+
+    Preserves explicit symbol anchors (``path::symbol``, ``path::Class.method``,
+    or ``path::METHOD /route``) alongside file paths, and resolves stable symbol
+    anchors from ``code_dir`` whenever a source reference carries only a file
+    path or ``file:line``.
+    """
+    from src.storage.code_locations import _find_symbol_in_file, _normalize_anchor_path
+
+    code_root = Path(code_dir).resolve() if code_dir is not None else None
+    sources: list[str] = []
+    for raw_src in (provenance_source, *(provenance_sources or ())):
+        entry = str(raw_src or "").strip()
+        if entry and entry not in sources:
+            sources.append(entry)
+
+    primary_file_hint = ""
+    for raw_src in sources:
+        rel_str, _ = _parse_source_ref(raw_src)
+        rel_norm = _strip_dot_slash(rel_str)
+        if rel_norm:
+            primary_file_hint = rel_norm
+            break
+
+    explicit_symbols: list[str] = []
+    explicit_files: set[str] = set()
+    for raw_sym in (provenance_symbol, *(provenance_symbols or ())):
+        cleaned = str(raw_sym or "").strip()
+        if not cleaned:
+            continue
+        if "::" in cleaned:
+            raw_path, sym_name = cleaned.split("::", 1)
+            sym_name = sym_name.strip()
+            norm_path = (
+                _normalize_anchor_path(raw_path, code_root)
+                if code_root is not None
+                else _strip_dot_slash(raw_path)
+            )
+            anchor = f"{norm_path}::{sym_name}" if norm_path and sym_name else cleaned
+            if norm_path:
+                explicit_files.add(norm_path)
+        elif primary_file_hint:
+            anchor = f"{primary_file_hint}::{cleaned}"
+            explicit_files.add(primary_file_hint)
+        else:
+            anchor = cleaned
+        if anchor not in explicit_symbols:
+            explicit_symbols.append(anchor)
+
+    if not sources and explicit_symbols and code_root is not None:
+        for anchor in explicit_symbols:
+            if "::" not in anchor:
+                continue
+            rel_path, sym_name = anchor.split("::", 1)
+            candidate = (code_root / rel_path).resolve()
+            if not candidate.is_relative_to(code_root) or not candidate.is_file():
+                continue
+            rel_posix = candidate.relative_to(code_root).as_posix()
+            line = _find_symbol_in_file(candidate, sym_name)
+            derived = f"{rel_posix}:{line}" if line is not None else rel_posix
+            if derived not in sources:
+                sources.append(derived)
+
+    symbols: list[str] = list(explicit_symbols)
+    if code_root is not None:
+        for raw_src in sources:
+            rel_str, line_num = _parse_source_ref(raw_src)
+            rel_norm = _strip_dot_slash(rel_str)
+            if not rel_norm or rel_norm in explicit_files:
+                continue
+            candidate = (code_root / rel_norm).resolve()
+            if not candidate.is_relative_to(code_root) or not candidate.is_file():
+                continue
+            rel_posix = candidate.relative_to(code_root).as_posix()
+            if rel_posix in explicit_files:
+                continue
+            if candidate.suffix.lower() == ".py":
+                found = _resolve_python_anchors(
+                    rel_posix, _read_text(candidate), line_num, title, element_type
+                )
+            else:
+                found = _resolve_non_python_anchors(
+                    rel_posix, candidate, line_num, title
+                )
+            for item in found:
+                if item not in symbols:
+                    symbols.append(item)
+
+    return {
+        "provenance_source": sources[0] if sources else "",
+        "provenance_sources": sources,
+        "provenance_symbol": symbols[0] if symbols else "",
+        "provenance_symbols": symbols,
+    }
+
+
+def _find_python_symbol_line(text: str, symbol_name: str) -> int | None:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    parts = [p for p in symbol_name.split(".") if p]
+    if not parts:
+        return None
+
+    def _node_start(node: ast.AST) -> int:
+        decs = getattr(node, "decorator_list", None) or []
+        return min((d.lineno for d in decs), default=getattr(node, "lineno", 1))
+
+    if len(parts) >= 2:
+        cls_name, member_name = parts[-2], parts[-1]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == cls_name:
+                for child in node.body:
+                    if (
+                        isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and child.name == member_name
+                    ):
+                        return _node_start(child)
+    target_name = parts[-1]
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == target_name
+        ):
+            return _node_start(node)
+    return None
+
+
+def _find_symbol_line(file_path: Path, text: str, symbol_name: str) -> int | None:
+    if file_path.suffix.lower() == ".py":
+        return _find_python_symbol_line(text, symbol_name)
+    from src.code_index.markers import _DEF_RE
+
+    target_name = symbol_name.split(".")[-1]
+    for lineno, line in enumerate(text.splitlines(), 1):
+        match = _DEF_RE.match(line)
+        if match and match.group(2) == target_name:
+            return lineno
+    return None
+
+
+def _resolve_marker_target(
+    element: Any, code_root: Path
+) -> tuple[Path, int, str] | None:
+    prov = getattr(element, "provenance", None)
+    if prov is None:
+        return None
+    source_path_hint = ""
+    source_line_hint: int | None = None
+    for raw_src in (prov.source, *(prov.sources or [])):
+        if raw_src:
+            source_path_hint, source_line_hint = _parse_source_ref(str(raw_src))
+            if source_path_hint:
+                break
+
+    for raw_sym in (prov.symbol, *(prov.symbols or [])):
+        if not raw_sym or "::" not in str(raw_sym):
+            continue
+        rel_str, sym_name = str(raw_sym).split("::", 1)
+        rel_str = rel_str.strip()
+        sym_name = sym_name.strip()
+        if not rel_str:
+            continue
+        candidate = (code_root / rel_str).resolve()
+        if not candidate.is_relative_to(code_root) or not candidate.is_file():
+            continue
+        text = _read_text(candidate)
+        line = _find_symbol_line(candidate, text, sym_name) if sym_name else None
+        if line is None:
+            if (
+                source_line_hint is not None
+                and source_path_hint
+                and (code_root / source_path_hint).resolve() == candidate
+            ):
+                line = source_line_hint
+            else:
+                line = 1
+        return candidate, line, sym_name
+
+    for raw_src in (prov.source, *(prov.sources or [])):
+        if not raw_src:
+            continue
+        rel_str, line_num = _parse_source_ref(str(raw_src))
+        if not rel_str:
+            continue
+        candidate = (code_root / rel_str).resolve()
+        if not candidate.is_relative_to(code_root) or not candidate.is_file():
+            continue
+        return candidate, line_num if line_num is not None else 1, ""
+    return None
+
+
+@implements("COM-2967", "COM-2967.apply_marker_consent")
+def apply_marker_consent(
+    storage: Any,
+    code_dir: Path | str,
+    element_ids: Iterable[str] | None = None,
+    *,
+    consent: bool | None = None,
+    answer: str | bool | None = None,
+) -> dict[str, Any]:
+    """Insert ``@implements`` comment markers into customer source files only
+    when explicit consent is supplied via CLI flag or affirmative answer.
+
+    Without explicit consent, customer source files are never read or modified.
+    """
+    if not _has_explicit_marker_consent(consent=consent, answer=answer):
+        return {
+            "consented": False,
+            "marked": [],
+            "skipped": [],
+            "files_modified": [],
+        }
+
+    from src.code_index.markers import scan_comment_markers, scan_markers
+    from src.storage.atomic_write import atomic_write_text
+
+    code_root = Path(code_dir).resolve()
+    if element_ids is None:
+        ids = [s.id for s in storage.list_all() if s.aspect != "sources"]
+    else:
+        ids = list(dict.fromkeys(element_ids))
+
+    marked: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    # file_path -> list of (insert_line_1based, element_id, symbol_name, comment)
+    planned: dict[Path, list[tuple[int, str, str, str]]] = {}
+    existing_markers_cache: dict[Path, set[str]] = {}
+    original_text_cache: dict[Path, str] = {}
+
+    for eid in ids:
+        if not eid or str(eid).startswith("SRC-"):
+            continue
+        try:
+            element = storage.read_element(eid)
+        except Exception:
+            skipped.append({"element_id": eid, "reason": "not_found"})
+            continue
+        if element.aspect == "sources":
+            continue
+        resolved = _resolve_marker_target(element, code_root)
+        if resolved is None:
+            skipped.append({"element_id": eid, "reason": "no_code_target"})
+            continue
+        target_path, target_line, symbol_name = resolved
+        rel_posix = target_path.relative_to(code_root).as_posix()
+        comment = _format_implements_comment(target_path, eid)
+        if comment is None:
+            skipped.append(
+                {
+                    "element_id": eid,
+                    "file": rel_posix,
+                    "reason": "unsupported_file_type",
+                }
+            )
+            continue
+        if target_path not in original_text_cache:
+            text = _read_text(target_path)
+            original_text_cache[target_path] = text
+            existing_markers_cache[target_path] = {
+                m.element_id
+                for m in (
+                    *scan_comment_markers(text),
+                    *scan_markers(text, str(target_path)),
+                )
+            }
+        if eid in existing_markers_cache[target_path]:
+            skipped.append(
+                {"element_id": eid, "file": rel_posix, "reason": "already_marked"}
+            )
+            continue
+        existing_markers_cache[target_path].add(eid)
+        planned.setdefault(target_path, []).append(
+            (target_line, eid, symbol_name, comment)
+        )
+
+    files_modified: list[str] = []
+    for target_path, insertions in planned.items():
+        text = original_text_cache[target_path]
+        lines = text.splitlines(keepends=True)
+        rel_posix = target_path.relative_to(code_root).as_posix()
+        # Insert from bottom to top so earlier line numbers stay accurate.
+        for target_line, eid, symbol_name, comment in sorted(
+            insertions, key=lambda item: (item[0], item[1]), reverse=True
+        ):
+            idx = max(0, min(target_line - 1, len(lines)))
+            if idx == 0 and lines and lines[0].startswith("#!"):
+                idx = 1
+            if idx < len(lines):
+                line_text = lines[idx]
+                indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
+            else:
+                indent = ""
+            lines.insert(idx, f"{indent}{comment}\n")
+            marked.append(
+                {
+                    "element_id": eid,
+                    "file": rel_posix,
+                    "line": idx + 1,
+                    "symbol": symbol_name,
+                    "marker": comment,
+                }
+            )
+        atomic_write_text(target_path, "".join(lines))
+        files_modified.append(rel_posix)
+
+    return {
+        "consented": True,
+        "marked": marked,
+        "skipped": skipped,
+        "files_modified": sorted(files_modified),
+    }
+
+
 @implements(
     "COM-2822.keep_model_across_runs",
     "COM-2815.run_reengineer_in_process",
@@ -809,7 +1510,12 @@ def _filter_reengineer_doc(doc: Any, where: str) -> tuple[Any, list[str]]:
     "COM-2656",
     "COM-2824",
     "COM-2747",
+    "COM-2780",
+    "COM-2787",
     "COM-2903",
+    "COM-2967",
+    "COM-2981",
+    "COM-2994",
     "REQ-490",
     note="coverage, further passes; the same coverage shortfall is partial on both routes.; (index, orphans) now, and before a connectivity pass.; a connectivity pass is told the gaps to close.; unnamed source files passes name the largest unnamed files.",
 )
@@ -823,6 +1529,7 @@ async def run_open_core_reengineer(
     report: Callable[[str], None] = lambda line: None,
     max_passes: int = MAX_PASSES,
     ci_threshold: float | None = None,
+    add_markers: bool = False,
 ) -> dict:
     """Model the code of ``code_dir`` with ``run_analyst``, phase by phase and
     batch by batch within each phase, pass after pass while a coverage counter
@@ -874,6 +1581,7 @@ async def run_open_core_reengineer(
     # reengineer_coverage; a short counter takes another pass of its phases.
     from src.agents.reengineer_coverage import (
         build_connectivity_pass_task,
+        build_quality_gap_pass_task,
         build_unnamed_files_pass_task,
         connectivity_gap,
         coverage,
@@ -881,6 +1589,8 @@ async def run_open_core_reengineer(
         ensure_reengineer_source,
         finished_phases,
         partial_reason,
+        reengineer_quality_metrics,
+        retire_removed_code_elements,
         shortfall,
         shortfall_note,
         unnamed_source_files,
@@ -895,9 +1605,13 @@ async def run_open_core_reengineer(
         layer_cm = role_layer(project_path, "reengineer", run_id=run_id)
 
     with layer_cm as layer:
+        had_existing_model = any(s.aspect != "sources" for s in storage.list_all())
         run_source_id = ensure_reengineer_source(storage, methodology, code_dir) or ""
+        retired = retire_removed_code_elements(storage, code_dir)
         written: list[str] = []
         merged: list[str] = []
+        linked_ops: list[str] = []
+        linked_count = 0
         problems: list[str] = []
         completed: set[str] = set()
         invalid: list[str] = []
@@ -909,6 +1623,8 @@ async def run_open_core_reengineer(
             written,
             merged,
             source_id=run_source_id,
+            code_dir=code_dir,
+            linked=linked_ops,
         )
         requested = [p for p in REENGINEER_PHASES if p in phases]
         due = list(requested)
@@ -923,17 +1639,20 @@ async def run_open_core_reengineer(
         unnamed_report: dict[str, Any] | None = None
         unnamed_share: float | None = None
         before_unnamed_share: float | None = None
+        quality: dict[str, Any] | None = None
+        before_quality: dict[str, Any] | None = None
         tasks = {
             **REENGINEER_PHASES,
             "unnamed_files": _UNNAMED_FILES_TASK,
             "connectivity": _CONNECTIVITY_TASK,
+            "quality_gaps": _QUALITY_GAPS_TASK,
         }
         while True:
             passes += 1
             if passes > 1:
                 report(f"pass {passes}: {', '.join(due)}")
             for phase in due:
-                report(f"phase: {phase}")
+                report_reengineer_phase_progress(phase, "started", len(written), report)
                 before = len(problems)
                 for number, batch in enumerate(batches, 1):
                     report(f"code batch {number}/{len(batches)}: {len(batch)} files")
@@ -980,10 +1699,13 @@ async def run_open_core_reengineer(
                         run_source_id,
                         project_path,
                         require_estimate=False,
+                        reengineer_code_dir=code_dir,
                     )
                     written += applied["written"]
                     merged += applied["merged"]
+                    linked_count += int(applied.get("linked", 0) or 0)
                     problems += [f"{where}: {f['message']}" for f in applied["failed"]]
+                report_reengineer_phase_progress(phase, "ended", len(written), report)
                 if failed:
                     break
                 if len(problems) == before:
@@ -1004,6 +1726,7 @@ async def run_open_core_reengineer(
             connectivity = None
             unnamed_report = None
             unnamed_share = None
+            quality = None
             if not gap:
                 unnamed_report = unnamed_source_files(code_dir, elements)
                 unnamed_share = float(unnamed_report["share"])
@@ -1012,6 +1735,8 @@ async def run_open_core_reengineer(
 
                     metrics = compute_metrics(storage)
                     connectivity = (metrics.connectivity_index, metrics.orphan_elements)
+                if had_existing_model:
+                    quality = reengineer_quality_metrics(code_dir, elements)
             ended = end_reason(
                 gap,
                 passes,
@@ -1022,6 +1747,8 @@ async def run_open_core_reengineer(
                 previous_connectivity=before_pass,
                 unnamed_share=unnamed_share,
                 previous_unnamed_share=before_unnamed_share,
+                quality_metrics=quality,
+                previous_quality_metrics=before_quality,
             )
             if passes >= max_passes or (ended and not invalid):
                 break
@@ -1029,6 +1756,7 @@ async def run_open_core_reengineer(
                 due = due or list(requested)
                 before_pass = None
                 before_unnamed_share = None
+                before_quality = None
                 short_note = (
                     [shortfall_note(code_dir, elements, gap)] if gap else []
                 ) + [validation_note(invalid)]
@@ -1037,17 +1765,35 @@ async def run_open_core_reengineer(
                 due = ["unnamed_files"]
                 before_unnamed_share = unnamed_share
                 before_pass = None
+                before_quality = None
                 short_note = [build_unnamed_files_pass_task(unnamed_report)]
                 continue
-            if not gap and ci_threshold is not None:
+            if (
+                not gap
+                and ci_threshold is not None
+                and connectivity_gap(connectivity, ci_threshold)
+            ):
                 due, before_pass = ["connectivity"], connectivity
                 before_unnamed_share = None
+                before_quality = None
                 short_note = [
                     build_connectivity_pass_task(metrics, elements, ci_threshold)
                 ]
                 continue
+            if (
+                not gap
+                and quality is not None
+                and (quality_task := build_quality_gap_pass_task(quality))
+            ):
+                due = ["quality_gaps"]
+                before_quality = quality
+                before_pass = None
+                before_unnamed_share = None
+                short_note = [quality_task]
+                continue
             before_pass = None
             before_unnamed_share = None
+            before_quality = None
             short_note = [
                 shortfall_note(code_dir, elements, gap),
                 "Take only this remaining scope; search before create and do not "
@@ -1058,15 +1804,22 @@ async def run_open_core_reengineer(
             problems.append(reason)
         if not gap and connectivity_gap(connectivity, ci_threshold):
             problems.append(ended)  # names connectivity and the unmet index or orphans
-        if not written and not merged:
+        total_linked = linked_count + len(linked_ops)
+        if not written and not merged and not retired and not total_linked:
             problems.append("reengineer wrote no elements")
-        if failed or not (written or merged):
+        if failed or not (written or merged or retired or total_linked):
             status = "error"
         else:
             status = "partial" if problems else "ok"
         if layer is not None:
             layer.positive = status == "ok"
             drain_op_events()
+    marker_result = apply_marker_consent(
+        storage,
+        code_dir,
+        element_ids=list(dict.fromkeys([*written, *merged])),
+        consent=add_markers,
+    )
     per_aspect: dict[str, int] = {}
     for element_id in written:
         aspect_name = storage.read_element(element_id).aspect
@@ -1076,9 +1829,10 @@ async def run_open_core_reengineer(
         "message": "; ".join(problems),
         "written": written,
         "merged": merged,
+        "retired": [r["element_id"] for r in retired],
         "per_aspect": per_aspect,
         "phases_completed": [
-            p for p in finished_phases(requested, cov) if p in completed
+            p for p in finished_phases(requested, cov, elements) if p in completed
         ],
         "passes": passes,
         "coverage": cov,
@@ -1095,7 +1849,9 @@ async def run_open_core_reengineer(
             if unnamed_report is not None
             else {}
         ),
+        **({"quality_metrics": quality} if quality is not None else {}),
         **({"validation_errors": len(invalid)} if invalid else {}),
+        "markers": marker_result,
     }
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationInfo, model_validator
 
 from src.config.unknown_fields import report_unknown_fields, split_unknown_fields
 
@@ -411,7 +411,178 @@ class RequirementFormRules(BaseModel):
         return self.allowed_parents.get(qualified_type(aspect, element_type))
 
 
-@implements("ENT-003", "FIE-014", "FIE-017")
+@implements("COM-3005")
+class PlanDeadlineKind(StrEnum):
+    """How a plan lifecycle state's liveness deadline is determined."""
+
+    JOURNAL_MAX = "journal_max"
+    FIXED = "fixed"
+    NONE = "none"
+
+
+@implements("COM-3005")
+class PlanDeadlineDef(BaseModel):
+    """Deadline definition for a plan lifecycle state."""
+
+    kind: PlanDeadlineKind = PlanDeadlineKind.JOURNAL_MAX
+    seconds: int | None = Field(
+        default=None,
+        ge=1,
+        description="Fixed deadline in seconds (required when kind='fixed').",
+    )
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _validate_deadline(self) -> "PlanDeadlineDef":
+        if self.kind == PlanDeadlineKind.FIXED and self.seconds is None:
+            raise ValueError("PlanDeadlineDef with kind='fixed' must declare 'seconds'")
+        if self.kind == PlanDeadlineKind.NONE and self.seconds is not None:
+            raise ValueError(
+                "PlanDeadlineDef with kind='none' must not declare 'seconds'"
+            )
+        return self
+
+
+@implements("COM-3005")
+class PlanTransitionDef(BaseModel):
+    """One allowed outgoing transition from a plan lifecycle state."""
+
+    to: str
+    trigger_event: str
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _validate_transition(self) -> "PlanTransitionDef":
+        if not self.to.strip():
+            raise ValueError("PlanTransitionDef.to must be non-empty")
+        if not self.trigger_event.strip():
+            raise ValueError("PlanTransitionDef.trigger_event must be non-empty")
+        return self
+
+
+@implements("COM-3005")
+class PlanStateDef(BaseModel):
+    """One declared state in the plan lifecycle state machine."""
+
+    name: str
+    title: str = ""
+    owner_role: str
+    pending_action: str | None = Field(
+        default=None,
+        description="Action that must be pending while a plan is in this state (None for terminal states).",
+    )
+    terminal: bool = False
+    deadline: PlanDeadlineDef = Field(default_factory=PlanDeadlineDef)
+    transitions: list[PlanTransitionDef] = Field(default_factory=list)
+    description: str = ""
+
+    @property
+    def allowed_transitions(self) -> tuple[str, ...]:
+        """Target state names allowed from this state."""
+        return tuple(tr.to for tr in self.transitions)
+
+    @model_validator(mode="after")
+    def _validate_state(self) -> "PlanStateDef":
+        if not self.name.strip():
+            raise ValueError("PlanStateDef.name must be non-empty")
+        if not self.owner_role.strip():
+            raise ValueError(
+                f"Plan state '{self.name}' must declare a non-empty owner_role"
+            )
+        if self.terminal:
+            if self.transitions:
+                raise ValueError(
+                    f"Terminal plan state '{self.name}' must not declare outgoing transitions"
+                )
+        else:
+            if not (self.pending_action or "").strip():
+                raise ValueError(
+                    f"Non-terminal plan state '{self.name}' must declare a non-empty pending_action"
+                )
+            if not self.transitions:
+                raise ValueError(
+                    f"Non-terminal plan state '{self.name}' must declare at least one outgoing transition"
+                )
+        seen: set[tuple[str, str]] = set()
+        for tr in self.transitions:
+            key = (tr.to, tr.trigger_event)
+            if key in seen:
+                raise ValueError(
+                    f"Plan state '{self.name}' declares duplicate transition "
+                    f"to '{tr.to}' on trigger '{tr.trigger_event}'"
+                )
+            seen.add(key)
+        return self
+
+
+@implements("COM-3005")
+class PlanLifecycleDef(BaseModel):
+    """Declarative plan lifecycle state machine table in a methodology."""
+
+    initial_state: str = "analysis_applied"
+    states: list[PlanStateDef] = Field(default_factory=list)
+
+    @property
+    def states_by_name(self) -> dict[str, PlanStateDef]:
+        return {st.name: st for st in self.states}
+
+    def get_state(self, name: str) -> PlanStateDef | None:
+        return self.states_by_name.get(name)
+
+    def allowed_transitions(self, from_state: str) -> frozenset[str]:
+        state = self.get_state(from_state)
+        return (
+            frozenset(state.allowed_transitions) if state is not None else frozenset()
+        )
+
+    def allows_transition(
+        self, from_state: str, to_state: str, trigger_event: str | None = None
+    ) -> bool:
+        state = self.get_state(from_state)
+        if state is None:
+            return False
+        for tr in state.transitions:
+            if tr.to == to_state and (
+                trigger_event is None or tr.trigger_event == trigger_event
+            ):
+                return True
+        return False
+
+    def transition_table(self) -> dict[str, tuple[str, ...]]:
+        return {st.name: st.allowed_transitions for st in self.states}
+
+    def validate_integrity(self) -> "PlanLifecycleDef":
+        names = [st.name for st in self.states]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            raise ValueError(f"Duplicate plan lifecycle state(s): {dupes}")
+        known = set(names)
+        if known and self.initial_state not in known:
+            raise ValueError(
+                f"Plan lifecycle initial_state '{self.initial_state}' is not "
+                f"a declared state. Declared states: {sorted(known)}"
+            )
+        for st in self.states:
+            for tr in st.transitions:
+                if tr.to not in known:
+                    raise ValueError(
+                        f"Plan state '{st.name}' declares transition to "
+                        f"unknown state '{tr.to}'. Declared states: {sorted(known)}"
+                    )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_lifecycle(self, info: ValidationInfo) -> "PlanLifecycleDef":
+        names = [st.name for st in self.states]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            raise ValueError(f"Duplicate plan lifecycle state(s): {dupes}")
+        if not (info.context and info.context.get("defer_plan_lifecycle_targets")):
+            self.validate_integrity()
+        return self
+
+
+@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005")
 class Methodology(BaseModel):
     """Methodology — full description of the requirements structure."""
 
@@ -451,6 +622,14 @@ class Methodology(BaseModel):
             "addressed together with the owning element "
             "(`COM-294.classify_limit`), never split into a separate "
             "catalog or registry."
+        ),
+    )
+    plan_lifecycle: PlanLifecycleDef | None = Field(
+        default=None,
+        description=(
+            "Declarative plan lifecycle state machine table: states, owner roles, "
+            "pending actions, deadline definitions, and allowed outgoing transitions "
+            "with trigger events (COM-3005)."
         ),
     )
 
@@ -619,6 +798,7 @@ class Methodology(BaseModel):
 # ------------------------------------------------------------------
 
 
+@implements("COM-3005")
 def load_methodology(path: Path) -> Methodology:
     """Load methodology from a YAML file.
 
@@ -640,7 +820,9 @@ def load_methodology(path: Path) -> Methodology:
     if "version" in data and not isinstance(data["version"], str):
         data["version"] = str(data["version"])
 
-    methodology = Methodology(**data)
+    is_kernel = path.stem.startswith("_")
+    validate_ctx = None if is_kernel else {"defer_plan_lifecycle_targets": True}
+    methodology = Methodology.model_validate(data, context=validate_ctx)
     # A key the schema does not know is skipped (pydantic's default), and —
     # since the file is read live by whichever build runs — said out loud.
     _, skipped = split_unknown_fields(Methodology, data)
@@ -665,12 +847,45 @@ def load_methodology(path: Path) -> Methodology:
     # Kernel check (6.5a) — a warning, never a load failure. Skipped for
     # the kernel file itself (and any other "_"-prefixed methodology,
     # e.g. future partials) to avoid loading _kernel.yaml re-entrantly.
-    if not path.stem.startswith("_"):
+    if not is_kernel:
         add_missing_kernel_items(methodology, path)
+        if methodology.plan_lifecycle is not None:
+            methodology.plan_lifecycle.validate_integrity()
         report_missing_kernel_item(methodology, path, check_kernel(methodology))
         log_translation_drift(path)
 
     return methodology
+
+
+@implements("COM-3005", "COM-3005.load_plan_lifecycle")
+def load_plan_lifecycle(source: Path | Methodology | None = None) -> PlanLifecycleDef:
+    """Load and validate the declared plan lifecycle state machine table.
+
+    Accepts a :class:`Methodology`, a ``Path`` to a methodology YAML file or
+    project directory containing ``methodology.yaml``, or ``None`` to load the
+    kernel's default plan lifecycle table.
+    """
+    if source is None:
+        kernel = _load_kernel()
+        if kernel is None or kernel.plan_lifecycle is None:
+            raise ValueError(
+                "Kernel methodology does not declare a plan_lifecycle table"
+            )
+        return kernel.plan_lifecycle.model_copy(deep=True)
+
+    if isinstance(source, Methodology):
+        methodology = source
+    else:
+        path = Path(source)
+        if path.is_dir():
+            path = path / "methodology.yaml"
+        methodology = load_methodology(path)
+
+    if methodology.plan_lifecycle is None:
+        raise ValueError(
+            f"Methodology '{methodology.name}' does not declare a plan_lifecycle table"
+        )
+    return methodology.plan_lifecycle.validate_integrity().model_copy(deep=True)
 
 
 _DRIFT_WARNED: set[str] = set()
@@ -754,6 +969,21 @@ def add_missing_kernel_items(
                 methodology.requirement_form.allowed_parents[name] = list(parents)
                 aspect_name, type_name = name.split(".", 1)
                 added.append((aspect_name, f"allowed_parents:{type_name}"))
+    if kernel.plan_lifecycle is not None:
+        if methodology.plan_lifecycle is None:
+            methodology.plan_lifecycle = kernel.plan_lifecycle.model_copy(deep=True)
+            for st in kernel.plan_lifecycle.states:
+                added.append(("", f"plan_lifecycle:{st.name}"))
+        else:
+            existing_states = {st.name for st in methodology.plan_lifecycle.states}
+            for st in kernel.plan_lifecycle.states:
+                if st.name not in existing_states:
+                    methodology.plan_lifecycle.states.append(st.model_copy(deep=True))
+                    added.append(("", f"plan_lifecycle:{st.name}"))
+            if not methodology.plan_lifecycle.initial_state:
+                methodology.plan_lifecycle.initial_state = (
+                    kernel.plan_lifecycle.initial_state
+                )
     methodology._kernel_added = (*methodology._kernel_added, *added)
     if added:
         _journal_kernel_items(methodology, path, added)

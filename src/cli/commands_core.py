@@ -149,7 +149,14 @@ def enforce_validate_strict(report: ValidationReport, strict: bool = False) -> i
     return 0
 
 
-def _validate_json(path: str, strict: bool, scope: str) -> None:
+def _validate_json(
+    path: str,
+    strict: bool,
+    scope: str,
+    fix: bool = False,
+    aspect: str | None = None,
+    dry_run: bool = False,
+) -> None:
     import json
 
     from src.config.engine import resolve_project_path
@@ -164,7 +171,14 @@ def _validate_json(path: str, strict: bool, scope: str) -> None:
         if not method_path.exists():
             click.echo(json.dumps({"error": "methodology.yaml not found"}))
             raise SystemExit(1)
-        report = validate(shared_storage(root), load_methodology(method_path))
+        storage = shared_storage(root)
+        if fix and not dry_run:
+            from src.storage.code_locations import sync_code_locations
+
+            _relocate_via_server_or_local(root, storage, aspect)
+            sync_summary = sync_code_locations(storage, root, drop_missing=False)
+            out["repointed"] = sync_summary["repointed"]
+        report = validate(storage, load_methodology(method_path))
         out["model"] = {
             "passed": report.passed,
             "errors": [
@@ -214,7 +228,7 @@ def _validate_json(path: str, strict: bool, scope: str) -> None:
 @click.option(
     "--fix",
     is_flag=True,
-    help="Move misplaced element files onto their parent-chain paths",
+    help="Move misplaced element files onto their parent-chain paths and repair moved code paths",
 )
 @click.option(
     "--aspect",
@@ -224,7 +238,7 @@ def _validate_json(path: str, strict: bool, scope: str) -> None:
 @click.option(
     "--dry-run", is_flag=True, help="With --fix: list the moves and move nothing"
 )
-@implements("DSC-017", "COM-410", "COM-600", "COM-2898")
+@implements("DSC-017", "COM-410", "COM-600", "COM-1803", "COM-2898")
 def validate_cmd(
     path: str,
     strict: bool,
@@ -238,7 +252,7 @@ def validate_cmd(
     if aspect and not fix:
         raise click.UsageError("--aspect requires --fix")
     if json_output:
-        _validate_json(path, strict, scope)
+        _validate_json(path, strict, scope, fix=fix, aspect=aspect, dry_run=dry_run)
         return
     if scope in ("links", "all"):
         _validate_links(path, strict)
@@ -288,6 +302,22 @@ def validate_cmd(
             console.print("  [dim]Undo (rename under aspects/):[/dim]")
             for u in summary["undo"]:
                 console.print(f"    {u['from']} -> {u['to']}")
+        if not dry_run:
+            from src.storage.code_locations import sync_code_locations
+
+            sync_summary = sync_code_locations(
+                storage, project_path, drop_missing=False
+            )
+            for eid, mapping in sync_summary["repointed"].items():
+                for old_path, new_path in mapping.items():
+                    console.print(
+                        f"  [green]repointed[/green] {eid}: {old_path} -> {new_path}"
+                    )
+            if sync_summary["repointed"]:
+                repointed_count = sum(
+                    len(m) for m in sync_summary["repointed"].values()
+                )
+                console.print(f"  [dim]Code paths repointed:[/dim] {repointed_count}")
     all_summaries = storage.list_all()
     elem_count = len(all_summaries)
     console.print(f"  [dim]Elements found:[/dim] {elem_count}")
@@ -427,11 +457,11 @@ def status_cmd(
     json_output: bool,
 ) -> None:
     """Show the state of the specification."""
-    from src.cli.commands import _quiet_logging
+    from src.cli.commands import suppress_cli_debug_logs
     from src.mcp.restart import format_pipeline_lifecycle, report_pipeline_lifecycle
 
     # Log lines carry element ids: keep them off the summary's stdout.
-    _quiet_logging()
+    suppress_cli_debug_logs()
     project_path = Path(path).resolve()
     lifecycle = report_pipeline_lifecycle(project_path)
     if not json_output:
@@ -500,7 +530,18 @@ def print_status_summary(summary: dict[str, Any]) -> None:
     )
     table.add_row("Connectivity index", f"{metrics['connectivity_index']:.4f}")
     table.add_row("Orphan elements", str(metrics["orphan_elements"]))
-    table.add_row("Coverage (confirmed)", f"{metrics['coverage_ratio']:.2%}")
+    by_status = summary.get("elements_by_status") or {}
+    covered_statuses = [
+        status
+        for status in ("reviewed", "tested", "confirmed")
+        if by_status.get(status, 0) > 0
+    ]
+    coverage_label = (
+        f"Coverage ({', '.join(covered_statuses)})"
+        if covered_statuses
+        else "Coverage (reviewed+)"
+    )
+    table.add_row(coverage_label, f"{metrics['coverage_ratio']:.2%}")
     console.print(table)
 
     for label, key in (

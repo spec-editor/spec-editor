@@ -58,6 +58,8 @@ _pause_lock = RLock()
 _pause_since: dict[str, str] = {}
 # Who set each pause flag (``task:<id>`` -> actor), persisted under ``_actors``.
 _pause_actor: dict[str, str] = {}
+# current role -> pause reason (persisted under "_reasons")
+_pause_reason: dict[str, str] = {}
 
 # Every ``command`` value handled by an explicit `if command == "..."`
 # branch in `handle_system_command` below — kept in sync with that
@@ -162,7 +164,12 @@ def _load_pause_state(project_path: str) -> None:
         raise ValueError(f"invalid pause flag in {f}: expected a boolean")
     since = data.get("_since", {})
     actors = data.get("_actors", {})
-    if not isinstance(since, dict) or not isinstance(actors, dict):
+    reasons = data.get("_reasons", {})
+    if (
+        not isinstance(since, dict)
+        or not isinstance(actors, dict)
+        or not isinstance(reasons, dict)
+    ):
         raise ValueError(f"invalid pause metadata in {f}")
     _pause_state.clear()
     _pause_state.update({k: v for k, v in data.items() if isinstance(v, bool)})
@@ -170,8 +177,11 @@ def _load_pause_state(project_path: str) -> None:
     _pause_since.update({k: v for k, v in since.items() if isinstance(v, str)})
     _pause_actor.clear()
     _pause_actor.update({k: v for k, v in actors.items() if isinstance(v, str)})
+    _pause_reason.clear()
+    _pause_reason.update({k: v for k, v in reasons.items() if isinstance(v, str)})
 
 
+@implements("COM-1854")
 def _save_pause_state(project_path: str) -> None:
     """Replace the complete state atomically; persistence failures propagate."""
     from src.storage.atomic_write import atomic_write_text
@@ -179,7 +189,13 @@ def _save_pause_state(project_path: str) -> None:
     atomic_write_text(
         _pause_file(project_path),
         json.dumps(
-            {**_pause_state, "_since": _pause_since, "_actors": _pause_actor}, indent=2
+            {
+                **_pause_state,
+                "_since": _pause_since,
+                "_actors": _pause_actor,
+                "_reasons": _pause_reason,
+            },
+            indent=2,
         )
         + "\n",
     )
@@ -1376,6 +1392,14 @@ def handle_system_command(
                 "message": "paused is required and must be a boolean",
             }
 
+        reason = arguments.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            return {
+                "status": "error",
+                "message": "reason must be a string",
+            }
+        reason_text = reason.strip() if isinstance(reason, str) else ""
+
         forced_mode = ""
         if not paused:
             mode, refusal = _receiver_pause_lift_check(project_path)
@@ -1396,7 +1420,8 @@ def handle_system_command(
         changed = []
         try:
             with _update_pause_state(project_path):
-                if _pause_state.get(f"agent:{agent_key}", False) != paused:
+                was_paused = _pause_state.get(f"agent:{agent_key}", False)
+                if was_paused != paused:
                     _pause_state[f"agent:{agent_key}"] = paused
                     if paused:
                         from src.journal.models import now_ts
@@ -1405,6 +1430,13 @@ def handle_system_command(
                     else:
                         _pause_since.pop(agent_key, None)
                     changed.append(agent_key)
+                if paused:
+                    if reason_text:
+                        _pause_reason[agent_key] = reason_text
+                    elif not was_paused:
+                        _pause_reason.pop(agent_key, None)
+                else:
+                    _pause_reason.pop(agent_key, None)
         except (OSError, ValueError) as exc:
             return {"status": "error", "message": f"Cannot persist agent pause: {exc}"}
         if forced_mode:
@@ -1428,11 +1460,14 @@ def handle_system_command(
 
             kind = "agent/paused" if paused else "agent/resumed"
             for key in changed:
+                payload = {"agent": key, "actor": arguments.get("actor", "operator")}
+                if paused and reason_text:
+                    payload["reason"] = reason_text
                 emit_op_event(
                     kind,
                     "info",
                     kind,
-                    {"agent": key, "actor": arguments.get("actor", "operator")},
+                    payload,
                     project_path=project_path,
                     agent=key,
                     elements=["COM-812"],
@@ -1444,12 +1479,15 @@ def handle_system_command(
         except Exception:
             pass
         paused_roles = effective_paused_roles(project_path)
-        return {
+        pause_result: dict[str, Any] = {
             "status": "ok",
             "agent": agent_key,
             "paused": paused if agent_key == "*" else agent_key in paused_roles,
             "paused_roles": paused_roles,
         }
+        if paused and reason_text:
+            pause_result["reason"] = reason_text
+        return pause_result
 
     # ── The composed roles the Agents tree shows, and the owner's switch
     # over them (WID-042) ──
@@ -1560,6 +1598,14 @@ def get_pause_since(project_path: str) -> dict[str, str]:
     with _pause_lock:
         _load_pause_state(project_path)
         return dict(_pause_since)
+
+
+@implements("COM-1854")
+def get_pause_reasons(project_path: str) -> dict[str, str]:
+    """Current role -> recorded reason for its current pause."""
+    with _pause_lock:
+        _load_pause_state(project_path)
+        return dict(_pause_reason)
 
 
 def get_pause_actor(project_path: str, key: str) -> str:
@@ -1705,12 +1751,24 @@ def spec_editor_system_schema() -> dict[str, Any]:
                     "type": "string",
                     "description": "Who changed the agent pause state (default: operator); recorded with a forced lift.",
                 },
+                "reason": {
+                    "type": "string",
+                    "description": "Why the agent is paused (for set_agent_paused with paused=true); persisted and exposed in paused_roles.",
+                },
                 "role": {
                     "type": "string",
                     "description": (
                         "Queue role, e.g. 'coding' — a filter for list_tasks, the "
                         "queue to list for queue_list (required there), or the "
                         "target role for worker_start/worker_stop/enqueue_task."
+                    ),
+                },
+                "roles": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Execution roles to start when worker_start brings up the "
+                        "contour for a scoped run (e.g. ['reengineer'])."
                     ),
                 },
                 "role_name": {

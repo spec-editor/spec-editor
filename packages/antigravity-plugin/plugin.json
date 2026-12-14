@@ -1,0 +1,14 @@
+{
+  "name": "spec-editor",
+  "version": "2.0.0",
+  "description": "Specification-driven development: read, write, and trace the project model from Antigravity over MCP.",
+  "author": {
+    "name": "Spec Editor Team",
+    "url": "https://github.com/spec-editor"
+  },
+  "homepage": "https://github.com/spec-editor/spec-editor",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spec-editor/spec-editor"
+  }
+}

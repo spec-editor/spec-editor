@@ -1,6 +1,7 @@
 """Application settings via Pydantic BaseSettings."""
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
@@ -298,12 +299,83 @@ class ProviderNotConfiguredError(RuntimeError):
     """A provider the project's ``local.yaml`` does not configure was asked for."""
 
 
+def _resolve_local_litellm_credentials(
+    project_path: Path,
+    provider: str,
+    model: str,
+    account_id: str = "",
+) -> tuple[str | None, str | None, int | None]:
+    """Resolve ``(api_key, api_base, request_timeout)`` from ``local.yaml`` ``llm.models``."""
+    import os
+    import re
+
+    from src.config.layered_settings import read_project_settings
+    from src.secrets import create_secret_provider
+
+    data = read_project_settings(project_path)
+    llm = data.get("llm") if isinstance(data, dict) else None
+    models = llm.get("models") if isinstance(llm, dict) else None
+    if not isinstance(models, list):
+        return None, None, None
+
+    records = [
+        r
+        for r in models
+        if isinstance(r, dict) and str(r.get("provider") or "") == provider
+    ]
+    if not records:
+        return None, None, None
+
+    chosen: dict | None = None
+    if account_id:
+        chosen = next(
+            (r for r in records if str(r.get("account_id") or "") == account_id),
+            None,
+        )
+    if chosen is None and model:
+        chosen = next(
+            (r for r in records if str(r.get("model") or "") == model),
+            None,
+        )
+    if chosen is None:
+        chosen = records[0]
+
+    raw_creds = chosen.get("credentials")
+    creds: dict[str, Any] = raw_creds if isinstance(raw_creds, dict) else {}
+    raw_key = str(creds.get("api_key") or "").strip()
+    api_key: str | None = None
+    if raw_key:
+        env_match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", raw_key)
+        if env_match:
+            var_name = env_match.group(1)
+            api_key = (
+                os.environ.get(var_name)
+                or create_secret_provider(project_path).get_secret(var_name)
+                or None
+            )
+        else:
+            api_key = raw_key
+
+    base_url = str(creds.get("base_url") or "").strip().rstrip("/") or None
+    raw_timeout = chosen.get("request_timeout") or creds.get("request_timeout")
+    request_timeout: int | None = None
+    if raw_timeout is not None:
+        try:
+            request_timeout = int(raw_timeout)
+        except (TypeError, ValueError):
+            request_timeout = None
+    elif base_url:
+        request_timeout = 300
+    return api_key, base_url, request_timeout
+
+
 @implements("COM-2730", note="every CLI provider consumer shares the pool preflight.")
 def create_provider(
     config: AgentConfig,
     settings: "Settings | None" = None,
     *,
     project_path: str | Path | None = None,
+    account_id: str = "",
 ):
     """Create an LLM provider from agent configuration.
 
@@ -376,12 +448,21 @@ def create_provider(
             "(llm.models); an API key in the environment does not make it usable"
         )
 
-    # Resolve API key via secrets backend
-    secrets = create_secret_provider(Path.cwd())
-    provider_upper = config.provider.upper()
-    api_key = secrets.get_secret(f"{provider_upper}_API_KEY")
+    # Prefer credentials/base_url on the matching local.yaml pool record;
+    # fall back to the secrets backend for providers without inline credentials.
+    api_key, api_base, request_timeout = _resolve_local_litellm_credentials(
+        root, config.provider, config.model, account_id=account_id
+    )
+    if not api_key:
+        secrets = create_secret_provider(Path.cwd())
+        provider_upper = config.provider.upper()
+        api_key = secrets.get_secret(f"{provider_upper}_API_KEY")
 
     return build_litellm_provider(
         config.model,
         api_key=api_key,
+        api_base=api_base,
+        request_timeout=request_timeout,
+        account_id=account_id,
+        project_path=root,
     )

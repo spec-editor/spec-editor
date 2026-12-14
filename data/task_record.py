@@ -67,6 +67,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.tracing import implements
+
 #: Value of a class facet that could not be derived from the available data.
 #: A facet may stay unknown — it never blocks the start of a task (COM-090).
 UNKNOWN = "unknown"
@@ -381,6 +383,7 @@ class Neighbour(BaseModel):
     similarity: float | None = None
 
 
+@implements("COM-2959")
 class TaskRecord(BaseModel):
     """One attempt of one task, with all seven mandatory field groups.
 
@@ -481,6 +484,8 @@ class TaskRecord(BaseModel):
     #: and after the observation block can be compared with journal_query.
     cache_read_tokens: int | None = None
     fresh_prompt_tokens: int | None = None
+    #: Count of coder policy hook validation refusals recorded in this run.
+    policy_hook_refusals: int | None = None
 
     # ── the next action of a failed attempt (COM-282) ──
     #: The class of the failure, spelled as

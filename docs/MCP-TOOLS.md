@@ -16,6 +16,7 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `changeset_get` — [Diff] Build a ChangeSet: first-before/last-after deltas for every element touched within a scope. scope_kind is one of: element (an element's full history), run (one run's touched elements), run_t...
 - `check_analysis_doc` — Check an analysis document (elements, links, questions) against the model and list every violation
 - `check_version_chain` — [Diff] One-time check: list the elements whose file differs from their last recorded version and the chain breaks grouped by reason
+- `claim_contribution_task` — [Contribution] View the approved queue (no task_id), claim one task, or close the claimed one with its report onto the public contributor list.
 - `cleanup_deprecated_sources` — Select deprecated, or confirmed and released, sources of any kind whose linked elements are all confirmed or deprecated
 - `code_bindings` — [Spec] An element's @implements code bindings (path, line, symbol, language, revision, drift); a MOD aggregates its children.
 - `compact_context` — [Agent] Compact the agent context to free memory
@@ -77,7 +78,9 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `set_trace` — [Runtime] Set the trace level of an element on a host. debug/trace require ttl (seconds).
 - `set_view_layout` — [Visual] Save the layout of a profile and scope to visual/layouts/<profile>/<scope>.json.
 - `spec_editor_system` — [System] Teams, agents, tasks, questions, chat, capture, convert, pause toggles, and the pipeline runner
+- `stale_code_paths` — [Spec] Report elements whose declared code_locations or provenance.source name nonexistent files.
 - `summarize_runtime` — [Runtime] Event counts per time bin and level, computed by the event store (no raw events), for an element and its descendants or the whole system.
+- `sync_code_locations` — [Spec] Repair moved code_locations and provenance.source paths when a single matching file exists, keeping deleted files reported.
 - `tool_usage` — [Stats] Calls per role x tool from mcp/tool_called events and coder/tester tool_use records, with p50/p95 latency, read-vs-write share, top elements read, and tokens/$ per role (window) and per task
 - `trace_run` — [Runtime] Every operation event of one run_id from the project event store, oldest first. run_id is required.
 - `tree` — [Spec] Permanent left-hand element tree, one call: every aspect's parent/child hierarchy with a per-node element count

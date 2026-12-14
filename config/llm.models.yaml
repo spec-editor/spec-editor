@@ -211,3 +211,15 @@ models:
     allowed_roles: [coding, tester]
     vision: false
     max_cost_usd: 1.00
+
+  - id: qwen4-35b-a3b
+    provider: litellm
+    model: openai/qwen4-35b-a3b
+    price: {input_per_m: 0.15, output_per_m: 0.60}
+    efforts:
+      low: 1.0
+      medium: 1.0
+      high: 1.5
+    allowed_roles: [coding]
+    vision: false
+    max_cost_usd: 1.00

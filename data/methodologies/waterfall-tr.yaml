@@ -685,8 +685,8 @@ aspects:
       title: Ortamın portlarını bağlayabilen rol
     - name: transport
       type: string
-      values: [ssh, github-actions]
-      title: "Ana makineye aktarım: ssh (varsayılan) veya github-actions"
+      values: [ssh, github-actions, gitlab-ci]
+      title: "Ana makineye aktarım: ssh (varsayılan), github-actions veya gitlab-ci"
       when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
     - name: repository
       type: string

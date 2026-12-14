@@ -111,7 +111,7 @@ class TestFrontendE2E:
                 "MCP server didn't start"
             )
             frontend_proc = self._start_frontend(self.MCP_PORT, self.FRONTEND_PORT)
-            assert _wait_for_http(self.FRONTEND_PORT, timeout=45.0), (
+            assert _wait_for_http(self.FRONTEND_PORT, timeout=20.0), (
                 "Frontend didn't start"
             )
 
@@ -138,7 +138,7 @@ class TestFrontendE2E:
         try:
             assert _wait_for_http(self.MCP_PORT, timeout=10.0)
             frontend_proc = self._start_frontend(self.MCP_PORT, self.FRONTEND_PORT)
-            assert _wait_for_http(self.FRONTEND_PORT, timeout=45.0)
+            assert _wait_for_http(self.FRONTEND_PORT, timeout=20.0)
 
             # Proxy MCP request through frontend
             conn = HTTPConnection("127.0.0.1", self.FRONTEND_PORT, timeout=10)
@@ -175,7 +175,7 @@ class TestFrontendE2E:
         try:
             assert _wait_for_http(self.MCP_PORT, timeout=10.0)
             frontend_proc = self._start_frontend(self.MCP_PORT, self.FRONTEND_PORT)
-            assert _wait_for_http(self.FRONTEND_PORT, timeout=45.0)
+            assert _wait_for_http(self.FRONTEND_PORT, timeout=20.0)
 
             def proxy_call(tool: str, args: dict) -> dict:
                 conn = HTTPConnection("127.0.0.1", self.FRONTEND_PORT, timeout=10)

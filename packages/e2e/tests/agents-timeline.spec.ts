@@ -765,3 +765,131 @@ for (const theme of ["light", "dark"] as const) {
     expect(consoleErrors, "console errors while the hover card is shown").toEqual([]);
   });
 }
+
+/**
+ * Aborted runs end at run/aborted with outcome aborted and reason, runs with
+ * task/done and no run/end end at task completion, and runs whose loop pid is
+ * dead with no end event end at their last event with outcome lost — none drawn
+ * as running to now, and aborted/lost outcomes are styled distinctly.
+ *
+ * @implements WID-037
+ */
+test("terminal outcomes: aborted, task-done and dead-loop lost runs end before now @agents-timeline-terminal-outcomes", async ({ page }, testInfo) => {
+  const errors = watchConsoleErrors(page);
+  const { projectDir } = readPorts();
+  execFileSync(pythonBin(), ["-c", `
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from src.journal.writer import JournalWriter
+from src.tracing import bind_process_project
+
+bind_process_project(sys.argv[1])
+writer = JournalWriter(Path(sys.argv[1]))
+now = datetime.now(UTC)
+
+# 1. Aborted run (loop_down): 21h ago -> 16h ago
+writer.append(
+    "run/start",
+    {"label": "Deploy test", "task_id": "PLAN-COM-2782::deploy-test", "loop_pid": 2_000_000_001},
+    run_id="e2e-terminal-aborted",
+    agent="devops",
+    ts=(now - timedelta(hours=21)).isoformat(),
+)
+writer.append(
+    "run/aborted",
+    {"task_id": "PLAN-COM-2782::deploy-test", "reason": "loop_down", "outcome": "failed", "loop_pid": 2_000_000_001},
+    run_id="e2e-terminal-aborted",
+    agent="devops",
+    ts=(now - timedelta(hours=16)).isoformat(),
+)
+
+# 2. Task-done run without run/end: 14h ago -> 9h ago
+writer.append(
+    "run/start",
+    {"label": "Task-done coder run", "task_id": "PLAN-COM-874::T1", "loop_pid": 2_000_000_002},
+    run_id="e2e-terminal-task-done",
+    agent="coding",
+    ts=(now - timedelta(hours=14)).isoformat(),
+)
+writer.append(
+    "task/done",
+    {"task_id": "PLAN-COM-874::T1", "role": "coding", "status": "ok"},
+    ts=(now - timedelta(hours=9)).isoformat(),
+)
+
+# 3. Dead-loop run without any end event: 7h ago -> last event 3h ago (lost)
+writer.append(
+    "run/start",
+    {"label": "Dead-loop run", "loop_pid": 2_000_000_003},
+    run_id="e2e-terminal-lost",
+    agent="tester",
+    ts=(now - timedelta(hours=7)).isoformat(),
+)
+writer.append(
+    "llm/call-finished",
+    {"cost_usd": 0.04},
+    run_id="e2e-terminal-lost",
+    agent="tester",
+    ts=(now - timedelta(hours=3)).isoformat(),
+)
+`, projectDir], { cwd: REPO_ROOT, timeout: 30_000 });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openAgentsTab(page, "24h");
+
+  const abortedCapsule = page.locator('.timeline-capsule[aria-label="Deploy test · aborted (loop_down)"]');
+  const taskDoneCapsule = page.locator('.timeline-capsule[aria-label="Task-done coder run"]');
+  const lostCapsule = page.locator('.timeline-capsule[aria-label="Dead-loop run · lost"]');
+
+  await expect(abortedCapsule).toBeVisible({ timeout: 15_000 });
+  await expect(taskDoneCapsule).toBeVisible();
+  await expect(lostCapsule).toBeVisible();
+
+  await expect(abortedCapsule).toHaveAttribute("data-outcome", "aborted");
+  await expect(taskDoneCapsule).toHaveAttribute("data-outcome", "success");
+  await expect(lostCapsule).toHaveAttribute("data-outcome", "lost");
+
+  const legend = page.getByTestId("legend-timeline");
+  await expect(legend.locator('[data-legend-key="run:success"]')).toBeVisible();
+  await expect(legend.locator('[data-legend-key="run:aborted"]')).toContainText("Agent run aborted");
+  await expect(legend.locator('[data-legend-key="run:lost"]')).toContainText("Agent run lost");
+  await expect(legend.locator('[data-legend-key="run:unknown"]')).toHaveCount(0);
+
+  const lanesBox = (await page.locator(".timeline-lanes").boundingBox())!;
+  const abortedBox = (await abortedCapsule.boundingBox())!;
+  const taskDoneBox = (await taskDoneCapsule.boundingBox())!;
+  const lostBox = (await lostCapsule.boundingBox())!;
+  const lanesRight = lanesBox.x + lanesBox.width;
+
+  // Each run terminates at its event time hours before now, not stretched to the right edge.
+  expect(abortedBox.x + abortedBox.width).toBeLessThan(lanesBox.x + lanesBox.width * 0.45);
+  expect(taskDoneBox.x + taskDoneBox.width).toBeLessThan(lanesBox.x + lanesBox.width * 0.72);
+  expect(lostBox.x + lostBox.width).toBeLessThan(lanesRight - 80);
+
+  const bgColors = await Promise.all([
+    abortedCapsule.evaluate((el) => getComputedStyle(el).backgroundColor),
+    taskDoneCapsule.evaluate((el) => getComputedStyle(el).backgroundColor),
+    lostCapsule.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ]);
+  expect(new Set(bgColors).size).toBe(3);
+
+  const outcomeLabel = uiLabel("timelineDetailOutcome");
+  await abortedCapsule.hover();
+  const card = page.locator(".timeline-details-card[role=tooltip]");
+  await expect(card.locator(".timeline-details-card-row", {
+    has: page.locator(".timeline-details-card-label", { hasText: outcomeLabel }),
+  }).locator(".timeline-details-card-value")).toHaveText("aborted (loop_down)");
+
+  await lostCapsule.hover();
+  await expect(card.locator(".timeline-details-card-row", {
+    has: page.locator(".timeline-details-card-label", { hasText: outcomeLabel }),
+  }).locator(".timeline-details-card-value")).toHaveText("lost");
+
+  await page.mouse.move(5, 5);
+  await expect(card).toHaveCount(0);
+
+  await testInfo.attach("agents-timeline-terminal-outcomes", { body: await page.screenshot(), contentType: "image/png" });
+  await step(page, null, "Agents timeline terminal outcomes");
+  expect(errors, "console and runtime errors").toEqual([]);
+});

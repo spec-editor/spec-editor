@@ -13,9 +13,22 @@ from typing import (
 )
 
 import frontmatter
+import yaml
 
 from src.config import get_logger
 from src.tracing import implements
+
+_FAST_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class _FastYAMLHandler(frontmatter.YAMLHandler):
+    """Use libyaml CSafeLoader when available (~5-10x faster element parsing)."""
+
+    def load(self, fm: str, **kwargs: Any) -> dict[str, Any]:
+        return yaml.load(fm, Loader=_FAST_YAML_LOADER) or {}
+
+
+_YAML_HANDLER = _FastYAMLHandler()
 
 if TYPE_CHECKING:  # operator hotfix 20.10 (import cycle, Codex task 22): Methodology is only an annotation here; a runtime import closes a cycle via src.journal
     from src.config.methodology import Methodology
@@ -150,7 +163,7 @@ def parse_md_file(path: Path, schema: ParseSchema | None = None) -> Element:
         raise FileNotFoundError(f"Element file not found: {path}")
 
     with open(path, encoding="utf-8") as f:
-        post = frontmatter.load(f)
+        post = frontmatter.load(f, handler=_YAML_HANDLER)
 
     fm = dict(post.metadata) if post.metadata else {}
     content = post.content or ""
@@ -167,7 +180,7 @@ def parse_md_text(text: str, schema: ParseSchema | None = None) -> Element:
     passed through so a diff classifies attributes/relationships exactly
     like the on-disk parse would.
     """
-    post = frontmatter.loads(text)
+    post = frontmatter.loads(text, handler=_YAML_HANDLER)
     fm = dict(post.metadata) if post.metadata else {}
     content = post.content or ""
     return frontmatter_to_element(fm, content, schema=schema)
@@ -189,7 +202,7 @@ def write_md_file(
         f.write(frontmatter.dumps(post))
 
 
-@implements("COM-2902")
+@implements("COM-2902", "COM-2967")
 def element_to_frontmatter(element: Element, schema: ParseSchema | None = None) -> dict:
     """Convert an Element to a dict for YAML frontmatter.
 
@@ -228,6 +241,10 @@ def element_to_frontmatter(element: Element, schema: ParseSchema | None = None) 
         prov_data = element.provenance.model_dump()
         if not prov_data.get("sources"):
             prov_data.pop("sources", None)
+        if not prov_data.get("symbol"):
+            prov_data.pop("symbol", None)
+        if not prov_data.get("symbols"):
+            prov_data.pop("symbols", None)
         data["provenance"] = prov_data
 
     if element.derived_from:
@@ -314,7 +331,7 @@ def classify_frontmatter_keys(
     return attributes, relationships_raw
 
 
-@implements("COM-2348", "COM-2902")
+@implements("COM-2348", "COM-2902", "COM-2967")
 def frontmatter_to_element(
     fm: dict, content: str, schema: ParseSchema | None = None
 ) -> Element:
@@ -340,12 +357,15 @@ def frontmatter_to_element(
     # Parse provenance
     provenance_raw = fm.get("provenance")
     if provenance_raw:
-        if (
-            isinstance(provenance_raw, dict)
-            and "sources" in provenance_raw
-            and provenance_raw.get("sources") is None
-        ):
-            provenance_raw = {**provenance_raw, "sources": []}
+        if isinstance(provenance_raw, dict):
+            normalized = dict(provenance_raw)
+            if "sources" in normalized and normalized.get("sources") is None:
+                normalized["sources"] = []
+            if "symbol" in normalized and normalized.get("symbol") is None:
+                normalized["symbol"] = ""
+            if "symbols" in normalized and normalized.get("symbols") is None:
+                normalized["symbols"] = []
+            provenance_raw = normalized
         provenance = Provenance(**provenance_raw)
     else:
         provenance = None

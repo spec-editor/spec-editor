@@ -644,16 +644,18 @@ def test_reengineer_progress_no_timeout_summary(tmp_path):
         "coverage": {"found": {"api": 4}, "modelled": {"api": 4}},
         "cost": 1.25,
     }
-    out, calls = _reengineer([*steps, done], tmp_path)
+    with patch("src.cli.commands_agents._port_listening", return_value=True):
+        out, calls = _reengineer([*steps, done], tmp_path)
     assert out.exit_code == 0, out.output
     names = [c["command"] for c in calls]
     # the execution contour is started for the whole system, as agents start does
     assert "worker_start" in names
     assert names.index("worker_start") < names.index("enqueue_task")
     assert "role" not in calls[names.index("worker_start")]
-    # 41 polls without a timeout; the phase line is printed once
+    # 41 polls without a timeout; the phase start and end lines are each printed once
     assert names.count("list_tasks") == 41
-    assert out.output.count("phase: api") == 1
+    assert out.output.count("phase: api started (5 elements written)") == 1
+    assert out.output.count("phase: api ended (5 elements written)") == 1
     for text in (
         "elements written per aspect: modules 3, user_scenarios 2",
         "coverage (modelled/found):",
@@ -934,8 +936,10 @@ def test_reengineer_waiting_progress(tmp_path):
     for text in (
         "contour starting",
         "task claimed: T1",
-        "phase: structure",
-        "phase: api",
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (0 elements written)",
+        "phase: api started (0 elements written)",
+        "phase: api ended (0 elements written)",
     ):
         assert lines.count(text) == 1, out.output
     order = [
@@ -943,8 +947,10 @@ def test_reengineer_waiting_progress(tmp_path):
         for t in (
             "contour starting",
             "task claimed: T1",
-            "phase: structure",
-            "phase: api",
+            "phase: structure started (0 elements written)",
+            "phase: structure ended (0 elements written)",
+            "phase: api started (0 elements written)",
+            "phase: api ended (0 elements written)",
         )
     ]
     assert order == sorted(order)
@@ -2824,13 +2830,11 @@ def test_reengineer_ci_option(tmp_path, monkeypatch):
         )
         runs[case] = (out.exit_code, result, asked)
     # index 0.3333 (2 cross-aspect links over 5 fixture elements + run source),
-    # no orphan: --ci 0.3 ends after coverage, complete
+    # no orphan: --ci 0.3 meets connectivity (then stops on E1 quality check on seeded model)
     exit_code, result, asked = runs["low"]
     assert exit_code == 0, result
-    assert (result["passes"], result["end_reason"]) == (
-        1,
-        "coverage and connectivity met",
-    )
+    assert result["passes"] == 2, result
+    assert result["end_reason"].startswith("quality metrics: no progress,"), result
     assert result["connectivity"] == {"index": 0.3333, "orphans": 0, "threshold": 0.3}
     # --ci 0.9 continues with a connectivity pass; the long option does the same
     for case in ("high", "long"):
@@ -3120,6 +3124,186 @@ def test_reengineer_closing_unnamed_source_files(tmp_path, monkeypatch):
     assert "largest unnamed source files:" not in closing2
 
 
+@verifies(
+    "COM-2992.compute_reengineer_quality",
+    "COM-2992",
+    "COM-2821.print_reengineer_closing",
+)
+def test_reengineer_closing_quality_metrics_and_journal(tmp_path, monkeypatch):
+    """A completed CLI reengineer run prints every E1 quality metric and records one journal event."""
+    import subprocess
+
+    from src.agents.reengineer_coverage import REENGINEER_QUALITY_KIND
+    from src.journal.reader import JournalReader
+    from src.mcp.metrics import MetricsReport
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus, Provenance, RelationshipEntry
+
+    _installed_plugins(monkeypatch, "worker_start")
+    monkeypatch.chdir(tmp_path)
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "orders.py").write_text("a = 1\nb = 2\n", encoding="utf-8")
+    (tmp_path / "src" / "api.py").write_text("r = 1\n", encoding="utf-8")
+    (tmp_path / "src" / "extra.py").write_text("e = 1\n", encoding="utf-8")
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    _git("init")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test User")
+    _git("add", "src/orders.py", "src/api.py")
+    _git("commit", "-m", "modelled code")
+    _git("add", "src/extra.py")
+    _git("commit", "-m", "unmodelled code")
+
+    store = FilesystemStorage(tmp_path)
+    for el in (
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/orders.py:1"),
+            relationships={
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="operates on orders")
+                ]
+            },
+            content="Orders module",
+        ),
+        Element(
+            id="ENT-001",
+            aspect="data_entities",
+            element_type="entity",
+            title="Order",
+            status=ElementStatus.REVIEWED,
+            children=["FIE-001"],
+            provenance=Provenance(source="src/orders.py:2"),
+            content="Order entity",
+        ),
+        Element(
+            id="FIE-001",
+            aspect="data_entities",
+            element_type="field",
+            title="Amount",
+            status=ElementStatus.REVIEWED,
+            parent="ENT-001",
+            provenance=Provenance(source="src/orders.py:2"),
+            content="Order amount",
+        ),
+        Element(
+            id="END-001",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="POST /orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:1"),
+            relationships={
+                "implements": [
+                    RelationshipEntry(target="MOD-001", role="implemented by orders")
+                ],
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="creates order")
+                ],
+            },
+            content="Create order endpoint",
+        ),
+        Element(
+            id="SCR-001",
+            aspect="user_interface",
+            element_type="screen",
+            title="Orders Screen",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:1"),
+            relationships={
+                "uses": [RelationshipEntry(target="END-001", role="calls create order")]
+            },
+            content="Orders screen",
+        ),
+        Element(
+            id="STP-001",
+            aspect="user_scenarios",
+            element_type="step",
+            title="Place order",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/orders.py:99"),
+            relationships={
+                "interacts_with": [
+                    RelationshipEntry(target="SCR-001", role="uses orders screen")
+                ]
+            },
+            content="Step with out-of-range line ref",
+        ),
+    ):
+        store.write_element(el)
+
+    report = MetricsReport(
+        total_elements=6,
+        total_relationships=5,
+        cross_aspect_relationships=5,
+        connectivity_index=0.83,
+        orphan_elements=0,
+    )
+    monkeypatch.setattr("src.mcp.metrics.compute_metrics", lambda storage: report)
+
+    out, _ = _reengineer(
+        [{"id": "T1", "status": "done"}], tmp_path, argv=["reengineer"]
+    )
+    assert out.exit_code == 0, out.output
+    closing = out.output[out.output.index("model measures:") :]
+    for expected in (
+        "elements without any link: 0",
+        "graph components: 1 (largest: 100%, 6 of 6)",
+        "non-field elements linked to another aspect: 5 of 5 (100%)",
+        "steps linked to screen or endpoint: 1 of 1 (100%)",
+        "screens linked to endpoint: 1 of 1 (100%)",
+        "endpoints linked to module: 1 of 1 (100%)",
+        "endpoints linked to entity: 1 of 1 (100%)",
+        "modules linked to entity: 1 of 1 (100%)",
+        "valid code references: 5 of 6 (83%)",
+        "source files named by model: 2 of 3 (67%)",
+        "recent code commits named by model: 1 of 2 (50%)",
+    ):
+        assert expected in closing, f"missing {expected!r} in:\n{closing}"
+
+    events = list(JournalReader(tmp_path).iter_events(kinds=[REENGINEER_QUALITY_KIND]))
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["elements_without_any_link"] == 0
+    assert payload["graph_components"] == 1
+    assert payload["largest_component_share"] == 1.0
+    assert payload["non_field_cross_aspect"] == {"linked": 5, "total": 5, "share": 1.0}
+    assert payload["steps_to_screen_or_endpoint"] == {
+        "linked": 1,
+        "total": 1,
+        "share": 1.0,
+    }
+    assert payload["screens_to_endpoint"] == {"linked": 1, "total": 1, "share": 1.0}
+    assert payload["endpoints_to_module"] == {"linked": 1, "total": 1, "share": 1.0}
+    assert payload["endpoints_to_entity"] == {"linked": 1, "total": 1, "share": 1.0}
+    assert payload["modules_to_entity"] == {"linked": 1, "total": 1, "share": 1.0}
+    assert payload["valid_code_refs"] == {
+        "valid": 5,
+        "total": 6,
+        "share": pytest.approx(5 / 6),
+    }
+    assert payload["source_files_named"] == {
+        "named": 2,
+        "total": 3,
+        "unnamed": 1,
+        "share": pytest.approx(2 / 3),
+    }
+    assert payload["recent_commits_named"] == {"named": 1, "total": 2, "share": 0.5}
+
+
 @verifies("COM-600")
 def test_agents_start_dry_run_no_new_process(tmp_path, monkeypatch):
     """agents start --dry-run starts no process and writes no file across all option combinations."""
@@ -3372,3 +3556,553 @@ def test_cli_agents_start_refuses_workers_when_mcp_unready(
     assert out.exit_code == 1
     assert calls == []
     assert expected_text in out.output
+
+
+@verifies("COM-2982")
+def test_cli_normal_command_no_debug_lines(bound_project, monkeypatch):
+    import logging
+
+    import structlog
+
+    from src.cli.registry import COMMANDS
+    from src.storage.filesystem import FilesystemStorage
+
+    (bound_project / "aspects").mkdir(exist_ok=True)
+
+    for var in (
+        "SPEC_EDITOR_QUIET",
+        "SPEC_EDITOR_LOG_LEVEL",
+        "SPEC_EDITOR__LOG_LEVEL",
+        "SPEC_EDITOR_DEBUG",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    saved_structlog = structlog.get_config()
+    saved_handlers = logging.root.handlers[:]
+    saved_level = logging.root.level
+
+    @click.command("_probe_normal_cli")
+    def _probe_normal_cli():
+        FilesystemStorage(bound_project)._rebuild_index()
+        click.echo("probe-ok")
+
+    cli.add_command(_probe_normal_cli, name="_probe_normal_cli")
+    try:
+        # Cold CLI state: structlog unconfigured (PrintLoggerFactory default).
+        structlog.reset_defaults()
+        out = CliRunner().invoke(cli, ["_probe_normal_cli"])
+        assert out.exit_code == 0, out.output
+        assert "probe-ok" in out.stdout
+        assert "index_rebuilt" not in out.stdout
+        assert "index_rebuilt" not in out.stderr
+        assert "[debug" not in out.stdout
+        assert "[debug" not in out.stderr
+
+        # Explicit debug diagnostics request emits debug lines to stderr only.
+        structlog.reset_defaults()
+        monkeypatch.setenv("SPEC_EDITOR_LOG_LEVEL", "DEBUG")
+        debug_out = CliRunner().invoke(cli, ["_probe_normal_cli"])
+        assert debug_out.exit_code == 0, debug_out.output
+        assert "probe-ok" in debug_out.stdout
+        assert "index_rebuilt" not in debug_out.stdout
+        assert "index_rebuilt" in debug_out.stderr
+    finally:
+        cli.commands.pop("_probe_normal_cli", None)
+        COMMANDS.pop("_probe_normal_cli", None)
+        for handler in logging.root.handlers[:]:
+            logging.root.removeHandler(handler)
+        for handler in saved_handlers:
+            logging.root.addHandler(handler)
+        logging.root.setLevel(saved_level)
+        structlog.configure(**saved_structlog)
+
+
+@verifies("COM-2981", "COM-2981.report_reengineer_phase_progress")
+def test_reengineer_phase_start_end_progress(tmp_path):
+    """Both the CLI wait loop (contour route) and the open-core reengineer loop
+    print a start line and an end line for each phase with the written element count.
+    """
+    import asyncio
+    import shutil
+
+    from src.agents.open_core_analysis import (
+        report_reengineer_phase_progress,
+        run_open_core_reengineer,
+    )
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
+    from src.storage.filesystem import FilesystemStorage
+    from src.tracing import emit_op_event
+
+    # 1. Direct helper contract
+    emitted: list[str] = []
+    assert (
+        report_reengineer_phase_progress("structure", "started", 0, emitted.append)
+        == "phase: structure started (0 elements written)"
+    )
+    assert (
+        report_reengineer_phase_progress("structure", "ended", 3, emitted.append)
+        == "phase: structure ended (3 elements written)"
+    )
+    assert emitted == [
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (3 elements written)",
+    ]
+
+    # 2. CLI wait loop via task-item phase transitions with increasing written counts
+    poll_dir = tmp_path / "poll_route"
+    poll_dir.mkdir()
+    statuses = [
+        {"id": "T1", "status": "pending"},
+        {
+            "id": "T1",
+            "status": "in_progress",
+            "phase": "structure",
+            "elements_written": 0,
+        },
+        {
+            "id": "T1",
+            "status": "in_progress",
+            "phase": "structure",
+            "elements_written": 1,
+        },
+        {"id": "T1", "status": "in_progress", "phase": "api", "elements_written": 2},
+        {"id": "T1", "status": "done", "elements_written": 5},
+    ]
+    out, _ = _reengineer(statuses, poll_dir)
+    assert out.exit_code == 0, out.output
+    phase_lines = [x for x in out.output.splitlines() if x.startswith("phase: ")]
+    assert phase_lines == [
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (2 elements written)",
+        "phase: api started (2 elements written)",
+        "phase: api ended (5 elements written)",
+    ], out.output
+
+    # 3. CLI wait loop via reengineer/phase journal events (plugin worker route,
+    # where list_tasks items carry no phase field — regression from F1)
+    for phase, state, count in (
+        ("structure, api", "started", 0),
+        ("structure, api", "ended", 4),
+        ("connectivity", "started", 4),
+        ("connectivity", "ended", 6),
+    ):
+        emit_op_event(
+            "reengineer/phase",
+            "info",
+            "reengineer_phase",
+            {
+                "task_id": "T1",
+                "phase": phase,
+                "state": state,
+                "elements_written": count,
+            },
+            element_id="COM-2981",
+            delivery=True,
+            operation="report_reengineer_phase_progress",
+            project_path=str(tmp_path),
+        )
+    out_j, _ = _reengineer(
+        [
+            {"id": "T1", "status": "in_progress"},
+            {"id": "T1", "status": "done", "elements_written": 6},
+        ],
+        tmp_path,
+    )
+    assert out_j.exit_code == 0, out_j.output
+    journal_phase_lines = [
+        x for x in out_j.output.splitlines() if x.startswith("phase: ")
+    ]
+    assert journal_phase_lines == [
+        "phase: structure, api started (0 elements written)",
+        "phase: structure, api ended (4 elements written)",
+        "phase: connectivity started (4 elements written)",
+        "phase: connectivity ended (6 elements written)",
+    ], out_j.output
+
+    # 4. Open-core reengineer loop over a fixture
+    core_dir = tmp_path / "core_route"
+    core_dir.mkdir()
+    repo_root = Path(__file__).resolve().parents[2]
+    shutil.copy(
+        repo_root / "data" / "methodologies" / "waterfall.yaml",
+        core_dir / "methodology.yaml",
+    )
+    code_dir = core_dir / "code"
+    code_dir.mkdir()
+    (code_dir / "app.py").write_text(
+        '@app.get("/health")\ndef health():\n    return "ok"\n', encoding="utf-8"
+    )
+
+    async def fake_analyst(name, context):
+        text = context["source_text"]
+        phase = text.split("Model this code. Phase ")[1].split(":")[0]
+        if phase == "structure":
+            return {
+                "elements": [
+                    {
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "HealthModule",
+                        "content": "Health checks.",
+                        "provenance_source": "app.py:1",
+                    }
+                ]
+            }
+        return {
+            "elements": [
+                {
+                    "aspect": "implementation",
+                    "element_type": "api_endpoint",
+                    "title": "/health",
+                    "content": "Health endpoint.",
+                    "provenance_source": "app.py:1",
+                }
+            ]
+        }
+
+    reported: list[str] = []
+    storage = FilesystemStorage(core_dir)
+    with system_caller(core_dir):
+        asyncio.run(
+            run_open_core_reengineer(
+                storage,
+                load_methodology(core_dir / "methodology.yaml"),
+                code_dir,
+                fake_analyst,
+                str(core_dir),
+                phases=("structure", "api"),
+                report=reported.append,
+                max_passes=1,
+            )
+        )
+    core_phase_lines = [x for x in reported if x.startswith("phase: ")]
+    assert core_phase_lines == [
+        "phase: structure started (0 elements written)",
+        "phase: structure ended (1 elements written)",
+        "phase: api started (1 elements written)",
+        "phase: api ended (2 elements written)",
+    ], reported
+
+
+@verifies("COM-591")
+@pytest.mark.usefixtures("plugin_agent_commands")
+def test_reengineer_and_status_stopped_ui_not_available(tmp_path, monkeypatch):
+    """Stopped UI is reported as not available in reengineer summary and agents status; live UI prints its address."""
+    import os
+    import socket
+
+    from src.config.project_identity import load_project_identity
+    from src.config.project_registry import registry_home
+    from src.mcp import system_tools
+
+    monkeypatch.delenv("SPEC_EDITOR_UI_PORT", raising=False)
+    key = load_project_identity(tmp_path).key
+    reg_file = registry_home() / "projects.json"
+
+    def set_ui_port(port: int, web_pid: int | None = None) -> None:
+        data = json.loads(reg_file.read_text(encoding="utf-8"))
+        rec = data.setdefault(key, {"path": str(tmp_path.resolve())})
+        rec["ports"] = {**(rec.get("ports") or {"mcp": 1}), "ui": port}
+        if web_pid is not None:
+            rec["processes"] = {"web": web_pid}
+        else:
+            rec.pop("processes", None)
+        reg_file.write_text(json.dumps(data), encoding="utf-8")
+
+    def invoke_status(*extra: str):
+        real_handle = system_tools.handle_system_command
+        seen: list[str] = []
+        with patch(
+            "src.mcp.system_tools.handle_system_command",
+            side_effect=lambda args, storage=None: (
+                seen.append(args["command"]),
+                real_handle(args, storage),
+            )[1],
+        ):
+            res = CliRunner().invoke(
+                cli,
+                ["agents", "status", "-p", str(tmp_path), *extra],
+                env={"SPEC_EDITOR_QUIET": "1"},
+            )
+        assert seen == ["agents_status_read"]
+        return res
+
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        closed_port = closed.getsockname()[1]
+
+    set_ui_port(closed_port, web_pid=os.getpid())
+    done = {"id": "T1", "status": "done"}
+    out, _ = _reengineer([done], tmp_path)
+    assert out.exit_code == 0, out.output
+    assert "project UI: n/a" in out.output
+    assert f"http://127.0.0.1:{closed_port}" not in out.output
+
+    out_text = invoke_status()
+    assert out_text.exit_code == 0, out_text.output
+    assert "web: unavailable" in out_text.output
+    assert "http://127.0.0.1:" not in out_text.output
+
+    out_json = invoke_status("--json")
+    assert out_json.exit_code == 0, out_json.output
+    web_json = json.loads(out_json.output)["agents"]["loops"]["web"]
+    assert web_json == {
+        "available": False,
+        "error": "web interface not running",
+        "log_path": str(tmp_path.resolve() / "logs" / "ui.log"),
+    }
+    assert "url" not in web_json
+
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(16)
+        live_port = srv.getsockname()[1]
+        set_ui_port(live_port, web_pid=None)
+
+        out_live, _ = _reengineer([done], tmp_path)
+        assert out_live.exit_code == 0, out_live.output
+        assert f"project UI: http://127.0.0.1:{live_port}" in out_live.output
+
+        out_live_text = invoke_status()
+        assert out_live_text.exit_code == 0, out_live_text.output
+        assert f"web: True (http://127.0.0.1:{live_port})" in out_live_text.output
+
+        out_live_json = invoke_status("--json")
+        assert out_live_json.exit_code == 0, out_live_json.output
+        live_web_json = json.loads(out_live_json.output)["agents"]["loops"]["web"]
+        assert live_web_json == {
+            "available": True,
+            "url": f"http://127.0.0.1:{live_port}",
+        }
+
+
+@verifies("COM-2654")
+def test_reengineer_summary_four_aspects_and_run_log_cost(tmp_path):
+    """Summary counts single and batch writes across four real aspects and prints run-log cost."""
+    from src.mcp.server import MCPHandler
+    from src.tracing import drain_op_events
+
+    (tmp_path / "methodology.yaml").write_text(
+        "name: t\nversion: '1'\naspects: []\n", encoding="utf-8"
+    )
+    handler = MCPHandler(project_path=tmp_path, writable=True)
+    # Batch write across three aspects: two with record['aspect'], one resolved from batch item args.
+    batch_params = {
+        "name": "write_elements",
+        "arguments": {
+            "elements": [
+                {"id": "MOD-001", "aspect": "modules"},
+                {"id": "MOD-002", "aspect": "modules"},
+                {"id": "SCN-001", "aspect": "user_scenarios"},
+                {"id": "SCN-002", "aspect": "user_scenarios"},
+                {"id": "SCN-003", "aspect": "user_scenarios"},
+                {"id": "ENT-001", "aspect": "data_entities"},
+                {"id": "ENT-002", "aspect": "data_entities"},
+                {"id": "ENT-003", "aspect": "data_entities"},
+                {"id": "ENT-004", "aspect": "data_entities"},
+            ]
+        },
+    }
+    batch_body = {
+        "status": "ok",
+        "results": [
+            {"status": "ok", "element_id": "MOD-001", "aspect": "modules"},
+            {"status": "ok", "element_id": "MOD-002", "aspect": "modules"},
+            {"status": "ok", "element_id": "SCN-001", "aspect": "user_scenarios"},
+            {"status": "ok", "element_id": "SCN-002", "aspect": "user_scenarios"},
+            {"status": "ok", "element_id": "SCN-003", "aspect": "user_scenarios"},
+            {"status": "ok", "element_id": "ENT-001"},
+            {"status": "ok", "element_id": "ENT-002"},
+            {"status": "ok", "element_id": "ENT-003"},
+            {"status": "ok", "element_id": "ENT-004"},
+        ],
+    }
+    handler._record_reengineer_step(
+        batch_params,
+        {"content": [{"type": "text", "text": json.dumps(batch_body)}]},
+        {"task_id": "T1"},
+    )
+    # Single write in the fourth aspect.
+    handler._record_reengineer_step(
+        {
+            "name": "write_element",
+            "arguments": {"id": "UI-001", "aspect": "user_interface"},
+        },
+        {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "status": "ok",
+                            "element_id": "UI-001",
+                            "aspect": "user_interface",
+                        }
+                    ),
+                }
+            ]
+        },
+        {"task_id": "T1"},
+    )
+    drain_op_events()
+
+    # Subscription run with a dollar equivalent in run_log: marked as subscription equivalent.
+    done_sub = {
+        "id": "T1",
+        "status": "done",
+        "run_log": {
+            "total_cost_usd": 17.11,
+            "subscription": True,
+            "usage": {"input_tokens": 18819502, "output_tokens": 224410},
+            "num_turns": 4,
+        },
+    }
+    out, _ = _reengineer([done_sub], tmp_path)
+    assert out.exit_code == 0, out.output
+    aspect_line = next(
+        line
+        for line in out.output.splitlines()
+        if line.startswith("elements written per aspect:")
+    )
+    assert "unknown" not in aspect_line
+    assert "modules 2" in aspect_line
+    assert "user_scenarios 3" in aspect_line
+    assert "data_entities 4" in aspect_line
+    assert "user_interface 1" in aspect_line
+    assert "cost: 17.11 (subscription equivalent)" in out.output
+    assert "cost: 0" not in out.output
+
+    # Paid metered run: prints the run-log cost without subscription marking.
+    done_paid = {
+        "id": "T1",
+        "status": "done",
+        "run_log": {
+            "total_cost_usd": 4.25,
+            "usage": {"input_tokens": 1000, "output_tokens": 200},
+            "num_turns": 2,
+        },
+    }
+    out_paid, _ = _reengineer([done_paid], tmp_path)
+    assert out_paid.exit_code == 0, out_paid.output
+    assert "cost: 4.25" in out_paid.output
+    assert "subscription equivalent" not in out_paid.output
+
+    # Subscription run without a dollar equivalent: shows tokens and window share.
+    done_tokens = {
+        "id": "T1",
+        "status": "done",
+        "run_log": {
+            "total_cost_usd": 0.0,
+            "subscription": True,
+            "usage": {"input_tokens": 3000, "output_tokens": 500},
+            "window_share": 12,
+        },
+    }
+    out_tokens, _ = _reengineer([done_tokens], tmp_path)
+    assert out_tokens.exit_code == 0, out_tokens.output
+    assert "cost: 3500 tokens, 12% of the window" in out_tokens.output
+    assert "cost: 0" not in out_tokens.output
+    assert "cost: n/a" not in out_tokens.output
+
+
+@verifies("COM-2781")
+def test_reengineer_excludes_spec_editor_files(tmp_path):
+    """COM-2781: reengineer excludes spec-editor's own/runtime folders and files."""
+    from src.agents.open_core_analysis import _scope_files
+    from src.agents.reengineer_coverage import found_items
+    from src.cli.reengineer_scope import describe_reengineer_scope
+    from src.code_index.reading_tools import _file_tree
+
+    code = tmp_path / "customer_app"
+    (code / "src").mkdir(parents=True)
+    (code / "src" / "orders.py").write_text(
+        "class Order(Base):\n    pass\n", encoding="utf-8"
+    )
+    (code / "src" / "billing.py").write_text(
+        "def charge():\n    return 1\n", encoding="utf-8"
+    )
+
+    # Spec-editor's own and runtime folders and files that must be excluded.
+    for folder, filename, body in (
+        ("journal", "events.jsonl", '{"seq": 1}\n'),
+        ("journal", "noise.py", "class JournalNoise(Base):\n    pass\n"),
+        ("aspects/modules", "COM-001.md", "# COM-001\n"),
+        ("aspects", "noise.py", "class AspectNoise(Base):\n    pass\n"),
+        ("runtime", "state.json", "{}\n"),
+        ("runtime", "noise.py", "class RuntimeNoise(Base):\n    pass\n"),
+        (".spec-editor", "cache.json", "{}\n"),
+        (".spec-editor", "noise.py", "class SpecEditorNoise(Base):\n    pass\n"),
+        ("logs", "server.log", "started\n"),
+        ("delivery", "plans.json", "{}\n"),
+        ("delivery", "noise.py", "class DeliveryNoise(Base):\n    pass\n"),
+        ("tasks", "T1.json", "{}\n"),
+        ("skills", "analyst.md", "# skill\n"),
+        ("sources_raw", "req.md", "# req\n"),
+        (".blue-revisions", "rev1.py", "class BlueNoise(Base):\n    pass\n"),
+        ("questions.premigration", "old.py", "class OldQ(Base):\n    pass\n"),
+    ):
+        target = code / folder
+        target.mkdir(parents=True, exist_ok=True)
+        (target / filename).write_text(body, encoding="utf-8")
+
+    for own_file in (
+        "project.yaml",
+        "methodology.yaml",
+        "agents.yaml",
+        "agents.composed.yaml",
+        "local.yaml",
+        "questions.jsonl",
+        "questions.sqlite-wal",
+        "duty_classes.json",
+        "provider_outages.json",
+        "standing_decisions.jsonl",
+    ):
+        (code / own_file).write_text("{}\n", encoding="utf-8")
+
+    expected_line = f"Reading project folder {code.resolve()}: 2 files, 2 untracked."
+    assert describe_reengineer_scope(code) == expected_line
+
+    out, _ = _reengineer([{"id": "T1", "status": "done"}], tmp_path, code_dir=code)
+    assert out.exit_code == 0, out.output
+    assert out.stdout.splitlines()[0] == expected_line
+
+    scope = _scope_files(code)
+    assert set(scope) == {"src/billing.py", "src/orders.py"}
+
+    items = found_items(code)
+    assert items["entities"] == ["src/orders.py"]
+    for paths in items.values():
+        assert all(
+            not p.startswith(
+                (
+                    "journal/",
+                    "aspects/",
+                    "runtime/",
+                    ".spec-editor/",
+                    "delivery/",
+                    "tasks/",
+                    "skills/",
+                )
+            )
+            for p in paths
+        )
+
+    tree = _file_tree(code, ".")
+    for tool_dir in (
+        "journal/",
+        "aspects/",
+        "runtime/",
+        ".spec-editor/",
+        "logs/",
+        "sources_raw/",
+        ".blue-revisions/",
+        "questions.premigration/",
+    ):
+        assert not any(f.startswith(tool_dir) for f in tree["files"])
+
+    help_out = CliRunner().invoke(cli, ["reengineer", "--help"])
+    assert help_out.exit_code == 0, help_out.output
+    help_text = " ".join(help_out.output.split())
+    for folder in ("aspects", "journal", "runtime", ".spec-editor"):
+        assert folder in help_text

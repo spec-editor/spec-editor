@@ -23,10 +23,12 @@ Usage::
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from src.licensing.models import LicenseInfo, LicenseStatus, ProductTier
+from src.tracing import implements
 
 
 class LicenseProvider(ABC):
@@ -182,3 +184,70 @@ def _create_file_provider(cfg: dict, project_path: Path) -> LicenseProvider:
     )
     # Duck-typed backend: implements validate_key/close without subclassing.
     return cast(LicenseProvider, provider)
+
+
+def _positive_number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    return float(value) if value > 0 else 0.0
+
+
+@implements("COM-1254")
+def check_confirmed_bonus_months(
+    license_cfg: dict[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> LicenseStatus | None:
+    """Validate vendor-confirmed bonus free months from personal licence config.
+
+    Accepts a bonus period only when vendor confirmation is present and at
+    least one confirmed free month is active (and not expired when
+    ``valid_until`` is given). Unconfirmed or pending credits are ignored.
+    """
+    if not isinstance(license_cfg, dict):
+        return None
+    bonus = license_cfg.get("bonus")
+    if not isinstance(bonus, dict):
+        return None
+
+    valid_until = bonus.get("valid_until")
+    if valid_until is not None:
+        if not isinstance(valid_until, str) or not valid_until.strip():
+            return None
+        try:
+            expires_at = datetime.fromisoformat(valid_until)
+        except ValueError:
+            return None
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        current_time = now if now is not None else datetime.now(UTC)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=UTC)
+        if expires_at <= current_time:
+            return None
+
+    confirmed_months = 0.0
+    credits = bonus.get("credits")
+    if isinstance(credits, list):
+        for entry in credits:
+            if (
+                isinstance(entry, dict)
+                and entry.get("status") == "confirmed"
+                and entry.get("vendor_confirmed") is True
+            ):
+                confirmed_months += _positive_number(entry.get("months"))
+    elif bonus.get("vendor_confirmed") is True:
+        confirmed_months = _positive_number(bonus.get("confirmed_free_months"))
+
+    if confirmed_months <= 0:
+        return None
+
+    return LicenseStatus(
+        valid=True,
+        tier=ProductTier.PAID,
+        product_name="Spec Editor Bonus Programme",
+        message=(
+            f"Vendor-confirmed bonus period active "
+            f"({confirmed_months:g} free month(s))."
+        ),
+    )

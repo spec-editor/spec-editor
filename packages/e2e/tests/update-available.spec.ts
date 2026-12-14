@@ -146,17 +146,11 @@ for (const withReport of [true, false]) {
     await expect(report).toHaveCount(0);
     await expect.poll(() => followed("update-available-button")).toBe(next);
     await expectOwnColour(page);
-    // The rest of the header stays: the report action is replaced, or in the core one button is added.
-    if (withReport) {
-      await expect
-        .poll(() => headerButtons(page))
-        .toEqual(unchanged.map((id) => (id === "report-bug-button" ? "update-available-button" : id)));
-    } else {
-      await expect
-        .poll(async () => (await headerButtons(page)).filter((id) => id !== "update-available-button"))
-        .toEqual(unchanged);
-      expect(await headerButtons(page)).toHaveLength(unchanged.length + 1);
-    }
+    // The rest of the header stays: the report or support action in the shared slot is replaced.
+    const slotId = withReport ? "report-bug-button" : "support-spec-editor-button";
+    await expect
+      .poll(() => headerButtons(page))
+      .toEqual(unchanged.map((id) => (id === slotId ? "update-available-button" : id)));
 
     // A disabled server check clears a previously known release. The UI
     // receives the same status as a check that found nothing newer.

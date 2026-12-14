@@ -555,6 +555,7 @@ REENGINEER_TOOLS: tuple[str, ...] = (
     "get_methodology",
     "search_symbol",
     "search_semantic",
+    "coverage_divergence",
 )
 
 _reengineer_scope: ContextVar[dict | None] = ContextVar(
@@ -844,7 +845,14 @@ def role_permissions(
 
 
 @implements(
-    "COM-1369", "ENT-007", "COM-110", "COM-258", "COM-311", "COM-2829", "COM-2847"
+    "COM-1369",
+    "COM-1703",
+    "ENT-007",
+    "COM-110",
+    "COM-258",
+    "COM-311",
+    "COM-2829",
+    "COM-2847",
 )
 def build_mcp_access(
     project_path: str | Path | None = None,

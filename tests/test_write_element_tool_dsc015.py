@@ -114,6 +114,7 @@ async def test_dedup_by_title_and_aspect(env):
     assert r == {
         "status": "ok",
         "element_id": "MOD-001",
+        "aspect": "modules",
         "merged": True,
         "message": "Merged into existing element 'MOD-001'; no new element created",
         "kept_fields": [],

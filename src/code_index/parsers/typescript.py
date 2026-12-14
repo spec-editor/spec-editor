@@ -5,6 +5,7 @@ Supports tree-sitter 0.23+ and 0.25+ (all attributes became methods in 0.25).
 
 """
 
+import re
 from pathlib import Path
 
 import tree_sitter_language_pack as tsl
@@ -67,8 +68,11 @@ def parse_typescript(file_path: Path) -> tuple[list[CodeAnnotation], list[CodeSy
     if not file_path.exists():
         return [], []
 
-    parser = _get_parser()
     code = file_path.read_text(encoding="utf-8")
+    try:
+        parser = _get_parser()
+    except Exception:
+        return _parse_typescript_regex(code, file_path)
     code_bytes = code.encode("utf-8")
     tree = parser.parse(code_bytes)
     root = _root_node(tree)
@@ -236,3 +240,55 @@ def _get_parser():
     and destroyed in the same thread — safe for use with asyncio.to_thread().
     """
     return tsl.get_parser("typescript")
+
+
+_TS_DECL_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?"
+    r"(?:(class|interface|type|enum)\s+([A-Za-z_$][\w$]*)"
+    r"|(function)\s*\*?\s*([A-Za-z_$][\w$]*)"
+    r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)"
+)
+
+
+def _parse_typescript_regex(
+    code: str, file_path: Path
+) -> tuple[list[CodeAnnotation], list[CodeSymbol]]:
+    """Fallback TS/JS declaration & annotation extraction when tree-sitter grammar is unavailable."""
+    symbols: list[CodeSymbol] = []
+    annotations: list[CodeAnnotation] = []
+    pending_ids: list[str] = []
+    for lineno, line in enumerate(code.splitlines(), start=1):
+        stripped = line.strip()
+        if (
+            stripped.startswith("//")
+            or stripped.startswith("/*")
+            or stripped.startswith("*")
+        ):
+            for rid in _extract_ids_from_text(line):
+                if rid not in pending_ids:
+                    pending_ids.append(rid)
+            continue
+        if stripped.startswith("@"):
+            for rid in _extract_ids_from_text(line):
+                if rid not in pending_ids:
+                    pending_ids.append(rid)
+            continue
+        match = _TS_DECL_RE.match(line)
+        if match:
+            kw = match.group(1) or match.group(3)
+            name = match.group(2) or match.group(4) or match.group(5)
+            kind = (
+                "class"
+                if kw == "class"
+                else ("function" if kw in ("function", None) else kw)
+            )
+            symbols.append(CodeSymbol(name=name, kind=kind, line=lineno))
+            if pending_ids:
+                annotations.extend(
+                    _make_annotations(pending_ids, name, lineno, file_path)
+                )
+                pending_ids = []
+            continue
+        if stripped:
+            pending_ids = []
+    return annotations, symbols

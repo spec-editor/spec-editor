@@ -10,6 +10,8 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +27,14 @@ implements_module(
     "COM-2656",
     "COM-2657",
     "COM-2780",
+    "COM-2781",
+    "COM-2787",
     "COM-2897",
     "COM-2902",
     "COM-2903",
+    "COM-2985",
+    "COM-2992",
+    "COM-2994",
     "COM-384.classify_module_ownership",
     "COM-2815.run_reengineer_in_process",
     "COM-2780.keep_element_titles",
@@ -47,13 +54,29 @@ _SKIP_DIRS = {
     ".vscode-test",
     "egg-info",
 }
-_CODE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".java", ".go", ".kt", ".cs"}
+_CODE_SUFFIXES = {
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".java",
+    ".go",
+    ".kt",
+    ".cs",
+    ".sql",
+}
+_SQL_IDENT = r'(?:"[^"\n]+"|`[^`\n]+`|\[[^\]\n]+\]|\w+)'
 _ENTITY = re.compile(
     r"^class\s+\w+\((?:[\w.]*(?:Base|Model|Entity|Document)[\w.]*)[,)]|^\s*@Entity\b"
     # Mongoose/Sequelize models and WatermelonDB-style ``extends Model`` classes
     # (not the one right under an @Entity decorator, which is already counted).
     r"|\bmongoose\.model\(|\bsequelize\.define\("
-    r"|(?<!\)\n)^(?:export\s+)?(?:default\s+)?class\s+\w+\s+extends\s+Model\b",
+    r"|(?<!\)\n)^(?:export\s+)?(?:default\s+)?class\s+\w+\s+extends\s+Model\b"
+    # SQL tables created in migration files or embedded SQL statements.
+    rf"|(?i:\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:{_SQL_IDENT}\.)?{_SQL_IDENT}\s*(?:\(|AS\b))",
     re.M,
 )
 # A decorator and the class it decorates are one declaration, so the first
@@ -64,11 +87,23 @@ _CONTROLLER = re.compile(
     r"|\bclass\s+\w*Controller\b|@Controller\b|\bAPIRouter\(|\bBlueprint\("
     r"|\bexpress\.Router\(|=\s*Router\("
 )
+_NODE_PATH_CHECK = (
+    r"(?:"
+    r"(?:[\w.]*(?i:path(?:name)?|url))\s*===?\s*['\"`]/[^'\"`]*['\"`]"
+    r"|(?:[\w.]*(?i:path(?:name)?|url))\.startsWith\(\s*['\"`]/[^'\"`]*['\"`]\s*\)"
+    r"|(?:[\w.]*(?i:path(?:name)?|url))\.match\(\s*/\^?\\/[^/\n]+/"
+    r"|/\^?\\/[^/\n]+/[a-z]*\.test\(\s*[\w.]*(?i:path(?:name)?|url)\s*\)"
+    r")"
+)
+_NODE_METHOD_CHECK = r"(?:[\w.]*(?i:method)\s*===?\s*['\"`](?i:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)['\"`])"
 _ROUTE = re.compile(
     r"@\w+\.(?:get|post|put|delete|patch|route)\(|@(?:Get|Post|Put|Delete|Patch)Mapping?\(|"
     r"@(?:Get|Post|Put|Delete|Patch)\(|"
     # Express: app.get('/x', ...) / router.post('/y', ...)
-    r"(?<![@\w.])(?:app|router|server)\.(?:get|post|put|delete|patch)\(\s*['\"`]/"
+    r"(?<![@\w.])(?:app|router|server)\.(?:get|post|put|delete|patch)\(\s*['\"`]/|"
+    # Plain Node HTTP server: request path and method comparison
+    rf"{_NODE_PATH_CHECK}\s*&&\s*{_NODE_METHOD_CHECK}|"
+    rf"{_NODE_METHOD_CHECK}\s*&&\s*{_NODE_PATH_CHECK}"
 )
 _FRONT_HANDLER = {"route.ts", "route.js", "route.tsx"}
 _EXPO_SCREEN_DIR = (
@@ -130,6 +165,7 @@ _LABEL_LIMIT = 120
 @implements(
     "COM-2655.find_stack_items",
     "COM-2308",
+    "COM-2781",
     note="the screen definition the scenario step uses too.",
     read_only=True,
 )
@@ -140,7 +176,12 @@ def found_items(code_dir: str | Path) -> dict[str, list[str]]:
     Screens, server routes and entities of Expo/React Native, Next.js app
     router and Express/Node trees count alongside NestJS and Flask ones.
     """
-    from src.cli.reengineer_scope import is_expo_project, is_screen_file
+    from src.cli.reengineer_scope import (
+        SPEC_EDITOR_SKIPPED_DIRS,
+        is_expo_project,
+        is_screen_file,
+        is_spec_editor_path,
+    )
 
     root = Path(code_dir)
     items: dict[str, list[str]] = {key: [] for key in _MODELLED_TYPES}
@@ -148,10 +189,12 @@ def found_items(code_dir: str | Path) -> dict[str, list[str]]:
     for dirpath, dirnames, filenames in os.walk(root):
         rel = Path(dirpath).relative_to(root)
         in_workflows = rel.parts[:2] == (".github", "workflows")
+        is_root = not rel.parts
         dirnames[:] = [
             d
             for d in dirnames
             if d not in _SKIP_DIRS
+            and not (is_root and d in SPEC_EDITOR_SKIPPED_DIRS)
             and (
                 not d.startswith(".")
                 or (d == ".github" and not rel.parts)
@@ -159,6 +202,8 @@ def found_items(code_dir: str | Path) -> dict[str, list[str]]:
             )
         ]
         for name in filenames:
+            if is_spec_editor_path(rel / name):
+                continue
             suffix = Path(name).suffix
             relpath = str(rel / name)
             is_test = ".test." in name or ".spec." in name or "__tests__" in rel.parts
@@ -187,12 +232,14 @@ def found_items(code_dir: str | Path) -> dict[str, list[str]]:
             ):
                 items[key] += [relpath] * len(pattern.findall(text))
     for base in (root / rel for rel in _BACKEND_ROOTS):
+        is_root = base == root
         subs = (
             [
                 d
                 for d in base.iterdir()
                 if d.is_dir()
                 and d.name not in _SKIP_DIRS
+                and not (is_root and d.name in SPEC_EDITOR_SKIPPED_DIRS)
                 and not d.name.startswith(".")
                 and any(f.suffix in _CODE_SUFFIXES for f in d.rglob("*") if f.is_file())
             ]
@@ -403,13 +450,22 @@ def unnamed_source_files(
     recorded_abs = [r for r in recorded_set if r.startswith("/")]
     total = 0
     unnamed: list[tuple[str, int]] = []
+    from src.cli.reengineer_scope import SPEC_EDITOR_SKIPPED_DIRS, is_spec_editor_path
+
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root)
+        is_root = not rel_dir.parts
         dirnames[:] = [
-            d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _SKIP_DIRS
+            and not (is_root and d in SPEC_EDITOR_SKIPPED_DIRS)
+            and not d.startswith(".")
         ]
         for name in filenames:
             rel = rel_dir / name
+            if is_spec_editor_path(rel):
+                continue
             if rel.suffix not in _SOURCE_SUFFIXES or _is_test_source(rel):
                 continue
             file_path = Path(dirpath) / name
@@ -440,6 +496,445 @@ def unnamed_source_files(
         ],
         "unnamed_files": [path for path, _ in unnamed],
     }
+
+
+REENGINEER_QUALITY_KIND = "reengineer/quality"
+_CODE_REF_LINE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?(?::\d+)?$")
+
+
+def _status_str(element: Any) -> str:
+    raw = _value(element, "status", "")
+    return str(getattr(raw, "value", raw) or "").strip().lower()
+
+
+def _is_screen_element(element: Any, elements: list[Any]) -> bool:
+    etype = _field(element, "element_type")
+    if etype == "screen":
+        return True
+    if _field(element, "aspect") == "user_interface" and etype not in (
+        "widget",
+        "control",
+    ):
+        return _is_screen(element, elements)
+    return False
+
+
+def _file_line_count(path: Path, cache: dict[Path, int | None]) -> int | None:
+    if path not in cache:
+        if not path.is_file():
+            cache[path] = None
+        else:
+            try:
+                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                    cache[path] = sum(1 for _ in handle)
+            except OSError:
+                cache[path] = None
+    return cache[path]
+
+
+def _has_valid_code_ref(
+    element: Any, root: Path, line_counts: dict[Path, int | None]
+) -> bool:
+    """True when at least one provenance reference names an existing file and line."""
+    for raw in _sources(element):
+        match = _CODE_REF_LINE_RE.match(raw.strip())
+        if not match:
+            continue
+        path_part = match.group(1).strip()
+        if not path_part:
+            continue
+        line_start = int(match.group(2))
+        line_end = int(match.group(3)) if match.group(3) else line_start
+        if line_start < 1 or line_end < line_start:
+            continue
+        norm = _normalize_source_path(path_part, code_dir=root)
+        if not norm:
+            continue
+        candidate = Path(norm) if norm.startswith("/") else (root / norm)
+        total_lines = _file_line_count(candidate, line_counts)
+        if total_lines is not None and line_end <= total_lines:
+            return True
+    return False
+
+
+def _recent_code_commits_named(
+    root: Path,
+    recorded_set: set[str],
+    recorded_abs: list[str],
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Share of the last ``limit`` code-changing git commits whose changed files the model names."""
+    if limit <= 0 or not root.is_dir():
+        return {"named": 0, "total": 0, "share": 0.0}
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if inside.returncode != 0 or inside.stdout.strip().lower() != "true":
+            return {"named": 0, "total": 0, "share": 0.0}
+        prefix_proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-prefix"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        prefix = prefix_proc.stdout.strip() if prefix_proc.returncode == 0 else ""
+        log_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "log",
+                "--name-only",
+                "--pretty=format:COMMIT:%H",
+                "-n",
+                str(max(limit * 10, 200)),
+                "--",
+                ".",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"named": 0, "total": 0, "share": 0.0}
+    if log_proc.returncode != 0:
+        return {"named": 0, "total": 0, "share": 0.0}
+
+    from src.cli.reengineer_scope import SPEC_EDITOR_SKIPPED_DIRS, is_spec_editor_path
+
+    commits: list[list[str]] = []
+    current: list[str] | None = None
+    for raw_line in log_proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT:"):
+            if current:
+                commits.append(current)
+                if len(commits) >= limit:
+                    break
+            current = []
+            continue
+        if current is None:
+            continue
+        relpath = line.replace("\\", "/")
+        if prefix:
+            if not relpath.startswith(prefix):
+                continue
+            relpath = relpath[len(prefix) :]
+        rel = Path(relpath)
+        if not rel.parts:
+            continue
+        if (
+            rel.parts[0] in SPEC_EDITOR_SKIPPED_DIRS
+            or any(
+                part in _SKIP_DIRS or part.startswith(".") for part in rel.parts[:-1]
+            )
+            or is_spec_editor_path(rel)
+            or rel.suffix not in _SOURCE_SUFFIXES
+            or _is_test_source(rel)
+        ):
+            continue
+        current.append(rel.as_posix())
+    if current and len(commits) < limit:
+        commits.append(current)
+
+    total = len(commits)
+    named = sum(
+        1
+        for changed in commits
+        if any(
+            path in recorded_set or any(r.endswith("/" + path) for r in recorded_abs)
+            for path in changed
+        )
+    )
+    return {
+        "named": named,
+        "total": total,
+        "share": (named / total) if total else 0.0,
+    }
+
+
+def _link_share(linked: int, total: int) -> dict[str, Any]:
+    return {
+        "linked": linked,
+        "total": total,
+        "share": (linked / total) if total else 0.0,
+    }
+
+
+@implements("COM-2992.compute_reengineer_quality", "COM-2992", read_only=True)
+def compute_reengineer_quality(
+    code_dir: str | Path,
+    elements: list[Any],
+    *,
+    commit_limit: int = 20,
+) -> dict[str, Any]:
+    """Compute E1 model quality metrics for a reengineered model against ``code_dir``.
+
+    Excludes ``sources`` elements and deprecated elements. All link checks treat
+    relationships and parent/children edges as undirected within the model graph.
+    """
+    root = Path(code_dir)
+    model_elements = [
+        e
+        for e in elements
+        if _field(e, "id")
+        and _field(e, "aspect") != "sources"
+        and not _field(e, "id").startswith("SRC-")
+        and _status_str(e) != "deprecated"
+    ]
+    by_id = {_field(e, "id"): e for e in model_elements}
+    adj: dict[str, set[str]] = {eid: set() for eid in by_id}
+
+    for element in model_elements:
+        eid = _field(element, "id")
+        parent = _field(element, "parent")
+        if parent and parent in by_id and parent != eid:
+            adj[eid].add(parent)
+            adj[parent].add(eid)
+        for child in _value(element, "children", None) or ():
+            cid = str(child or "")
+            if cid and cid in by_id and cid != eid:
+                adj[eid].add(cid)
+                adj[cid].add(eid)
+        for target in _link_targets(element):
+            if target in by_id and target != eid:
+                adj[eid].add(target)
+                adj[target].add(eid)
+
+    elements_without_any_link = sum(1 for nbrs in adj.values() if not nbrs)
+
+    visited: set[str] = set()
+    component_sizes: list[int] = []
+    for eid in by_id:
+        if eid in visited:
+            continue
+        size = 0
+        queue = deque([eid])
+        visited.add(eid)
+        while queue:
+            cur = queue.popleft()
+            size += 1
+            for nxt in adj[cur]:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        component_sizes.append(size)
+
+    total_elements = len(model_elements)
+    graph_components = len(component_sizes)
+    largest_component_size = max(component_sizes) if component_sizes else 0
+    largest_component_share = (
+        largest_component_size / total_elements if total_elements else 0.0
+    )
+
+    non_fields = [e for e in model_elements if _field(e, "element_type") != "field"]
+    non_field_linked = sum(
+        1
+        for e in non_fields
+        if any(
+            _field(by_id[nbr], "aspect") != _field(e, "aspect")
+            for nbr in adj[_field(e, "id")]
+        )
+    )
+
+    step_ids = {
+        _field(e, "id") for e in model_elements if _field(e, "element_type") == "step"
+    }
+    screen_ids = {
+        _field(e, "id") for e in model_elements if _is_screen_element(e, model_elements)
+    }
+    endpoint_ids = {
+        _field(e, "id")
+        for e in model_elements
+        if _field(e, "element_type") == "api_endpoint"
+    }
+    module_ids = {
+        _field(e, "id") for e in model_elements if _field(e, "element_type") == "module"
+    }
+    module_aspect_ids = {
+        _field(e, "id")
+        for e in model_elements
+        if _field(e, "element_type") in ("module", "component")
+    }
+    entity_ids = {
+        _field(e, "id") for e in model_elements if _field(e, "element_type") == "entity"
+    }
+
+    steps_linked = sum(1 for sid in step_ids if adj[sid] & (screen_ids | endpoint_ids))
+    screens_linked = sum(1 for sid in screen_ids if adj[sid] & endpoint_ids)
+    endpoints_to_mod = sum(1 for eid in endpoint_ids if adj[eid] & module_aspect_ids)
+    endpoints_to_ent = sum(1 for eid in endpoint_ids if adj[eid] & entity_ids)
+    modules_to_ent = sum(1 for mid in module_ids if adj[mid] & entity_ids)
+
+    line_counts: dict[Path, int | None] = {}
+    valid_refs = sum(
+        1 for e in model_elements if _has_valid_code_ref(e, root, line_counts)
+    )
+
+    unnamed = unnamed_source_files(root, model_elements)
+    src_total = unnamed["total"]
+    src_named = unnamed["named"]
+    source_files_named = {
+        "named": src_named,
+        "total": src_total,
+        "unnamed": unnamed["unnamed"],
+        "share": (src_named / src_total) if src_total else 0.0,
+        "largest_unnamed": unnamed["largest"],
+    }
+
+    recorded_set = {
+        norm
+        for element in model_elements
+        for src in _sources(element)
+        if (norm := _normalize_source_path(src, code_dir=root))
+    }
+    recorded_abs = [r for r in recorded_set if r.startswith("/")]
+    recent_commits_named = _recent_code_commits_named(
+        root, recorded_set, recorded_abs, limit=commit_limit
+    )
+
+    return {
+        "total_elements": total_elements,
+        "elements_without_any_link": elements_without_any_link,
+        "graph_components": graph_components,
+        "largest_component_size": largest_component_size,
+        "largest_component_share": largest_component_share,
+        "non_field_cross_aspect": _link_share(non_field_linked, len(non_fields)),
+        "steps_to_screen_or_endpoint": _link_share(steps_linked, len(step_ids)),
+        "screens_to_endpoint": _link_share(screens_linked, len(screen_ids)),
+        "endpoints_to_module": _link_share(endpoints_to_mod, len(endpoint_ids)),
+        "endpoints_to_entity": _link_share(endpoints_to_ent, len(endpoint_ids)),
+        "modules_to_entity": _link_share(modules_to_ent, len(module_ids)),
+        "valid_code_refs": {
+            "valid": valid_refs,
+            "total": total_elements,
+            "share": (valid_refs / total_elements) if total_elements else 0.0,
+        },
+        "source_files_named": source_files_named,
+        "recent_commits_named": recent_commits_named,
+    }
+
+
+def _fmt_ratio(count: int, total: int, share: float) -> str:
+    return f"{count} of {total} ({share * 100:.0f}%)"
+
+
+@implements("COM-2992")
+def format_reengineer_quality_lines(
+    quality: dict[str, Any],
+    *,
+    include_orphans: bool = True,
+    indent: str = "  ",
+) -> list[str]:
+    """Render all E1 quality metrics as human-readable summary lines."""
+    lines: list[str] = []
+    if include_orphans:
+        lines.append(
+            f"{indent}elements without any link: {quality['elements_without_any_link']}"
+        )
+    lines.append(
+        f"{indent}graph components: {quality['graph_components']} "
+        f"(largest: {quality['largest_component_share'] * 100:.0f}%, "
+        f"{quality['largest_component_size']} of {quality['total_elements']})"
+    )
+    nf = quality["non_field_cross_aspect"]
+    lines.append(
+        f"{indent}non-field elements linked to another aspect: "
+        f"{_fmt_ratio(nf['linked'], nf['total'], nf['share'])}"
+    )
+    steps = quality["steps_to_screen_or_endpoint"]
+    lines.append(
+        f"{indent}steps linked to screen or endpoint: "
+        f"{_fmt_ratio(steps['linked'], steps['total'], steps['share'])}"
+    )
+    screens = quality["screens_to_endpoint"]
+    lines.append(
+        f"{indent}screens linked to endpoint: "
+        f"{_fmt_ratio(screens['linked'], screens['total'], screens['share'])}"
+    )
+    ep_mod = quality["endpoints_to_module"]
+    lines.append(
+        f"{indent}endpoints linked to module: "
+        f"{_fmt_ratio(ep_mod['linked'], ep_mod['total'], ep_mod['share'])}"
+    )
+    ep_ent = quality["endpoints_to_entity"]
+    lines.append(
+        f"{indent}endpoints linked to entity: "
+        f"{_fmt_ratio(ep_ent['linked'], ep_ent['total'], ep_ent['share'])}"
+    )
+    mod_ent = quality["modules_to_entity"]
+    lines.append(
+        f"{indent}modules linked to entity: "
+        f"{_fmt_ratio(mod_ent['linked'], mod_ent['total'], mod_ent['share'])}"
+    )
+    refs = quality["valid_code_refs"]
+    lines.append(
+        f"{indent}valid code references: "
+        f"{_fmt_ratio(refs['valid'], refs['total'], refs['share'])}"
+    )
+    files = quality["source_files_named"]
+    lines.append(
+        f"{indent}source files named by model: "
+        f"{_fmt_ratio(files['named'], files['total'], files['share'])}"
+    )
+    commits = quality["recent_commits_named"]
+    lines.append(
+        f"{indent}recent code commits named by model: "
+        f"{_fmt_ratio(commits['named'], commits['total'], commits['share'])}"
+    )
+    return lines
+
+
+@implements("COM-2992")
+def journal_reengineer_quality(
+    project_path: str | Path,
+    quality: dict[str, Any],
+) -> dict[str, Any]:
+    """Record one ``reengineer/quality`` journal event containing all E1 metrics."""
+    from src.journal.writer import JournalWriter
+
+    sfn = quality["source_files_named"]
+    payload = {
+        "total_elements": quality["total_elements"],
+        "elements_without_any_link": quality["elements_without_any_link"],
+        "graph_components": quality["graph_components"],
+        "largest_component_size": quality["largest_component_size"],
+        "largest_component_share": quality["largest_component_share"],
+        "non_field_cross_aspect": dict(quality["non_field_cross_aspect"]),
+        "steps_to_screen_or_endpoint": dict(quality["steps_to_screen_or_endpoint"]),
+        "screens_to_endpoint": dict(quality["screens_to_endpoint"]),
+        "endpoints_to_module": dict(quality["endpoints_to_module"]),
+        "endpoints_to_entity": dict(quality["endpoints_to_entity"]),
+        "modules_to_entity": dict(quality["modules_to_entity"]),
+        "valid_code_refs": dict(quality["valid_code_refs"]),
+        "source_files_named": {
+            "named": sfn["named"],
+            "total": sfn["total"],
+            "unnamed": sfn["unnamed"],
+            "share": sfn["share"],
+        },
+        "recent_commits_named": dict(quality["recent_commits_named"]),
+    }
+    root = Path(project_path).resolve()
+    if root.is_dir():
+        try:
+            JournalWriter(root).append(
+                REENGINEER_QUALITY_KIND,
+                payload,
+                agent="reengineer",
+            )
+        except (FileNotFoundError, ValueError, OSError):
+            pass
+    return payload
 
 
 def _path_matches(source: str, path: str) -> bool:
@@ -556,14 +1051,24 @@ def cap_coverage_counts(
     return {key: min(count, found.get(key, 0)) for key, count in modelled.items()}
 
 
+_STACK_COUNTERS = (
+    "entities",
+    "controllers",
+    "routes",
+    "frontend_route_handlers",
+    "screens",
+)
+
+
 @implements(
     "COM-2308",
     "COM-2897",
+    "COM-2985",
     note="compare the same found paths against provenance; cap modelled at found.",
 )
 def coverage(
     code_dir: str | Path, elements: list[Any], methodology: Any = None
-) -> dict[str, dict[str, int]]:
+) -> dict[str, Any]:
     """"""
     items = found_items(code_dir)
     found = {key: len(paths) for key, paths in items.items()}
@@ -572,7 +1077,25 @@ def coverage(
         "modelled": cap_coverage_counts(
             found, modelled_counts(elements, methodology, items)
         ),
+        "stack_recognised": any(found.get(key, 0) > 0 for key in _STACK_COUNTERS),
     }
+
+
+@implements("COM-2985.format_coverage_line", "COM-2985")
+def format_coverage_line(cov: Any) -> str:
+    """Format a coverage dict for the CLI coverage line, or report an unrecognised stack."""
+    if not isinstance(cov, dict):
+        return ""
+    found = cov.get("found") or {}
+    if not isinstance(found, dict) or not found:
+        return ""
+    stack_recognised = cov.get("stack_recognised")
+    if stack_recognised is False or (
+        stack_recognised is None and not any(found.values())
+    ):
+        return "unrecognised stack"
+    modelled = cov.get("modelled") or {}
+    return ", ".join(f"{key} {modelled.get(key, 0)}/{found[key]}" for key in found)
 
 
 def shortfall(cov: dict[str, dict[str, int]]) -> dict[str, int]:
@@ -584,13 +1107,28 @@ def shortfall(cov: dict[str, dict[str, int]]) -> dict[str, int]:
     }
 
 
-def finished_phases(requested: list[str], cov: dict[str, dict[str, int]]) -> list[str]:
-    """Requested phases whose counters all reached the found counts."""
+_PHASE_WRITTEN_TYPES = {
+    "devops": ("build_artifact",),
+    "api": ("api_endpoint",),
+}
+
+
+@implements("COM-1702")
+def finished_phases(
+    requested: list[str],
+    cov: dict[str, dict[str, int]],
+    elements: list[Any] | None = None,
+) -> list[str]:
+    """Requested phases whose counters all reached the found counts, plus
+    devops/api when build_artifact/api_endpoint elements were written."""
     gap = shortfall(cov)
+    written_types = {_field(e, "element_type") for e in elements} if elements else set()
     return [
         p
         for p in requested
-        if p not in PHASE_COUNTERS or not any(c in gap for c in PHASE_COUNTERS[p])
+        if p not in PHASE_COUNTERS
+        or not any(c in gap for c in PHASE_COUNTERS[p])
+        or any(t in written_types for t in _PHASE_WRITTEN_TYPES.get(p, ()))
     ]
 
 
@@ -641,7 +1179,474 @@ def connectivity_progress(
     return (before[0] < threshold and after[0] > before[0]) or after[1] < before[1]
 
 
-@implements("COM-2656", "COM-2903")
+_QUALITY_LOWER_IS_BETTER = (
+    "unlinked_elements",
+    "graph_components",
+)
+_QUALITY_HIGHER_IS_BETTER = (
+    "largest_component_share",
+    "non_field_cross_aspect_share",
+    "steps_linked_to_screen_or_endpoint",
+    "screens_linked_to_endpoint",
+    "endpoints_linked_to_module",
+    "endpoints_linked_to_entity",
+    "modules_linked_to_entity",
+    "code_ref_valid_share",
+    "source_files_named_share",
+    "recent_commits_named_share",
+)
+_CODE_REF_RE = re.compile(r"^(.*?):(\d+)(?:[-:](\d+))?$")
+
+
+def _unwrap_quality(metrics: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(metrics, dict):
+        return {}
+    nested = metrics.get("metrics")
+    if isinstance(nested, dict):
+        return nested
+    return metrics
+
+
+def _valid_code_ref(
+    source: str,
+    code_root: Path,
+    line_counts: dict[Path, int | None],
+) -> bool:
+    match = _CODE_REF_RE.match(source.strip())
+    if not match:
+        return False
+    raw_path, start_raw, end_raw = match.groups()
+    start_line = int(start_raw)
+    end_line = int(end_raw) if end_raw else start_line
+    if start_line < 1 or end_line < start_line:
+        return False
+    norm = _normalize_source_path(raw_path, code_dir=code_root)
+    if not norm:
+        return False
+    candidate = Path(norm) if norm.startswith("/") else code_root / norm
+    if candidate not in line_counts:
+        if not candidate.is_file():
+            line_counts[candidate] = None
+        else:
+            try:
+                line_counts[candidate] = len(
+                    candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+                )
+            except OSError:
+                line_counts[candidate] = None
+    total_lines = line_counts[candidate]
+    return total_lines is not None and end_line <= total_lines
+
+
+def _recent_commits_named_share(
+    code_root: Path,
+    recorded_set: set[str],
+    recorded_abs: list[str],
+    limit: int = 20,
+) -> float | None:
+    if not code_root.is_dir():
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(code_root),
+                "log",
+                "--max-count=100",
+                "--name-only",
+                "--pretty=format:COMMIT:%H",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    commits: list[list[str]] = []
+    current: list[str] | None = None
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT:"):
+            if current:
+                commits.append(current)
+                if len(commits) >= limit:
+                    break
+            current = []
+            continue
+        if current is None:
+            continue
+        rel = Path(line)
+        if rel.suffix in _SOURCE_SUFFIXES and not _is_test_source(rel):
+            current.append(rel.as_posix())
+    if current and len(commits) < limit:
+        commits.append(current)
+    if not commits:
+        return None
+    named = sum(
+        1
+        for files in commits
+        if any(
+            path in recorded_set or any(r.endswith("/" + path) for r in recorded_abs)
+            for path in files
+        )
+    )
+    return named / len(commits)
+
+
+@implements("COM-2994", read_only=True)
+def reengineer_quality_metrics(
+    code_dir: str | Path,
+    elements: list[Any],
+) -> dict[str, Any]:
+    """Compute the E1 model quality metrics used for quality-gap passes (E4)."""
+    root = Path(code_dir)
+    active = [
+        e
+        for e in elements
+        if _field(e, "aspect") != "sources" and _status_value(e) != "deprecated"
+    ]
+    by_id = {_field(e, "id"): e for e in active if _field(e, "id")}
+    neighbors: dict[str, set[str]] = {eid: set() for eid in by_id}
+    for eid, element in by_id.items():
+        parent = _field(element, "parent")
+        if parent and parent in by_id:
+            neighbors[eid].add(parent)
+            neighbors[parent].add(eid)
+        for target in _link_targets(element):
+            if target in by_id and target != eid:
+                neighbors[eid].add(target)
+                neighbors[target].add(eid)
+
+    unlinked_ids = sorted(eid for eid, adj in neighbors.items() if not adj)
+
+    visited: set[str] = set()
+    components: list[int] = []
+    for eid in by_id:
+        if eid in visited:
+            continue
+        size = 0
+        queue: deque[str] = deque([eid])
+        visited.add(eid)
+        while queue:
+            cur = queue.popleft()
+            size += 1
+            for nxt in neighbors[cur]:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        components.append(size)
+
+    graph_components = len(components)
+    largest_component_share = (
+        max(components) / len(by_id) if by_id and components else None
+    )
+
+    non_fields = [
+        eid for eid, el in by_id.items() if _field(el, "element_type") != "field"
+    ]
+    non_field_cross = sum(
+        1
+        for eid in non_fields
+        if any(
+            _field(by_id[nb], "aspect") != _field(by_id[eid], "aspect")
+            for nb in neighbors[eid]
+        )
+    )
+    non_field_cross_aspect_share = (
+        non_field_cross / len(non_fields) if non_fields else None
+    )
+
+    def _share_linked_to(
+        source_type: str, target_types: tuple[str, ...]
+    ) -> tuple[float | None, list[str], int]:
+        src_ids = sorted(
+            eid
+            for eid, el in by_id.items()
+            if _field(el, "element_type") == source_type
+        )
+        if not src_ids:
+            return None, [], 0
+        missing = [
+            eid
+            for eid in src_ids
+            if not any(
+                _field(by_id[nb], "element_type") in target_types
+                for nb in neighbors[eid]
+            )
+        ]
+        return (len(src_ids) - len(missing)) / len(src_ids), missing, len(src_ids)
+
+    steps_share, steps_missing, step_count = _share_linked_to(
+        "step", ("screen", "api_endpoint")
+    )
+    screens_share, screens_missing, screen_count = _share_linked_to(
+        "screen", ("api_endpoint",)
+    )
+    ep_mod_share, ep_mod_missing, ep_count = _share_linked_to(
+        "api_endpoint", ("module",)
+    )
+    ep_ent_share, ep_ent_missing, _ = _share_linked_to("api_endpoint", ("entity",))
+    mod_ent_share, mod_ent_missing, mod_count = _share_linked_to("module", ("entity",))
+    entity_count = sum(
+        1 for el in by_id.values() if _field(el, "element_type") == "entity"
+    )
+
+    line_counts: dict[Path, int | None] = {}
+    invalid_code_ref_ids = sorted(
+        eid
+        for eid, el in by_id.items()
+        if not any(_valid_code_ref(src, root, line_counts) for src in _sources(el))
+    )
+    code_ref_valid_share = (
+        (len(by_id) - len(invalid_code_ref_ids)) / len(by_id) if by_id else None
+    )
+
+    unnamed_report = unnamed_source_files(root, active)
+    source_files_named_share = (
+        unnamed_report["named"] / unnamed_report["total"]
+        if unnamed_report["total"] > 0
+        else None
+    )
+
+    recorded_set = {
+        norm
+        for el in active
+        for src in _sources(el)
+        if (norm := _normalize_source_path(src, code_dir=root))
+    }
+    recorded_abs = [r for r in recorded_set if r.startswith("/")]
+    commits_share = _recent_commits_named_share(root, recorded_set, recorded_abs)
+
+    aspects = {_field(el, "aspect") for el in by_id.values() if _field(el, "aspect")}
+    return {
+        "unlinked_elements": len(unlinked_ids),
+        "graph_components": graph_components,
+        "largest_component_share": largest_component_share,
+        "non_field_cross_aspect_share": non_field_cross_aspect_share,
+        "steps_linked_to_screen_or_endpoint": steps_share,
+        "screens_linked_to_endpoint": screens_share,
+        "endpoints_linked_to_module": ep_mod_share,
+        "endpoints_linked_to_entity": ep_ent_share,
+        "modules_linked_to_entity": mod_ent_share,
+        "code_ref_valid_share": code_ref_valid_share,
+        "source_files_named_share": source_files_named_share,
+        "recent_commits_named_share": commits_share,
+        "details": {
+            "unlinked_ids": unlinked_ids,
+            "steps_without_screen_or_endpoint": steps_missing,
+            "screens_without_endpoint": screens_missing,
+            "endpoints_without_module": ep_mod_missing,
+            "endpoints_without_entity": ep_ent_missing,
+            "modules_without_entity": mod_ent_missing,
+            "invalid_code_ref_ids": invalid_code_ref_ids,
+            "unnamed_source_files": unnamed_report,
+            "has_multiple_aspects": len(aspects) > 1,
+            "entity_count": entity_count,
+            "module_count": mod_count,
+            "endpoint_count": ep_count,
+            "screen_count": screen_count,
+            "step_count": step_count,
+        },
+    }
+
+
+@implements("COM-2994.quality_metrics_progress", "COM-2994", read_only=True)
+def quality_metrics_progress(
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> bool:
+    """Whether any E1 quality metric improved from ``before`` to ``after`` (E4)."""
+    prev = _unwrap_quality(before)
+    curr = _unwrap_quality(after)
+    if not prev or not curr:
+        return False
+    for key in _QUALITY_LOWER_IS_BETTER:
+        b = prev.get(key)
+        a = curr.get(key)
+        if b is not None and a is not None and a < b:
+            return True
+    for key in _QUALITY_HIGHER_IS_BETTER:
+        b = prev.get(key)
+        a = curr.get(key)
+        if a is None:
+            continue
+        if b is None:
+            if a > 0:
+                return True
+            continue
+        if a > b + 1e-9:
+            return True
+    return False
+
+
+def _format_id_list(ids: list[str], limit: int) -> str:
+    cap = max(0, limit)
+    shown = list(ids[:cap])
+    if len(ids) > cap:
+        shown.append(f"+{len(ids) - cap} more")
+    return ", ".join(shown)
+
+
+def _quality_gap_items(
+    quality: dict[str, Any] | None, limit: int = _ITEM_LIMIT
+) -> list[tuple[str, str]]:
+    """Return ``(short_label, prompt_line)`` pairs for each unmet E1 quality gap."""
+    metrics = _unwrap_quality(quality)
+    if not metrics:
+        return []
+    raw_details = quality.get("details") if isinstance(quality, dict) else None
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+    has_multiple_aspects = details.get("has_multiple_aspects", True)
+    entity_count = details.get("entity_count")
+
+    gaps: list[tuple[str, str]] = []
+
+    def _add_share_gap(
+        key: str,
+        label: str,
+        detail_key: str | None = None,
+        *,
+        enabled: bool = True,
+    ) -> None:
+        if not enabled:
+            return
+        val = metrics.get(key)
+        if val is None or val >= 1.0 - 1e-9:
+            return
+        pct = f"{val * 100:.1f}%"
+        missing = list(details.get(detail_key) or []) if detail_key else []
+        extra = f" (missing on: {_format_id_list(missing, limit)})" if missing else ""
+        gaps.append((f"{label} {pct}", f"  - {label}: {pct}{extra}\n"))
+
+    _add_share_gap(
+        "endpoints_linked_to_entity",
+        "endpoints linked to an entity",
+        "endpoints_without_entity",
+    )
+    _add_share_gap(
+        "endpoints_linked_to_module",
+        "endpoints linked to a module",
+        "endpoints_without_module",
+    )
+    _add_share_gap(
+        "screens_linked_to_endpoint",
+        "screens linked to an endpoint",
+        "screens_without_endpoint",
+    )
+    _add_share_gap(
+        "steps_linked_to_screen_or_endpoint",
+        "steps linked to a screen or endpoint",
+        "steps_without_screen_or_endpoint",
+    )
+    _add_share_gap(
+        "modules_linked_to_entity",
+        "modules linked to an entity",
+        "modules_without_entity",
+        enabled=entity_count is None or entity_count > 0,
+    )
+    _add_share_gap(
+        "non_field_cross_aspect_share",
+        "non-field elements linked to another aspect",
+        enabled=has_multiple_aspects,
+    )
+
+    unlinked = metrics.get("unlinked_elements")
+    if has_multiple_aspects and isinstance(unlinked, (int, float)) and unlinked > 0:
+        unlinked_ids = list(details.get("unlinked_ids") or [])
+        extra = f" ({_format_id_list(unlinked_ids, limit)})" if unlinked_ids else ""
+        gaps.append(
+            (
+                f"{int(unlinked)} elements without any link",
+                f"  - elements without any link: {int(unlinked)}{extra}\n",
+            )
+        )
+
+    components = metrics.get("graph_components")
+    largest_share = metrics.get("largest_component_share")
+    if has_multiple_aspects and (
+        (isinstance(components, (int, float)) and components > 1)
+        or (largest_share is not None and largest_share < 1.0 - 1e-9)
+    ):
+        share_text = (
+            f" (largest component {largest_share * 100:.1f}%)"
+            if largest_share is not None
+            else ""
+        )
+        comp_count = int(components) if isinstance(components, (int, float)) else 0
+        gaps.append(
+            (
+                f"{comp_count} graph components{share_text}",
+                f"  - graph components: {comp_count}{share_text}\n",
+            )
+        )
+
+    _add_share_gap(
+        "code_ref_valid_share",
+        "elements with valid code reference (file:line)",
+        "invalid_code_ref_ids",
+        enabled=has_multiple_aspects,
+    )
+
+    sf_share = metrics.get("source_files_named_share")
+    if sf_share is not None and sf_share < 1.0 - 1e-9:
+        pct = f"{sf_share * 100:.1f}%"
+        unnamed_report = details.get("unnamed_source_files") or {}
+        unnamed_paths = [
+            item["path"] if isinstance(item, dict) else str(item)
+            for item in (unnamed_report.get("largest") or [])
+        ]
+        extra = (
+            f" (unnamed: {_format_id_list(unnamed_paths, limit)})"
+            if unnamed_paths
+            else ""
+        )
+        gaps.append(
+            (
+                f"source files named {pct}",
+                f"  - source files named by the model: {pct}{extra}\n",
+            )
+        )
+
+    _add_share_gap(
+        "recent_commits_named_share",
+        "recent code-changing commits named by the model",
+        enabled=has_multiple_aspects,
+    )
+    return gaps
+
+
+def _quality_gap_summary(quality: dict[str, Any] | None) -> str:
+    return "; ".join(label for label, _ in _quality_gap_items(quality))
+
+
+@implements("COM-2994.build_quality_gap_pass_task", "COM-2994", read_only=True)
+def build_quality_gap_pass_task(
+    quality: dict[str, Any],
+    limit: int = _ITEM_LIMIT,
+) -> str:
+    """Build the repeated-run pass task naming the current E1 quality-metric gaps (E4).
+
+    Returns ``""`` when no E1 quality-metric gap remains.
+    """
+    gaps = _quality_gap_items(quality, limit=limit)
+    if not gaps:
+        return ""
+    return (
+        "\n\nQuality-gap pass: the current model has the following E1 quality-metric gaps:\n"
+        + "".join(line for _, line in gaps)
+        + "Close these gaps by adding the missing relationships, valid code references "
+        "(file:line), or missing elements supported by the code. "
+        "Delete nothing: keep every existing element and relationship."
+    )
+
+
+@implements("COM-2656", "COM-2903", "COM-2994")
 def end_reason(
     gap: dict[str, int],
     attempt: int,
@@ -652,6 +1657,8 @@ def end_reason(
     previous_connectivity: tuple[float, int] | None = None,
     unnamed_share: float | None = None,
     previous_unnamed_share: float | None = None,
+    quality_metrics: dict[str, Any] | None = None,
+    previous_quality_metrics: dict[str, Any] | None = None,
 ) -> str:
     """Why passes stop after ``attempt``, or ``""`` while another pass is due.
 
@@ -662,7 +1669,10 @@ def end_reason(
     lowers ``unnamed_share``. With coverage met and a ``threshold``,
     passes go on while the ``(index, orphans)`` of the core metrics report
     miss it and each connectivity pass (``previous_connectivity`` is the
-    value before it) makes progress; such an end names connectivity.
+    value before it) makes progress; such an end names connectivity. With
+    coverage met and ``quality_metrics`` on a repeated run, passes go on while
+    E1 quality-metric gaps remain and each pass improves at least one E1
+    metric, stopping when none move or the pass budget is spent.
     """
     if not gap:
         if unnamed_share is not None and unnamed_share > 0:
@@ -679,22 +1689,35 @@ def end_reason(
                 )
             return ""
         unmet = connectivity_gap(connectivity, threshold)
-        if not unmet:
-            return (
-                "coverage met" if threshold is None else "coverage and connectivity met"
-            )
-        if (
-            previous_connectivity is not None
-            and connectivity is not None
-            and threshold is not None
-            and not connectivity_progress(
-                previous_connectivity, connectivity, threshold
-            )
-        ):
-            return f"connectivity: no progress, {unmet}"
-        if attempt >= budget:
-            return f"connectivity: pass budget of {budget} spent, {unmet}"
-        return ""
+        if unmet:
+            if (
+                previous_connectivity is not None
+                and connectivity is not None
+                and threshold is not None
+                and not connectivity_progress(
+                    previous_connectivity, connectivity, threshold
+                )
+            ):
+                return f"connectivity: no progress, {unmet}"
+            if attempt >= budget:
+                return f"connectivity: pass budget of {budget} spent, {unmet}"
+            return ""
+        unmet_quality = _quality_gap_summary(quality_metrics)
+        if unmet_quality:
+            if (
+                previous_quality_metrics is not None
+                and quality_metrics is not None
+                and not quality_metrics_progress(
+                    previous_quality_metrics, quality_metrics
+                )
+            ):
+                return f"quality metrics: no progress, {unmet_quality}"
+            if attempt >= budget:
+                return (
+                    f"quality metrics: pass budget of {budget} spent, {unmet_quality}"
+                )
+            return ""
+        return "coverage met" if threshold is None else "coverage and connectivity met"
     # A counter the pass closed moved too, so the whole shortfall must be equal.
     if previous == gap:
         return f"no progress: {', '.join(sorted(gap))} did not move"
@@ -972,14 +1995,24 @@ def derive_functional_modules(code_dir: str | Path) -> list[dict[str, Any]]:
     serve (``items`` for ``routes/items.ts``, ``models/Item.ts`` and
     ``app/items.tsx``), never a top-level folder such as ``app`` or ``server``.
     """
+    from src.cli.reengineer_scope import SPEC_EDITOR_SKIPPED_DIRS, is_spec_editor_path
+
     root = Path(code_dir)
     parts: dict[str, dict[str, set[str]]] = {}
     for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        is_root = not rel_dir.parts
         dirnames[:] = [
-            d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _SKIP_DIRS
+            and not (is_root and d in SPEC_EDITOR_SKIPPED_DIRS)
+            and not d.startswith(".")
         ]
         for name in filenames:
             rel = Path(dirpath, name).relative_to(root)
+            if is_spec_editor_path(rel):
+                continue
             if ".test." in name or ".spec." in name or "__tests__" in rel.parts:
                 continue
             kinds: set[str] = set()
@@ -1027,17 +2060,21 @@ def derive_functional_modules(code_dir: str | Path) -> list[dict[str, Any]]:
 @implements("COM-2312", note="a single-folder task is not split.")
 def split_scopes(code_dir: str | Path) -> list[dict[str, str]]:
     """One scope per backend feature folder and per frontend area; [] if not splittable."""
+    from src.cli.reengineer_scope import SPEC_EDITOR_SKIPPED_DIRS
+
     root = Path(code_dir)
     scopes: list[dict[str, str]] = []
     for rel in _BACKEND_ROOTS:
         base = root / rel
         if not base.is_dir():
             continue
+        is_root = base == root
         subs = sorted(
             d
             for d in base.iterdir()
             if d.is_dir()
             and d.name not in _SKIP_DIRS
+            and not (is_root and d.name in SPEC_EDITOR_SKIPPED_DIRS)
             and not d.name.startswith(".")
             and any(f.suffix in _CODE_SUFFIXES for f in d.rglob("*") if f.is_file())
         )
@@ -1176,3 +2213,334 @@ def remaining_report(
             f"spec-editor reengineer{flag} {shlex.quote(code_dir)} -p {shlex.quote(project)}"
         )
     return report
+
+
+def _status_value(element: Any) -> str:
+    raw = _value(element, "status", "")
+    if hasattr(raw, "value"):
+        return str(raw.value)
+    return str(raw or "").strip().lower()
+
+
+def _recorded_files_missing(element: Any, code_dir: str | Path) -> list[str]:
+    """Normalized provenance paths of ``element`` when all of them are gone from ``code_dir``."""
+    root = Path(code_dir)
+    if not root.is_dir():
+        return []
+    norm_paths: list[str] = []
+    for src in _sources(element):
+        norm = _normalize_source_path(src, code_dir=root)
+        if norm and norm not in norm_paths:
+            norm_paths.append(norm)
+    if not norm_paths:
+        return []
+    for norm in norm_paths:
+        candidate = Path(norm) if norm.startswith("/") else root / norm
+        if candidate.exists():
+            return []
+    return norm_paths
+
+
+def _append_reengineer_change_note(
+    base_content: str, details: list[str], reason: str, evidence: str
+) -> str:
+    entry = (
+        f"Reengineer change ({'; '.join(details)}):\n"
+        f"- Reason: {reason}\n"
+        f"- Evidence: {evidence}"
+    )
+    if entry in base_content:
+        return base_content
+    if not base_content.strip():
+        return entry
+    return f"{base_content.rstrip()}\n\n{entry}"
+
+
+@implements("COM-2780", "COM-2787", read_only=True)
+def find_existing_element_for_reengineer(
+    storage: Any,
+    *,
+    element_id: str = "",
+    aspect: str = "",
+    title: str = "",
+) -> Any | None:
+    """Resolve an existing element by id, or by same-aspect title for create-merge."""
+    if storage is None:
+        return None
+    cleaned_id = str(element_id or "").strip()
+    if cleaned_id:
+        try:
+            if storage.exists(cleaned_id):
+                return storage.read_element(cleaned_id)
+        except Exception:
+            return None
+        return None
+    cleaned_title = str(title or "").strip().lower()
+    cleaned_aspect = str(aspect or "").strip()
+    if not cleaned_title or not cleaned_aspect:
+        return None
+    try:
+        summaries = (
+            storage.list_aspect(cleaned_aspect)
+            if hasattr(storage, "list_aspect")
+            else storage.list_all()
+        )
+    except Exception:
+        return None
+    for summary in summaries:
+        if (
+            _field(summary, "aspect") == cleaned_aspect
+            and _field(summary, "title").strip().lower() == cleaned_title
+            and _status_value(summary) != "deprecated"
+        ):
+            try:
+                return storage.read_element(summary.id)
+            except Exception:
+                return None
+    return None
+
+
+@implements(
+    "COM-2780",
+    "COM-2780.keep_element_titles",
+    "COM-2787",
+    note="shared reengineer write-change guard across MCP, worker and open-core paths.",
+)
+def guard_reengineer_write(
+    *,
+    existing: Any | None,
+    requested_status: str | None = None,
+    title: str = "",
+    content: str = "",
+    provenance_source: str | None = None,
+    provenance_sources: list[str] | None = None,
+    change_reason: str = "",
+    change_evidence: str = "",
+    code_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Enforce COM-2787 and COM-2780 rules on every reengineer write.
+
+    - New elements are always stored as ``reviewed``.
+    - Existing ``confirmed`` elements keep ``confirmed`` unless contradicted
+      with a recorded reason and code evidence.
+    - Existing elements whose recorded code files are gone cannot be
+      repurposed; they must be retired as ``deprecated``.
+    - Any change to an existing element's status, title or meaning requires
+      a reason and code evidence, and records both in the element content.
+    """
+    from src.providers.mcp_access import REENGINEER_STATUS_REVIEWED
+    from src.storage.models import ElementStatus
+
+    if existing is None:
+        return {
+            "ok": True,
+            "status": REENGINEER_STATUS_REVIEWED,
+            "content": content,
+            "changed_fields": [],
+            "reason": "",
+            "evidence": "",
+        }
+
+    eid = _field(existing, "id")
+    old_status = _status_value(existing) or ElementStatus.DRAFT.value
+    old_title = _field(existing, "title")
+    old_content = _field(existing, "content")
+    req_status = str(requested_status or "").strip().lower()
+
+    if not req_status:
+        target_status = old_status
+    elif req_status in (ElementStatus.CONFIRMED.value, ElementStatus.TESTED.value):
+        if old_status == req_status:
+            target_status = old_status
+        elif old_status == ElementStatus.CONFIRMED.value:
+            target_status = ElementStatus.CONFIRMED.value
+        else:
+            target_status = REENGINEER_STATUS_REVIEWED
+    else:
+        target_status = req_status
+
+    if code_dir is not None:
+        missing = _recorded_files_missing(existing, code_dir)
+        if missing and target_status != ElementStatus.DEPRECATED.value:
+            return {
+                "ok": False,
+                "error": (
+                    f"Refused to repurpose element '{eid}' whose recorded source "
+                    f"file(s) ({', '.join(missing)}) were removed from code; "
+                    "retire it as deprecated and create a new element for new code"
+                ),
+            }
+
+    status_changed = target_status != old_status
+    title_changed = bool(title.strip()) and title.strip() != old_title.strip()
+    content_changed = bool(content.strip()) and content.strip() != old_content.strip()
+    changed_fields = [
+        name
+        for name, changed in (
+            ("status", status_changed),
+            ("title", title_changed),
+            ("content", content_changed),
+        )
+        if changed
+    ]
+
+    if not changed_fields:
+        return {
+            "ok": True,
+            "status": target_status,
+            "content": content,
+            "changed_fields": [],
+            "reason": "",
+            "evidence": "",
+        }
+
+    reason = str(change_reason or "").strip()
+    incoming_sources: list[str] = []
+    for raw in (provenance_source, *(provenance_sources or ())):
+        entry = str(raw or "").strip()
+        if entry and entry not in incoming_sources:
+            incoming_sources.append(entry)
+    evidence = str(change_evidence or "").strip() or ", ".join(incoming_sources)
+
+    if not reason:
+        if old_status == ElementStatus.CONFIRMED.value and status_changed:
+            return {
+                "ok": False,
+                "error": (
+                    f"Refused to change confirmed element '{eid}' status from "
+                    f"'{old_status}' to '{target_status}' without a recorded "
+                    "contradiction reason and code evidence"
+                ),
+            }
+        return {
+            "ok": False,
+            "error": (
+                f"Refused to change existing element '{eid}' "
+                f"({', '.join(changed_fields)}) without a recorded change_reason "
+                "and code evidence"
+            ),
+        }
+
+    if not evidence:
+        return {
+            "ok": False,
+            "error": (
+                f"Refused to change existing element '{eid}' "
+                f"({', '.join(changed_fields)}) without code evidence"
+            ),
+        }
+
+    details: list[str] = []
+    if status_changed:
+        details.append(f"status {old_status} -> {target_status}")
+    if title_changed:
+        details.append(f"title {old_title!r} -> {title.strip()!r}")
+    if content_changed:
+        details.append("meaning updated")
+
+    base_content = content if content.strip() else old_content
+    updated_content = _append_reengineer_change_note(
+        base_content, details, reason, evidence
+    )
+    return {
+        "ok": True,
+        "status": target_status,
+        "content": updated_content,
+        "changed_fields": changed_fields,
+        "reason": reason,
+        "evidence": evidence,
+    }
+
+
+@implements(
+    "COM-2780",
+    "COM-2780.keep_element_titles",
+    note="retire elements whose recorded code files were removed instead of repurposing.",
+)
+def retire_removed_code_elements(
+    storage: Any,
+    code_dir: str | Path,
+    *,
+    actor: str = "agent:reengineer",
+) -> list[dict[str, Any]]:
+    """Retire existing model elements whose recorded source files no longer exist in ``code_dir``.
+
+    Marks each such element ``deprecated`` with the removal reason and missing
+    file paths recorded in its content. Retires children before parents so
+    parent deprecation does not trip live-child guards.
+    """
+    from src.journal.context import status_provenance
+    from src.storage.models import DeprecateWithLiveChildrenError, ElementStatus
+
+    root = Path(code_dir)
+    if not root.is_dir():
+        return []
+
+    summaries = list(storage.list_all())
+    parent_by_id = {s.id: _field(s, "parent") for s in summaries}
+
+    def _depth(eid: str) -> int:
+        depth = 0
+        seen: set[str] = set()
+        cur = parent_by_id.get(eid, "")
+        while cur and cur not in seen:
+            seen.add(cur)
+            depth += 1
+            cur = parent_by_id.get(cur, "")
+        return depth
+
+    candidates: list[tuple[Any, list[str]]] = []
+    for summary in summaries:
+        if summary.aspect == "sources":
+            continue
+        if _status_value(summary) == ElementStatus.DEPRECATED.value:
+            continue
+        try:
+            el = storage.read_element(summary.id)
+        except Exception:
+            continue
+        missing = _recorded_files_missing(el, root)
+        if missing:
+            candidates.append((el, missing))
+
+    candidates.sort(key=lambda pair: (-_depth(pair[0].id), pair[0].id))
+
+    retired: list[dict[str, Any]] = []
+    write_prov = status_provenance(default_actor=actor)
+    for el, missing in candidates:
+        evidence = ", ".join(missing)
+        reason = f"Source file(s) removed from code: {evidence}"
+        guard = guard_reengineer_write(
+            existing=el,
+            requested_status=ElementStatus.DEPRECATED.value,
+            change_reason=reason,
+            change_evidence=evidence,
+            code_dir=root,
+        )
+        if not guard["ok"]:
+            continue
+        updated = el.model_copy(
+            update={
+                "status": ElementStatus.DEPRECATED,
+                "content": guard["content"],
+            }
+        )
+        try:
+            storage.write_element(
+                updated,
+                intent="update",
+                actor=write_prov["actor"],
+                run_id=write_prov["run_id"],
+            )
+        except DeprecateWithLiveChildrenError:
+            continue
+        retired.append(
+            {
+                "element_id": el.id,
+                "title": el.title,
+                "missing_sources": missing,
+                "reason": reason,
+                "evidence": evidence,
+            }
+        )
+    return retired

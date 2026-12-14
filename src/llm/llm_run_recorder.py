@@ -275,7 +275,7 @@ class LlmRunRecorder:
             )
         return path
 
-    @implements("COM-156", "COM-076")
+    @implements("COM-156", "COM-076", "COM-1047")
     def record_tool_call(
         self,
         *,
@@ -323,25 +323,28 @@ class LlmRunRecorder:
         path, written = self._write(payload, role=str(role), run_id=str(run_id))
         if not written:
             return path
+        event_payload: dict[str, Any] = {
+            "role": payload["role"],
+            "run_id": payload["run_id"],
+            "task_id": payload["task_id"],
+            "tool": payload["tool"],
+            "ok": payload["ok"],
+            "duration_ms": payload["duration_ms"],
+            "path": str(path),
+        }
+        if not payload["ok"] or payload["error"]:
+            event_payload["error"] = str(payload["error"])[:300]
         emit_op_event(
             "tool/call",
-            "info",
+            "info" if payload["ok"] else "warning",
             "tool/call",
-            {
-                "role": payload["role"],
-                "run_id": payload["run_id"],
-                "task_id": payload["task_id"],
-                "tool": payload["tool"],
-                "ok": payload["ok"],
-                "duration_ms": payload["duration_ms"],
-                "path": str(path),
-            },
+            event_payload,
             run_id=payload["run_id"],
             agent=payload["agent"],
             element_id="COM-156",
             delivery=True,
             operation="tool/call",
-            outcome="ok",
+            outcome="ok" if payload["ok"] else "error",
         )
         return path
 

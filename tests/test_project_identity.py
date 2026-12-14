@@ -1429,7 +1429,7 @@ def test_init_adds_screen_field_types(tmp_path, monkeypatch):
         )
         monkeypatch.setattr(
             "src.cli.commands_agents._reengineer_in_process",
-            lambda code, phases, path, as_json, deep, threshold: started.append(
+            lambda code, phases, path, as_json, deep, threshold, **_kw: started.append(
                 (code, path)
             ),
         )
@@ -1541,7 +1541,7 @@ def test_init_reconciles_role_routes(tmp_path, monkeypatch):
     if not agent_runtime_present():
         started = []
 
-        def foreground(code, phases, path, as_json, deep, threshold):
+        def foreground(code, phases, path, as_json, deep, threshold, **_kwargs):
             assert config_refusals(project) == []
             load_role_llm_config(project).resolve("reengineer", journal=False)
             started.append(path)

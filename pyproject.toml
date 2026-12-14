@@ -85,17 +85,18 @@ plugins = [
     "cryptography>=42.0",
 ]
 
+# @implements REQ-514: package the core wheel under top-level spec_editor, never src.
 [project.scripts]
-spec-editor = "src.main:cli"
+spec-editor = "spec_editor.main:cli"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*", "data*", "data/**/*"]
-exclude = ["src.plugins*", "src.plugins.*"]
+include = ["spec_editor*", "data*", "data/**/*"]
+exclude = ["spec_editor.plugins*", "spec_editor.plugins.*"]
 
 [tool.setuptools.package-data]
 data = ["**/*"]
-src = ["codegen/templates/*.j2", "mcp/snapshot.schema.json", "ui/frontend_dist/**/*"]
+spec_editor = ["codegen/templates/*.j2", "mcp/snapshot.schema.json", "ui/frontend_dist/**/*"]
 
 # @implements REQ-280, REQ-280#AC-4 -- ladybug's cp315 source build requires OpenSSL 3.
 # Prefer Homebrew's OpenSSL 3 without disabling CMake's system search on Linux.

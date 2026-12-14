@@ -379,6 +379,7 @@ class ComposedJournalEntry(BaseModel):
             "action",
             "author",
             "role_name",
+            "origin",
             "task",
             "task_id",
             "skills",
@@ -405,6 +406,8 @@ class ComposedJournalEntry(BaseModel):
     #: The composed role the decision is about, canonical like a role name.
     #: Empty on an escalation, which is the decision that composed no role.
     role_name: str = ""
+    #: Where the composed role/agent came from (plan id, task ref, or RoleOrigin).
+    origin: str = ""
     #: The task the decision was taken over, as it was worded (COM-081).
     task: str = ""
     #: That task canonically (:func:`~src.delegation.role_spec.task_key`), so
@@ -501,6 +504,7 @@ class ComposedJournalEntry(BaseModel):
                 else {"role": self.author.role.value, "name": self.author.name}
             ),
             "role_name": self.role_name,
+            "origin": self.origin,
             "task": self.task,
             "task_id": self.task_id,
             "skills": list(self.skills),
@@ -581,6 +585,7 @@ class ComposedJournalEntry(BaseModel):
                     )
                 ),
                 role_name=data.get("role_name", "") or "",
+                origin=data.get("origin", "") or "",
                 task=data.get("task", "") or "",
                 task_id=data.get("task_id", "") or "",
                 skills=tuple(data.get("skills") or ()),
@@ -615,6 +620,7 @@ def entry_for_role(
     author: DecisionAuthor,
     justification: str,
     ts: str = "",
+    origin: str = "",
     task: str = "",
     trigger: ComposedTrigger | None = None,
     required_skills: Sequence[str] = (),
@@ -656,6 +662,7 @@ def entry_for_role(
         action=action,
         author=author,
         role_name=role.name,
+        origin=origin.strip(),
         task=task,
         skills=role.skill_names,
         justification=justification,

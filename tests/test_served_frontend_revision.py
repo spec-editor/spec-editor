@@ -240,6 +240,12 @@ Path(os.environ["UI_LAUNCH_PROBE"]).write_text(json.dumps({
     for root in roots:
         (root / "src" / "cli").mkdir(parents=True)
         (root / "src" / "__init__.py").touch()
+        (root / "src" / "tracing.py").write_text(
+            "def implements(*_a, **_kw):\n"
+            "    return lambda fn: fn\n"
+            "def implements_module(*_a, **_kw):\n"
+            "    return None\n"
+        )
         (root / "src" / "cli" / "__init__.py").touch()
         (root / "src" / "main.py").write_text(launcher)
         shutil.copyfile(

@@ -366,6 +366,47 @@ describe("TimelineCapsules", () => {
     expect(capsule.style.background).toBe("var(--warning)");
   });
 
+  // @implements WID-037
+  it("styles aborted and lost agent run capsules distinctly with outcome and abort reason", () => {
+    act(() => {
+      root.render(
+        <TimelineCapsules
+          scale={scale}
+          agentRuns={[
+            {
+              id: "r-aborted",
+              role: "devops",
+              start: 0,
+              end: 20 * 60 * 1000,
+              outcome: "aborted",
+              reason: "loop_down",
+              label: "deploy-test",
+            },
+            {
+              id: "r-lost",
+              role: "coder",
+              start: 25 * 60 * 1000,
+              end: 45 * 60 * 1000,
+              outcome: "lost",
+              label: "dead-loop",
+            },
+          ]}
+        />,
+      );
+    });
+
+    const aborted = container.querySelector('.timeline-capsule[data-outcome="aborted"]') as HTMLElement;
+    const lost = container.querySelector('.timeline-capsule[data-outcome="lost"]') as HTMLElement;
+    expect(aborted).not.toBeNull();
+    expect(lost).not.toBeNull();
+    expect(aborted.style.background).toBe("var(--run-aborted)");
+    expect(lost.style.background).toBe("var(--run-lost)");
+    expect(aborted.getAttribute("aria-label")).toBe("deploy-test · aborted (loop_down)");
+    expect(aborted.textContent).toContain("aborted (loop_down)");
+    expect(lost.getAttribute("aria-label")).toBe("dead-loop · lost");
+    expect(lost.textContent).toContain("lost");
+  });
+
   it("truncates the caption on a narrow capsule instead of overflowing it", () => {
     act(() => {
       root.render(

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "spec-editor": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "spec-editor==2.0",
+        "spec-editor",
+        "mcp",
+        "-p",
+        "."
+      ]
+    }
+  }
+}

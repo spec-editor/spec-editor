@@ -25,13 +25,13 @@ except ImportError:
         return None
 
 
-implements_module("COM-1341")
+implements_module("COM-1341", "REQ-514")
 
-INDEX = "src/ui/frontend_dist/index.html"
+INDEX = "spec_editor/ui/frontend_dist/index.html"
 
 REQUIRED_DATA_FILES: tuple[str, ...] = (
     INDEX,
-    "src/mcp/snapshot.schema.json",
+    "spec_editor/mcp/snapshot.schema.json",
     "data/methodologies/_kernel.yaml",
     "data/methodologies/waterfall.yaml",
     "data/calibration_rules.yaml",

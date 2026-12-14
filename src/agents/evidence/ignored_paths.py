@@ -62,6 +62,7 @@ from src.tracing import implements, implements_module
 implements_module(
     "COM-267",
     "COM-1341",
+    "COM-2781",
     "REQ-474",
     note="the release build's copy of the frontend; runner job output under result/",
 )
@@ -118,6 +119,8 @@ IGNORED_DIRECTORIES: frozenset[str] = frozenset(
         ".release-check",
         ".spec-editor-installation",
         ".spec-editor",
+        ".blue-revisions",
+        "questions.premigration",
         "logs",
         "journal",
         "runtime",

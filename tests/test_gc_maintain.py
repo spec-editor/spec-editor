@@ -145,7 +145,6 @@ def test_report_startup_phase_journals_every_phase_of_a_start(monkeypatch, tmp_p
 @verifies("COM-975", note="the ``idle`` action runs gen-2 only outside requests.")
 def test_gc_maintain_idle_action_collects_only_when_idle():
     """"""
-    gc_maintain.install()
     gc_maintain.request_started()
     try:
         assert gc_maintain.gc_maintain("idle")["collected"] is False

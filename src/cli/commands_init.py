@@ -51,7 +51,7 @@ from src.config.methodology_gen import (
 from src.config.settings import AgentConfig, AgentsConfig
 from src.tracing import implements, implements_module
 
-implements_module("COM-2265")
+implements_module("COM-2265", "COM-2983")
 
 
 _INIT_PROVIDER = "claude-code"
@@ -172,25 +172,10 @@ def _init_path_available(path: Path) -> bool:
 @implements("COM-2253")
 def _has_existing_code(project_path: Path) -> bool:
     """Treat content outside spec-editor's own paths as an existing project."""
-    own_paths = {
-        "aspects",
-        "skills",
-        "config",
-        "journal",
-        "runtime",
-        "logs",
-        "sources_raw",
-        ".spec-editor",
-        "project.yaml",
-        "methodology.yaml",
-        "agents.yaml",
-        "agents.composed.yaml",
-        "local.yaml",
-        ".env",
-        ".gitignore",
-    }
+    from src.config.project_runtime_paths import PROJECT_OWN_PATHS
+
     return project_path.is_dir() and any(
-        entry.name not in own_paths for entry in project_path.iterdir()
+        entry.name not in PROJECT_OWN_PATHS for entry in project_path.iterdir()
     )
 
 
@@ -1119,8 +1104,14 @@ def init(
         _offer_vscode_install()
 
     if not is_reinit:
+        target = folder or path
+        quick_start = (
+            f"cd {target} && spec-editor ui"
+            if target and Path(target) != Path(".")
+            else "spec-editor ui"
+        )
         console.print("\n[bold]Quick start:[/bold]")
-        console.print(f"  cd {path} && spec-editor ui")
+        console.print(f"  {quick_start}", markup=False, highlight=False)
         console.print(
             f"\n[bold]Prerequisites:[/bold] {_prerequisites_hint(provider, endpoint_base_url)}"
         )
@@ -1211,15 +1202,18 @@ def _offer_account_login(
             console.print(f"  [dim]{sub_adapter.login_hint}[/dim]")
 
 
-@implements("COM-1323", "COM-1323.offer_mcp_install", "DSC-005", silent=True)
+@implements(
+    "COM-1323", "COM-1323.offer_mcp_install", "COM-2983", "DSC-005", silent=True
+)
 def offer_mcp_install(project_path: Path) -> None:
     """Offer registration separately for each detected client, naming its file."""
     from src.cli.mcp_clients import CLIENTS
-    from src.cli.mcp_install import http_url, install
+    from src.cli.mcp_install import http_url, install, sync_agent_instructions
 
     project = project_path.resolve()
     url = http_url(project)
     found = [n for n, client in CLIENTS.items() if client.detected()]
+    registered: list[str] = []
     for name in found:
         client = CLIENTS[name]
         file = client.path(project)
@@ -1237,9 +1231,29 @@ def offer_mcp_install(project_path: Path) -> None:
         else:
             prompt = f"\nRegister the MCP server in {name} ({file})?"
         if click.confirm(prompt, default=default):
+            registered.append(name)
             for client_name, target, status in install(project, [name]):
                 console.print(
                     f"  {client_name}: {status} ({target})",
+                    markup=False,
+                    highlight=False,
+                    soft_wrap=True,
+                )
+    seen_instructions: set[Path] = set()
+    for name in registered:
+        inst_path = CLIENTS[name].instruction_path(project)
+        if inst_path is None or inst_path in seen_instructions:
+            continue
+        seen_instructions.add(inst_path)
+        if click.confirm(
+            f"\nAdd Spec Editor coding-agent instructions to {inst_path}?",
+            default=False,
+        ):
+            for client_name, target, status in sync_agent_instructions(
+                project, [name], consent=True
+            ):
+                console.print(
+                    f"  {client_name} instructions: {status} ({target})",
                     markup=False,
                     highlight=False,
                     soft_wrap=True,

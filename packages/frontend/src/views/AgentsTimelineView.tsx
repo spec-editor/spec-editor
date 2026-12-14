@@ -96,7 +96,10 @@ export function AgentsTimelineView({ window: observationWindow, setWindow, selec
         start: run?.start,
         end: run?.end,
         duration: details.duration,
-        outcome: details.outcome,
+        outcome:
+          details.outcome && details.reason && !details.outcome.includes(details.reason)
+            ? `${details.outcome} (${details.reason})`
+            : details.outcome,
         model: details.model,
         cost: details.cost,
         subagentCost: data?.details.get(details.id)?.subagentCost,

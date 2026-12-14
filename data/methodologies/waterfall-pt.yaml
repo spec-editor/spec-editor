@@ -686,8 +686,8 @@ aspects:
       title: Papel que pode atribuir as portas do ambiente
     - name: transport
       type: string
-      values: [ssh, github-actions]
-      title: "Transporte até o host: ssh (padrão) ou github-actions"
+      values: [ssh, github-actions, gitlab-ci]
+      title: "Transporte até o host: ssh (padrão), github-actions ou gitlab-ci"
       when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
     - name: repository
       type: string

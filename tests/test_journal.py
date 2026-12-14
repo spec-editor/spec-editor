@@ -3265,3 +3265,100 @@ def test_card_rows_build_batches_release_lock(tmp_path: Path, monkeypatch) -> No
         ]
     finally:
         conn.close()
+
+
+def test_card_rows_fast_path_skips_projections_for_non_card_events_and_advances_seq(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from src.journal import store
+    from src.journal.models import JournalEvent
+    from src.journal.projections import card_rows
+    from src.journal.projections.card_details import CardDetailsProjection
+    from src.journal.projections.element_versions import ElementVersionsProjection
+
+    def _forbid_fold(*_args, **_kwargs):
+        raise AssertionError("projection fold should be skipped for non-card event")
+
+    monkeypatch.setattr(CardDetailsProjection, "fold", _forbid_fold)
+    monkeypatch.setattr(ElementVersionsProjection, "fold", _forbid_fold)
+
+    for kind in ("agent/heartbeat", "run/heartbeat", "kpi/value"):
+        stored = store.append_event(
+            tmp_path,
+            JournalEvent(
+                seq=1,
+                ts="2030-01-01T00:00:00Z",
+                kind=kind,
+                payload={"task_id": "P::T1", "value": 1},
+            ),
+        )
+        assert stored.seq > 0
+
+    conn = store.connect(tmp_path, create=False)
+    assert conn is not None
+    try:
+        assert (
+            card_rows.applied_seq(conn)
+            == conn.execute("SELECT MAX(seq) FROM journal_events").fetchone()[0]
+            == 3
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        ElementVersionsProjection, "count_owner_versions", lambda *a: None
+    )
+
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2030-01-01T00:00:01Z",
+            kind="element/changed",
+            elements=["E-FP"],
+            payload={
+                "element_id": "E-FP",
+                "action": "update",
+                "before_hash": "h1",
+                "after_hash": "h2",
+                "copy": "blue",
+            },
+        ),
+    )
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2030-01-01T00:00:02Z",
+            kind="plan/applied",
+            elements=["E-FP"],
+            payload={"plan_id": "P-FP", "tasks": [{"id": "T1", "goal": "fast"}]},
+        ),
+    )
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2030-01-01T00:00:03Z",
+            kind="task/failed",
+            elements=["E-FP"],
+            payload={
+                "plan_id": "P-FP",
+                "task_id": "P-FP::T1",
+                "attempt": 1,
+                "role": "coding",
+                "outcome": "failed",
+            },
+        ),
+    )
+    conn = store.connect(tmp_path, create=False)
+    assert conn is not None
+    try:
+        assert card_rows.applied_seq(conn) == 6
+        sliced = card_rows.read_slice(conn, "E-FP", "P-FP")
+        assert [v["after_hash"] for v in sliced["versions"]] == ["h2"]
+        assert sliced["facts"] == {"T1": {"goal": "fast", "fix_rounds": 0}}
+        assert [t[0] for t in sliced["tasks"]] == ["P-FP::T1"]
+    finally:
+        conn.close()

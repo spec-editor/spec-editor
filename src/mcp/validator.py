@@ -1732,9 +1732,53 @@ def live_children_of_deprecated(
     return found
 
 
+@implements("COM-1803", "COM-2968")
+def _check_stale_code_paths(
+    report: ValidationReport,
+    storage: StorageAdapter,
+    elements: list[Element],
+    project_root: str | Path | None,
+) -> None:
+    """Warn on every element whose code_locations, provenance.source, or symbol anchor is stale."""
+    if not project_root:
+        return
+    from src.storage.code_locations import (
+        missing_paths,
+        stale_report,
+        stale_symbol_anchors,
+    )
+
+    root = Path(project_root)
+    by_id = {e.id: e for e in elements}
+    stale = stale_report(storage, root, elements=elements)
+    for element_id, paths in stale["elements"].items():
+        el = by_id.get(element_id)
+        loc_missing = set(missing_paths(el, root)) if el is not None else set()
+        sym_stale = set(stale_symbol_anchors(el, root)) if el is not None else set()
+        for missing_path in paths:
+            if missing_path in sym_stale:
+                report.add_warning(
+                    element_id,
+                    "provenance.symbol",
+                    f"stale_code_path: {element_id} references stale symbol anchor '{missing_path}'",
+                )
+            else:
+                field = (
+                    "code_locations"
+                    if missing_path in loc_missing
+                    else "provenance.source"
+                )
+                report.add_warning(
+                    element_id,
+                    field,
+                    f"stale_code_path: {element_id} references nonexistent file '{missing_path}'",
+                )
+
+
 @implements(
     "COM-2321.report_translation_drift",
     "COM-1810",
+    "COM-1803",
     "REQ-053",
     "COM-448",
     "COM-2143",
@@ -2133,6 +2177,13 @@ def validate(
 
     _check_implements_divergence(
         report,
+        [e for e in all_elements if e.id not in duplicate_ids],
+        getattr(storage, "_project_path", None),
+    )
+
+    _check_stale_code_paths(
+        report,
+        storage,
         [e for e in all_elements if e.id not in duplicate_ids],
         getattr(storage, "_project_path", None),
     )

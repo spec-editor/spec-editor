@@ -2,29 +2,81 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import subprocess
 from pathlib import Path
 
+from src.config.project_runtime_paths import PROJECT_OWN_PATHS, PROJECT_RUNTIME_PATHS
 from src.tracing import implements, implements_module
-from src.ui.adapters.standalone import _EXCLUDED_DIRS, StandaloneAdapter
+from src.ui.adapters.standalone import _EXCLUDED_DIRS
 
 implements_module("COM-2781.describe_reengineer_scope")
+
+_RUNTIME_DIRS: frozenset[str] = frozenset(
+    entry.strip("/") for entry in PROJECT_RUNTIME_PATHS if entry.endswith("/")
+)
+_RUNTIME_FILE_PATTERNS: tuple[str, ...] = tuple(
+    entry.lstrip("/") for entry in PROJECT_RUNTIME_PATHS if not entry.endswith("/")
+)
+SPEC_EDITOR_SKIPPED_DIRS: frozenset[str] = _RUNTIME_DIRS | frozenset(
+    entry for entry in PROJECT_OWN_PATHS if "." not in entry
+)
 
 
 REENGINEER_SCOPE_HELP = (
     "Reads the project folder CODE_DIR on disk (default: the current folder), "
     "including files not tracked by git. Skipped folders: "
-    + ", ".join(sorted(_EXCLUDED_DIRS))
+    + ", ".join(sorted(_EXCLUDED_DIRS | SPEC_EDITOR_SKIPPED_DIRS))
     + "."
 )
+
+
+@implements("COM-2781.describe_reengineer_scope", silent=True)
+def is_spec_editor_path(rel: str | Path) -> bool:
+    """True when ``rel`` (relative to project root) is a spec-editor own or runtime path."""
+    parts = Path(rel).parts
+    if not parts:
+        return False
+    top = parts[0]
+    if top in PROJECT_OWN_PATHS or top in _RUNTIME_DIRS:
+        return True
+    if len(parts) == 1:
+        return any(fnmatch.fnmatchcase(top, pat) for pat in _RUNTIME_FILE_PATTERNS)
+    return False
+
+
+@implements("COM-2781.describe_reengineer_scope", silent=True)
+def walk_reengineer_files(code_dir: str | Path) -> list[Path]:
+    """Walk ``code_dir`` excluding VCS/dependency dirs and spec-editor's own/runtime paths."""
+    root = Path(code_dir)
+    if not root.is_dir():
+        return []
+    result: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        is_root = not rel_dir.parts
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _EXCLUDED_DIRS
+            and not (is_root and d in SPEC_EDITOR_SKIPPED_DIRS)
+        ]
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            rel = rel_dir / name
+            if is_spec_editor_path(rel):
+                continue
+            result.append(rel)
+    return sorted(result)
 
 
 @implements("COM-2781.describe_reengineer_scope", silent=True)
 def describe_reengineer_scope(code_dir: str | Path) -> str:
     """Name the folder and count its existing file-tree entries and untracked files."""
     root = Path(code_dir).resolve()
-    files = StandaloneAdapter().walk_directory(root)
+    files = walk_reengineer_files(root)
     tracked: set[Path] = set()
     try:
         result = subprocess.run(

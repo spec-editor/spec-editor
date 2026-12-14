@@ -18,7 +18,7 @@ from src.cli.commands import cli
 from src.cli.mcp_clients import CLIENTS
 from src.tracing import implements_module, verifies
 
-implements_module("COM-1321", "COM-1322", "COM-1323", "COM-1325")
+implements_module("COM-1321", "COM-1322", "COM-1323", "COM-1325", "COM-2983")
 
 
 ALL = sorted(CLIENTS)
@@ -31,6 +31,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("APPDATA", str(home / "AppData/Roaming"))
     monkeypatch.setenv("SPEC_EDITOR_HOME", str(home / ".spec-editor"))
+    monkeypatch.setenv("DSH_HOME", str(home / ".dsh"))
+    monkeypatch.setenv("DSH_PROFILE", "web")
     proj = tmp_path / "proj"
     proj.mkdir()
     return proj
@@ -51,10 +53,14 @@ def target(proj, name):
 @verifies("COM-1321", note="check the install contract in temporary directories.")
 def _assert_mcp_install_contract(env, name):
     """"""
+    import yaml
+
     f = target(env, name)
     f.parent.mkdir(parents=True, exist_ok=True)
     if CLIENTS[name].fmt == "toml":
         f.write_text('[mcp_servers.other]\ncommand = "x"\n')
+    elif CLIENTS[name].fmt == "yaml":
+        f.write_text("# foreign comment\n- id: other\n  name: other-plugin\n")
     else:
         f.write_text(
             json.dumps({"keep": 1, CLIENTS[name].key: {"other": {"command": "x"}}})
@@ -67,23 +73,42 @@ def _assert_mcp_install_contract(env, name):
     assert f.stat().st_mtime_ns == before
     run(env, name)
     first = f.read_bytes()
-    config = (
-        tomllib.loads(first.decode())
-        if CLIENTS[name].fmt == "toml"
-        else json.loads(first)
-    )
-    if name == "opencode":
-        expected = {
-            "type": "local",
-            "command": ["spec-editor", "mcp", "-p", str(env.resolve())],
-        }
-    else:
-        expected = {
+    if CLIENTS[name].fmt == "yaml":
+        doc = yaml.safe_load(first.decode())
+        rows = [
+            row
+            for item in doc
+            if isinstance(item, dict) and isinstance(item.get("insert"), list)
+            for row in item["insert"]
+        ]
+        ours = next(r for r in rows if r.get("id") == sname)
+        assert ours["name"] == "@deepseek-ai/dsh-mcp-client"
+        assert ours["config"] == {
+            "serverName": sname,
+            "transport": "stdio",
             "command": "spec-editor",
             "args": ["mcp", "-p", str(env.resolve())],
+            "failOnStartupError": False,
         }
-    assert config[CLIENTS[name].key][sname] == expected
-    assert config[CLIENTS[name].key]["other"] == {"command": "x"}
+        assert any(isinstance(i, dict) and i.get("id") == "other" for i in doc)
+    else:
+        config = (
+            tomllib.loads(first.decode())
+            if CLIENTS[name].fmt == "toml"
+            else json.loads(first)
+        )
+        if name == "opencode":
+            expected = {
+                "type": "local",
+                "command": ["spec-editor", "mcp", "-p", str(env.resolve())],
+            }
+        else:
+            expected = {
+                "command": "spec-editor",
+                "args": ["mcp", "-p", str(env.resolve())],
+            }
+        assert config[CLIENTS[name].key][sname] == expected
+        assert config[CLIENTS[name].key]["other"] == {"command": "x"}
     before = f.stat().st_mtime_ns
     run(env, name)
     assert f.read_bytes() == first
@@ -142,6 +167,9 @@ def test_mcp_install_entry_appears_and_dry_run_writes_nothing(env, name):
     sname = CLIENTS[name].server_name(env)
     if CLIENTS[name].fmt == "json":
         assert sname in json.loads(text)[CLIENTS[name].key]
+    elif CLIENTS[name].fmt == "yaml":
+        assert f"id: {sname}" in text
+        assert f"serverName: {sname}" in text
     else:
         assert f"[mcp_servers.{sname}]" in text
 
@@ -185,6 +213,24 @@ def test_mcp_install_foreign_servers_byte_for_byte(env, name):
         f.write_text(foreign)
         run(env, name)
         assert f.read_text().startswith(foreign)
+        run(env, name, "--remove")
+        assert f.read_text() == foreign
+    elif c.fmt == "yaml":
+        foreign = (
+            "# Cordis profile patch with !!js\n"
+            "- id: custom-ui\n"
+            "  name: '@deepseek-ai/dsh-client-ui-chat'\n"
+            "  config:\n"
+            "    mode: !!js/function '() => 1'\n"
+        )
+        f.write_text(foreign)
+        run(env, name)
+        assert f.read_text().startswith(foreign)
+        # Updating to HTTP endpoint keeps foreign text intact byte-for-byte.
+        _registry(env, env.parent, {"ports": {"mcp": 8123}})
+        run(env, name)
+        assert f.read_text().startswith(foreign)
+        assert "transport: streamable-http" in f.read_text()
         run(env, name, "--remove")
         assert f.read_text() == foreign
     else:
@@ -1161,3 +1207,123 @@ def test_init_per_client_defaults_and_existing_file_preview(env, tmp_path, monke
         CLIENTS["claude-code"].entry(proj2_resolved, http_url(proj2_resolved))
     )
     assert codex_file.read_bytes() == codex_before
+
+
+@verifies(
+    "COM-2983",
+    "COM-2983.sync_agent_instructions",
+    note="init with consent writes the marked section once, stays idempotent on second init, and mcp install --remove deletes only the marked section.",
+)
+def test_init_agent_instruction_section_idempotent_and_remove(env, monkeypatch):
+    from src.cli.mcp_clients import Client
+    from src.cli.mcp_install import _INSTRUCTIONS_END, _INSTRUCTIONS_START
+
+    project = env.resolve()
+    monkeypatch.setattr(Client, "detected", lambda self: self.name == "claude-code")
+
+    claude_md = project / "CLAUDE.md"
+    existing = "# Project Instructions\n\nKeep all custom guidance intact.\n"
+    claude_md.write_text(existing, encoding="utf-8")
+
+    real_confirm = click.confirm
+    grant_instructions = {"value": False}
+
+    def confirm(text, *args, **kwargs):
+        if "Register the MCP server in claude-code" in text:
+            return True
+        if "coding-agent instructions" in text:
+            assert str(claude_md) in text
+            assert kwargs.get("default") is False
+            return grant_instructions["value"]
+        return real_confirm(text, *args, **kwargs)
+
+    monkeypatch.setattr(click, "confirm", confirm)
+
+    # Without consent: CLAUDE.md is untouched.
+    _interactive_init(env, "\n" * 60)
+    assert claude_md.read_text(encoding="utf-8") == existing
+
+    # First init with consent: writes the marked section once with read + update rules.
+    grant_instructions["value"] = True
+    _interactive_init(env, "\n" * 60)
+    after_first = claude_md.read_text(encoding="utf-8")
+    assert after_first.startswith(existing)
+    assert after_first.count(_INSTRUCTIONS_START) == 1
+    assert after_first.count(_INSTRUCTIONS_END) == 1
+    assert "get_context_for_file" in after_first
+    assert "After changing code" in after_first
+    assert "out of date" in after_first
+
+    # Second init with consent: idempotent, still one marked section and unchanged content.
+    _interactive_init(env, "\n" * 60)
+    assert claude_md.read_text(encoding="utf-8") == after_first
+    assert claude_md.read_text(encoding="utf-8").count(_INSTRUCTIONS_START) == 1
+
+    # mcp install --remove removes only the marked section and leaves existing content intact.
+    run(env, "claude-code", "--remove")
+    assert claude_md.read_text(encoding="utf-8") == existing
+    assert _INSTRUCTIONS_START not in claude_md.read_text(encoding="utf-8")
+
+
+@verifies(
+    "COM-2983",
+    "COM-2983.sync_agent_instructions",
+    note="mcp install honors consent, idempotency, read-only mode, and --remove.",
+)
+def test_mcp_install_agent_instruction_modes_and_remove(env):
+    from src.cli.mcp_install import _INSTRUCTIONS_END, _INSTRUCTIONS_START
+
+    project = env.resolve()
+    agents_md = project / "AGENTS.md"
+    claude_md = project / "CLAUDE.md"
+
+    # Without consent: neither creates nor modifies the instruction file.
+    run(env, "codex")
+    assert not agents_md.exists()
+
+    existing = "# Custom Agent Rules\n\nDo not delete this.\n"
+    agents_md.write_text(existing, encoding="utf-8")
+    run(env, "codex", "--no-instructions")
+    assert agents_md.read_text(encoding="utf-8") == existing
+
+    # With consent: writes marked section once with read-before-change and update-after-change rules.
+    r1 = run(env, "codex", "--instructions")
+    assert "codex instructions: written" in r1.output
+    first = agents_md.read_text(encoding="utf-8")
+    assert first.startswith(existing)
+    assert first.count(_INSTRUCTIONS_START) == 1
+    assert first.count(_INSTRUCTIONS_END) == 1
+    assert "get_context_for_file" in first
+    assert "After changing code" in first
+    assert "out of date" in first
+
+    # Second run: idempotent, leaves one section and exact same text.
+    r2 = run(env, "codex", "--instructions")
+    assert "codex instructions: unchanged" in r2.output
+    assert agents_md.read_text(encoding="utf-8") == first
+
+    # Read-only mode: writes only the read-before-change rule and omits update-after-change.
+    run(env, "claude-code", "--instructions", "--read-only")
+    ro_text = claude_md.read_text(encoding="utf-8")
+    assert ro_text.count(_INSTRUCTIONS_START) == 1
+    assert ro_text.count(_INSTRUCTIONS_END) == 1
+    assert "get_context_for_file" in ro_text
+    assert "After changing code" not in ro_text
+    assert "out of date" not in ro_text
+
+    # Switching an existing full section to read-only replaces in-place without duplication.
+    run(env, "codex", "--instructions", "--read-only")
+    codex_ro = agents_md.read_text(encoding="utf-8")
+    assert codex_ro.startswith(existing)
+    assert codex_ro.count(_INSTRUCTIONS_START) == 1
+    assert "get_context_for_file" in codex_ro
+    assert "After changing code" not in codex_ro
+
+    # --remove deletes only the marked section and leaves all other content intact.
+    run(env, "codex", "--remove")
+    assert agents_md.read_text(encoding="utf-8") == existing
+    assert _INSTRUCTIONS_START not in agents_md.read_text(encoding="utf-8")
+
+    # --remove on a file containing only the marked section removes it cleanly.
+    run(env, "claude-code", "--remove")
+    assert not claude_md.exists()

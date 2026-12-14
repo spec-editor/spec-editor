@@ -541,13 +541,10 @@ class TestProjectionCallBudget:
         large = {key: self._warm_call_ms(handler, key) for key in keys}
 
         for key in keys:
-            measured = large[key]
-            if measured > small[key] * 3 + 15.0:
-                measured = min(measured, self._warm_call_ms(handler, key))
-            assert measured < self._BUDGET_MS, (key, measured)
-            # Tolerance for timer/coverage noise on shared runners; a per-call
-            # journal read would scale ~10x with the journal.
-            assert measured <= small[key] * 3 + 15.0, (key, small[key], measured)
+            assert large[key] < self._BUDGET_MS, (key, large[key])
+            # Tolerance for timer noise; a per-call journal read would scale
+            # ~10x with the journal.
+            assert large[key] <= small[key] * 3 + 5.0, (key, small[key], large[key])
         reset_journal_cache()
 
     @verifies("COM-915", note="#AC-2 — agent_health answers under 0.3 s warm on")

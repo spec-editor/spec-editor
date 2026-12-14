@@ -30,9 +30,9 @@ def json_output_option(func):
             return func(*args, **kwargs)
         import traceback
 
-        from src.cli.commands import _quiet_logging
+        from src.cli.commands import suppress_cli_debug_logs
 
-        _quiet_logging()
+        suppress_cli_debug_logs()
         buf = io.StringIO()
         code = 0
         extra: dict = {}

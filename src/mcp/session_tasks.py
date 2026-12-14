@@ -7,6 +7,11 @@ events live in ``.spec-editor/session-claims.json`` and
 ``.spec-editor/session-events.jsonl`` of the project; plans and the gate come
 from the delivery plugin when it is installed.
 
+Contribution mode adds three operations over the very same claims file: a
+pre-approved queue is narrowed to the task kinds this installation takes, one
+contribution task is held at a time, a task on the commercial plugin's code is
+offered only against a valid plugin licence, and finished work lands on the
+project's public contributor list.
 
 
 
@@ -14,20 +19,29 @@ from the delivery plugin when it is installed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.cli.commands_contribution import (
+    filter_contribution_queue,
+    load_contribution_config,
+    load_contribution_queue,
+)
 from src.tracing import implements, implements_module
 
-implements_module("COM-2111", "COM-2112", "COM-2113")
+implements_module("COM-2111", "COM-2112", "COM-2113", "COM-2988")
 
 
 _LOCK = threading.Lock()
 _POLL_SECONDS = 0.2
 _MAX_WAIT_SECONDS = 600.0
+_CONTRIBUTION_KEY_PREFIX = "contribution"
 
 
 def _state_dir(project_path: str | Path) -> Path:
@@ -245,6 +259,195 @@ def show_task_holder(project_path: str, task_id: str = "") -> dict[str, Any]:
     return {"status": "ok", "holders": holders}
 
 
+# ── Contribution mode over the very same claims file (COM-2988) ──────────
+
+
+def _contribution_queue_path(project_path: str | Path) -> Path:
+    """The project's pre-approved contribution queue."""
+    return _state_dir(project_path) / "contribution-queue.json"
+
+
+def _contributors_path(project_path: str | Path) -> Path:
+    """The project's public contributor list."""
+    return _state_dir(project_path) / "contributors.json"
+
+
+def _contributors(project_path: str | Path) -> list[dict[str, Any]]:
+    path = _contributors_path(project_path)
+    if not path.is_file():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _add_contributor(project_path: str | Path, entry: dict[str, Any]) -> dict[str, Any]:
+    path = _contributors_path(project_path)
+    entries = _contributors(project_path) + [entry]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+    return entry
+
+
+def _contribution_key(task_id: str) -> str:
+    return _key(_CONTRIBUTION_KEY_PREFIX, task_id)
+
+
+def _contribution_claims(
+    claims: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    return {
+        k: v for k, v in claims.items() if k.startswith(f"{_CONTRIBUTION_KEY_PREFIX}::")
+    }
+
+
+def _plugin_license_holds(
+    project_path: str | Path,
+    license_key: str,
+    checker: Callable[[str], bool] | None,
+) -> bool:
+    """Does the member's key unlock the commercial plugin's code? An injected
+    ``checker`` answers instead of the configured license provider; without a
+    key nothing is held, and the free tier opens no plugin code.
+    """
+    if checker is not None:
+        return bool(checker(license_key))
+    if not license_key:
+        return False
+    from src.licensing import create_license_provider
+    from src.licensing.models import ProductTier
+
+    provider = create_license_provider(project_path)
+    status = asyncio.run(provider.validate_key(license_key, product="plugin"))
+    return bool(status.valid and status.tier is not ProductTier.FREE)
+
+
+@implements(
+    "COM-2988",
+    note=(
+        "only maintainers approve queue entries; excluded kinds are never claimed;"
+        " one contribution task at a time; plugin code asks for a valid license;"
+        " closure lands on the public contributor list."
+    ),
+)
+def claim_contribution_task(
+    project_path: str,
+    session: str,
+    task_id: str = "",
+    license_key: str = "",
+    report: str = "",
+    minutes_spent: float = 0.0,
+    license_checker: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """View the approved queue (no ``task_id``), claim one task, or close the
+    claimed one with its report.
+
+    The queue holds only tasks maintainers approved in advance, each carrying
+    its acceptance checks. Kinds the member excluded are never offered nor
+    claimed here; a task on the commercial plugin's code is claimed only
+    against a valid plugin license; closing releases the claim and records on
+    the project's public contributor list who contributed and what it took.
+    """
+    config = load_contribution_config()
+    if not config["enabled"]:
+        return {"status": "refused", "reason": "contribution mode is off"}
+    approved = load_contribution_queue(_contribution_queue_path(project_path))
+    eligible, excluded = filter_contribution_queue(approved, config["excluded_kinds"])
+    with _LOCK:
+        claims = _claims(project_path)
+        held = _contribution_claims(claims)
+        if not task_id:
+            return {
+                "status": "ok",
+                "excluded_kinds": sorted(e["kind"] for e in excluded),
+                "held": next(iter(held.values()), {}).get("task", ""),
+                "tasks": [
+                    {
+                        "id": t["id"],
+                        "kind": t["kind"],
+                        "title": t.get("title", ""),
+                        "requires_license": bool(t.get("requires_license", False)),
+                        "acceptance": t.get("acceptance", []),
+                    }
+                    for t in eligible
+                ],
+            }
+        task = next((t for t in eligible if t["id"] == task_id), None)
+        if task is None:
+            dropped = next((t for t in excluded if t["id"] == task_id), None)
+            reason = (
+                f"kind '{dropped['kind']}' is excluded by this installation"
+                if dropped
+                else f"unknown or unapproved task {task_id}"
+            )
+            return {"status": "refused", "reason": reason}
+        key = _contribution_key(task_id)
+        claim = claims.get(key)
+        if claim is not None:
+            if claim["session"] != session:
+                return {
+                    "status": "refused",
+                    "reason": f"{task_id} is already claimed",
+                    "holder": claim["session"],
+                }
+            del claims[key]
+            _save_claims(project_path, claims)
+            _append_event(project_path, key, "closed", session)
+            entry = _add_contributor(
+                project_path,
+                {
+                    "task": task_id,
+                    "kind": task["kind"],
+                    "contributor": session,
+                    "minutes_spent": minutes_spent,
+                    "wall_clock_seconds": max(
+                        0.0,
+                        round(
+                            (
+                                datetime.now(UTC)
+                                - datetime.fromisoformat(claim["claimed_at"])
+                            ).total_seconds(),
+                            1,
+                        ),
+                    ),
+                    "accepted_by_review": bool(report),
+                    "finished_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return {"status": "closed", "task": task_id, "entry": entry}
+        if held:
+            other = next(iter(held.values()))
+            return {
+                "status": "refused",
+                "reason": f"this installation already holds {other['task']}",
+                "holder": other["session"],
+            }
+        if task.get("requires_license") and not _plugin_license_holds(
+            project_path, license_key, license_checker
+        ):
+            return {
+                "status": "refused",
+                "reason": f"{task_id} touches the commercial plugin's code and needs a valid plugin license",
+            }
+        claims[key] = {
+            "session": session,
+            "task": task_id,
+            "kind": task["kind"],
+            "model_family": "",
+            "path": task.get("path", ""),
+            "claimed_at": datetime.now(UTC).isoformat(),
+        }
+        _save_claims(project_path, claims)
+        _append_event(project_path, key, "claimed", session)
+        return {
+            "status": "claimed",
+            "task": task_id,
+            "kind": task["kind"],
+            "goal": task.get("title", ""),
+            "acceptance": task.get("acceptance", []),
+            "paths": task.get("paths", []),
+        }
+
+
 def _schema(
     name: str, description: str, properties: dict[str, Any], required: list[str]
 ) -> dict[str, Any]:
@@ -305,6 +508,18 @@ def session_task_schemas() -> list[dict[str, Any]]:
             {"task_id": "string"},
             [],
         ),
+        _schema(
+            "claim_contribution_task",
+            "[Contribution] View the approved queue (no task_id), claim one task, or close the claimed one with its report onto the public contributor list.",
+            {
+                "session": "string",
+                "task_id": "string",
+                "license_key": "string",
+                "report": "string",
+                "minutes_spent": "number",
+            },
+            ["session"],
+        ),
     ]
 
 
@@ -313,4 +528,5 @@ SESSION_TASK_HANDLERS = {
     "handback_session_task": handback_session_task,
     "wait_for_task_event": wait_for_task_event,
     "show_task_holder": show_task_holder,
+    "claim_contribution_task": claim_contribution_task,
 }

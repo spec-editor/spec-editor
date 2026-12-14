@@ -6,13 +6,17 @@ file is unique to the coding run and contains no authentication credentials.
 
 from __future__ import annotations
 
+import fcntl
 import fnmatch
 import json
+import math
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
+from collections.abc import Sequence
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -36,6 +40,18 @@ except ImportError:
     )
 
 _SHELL_TOOLS = {"Bash", "exec_command", "shell", "shell_command", "commandExecution"}
+POLICY_HOOK_FAILURE_EVENT = "code/policy-hook-failed"
+POLICY_HOOK_VALIDATION_REFUSAL_PREFIX = "Coder policy could not be validated"
+_JOURNALED_FAILURES: set[tuple[str, str, str]] = set()
+_ROUTER_DURATIONS_FILENAME = "shell_router_durations.json"
+_ROUTER_MAX_DURATION_SAMPLES = 64
+_ROUTER_TIMEOUT_MULTIPLIER = 4.0
+_ROUTER_TIMEOUT_MARGIN_S = 10.0
+_ROUTER_COLD_START_TIMEOUT_S = 20.0
+_ROUTER_MIN_TIMEOUT_S = 1.0
+_ROUTER_MAX_TIMEOUT_S = 60.0
+_POLICY_HOOK_OVERHEAD_S = 10.0
+_SHELL_ROUTER_TIMEOUT_RETRIES = 1
 _SHELL_WRAPPERS = {"bash", "sh", "zsh"}
 _E2E_RUN_SCRIPT = "packages/e2e/run.sh"
 _PYTEST_VALUE_FLAGS = {
@@ -394,9 +410,256 @@ def blocked_reason(tool: str, inputs: dict, policy: dict) -> str | None:
     return None
 
 
-@implements("REQ-508", "REQ-508.enforce_coder_long_run_routing")
+@implements("COM-2957", "COM-2957.journal_policy_hook_failure")
+def journal_policy_hook_failure(
+    project: str | Path | None,
+    step: str,
+    exc: BaseException,
+    *,
+    policy_path: str | Path | None = None,
+    run_id: str | None = None,
+) -> bool:
+    """Journal a policy-hook validation failure once per run and cause.
+
+    Records the failed step and exception type to the project journal,
+    deduplicated per run and cause across subprocess invocations via a sidecar
+    file next to ``policy_path`` (or in-process when no writable sidecar path
+    is available). Never raises.
+    """
+    resolved_project = project or os.environ.get("SPEC_EDITOR_PROJECT")
+    if not resolved_project:
+        return False
+    exc_type = type(exc).__name__
+    cause_key = f"{step}:{exc_type}"
+    resolved_run_id = (
+        run_id
+        or os.environ.get("SPEC_EDITOR_RUN_ID")
+        or os.environ.get("SPEC_EDITOR_MCP_RUN_ID")
+        or None
+    )
+
+    def _append_event() -> None:
+        from src.journal.writer import JournalWriter
+
+        JournalWriter(Path(resolved_project)).append(
+            POLICY_HOOK_FAILURE_EVENT,
+            {
+                "step": step,
+                "exception_type": exc_type,
+                "error": str(exc),
+            },
+            run_id=resolved_run_id,
+            elements=["COM-2957"],
+        )
+
+    try:
+        if policy_path is not None:
+            marker = Path(policy_path).with_suffix(".failures")
+            if marker.parent.is_dir():
+                try:
+                    with marker.open("a+", encoding="utf-8") as fh:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                        try:
+                            fh.seek(0)
+                            seen = {line.strip() for line in fh if line.strip()}
+                            if cause_key in seen:
+                                return False
+                            _append_event()
+                            fh.seek(0, os.SEEK_END)
+                            fh.write(f"{cause_key}\n")
+                            fh.flush()
+                            return True
+                        finally:
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+
+        run_key = str(resolved_run_id or policy_path or resolved_project)
+        mem_key = (run_key, step, exc_type)
+        if mem_key in _JOURNALED_FAILURES:
+            return False
+        _append_event()
+        _JOURNALED_FAILURES.add(mem_key)
+        return True
+    except Exception:
+        return False
+
+
+def _router_durations_path(
+    project: str | Path | None,
+    *,
+    durations_path: str | Path | None = None,
+) -> Path | None:
+    if durations_path is not None:
+        return Path(durations_path)
+    resolved = project or os.environ.get("SPEC_EDITOR_PROJECT")
+    if not resolved:
+        return None
+    return Path(resolved) / ".spec-editor" / _ROUTER_DURATIONS_FILENAME
+
+
+def _load_shell_router_durations(path: Path | None) -> list[float]:
+    if path is None or not path.is_file():
+        return []
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            try:
+                raw = json.load(fh)
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, dict):
+        raw = raw.get("durations", [])
+    if not isinstance(raw, list):
+        return []
+    return [
+        float(v)
+        for v in raw
+        if isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v > 0
+    ]
+
+
+def _record_shell_router_duration(
+    project: str | Path | None,
+    duration_s: float,
+    *,
+    durations_path: str | Path | None = None,
+) -> None:
+    if not math.isfinite(duration_s) or duration_s <= 0:
+        return
+    path = _router_durations_path(project, durations_path=durations_path)
+    if path is None:
+        return
+    try:
+        if durations_path is None and not path.parent.parent.is_dir():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.seek(0)
+                content = fh.read().strip()
+                existing: list[float] = []
+                if content:
+                    try:
+                        parsed = json.loads(content)
+                        if isinstance(parsed, dict):
+                            parsed = parsed.get("durations", [])
+                        if isinstance(parsed, list):
+                            existing = [
+                                float(v)
+                                for v in parsed
+                                if isinstance(v, (int, float))
+                                and not isinstance(v, bool)
+                                and math.isfinite(v)
+                                and v > 0
+                            ]
+                    except ValueError:
+                        existing = []
+                existing.append(round(float(duration_s), 4))
+                trimmed = existing[-_ROUTER_MAX_DURATION_SAMPLES:]
+                fh.seek(0)
+                fh.truncate()
+                json.dump({"durations": trimmed}, fh)
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        return
+
+
+def _host_load_factor() -> float:
+    if not hasattr(os, "getloadavg"):
+        return 1.0
+    try:
+        load_1m = os.getloadavg()[0]
+    except OSError:
+        return 1.0
+    cpus = os.cpu_count() or 1
+    return max(1.0, load_1m / cpus)
+
+
+def _percentile(values: Sequence[float], pct: float) -> float:
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = max(0.0, min(1.0, pct)) * (len(ordered) - 1)
+    lo = int(math.floor(rank))
+    hi = int(math.ceil(rank))
+    if lo == hi:
+        return ordered[lo]
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
+
+
+@implements("COM-2958", "COM-2958.derive_shell_router_timeout")
+def derive_shell_router_timeout(
+    *,
+    project: str | Path | None = None,
+    measured_durations: Sequence[float] | None = None,
+    durations_path: str | Path | None = None,
+    load_factor: float | None = None,
+    multiplier: float = _ROUTER_TIMEOUT_MULTIPLIER,
+    safety_margin_s: float = _ROUTER_TIMEOUT_MARGIN_S,
+    cold_start_s: float = _ROUTER_COLD_START_TIMEOUT_S,
+    min_timeout_s: float = _ROUTER_MIN_TIMEOUT_S,
+    max_timeout_s: float = _ROUTER_MAX_TIMEOUT_S,
+) -> float:
+    """Derive the shell router subprocess time limit from measured host durations."""
+    raw_samples = (
+        measured_durations
+        if measured_durations is not None
+        else _load_shell_router_durations(
+            _router_durations_path(project, durations_path=durations_path)
+        )
+    )
+    samples = [
+        float(v)
+        for v in raw_samples
+        if isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v > 0
+    ]
+    effective_load = (
+        max(1.0, float(load_factor)) if load_factor is not None else _host_load_factor()
+    )
+    if samples:
+        p95 = _percentile(samples, 0.95)
+        derived = p95 * multiplier * effective_load + safety_margin_s
+    else:
+        derived = cold_start_s * effective_load
+    return round(min(max_timeout_s, max(min_timeout_s, derived)), 3)
+
+
+@implements("COM-2958")
+def derive_policy_hook_timeout(
+    router_timeout: float,
+    *,
+    retries: int = _SHELL_ROUTER_TIMEOUT_RETRIES,
+    overhead_s: float = _POLICY_HOOK_OVERHEAD_S,
+) -> int:
+    """Derive the outer PreToolUse hook timeout covering retries and hook overhead."""
+    attempts = 1 + max(0, int(retries))
+    return max(1, math.ceil(float(router_timeout) * attempts + float(overhead_s)))
+
+
+@implements(
+    "REQ-508",
+    "REQ-508.enforce_coder_long_run_routing",
+    "COM-2957",
+    "COM-2958",
+)
 def enforce_coder_long_run_routing(
-    event: dict, policy: dict, *, timeout: float = 10.0
+    event: dict,
+    policy: dict,
+    *,
+    timeout: float | None = None,
+    policy_path: str | Path | None = None,
 ) -> tuple[str | None, str | None]:
     """Enforce that long coder shell test commands route via ``policy['shell_router']``."""
     tool = str(event.get("tool_name") or "")
@@ -410,17 +673,56 @@ def enforce_coder_long_run_routing(
         if must_route:
             return None, "Long test command requires a configured shell_router"
         return None, None
-    try:
-        completed = subprocess.run(
-            router,
-            input=json.dumps(event),
-            capture_output=True,
-            text=True,
-            timeout=float(policy.get("shell_router_timeout", timeout)),
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"Shell router failed: {exc}"
+    project = policy.get("project") or os.environ.get("SPEC_EDITOR_PROJECT")
+    run_id = (
+        policy.get("run_id")
+        or event.get("run_id")
+        or os.environ.get("SPEC_EDITOR_RUN_ID")
+        or os.environ.get("SPEC_EDITOR_MCP_RUN_ID")
+    )
+    raw_timeout = policy.get("shell_router_timeout")
+    if raw_timeout is not None:
+        effective_timeout = float(raw_timeout)
+    elif timeout is not None:
+        effective_timeout = float(timeout)
+    else:
+        effective_timeout = derive_shell_router_timeout(project=project)
+    payload_json = json.dumps(event)
+    completed: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(_SHELL_ROUTER_TIMEOUT_RETRIES + 1):
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                router,
+                input=payload_json,
+                capture_output=True,
+                text=True,
+                timeout=effective_timeout,
+                check=True,
+            )
+            _record_shell_router_duration(project, time.monotonic() - started)
+            break
+        except subprocess.TimeoutExpired as exc:
+            elapsed = time.monotonic() - started
+            _record_shell_router_duration(project, max(elapsed, effective_timeout))
+            if attempt < _SHELL_ROUTER_TIMEOUT_RETRIES:
+                continue
+            journal_policy_hook_failure(
+                project, "shell_router", exc, policy_path=policy_path, run_id=run_id
+            )
+            return (
+                None,
+                f"Coder policy could not be validated during shell_router: {exc}",
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            journal_policy_hook_failure(
+                project, "shell_router", exc, policy_path=policy_path, run_id=run_id
+            )
+            return (
+                None,
+                f"Coder policy could not be validated during shell_router: {exc}",
+            )
+    assert completed is not None
     stdout = (completed.stdout or "").strip()
     if not stdout:
         if must_route:
@@ -428,8 +730,14 @@ def enforce_coder_long_run_routing(
         return "{}", None
     try:
         parsed = json.loads(stdout)
-    except json.JSONDecodeError:
-        return None, "Shell router returned invalid JSON output"
+    except json.JSONDecodeError as exc:
+        journal_policy_hook_failure(
+            project, "shell_router", exc, policy_path=policy_path, run_id=run_id
+        )
+        return (
+            None,
+            "Coder policy could not be validated during shell_router: invalid JSON output",
+        )
     if not isinstance(parsed, dict):
         return None, "Shell router returned invalid JSON output"
     hook_out = parsed.get("hookSpecificOutput") or {}
@@ -444,24 +752,83 @@ def enforce_coder_long_run_routing(
     return stdout, None
 
 
+@implements("COM-2959")
+def is_policy_hook_validation_refusal(text: str | None) -> bool:
+    """True when ``text`` describes a coder policy hook validation refusal."""
+    return (
+        bool(text)
+        and POLICY_HOOK_VALIDATION_REFUSAL_PREFIX.lower() in str(text).lower()
+    )
+
+
+@implements("COM-2957", "COM-2959")
 def main():
+    step = "read_policy"
+    policy_path: Path | None = None
+    policy: dict | None = None
+    event: dict | None = None
+    routed = None
     try:
-        policy = json.loads(Path(sys.argv[1]).read_text())
+        policy_path = Path(sys.argv[1])
+        policy = json.loads(policy_path.read_text())
+        step = "read_event"
         event = json.load(sys.stdin)
+        step = "blocked_reason"
         reason = blocked_reason(
             event["tool_name"], event.get("tool_input") or {}, policy
         )
-        routed = None
         if not reason:
-            routed, router_denial = enforce_coder_long_run_routing(event, policy)
+            step = "shell_router"
+            routed, router_denial = enforce_coder_long_run_routing(
+                event, policy, policy_path=policy_path
+            )
             if router_denial:
                 reason = router_denial
-        with Path(sys.argv[1]).with_suffix(".audit").open("a") as audit:
+        step = "audit_append"
+        with policy_path.with_suffix(".audit").open("a") as audit:
             audit.write(
-                json.dumps({"tool": event["tool_name"], "denied": bool(reason)}) + "\n"
+                json.dumps(
+                    {
+                        "tool": event["tool_name"],
+                        "denied": bool(reason),
+                        "validation_refusal": is_policy_hook_validation_refusal(reason),
+                    }
+                )
+                + "\n"
             )
-    except Exception:
-        reason = "Coder policy could not be validated"
+    except Exception as exc:
+        project = (
+            policy.get("project") if isinstance(policy, dict) else None
+        ) or os.environ.get("SPEC_EDITOR_PROJECT")
+        run_id = (
+            (policy.get("run_id") if isinstance(policy, dict) else None)
+            or (event.get("run_id") if isinstance(event, dict) else None)
+            or os.environ.get("SPEC_EDITOR_RUN_ID")
+            or os.environ.get("SPEC_EDITOR_MCP_RUN_ID")
+        )
+        journal_policy_hook_failure(
+            project, step, exc, policy_path=policy_path, run_id=run_id
+        )
+        reason = f"Coder policy could not be validated during {step}"
+        if policy_path is not None and step != "audit_append":
+            try:
+                with policy_path.with_suffix(".audit").open("a") as audit:
+                    audit.write(
+                        json.dumps(
+                            {
+                                "tool": (
+                                    event.get("tool_name", "")
+                                    if isinstance(event, dict)
+                                    else ""
+                                ),
+                                "denied": True,
+                                "validation_refusal": True,
+                            }
+                        )
+                        + "\n"
+                    )
+            except OSError:
+                pass
     if reason:
         print(
             json.dumps(

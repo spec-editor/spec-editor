@@ -75,6 +75,7 @@ from typing import Any
 
 from data.difficulty_policy import DifficultyPolicy
 from data.task_record import UNKNOWN, Neighbour, Outcome, TaskDifficulty
+from src.tracing import implements
 
 #: The features of the estimate, in the one order they are ever written in.
 #: Fixing the order here is what makes the estimate independent of the order
@@ -528,6 +529,7 @@ def numbered_expected_points(text: str) -> dict[int, str]:
     }
 
 
+@implements("COM-1732")
 def derive_fast_pass_fields(
     source: Mapping[str, Any],
     bindings: Mapping[str, Sequence[str]] | None = None,
@@ -536,13 +538,14 @@ def derive_fast_pass_fields(
 ) -> dict[str, Any]:
     """Derive the fields :func:`classify_fast_pass` reads (COM-1732).
 
-    @implements COM-1732
-
     Elements are the ids named in the source text that ``element_aspects``
     (element id -> aspect) places in an implementation aspect; source ids and
     ids unknown to the model never count. Files are the text's paths plus the
-    ``bindings`` (element id -> files) of every named element. A missing line
-    estimate stays missing, so the line condition fails. More than
+    ``bindings`` (element id -> files) of every named element. Without an
+    explicit line estimate, a source naming one or two files and at most
+    :data:`FAST_PASS_MAX_POINTS` numbered Expected points gets an intake line
+    estimate within :data:`FAST_PASS_MAX_LINES`; otherwise a missing line
+    estimate stays missing so the line condition fails. More than
     :data:`FAST_PASS_MAX_POINTS` numbered Expected points fail the
     ``expected_points`` condition. Returns ``{"fields": ..., "evidence": ...,
     "lane": ...}``; the fields are also written to a copy of the source before
@@ -571,8 +574,12 @@ def derive_fast_pass_fields(
         )
     fields["elements"] = elements
 
+    src_files = source.get("files")
+    extra_files = set(src_files) if isinstance(src_files, list | tuple | set) else set()
     files = sorted(
-        {f for e in elements for f in bound.get(e, ())} | set(_FILE_RE.findall(text))
+        {f for e in elements for f in bound.get(e, ())}
+        | set(_FILE_RE.findall(text))
+        | extra_files
     )
     place = source.get("files") or source.get("ui_place") or files
     fields["files"] = place
@@ -581,25 +588,46 @@ def derive_fast_pass_fields(
         if source.get("files") or source.get("ui_place")
         else f"bindings of the elements and paths in the text: {files}"
     )
-    if isinstance(source.get("expected_files"), int):
+    if isinstance(source.get("expected_files"), int) and not isinstance(
+        source.get("expected_files"), bool
+    ):
         fields["expected_files"] = source["expected_files"]
         evidence["expected_files"] = "already on the source"
     else:
         fields["expected_files"] = len(files)
         evidence["expected_files"] = f"count of distinct files {files}"
-    if source.get("expected_lines") is not None:
-        fields["expected_lines"] = source["expected_lines"]
-        evidence["expected_lines"] = "already on the source"
-    else:
-        fields["expected_lines"] = None
-        evidence["expected_lines"] = "no estimate in the source: the line condition fails"
     points = numbered_expected_points(str(source.get("text") or "")) or {}
-    if isinstance(source.get("expected_points"), int):
+    if isinstance(source.get("expected_points"), int) and not isinstance(
+        source.get("expected_points"), bool
+    ):
         fields["expected_points"] = source["expected_points"]
         evidence["expected_points"] = "already on the source"
     else:
         fields["expected_points"] = len(points)
         evidence["expected_points"] = f"numbered Expected points in the text: {sorted(points)}"
+    if source.get("expected_lines") is not None:
+        fields["expected_lines"] = source["expected_lines"]
+        evidence["expected_lines"] = "already on the source"
+    else:
+        file_count = fields["expected_files"]
+        point_count = fields["expected_points"]
+        if (
+            isinstance(file_count, int)
+            and not isinstance(file_count, bool)
+            and 1 <= file_count <= FAST_PASS_MAX_FILES
+            and isinstance(point_count, int)
+            and not isinstance(point_count, bool)
+            and point_count <= FAST_PASS_MAX_POINTS
+        ):
+            estimate = min(FAST_PASS_MAX_LINES, 10 * file_count + 5 * point_count)
+            fields["expected_lines"] = estimate
+            evidence["expected_lines"] = (
+                f"intake estimate for {file_count} file(s) and "
+                f"{point_count} Expected point(s)"
+            )
+        else:
+            fields["expected_lines"] = None
+            evidence["expected_lines"] = "no estimate in the source: the line condition fails"
     lowered = text.lower()
     kinds = sorted(
         k for k, words in _CHANGE_KIND_WORDS.items() if any(w in lowered for w in words)
@@ -613,10 +641,15 @@ def derive_fast_pass_fields(
         evidence["risk_class"] = "already on the source"
     else:
         risky = bool(kinds) or len(files) > FAST_PASS_MAX_FILES
-        fields["risk_class"] = "B" if risky else "A"
-        evidence["risk_class"] = (
-            "excluded change kind or too many files" if risky else "bounded change"
-        )
+        if risky:
+            fields["risk_class"] = "B"
+            evidence["risk_class"] = "excluded change kind or too many files"
+        elif not place:
+            fields["risk_class"] = None
+            evidence["risk_class"] = "no files or UI place named"
+        else:
+            fields["risk_class"] = "A"
+            evidence["risk_class"] = "bounded change"
 
     written = {**source, **fields}
     for name, value in fields.items():

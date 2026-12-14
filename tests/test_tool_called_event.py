@@ -261,3 +261,117 @@ def test_tool_called_batched_journal_and_stdio_identity(tmp_path, monkeypatch):
         assert event.payload["task_id"] == "TASK-stdio"
         assert event.payload["ok"] is True
     assert events[-1].payload["caller"]["kind"] == "unknown"
+
+
+@verifies("COM-1047")
+def test_failing_tool_call_records_reason(tmp_path: Path, monkeypatch, caplog):
+    """Failing tool calls record the failure reason and error outcome across
+    mcp/tool_called, reengineer step, and tool/call events."""
+    import logging
+
+    from src.llm.llm_run_recorder import LlmRunRecorder
+    from src.mcp.server import _session_header
+
+    _make_storage(tmp_path)
+    handler = MCPHandler(project_path=tmp_path)
+    events: list[tuple[str, str, dict, dict]] = []
+
+    def capture(event, level, message, payload=None, **fields):
+        events.append((event, level, payload or {}, fields))
+
+    monkeypatch.setattr("src.tracing.emit_op_event", capture)
+    monkeypatch.setattr("src.llm.llm_run_recorder.emit_op_event", capture)
+
+    # 1. Failing search_code call under a reengineer session (error dict result).
+    reason = "unterminated character set at position 0"
+    handler._get_state(str(tmp_path))["handlers"]["search_code"] = lambda **kw: {
+        "pattern": "[",
+        "error": reason,
+        "lines": [],
+    }
+    token = _session_header.set(
+        {
+            "role": "reengineer",
+            "run_id": "RUN-reeng-1",
+            "task_id": "TASK-reeng-1",
+            "code_dir": str(tmp_path),
+        }
+    )
+    try:
+        with caplog.at_level(logging.ERROR):
+            result = handler.handle_request(
+                "tools/call",
+                {"name": "search_code", "arguments": {"pattern": "["}},
+            )
+    finally:
+        _session_header.reset(token)
+
+    assert result["isError"] is True
+    mcp_events = [e for e in events if e[0] == "mcp/tool_called"]
+    reeng_events = [e for e in events if e[0] == "reengineer/search_code"]
+    assert len(mcp_events) == 1
+    assert len(reeng_events) == 1
+
+    _, _, mcp_payload, mcp_fields = mcp_events[0]
+    assert mcp_payload["ok"] is False
+    assert mcp_fields["outcome"] == "error"
+    assert reason in mcp_payload["error"]
+
+    _, reeng_level, reeng_payload, reeng_fields = reeng_events[0]
+    assert reeng_level == "warning"
+    assert reeng_payload["ok"] is False
+    assert reeng_fields["outcome"] == "error"
+    assert reason in reeng_payload["error"]
+
+    error_logs = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.ERROR and "mcp_tool_failed" in r.getMessage()
+    ]
+    assert len(error_logs) == 1
+    assert all(
+        part in error_logs[0]
+        for part in ("search_code", "reengineer", "RUN-reeng-1", reason)
+    )
+
+    # 2. Failing LlmRunRecorder.record_tool_call emits tool/call with error + outcome="error".
+    events.clear()
+    recorder = LlmRunRecorder(tmp_path / "runs")
+    recorder.record_tool_call(
+        role="reengineer",
+        agent="reengineer",
+        run_id="RUN-reeng-1",
+        task_id="TASK-reeng-1",
+        tool="search_code",
+        args={"pattern": "["},
+        ok=False,
+        error=reason,
+        duration_ms=4.2,
+    )
+    tool_events = [e for e in events if e[0] == "tool/call"]
+    assert len(tool_events) == 1
+    _, tool_level, tool_payload, tool_fields = tool_events[0]
+    assert tool_level == "warning"
+    assert tool_payload["ok"] is False
+    assert tool_payload["error"] == reason
+    assert tool_fields["outcome"] == "error"
+
+    # 3. Succeeding LlmRunRecorder.record_tool_call keeps outcome="ok" and no error.
+    events.clear()
+    recorder.record_tool_call(
+        role="reengineer",
+        agent="reengineer",
+        run_id="RUN-reeng-1",
+        task_id="TASK-reeng-1",
+        tool="search_code",
+        args={"pattern": "def "},
+        ok=True,
+        duration_ms=1.5,
+    )
+    ok_events = [e for e in events if e[0] == "tool/call"]
+    assert len(ok_events) == 1
+    _, ok_level, ok_payload, ok_fields = ok_events[0]
+    assert ok_level == "info"
+    assert ok_payload["ok"] is True
+    assert "error" not in ok_payload
+    assert ok_fields["outcome"] == "ok"

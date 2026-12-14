@@ -216,6 +216,7 @@ def set_composed_role_state(
                 updated,
                 action=action,
                 author=decided_by,
+                origin=updated.origin.value,
                 justification=(
                     justification.strip() or default_justification(action, decided_by)
                 ),

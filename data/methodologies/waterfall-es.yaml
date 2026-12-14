@@ -688,8 +688,8 @@ aspects:
       title: Rol que puede asignar los puertos del entorno
     - name: transport
       type: string
-      values: [ssh, github-actions]
-      title: "Transporte al host: ssh (predeterminado) o github-actions"
+      values: [ssh, github-actions, gitlab-ci]
+      title: "Transporte al host: ssh (predeterminado), github-actions o gitlab-ci"
       when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
     - name: repository
       type: string

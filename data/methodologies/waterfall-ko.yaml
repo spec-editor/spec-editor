@@ -675,8 +675,8 @@ aspects:
       title: 환경의 포트를 바인딩할 수 있는 역할
     - name: transport
       type: string
-      values: [ssh, github-actions]
-      title: "호스트로의 전송 방식: ssh(기본값) 또는 github-actions"
+      values: [ssh, github-actions, gitlab-ci]
+      title: "호스트로의 전송 방식: ssh(기본값), github-actions 또는 gitlab-ci"
       when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
     - name: repository
       type: string

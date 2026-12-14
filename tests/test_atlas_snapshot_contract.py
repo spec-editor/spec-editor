@@ -511,16 +511,14 @@ def test_guard_tree_const_mismatch(tmp_path):
     """
     from src.mcp.atlas_snapshot import SCHEMA_VERSION, check_bundle_version
 
-    bundle = tmp_path / "bundle"
-    bundle.mkdir()
-    (bundle / "PROVENANCE.md").write_text(
+    (tmp_path / "PROVENANCE.md").write_text(
         f"Accepted snapshot schemaVersion: {SCHEMA_VERSION + 1}\n", encoding="utf-8"
     )
-    (bundle / "old.txt").write_bytes(b"x\n")
-    before = _tree_bytes(bundle)
+    (tmp_path / "old.txt").write_bytes(b"x\n")
+    before = _tree_bytes(tmp_path)
     with pytest.raises(ValueError, match="mismatch"):
-        check_bundle_version(bundle)
-    assert _tree_bytes(bundle) == before
+        check_bundle_version(tmp_path)
+    assert _tree_bytes(tmp_path) == before
 
 
 @skip_without_own_model
@@ -668,17 +666,19 @@ def test_snapshot_schema_loads_without_repo_tree(tmp_path):
     )
 
     pkg_root = tmp_path / "pkg"
-    (pkg_root / "src/mcp").mkdir(parents=True)
+    (pkg_root / "spec_editor/mcp").mkdir(parents=True)
     for name in ("pyproject.toml", "setup.py", "MANIFEST.in", "VERSION"):
         shutil.copy2(ROOT / name, pkg_root / name)
     (pkg_root / "README.md").write_text("Wheel schema test\n", encoding="utf-8")
-    (pkg_root / "src/__init__.py").write_text("", encoding="utf-8")
-    (pkg_root / "src/mcp/__init__.py").write_text("", encoding="utf-8")
+    (pkg_root / "spec_editor/__init__.py").write_text("", encoding="utf-8")
+    (pkg_root / "spec_editor/mcp/__init__.py").write_text("", encoding="utf-8")
     shutil.copy2(
-        ROOT / "src/mcp/atlas_snapshot.py", pkg_root / "src/mcp/atlas_snapshot.py"
+        ROOT / "src/mcp/atlas_snapshot.py",
+        pkg_root / "spec_editor/mcp/atlas_snapshot.py",
     )
     shutil.copy2(
-        ROOT / "src/mcp/snapshot.schema.json", pkg_root / "src/mcp/snapshot.schema.json"
+        ROOT / "src/mcp/snapshot.schema.json",
+        pkg_root / "spec_editor/mcp/snapshot.schema.json",
     )
 
     dist_dir = tmp_path / "dist"
@@ -698,10 +698,10 @@ def test_snapshot_schema_loads_without_repo_tree(tmp_path):
 
     site_dir = tmp_path / "site-packages"
     with ZipFile(wheel) as archive:
-        assert "src/mcp/snapshot.schema.json" in archive.namelist()
+        assert "spec_editor/mcp/snapshot.schema.json" in archive.namelist()
         archive.extractall(site_dir)
 
-    installed_module = site_dir / "src/mcp/atlas_snapshot.py"
+    installed_module = site_dir / "spec_editor/mcp/atlas_snapshot.py"
     spec = importlib.util.spec_from_file_location(
         "_wheel_atlas_snapshot", installed_module
     )
@@ -709,7 +709,9 @@ def test_snapshot_schema_loads_without_repo_tree(tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    assert (site_dir / "src/mcp/snapshot.schema.json").resolve() == mod.SCHEMA_PATH
+    assert (
+        site_dir / "spec_editor/mcp/snapshot.schema.json"
+    ).resolve() == mod.SCHEMA_PATH
     assert mod.SCHEMA_PATH.is_file()
     assert mod.SCHEMA_VERSION == SCHEMA_VERSION
     assert mod.RELATIONSHIP_FIELDS

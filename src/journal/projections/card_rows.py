@@ -41,6 +41,49 @@ DDL = (
 )
 
 
+_CARD_DETAIL_KINDS = frozenset(
+    {"plan/applied", "task/verify", "evaluation/run", "gate/decision"}
+)
+_ELEMENT_VERSION_KIND = "element/changed"
+_HELPERS: tuple[Any, ...] | None = None
+
+
+def _card_helpers() -> tuple[Any, ...]:
+    global _HELPERS
+    if _HELPERS is None:
+        from data.task_collector import (
+            _NOT_TASK_ATTEMPT_KINDS,
+            collects,
+            record_from_event,
+        )
+        from data.task_record import TaskRecord, merge_records
+        from src.journal.projections.card_details import CardDetailsProjection
+        from src.journal.projections.element_versions import ElementVersionsProjection
+
+        _HELPERS = (
+            collects,
+            _NOT_TASK_ATTEMPT_KINDS,
+            record_from_event,
+            TaskRecord,
+            merge_records,
+            CardDetailsProjection,
+            ElementVersionsProjection,
+        )
+    return _HELPERS
+
+
+def _affects_card_rows(event: JournalEvent) -> bool:
+    """True when ``event`` can write to any ``card_*`` table."""
+    kind = event.kind
+    if kind == _ELEMENT_VERSION_KIND or kind in _CARD_DETAIL_KINDS:
+        return True
+    collects, not_task_attempt_kinds, *_ = _card_helpers()
+    if collects(kind) and kind not in not_task_attempt_kinds:
+        payload = event.payload
+        return bool(payload.get("task_id")) and payload.get("attempt") is not None
+    return False
+
+
 def ensure_tables(conn: sqlite3.Connection) -> None:
     for statement in DDL:
         conn.execute(statement)
@@ -55,54 +98,70 @@ def applied_seq(conn: sqlite3.Connection) -> int:
 
 def apply_event(conn: sqlite3.Connection, event: JournalEvent) -> None:
     """Write the rows ``event`` adds; call inside the append transaction."""
-    from data.task_collector import record_from_event
-    from data.task_record import TaskRecord, merge_records
-    from src.journal.projections.card_details import CardDetailsProjection
-    from src.journal.projections.element_versions import ElementVersionsProjection
+    if not _affects_card_rows(event):
+        return
+    (
+        collects,
+        not_task_attempt_kinds,
+        record_from_event,
+        TaskRecord,
+        merge_records,
+        CardDetailsProjection,
+        ElementVersionsProjection,
+    ) = _card_helpers()
 
-    record = record_from_event(event)
-    if record is not None:
-        attempt = str(record.attempt)
-        stored = conn.execute(
-            "SELECT data FROM card_task_rows WHERE task_id = ? AND attempt = ?",
-            (record.task_id, attempt),
-        ).fetchone()
-        if stored is not None:
-            record = merge_records(TaskRecord.model_validate_json(stored[0]), record)
-        conn.execute(
-            "INSERT OR REPLACE INTO card_task_rows VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                record.task_id,
-                attempt,
-                record.task_id.partition("::")[0],
-                event.ts,
-                event.ts,
-                json.dumps(record.model_dump(by_alias=True, mode="json")),
-            ),
-        )
-
-    details = CardDetailsProjection()
-    facts = details.fold(details.initial(), event)
-    for plan_id, tasks in facts["plans"].items():
-        conn.execute("DELETE FROM card_plan_rows WHERE plan_id = ?", (plan_id,))
-        conn.executemany(
-            "INSERT INTO card_plan_rows VALUES (?, ?, ?)",
-            [(plan_id, tid, json.dumps(fact)) for tid, fact in tasks.items()],
-        )
-    for element_id, entry in facts["elements"].items():
-        conn.execute(
-            "INSERT OR REPLACE INTO card_element_rows VALUES (?, 'details', 0, ?)",
-            (element_id, json.dumps(_merged_details(conn, element_id, entry))),
-        )
-
-    versions = ElementVersionsProjection()
-    folded = versions.fold(versions.initial(), event)
-    for element_id, entry in folded["elements"].items():
-        for version in entry["versions"]:
+    kind = event.kind
+    if collects(kind) and kind not in not_task_attempt_kinds:
+        record = record_from_event(event)
+        if record is not None:
+            attempt = str(record.attempt)
+            stored = conn.execute(
+                "SELECT data FROM card_task_rows WHERE task_id = ? AND attempt = ?",
+                (record.task_id, attempt),
+            ).fetchone()
+            if stored is not None:
+                record = merge_records(
+                    TaskRecord.model_validate_json(stored[0]), record
+                )
             conn.execute(
-                "INSERT OR REPLACE INTO card_element_rows VALUES (?, 'version', ?, ?)",
-                (element_id, event.seq, json.dumps(version)),
+                "INSERT OR REPLACE INTO card_task_rows VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    record.task_id,
+                    attempt,
+                    record.task_id.partition("::")[0],
+                    event.ts,
+                    event.ts,
+                    json.dumps(record.model_dump(by_alias=True, mode="json")),
+                ),
             )
+
+    if kind in _CARD_DETAIL_KINDS:
+        details = CardDetailsProjection()
+        facts = details.fold(details.initial(), event)
+        for plan_id, tasks in facts["plans"].items():
+            conn.execute("DELETE FROM card_plan_rows WHERE plan_id = ?", (plan_id,))
+            conn.executemany(
+                "INSERT INTO card_plan_rows VALUES (?, ?, ?)",
+                [(plan_id, tid, json.dumps(fact)) for tid, fact in tasks.items()],
+            )
+        for element_id, entry in facts["elements"].items():
+            conn.execute(
+                "INSERT OR REPLACE INTO card_element_rows VALUES (?, 'details', 0, ?)",
+                (element_id, json.dumps(_merged_details(conn, element_id, entry))),
+            )
+
+    if kind == _ELEMENT_VERSION_KIND:
+        versions = ElementVersionsProjection()
+        folded = versions.fold(versions.initial(), event)
+        for element_id, entry in folded["elements"].items():
+            for version in entry["versions"]:
+                conn.execute(
+                    "INSERT OR REPLACE INTO card_element_rows VALUES (?, 'version', ?, ?)",
+                    (element_id, event.seq, json.dumps(version)),
+                )
+
+
+_DEFAULT_APPLY_EVENT = apply_event
 
 
 def _merged_details(
@@ -125,6 +184,12 @@ def apply_in_transaction(conn: sqlite3.Connection, event: JournalEvent) -> None:
     sequence stops advancing and readers fall back to the folded projections.
     """
     if applied_seq(conn) != event.seq - 1:
+        return
+    if apply_event is _DEFAULT_APPLY_EVENT and not _affects_card_rows(event):
+        conn.execute(
+            "INSERT OR REPLACE INTO journal_meta (key, value) VALUES (?, ?)",
+            (SEQ_KEY, str(event.seq)),
+        )
         return
     conn.execute("SAVEPOINT card_rows")
     try:
@@ -293,7 +358,8 @@ def _follow_events(conn: sqlite3.Connection, batch: int) -> None:
                     update={"seq": seq}
                 )
                 apply_event(conn, event)
-                _set_seq(conn, seq)
+            if events:
+                _set_seq(conn, events[-1][0])
         if len(events) < batch:
             return
 

@@ -1027,6 +1027,7 @@ class FilesystemStorage(StorageAdapter):
         refuse_shrink: bool = False,
         reason: str | None = None,
         caused_by: str | None = None,
+        replace_provenance: bool = False,
     ) -> WriteResult:
         """Create or update an element.
 
@@ -1118,6 +1119,7 @@ class FilesystemStorage(StorageAdapter):
                 actor,
                 run_id,
                 refuse_shrink,
+                replace_provenance,
             )
             if is_new_source and not result.merged:
                 # COM-2391: every intake path ends in this write
@@ -1304,6 +1306,7 @@ class FilesystemStorage(StorageAdapter):
         actor: str | None,
         run_id: str | None,
         refuse_shrink: bool,
+        replace_provenance: bool = False,
     ) -> WriteResult:
         if id_prefix:
             intent = "create"
@@ -1333,6 +1336,7 @@ class FilesystemStorage(StorageAdapter):
                     actor,
                     run_id,
                     refuse_shrink,
+                    replace_provenance,
                 )
         return self._write_element_tracked(
             element,
@@ -1343,6 +1347,7 @@ class FilesystemStorage(StorageAdapter):
             actor,
             run_id,
             refuse_shrink,
+            replace_provenance,
         )
 
     @implements("COM-1296")
@@ -1579,6 +1584,7 @@ class FilesystemStorage(StorageAdapter):
         actor: str | None = None,
         run_id: str | None = None,
         refuse_shrink: bool = False,
+        replace_provenance: bool = False,
     ) -> WriteResult:
         """The actual create/update, run under ``write_element``'s interprocess
         lock with a just-reread-from-disk index. See ``write_element``.
@@ -1717,8 +1723,11 @@ class FilesystemStorage(StorageAdapter):
                 # touched by the incoming write are preserved. A caller
                 # clears an attribute explicitly by setting it to None.
                 element.attributes = {**existing.attributes, **element.attributes}
-                # Merge provenance: preserve existing and union source files.
-                if existing.provenance is not None or element.provenance is not None:
+                # Merge provenance: preserve existing and union source files
+                # unless the caller explicitly replaces provenance (COM-1803 sync).
+                if not replace_provenance and (
+                    existing.provenance is not None or element.provenance is not None
+                ):
                     if element.provenance is None and existing.provenance is not None:
                         kept_fields.append("provenance")
                     element.provenance = merge_provenance(

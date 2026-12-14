@@ -2433,14 +2433,16 @@ def drain_op_events(timeout: float = _DELIVERY_WRITE_TIMEOUT_S) -> None:
 
 
     """
-    if (
-        _op_event_queue.unfinished_tasks == 0
-        or threading.current_thread() is _op_event_writer
-    ):
+    q = _op_event_queue
+    if q.unfinished_tasks == 0 or threading.current_thread() is _op_event_writer:
         return
     deadline = time.monotonic() + timeout
-    while _op_event_queue.unfinished_tasks and time.monotonic() < deadline:
-        time.sleep(0.005)
+    with q.all_tasks_done:
+        while q.unfinished_tasks:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            q.all_tasks_done.wait(remaining)
 
 
 _op_event_queue: queue.Queue = queue.Queue()

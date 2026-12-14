@@ -592,9 +592,9 @@ def test_op_event_daily_rollup():
 
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect_op_store(tmp)
-        base = (
-            datetime.now(UTC) - timedelta(hours=store.HOT_EVENT_HOURS + 24)
-        ).replace(hour=1, minute=0, second=0, microsecond=0)
+        base = (datetime.now(UTC) - timedelta(hours=store.HOT_EVENT_HOURS + 2)).replace(
+            hour=1, minute=0, second=0, microsecond=0
+        )
         day = base.date().isoformat()
         ts1 = base.isoformat()
         ts2 = (base + timedelta(hours=1)).isoformat()

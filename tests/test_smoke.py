@@ -277,3 +277,40 @@ def test_status_list_aspect_filter(runner, status_project):
     for extra in ((), ("--json",)):
         unlisted = _status_output(runner, proj, "--aspect", "modules", *extra)
         assert not [i for i in _all_ids(ids) if i in unlisted]
+
+
+@verifies("COM-2804")
+def test_status_coverage_label_reviewed_only(runner, tmp_path, monkeypatch):
+    from src.storage.filesystem import shared_storage
+    from src.storage.models import Element, ElementStatus
+
+    monkeypatch.setattr("src.cli.commands_core.console.width", 200)
+    proj = tmp_path / "reviewed-only-proj"
+    init = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
+    assert init.exit_code == 0, init.output
+
+    storage = shared_storage(proj)
+    for existing in storage.list_all():
+        element = storage.read_element(existing.id)
+        element.status = ElementStatus.REVIEWED
+        storage.write_element(element, actor="test")
+    for n in range(1, 4):
+        storage.write_element(
+            Element(
+                id=f"MOD-{n:03d}",
+                title=f"Reviewed module {n}",
+                aspect="modules",
+                element_type="module",
+                status=ElementStatus.REVIEWED,
+                content="Body",
+            )
+        )
+
+    out = _status_output(runner, proj)
+    coverage_lines = [line for line in out.splitlines() if "Coverage" in line]
+    assert coverage_lines, out
+    assert all("confirmed" not in line.lower() for line in coverage_lines), out
+    assert any(
+        "Coverage (reviewed)" in line and "100.00%" in line for line in coverage_lines
+    ), out
+    assert "confirmed" not in out.lower(), out

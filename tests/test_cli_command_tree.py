@@ -23,9 +23,11 @@ TOP_LEVEL_COMMANDS = {
     "account",
     "adaptation",
     "agents",
+    "bonus",
     "build",
     "config",
     "context",
+    "contribution",
     "demo",
     "diff",
     "element",
@@ -57,8 +59,10 @@ TOP_LEVEL_COMMANDS = {
 GROUP_VERBS = {
     "account": {"login", "logout", "models", "probe", "setup", "show", "status"},
     "adaptation": {"log", "resume"},
+    "bonus": {"join", "leave", "status"},
     "build": {"hotfix"},
     "config": {"host", "modules"},
+    "contribution": {"limits", "off", "on", "queue", "status", "usage"},
     "element": {"add", "deprecate", "restore", "write-many"},
     "export": set(),
     "gate": {"hold", "release"},
@@ -223,6 +227,10 @@ MUTATING = {
     ("build", "hotfix"),
     ("gate", "hold"),
     ("gate", "release"),
+    ("contribution", "on"),
+    ("contribution", "off"),
+    ("contribution", "limits"),
+    ("contribution", "queue"),
 }
 # Core commands that prompt the user: each has --yes.
 INTERACTIVE = {

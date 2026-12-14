@@ -339,7 +339,7 @@ class RelationshipEntry(BaseModel):
     )
 
 
-@implements("COM-2902")
+@implements("COM-2902", "COM-2967")
 class Provenance(BaseModel):
     """Requirement provenance source."""
 
@@ -350,6 +350,16 @@ class Provenance(BaseModel):
     sources: list[str] = Field(
         default_factory=list,
         description="Every source file path the element is built from",
+    )
+    symbol: str = Field(
+        default="",
+        description=(
+            "Primary stable symbol anchor (module path plus function, route, or class)"
+        ),
+    )
+    symbols: list[str] = Field(
+        default_factory=list,
+        description="Every stable symbol anchor the element is anchored to",
     )
     confidence: float = Field(
         default=1.0, ge=0.0, le=1.0, description="Confidence in the requirement (0..1)"
@@ -369,14 +379,27 @@ class Provenance(BaseModel):
             cleaned_source = seen[0]
         self.source = cleaned_source
         self.sources = seen
+
+        cleaned_symbol = self.symbol.strip()
+        seen_symbols: list[str] = []
+        if cleaned_symbol:
+            seen_symbols.append(cleaned_symbol)
+        for item in self.symbols:
+            entry = str(item).strip()
+            if entry and entry not in seen_symbols:
+                seen_symbols.append(entry)
+        if not cleaned_symbol and seen_symbols:
+            cleaned_symbol = seen_symbols[0]
+        self.symbol = cleaned_symbol
+        self.symbols = seen_symbols
         return self
 
 
-@implements("COM-2902")
+@implements("COM-2902", "COM-2967")
 def merge_provenance(
     existing: Provenance | None, incoming: Provenance | None
 ) -> Provenance | None:
-    """Union source file paths when merging provenance into an existing element."""
+    """Union source file paths and symbol anchors when merging provenance."""
     if existing is None:
         return incoming
     if incoming is None:
@@ -386,9 +409,16 @@ def merge_provenance(
     for path in (*existing.sources, *incoming.sources):
         if path and path not in combined:
             combined.append(path)
+    primary_symbol = existing.symbol or incoming.symbol
+    combined_symbols: list[str] = []
+    for sym in (*existing.symbols, *incoming.symbols):
+        if sym and sym not in combined_symbols:
+            combined_symbols.append(sym)
     return Provenance(
         source=primary,
         sources=combined,
+        symbol=primary_symbol,
+        symbols=combined_symbols,
         confidence=max(existing.confidence, incoming.confidence),
     )
 

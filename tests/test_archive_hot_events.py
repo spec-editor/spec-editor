@@ -7,7 +7,6 @@ import textwrap
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -417,21 +416,9 @@ def test_journal_connection_lifetime_close_all_and_use_after_close(tmp_path):
 
     conn = store.connect(tmp_path)
     cursor = conn.execute("SELECT 1 UNION ALL SELECT 2")
-    before = store.journal_connection_counts()
-    assert before["open"] >= 1
+    assert store.journal_connection_counts()["open"] >= 1
     store.close_all_journal_connections()
-    after = store.journal_connection_counts()
-    assert set(after) == {"open", "threads"}
-    assert threading.current_thread() not in store._thread_caches
-    target_root = tmp_path.resolve()
-    with store._registry_lock:
-        remaining_for_tmp = [
-            conn_
-            for cache in store._thread_caches.values()
-            for conn_, _ in cache.values()
-            if Path(conn_._journal_file).resolve().is_relative_to(target_root)
-        ]
-    assert remaining_for_tmp == []
+    assert store.journal_connection_counts() == {"open": 0, "threads": 0}
     with pytest.raises(sqlite3.ProgrammingError):
         conn.execute("SELECT 1")
     with pytest.raises(sqlite3.ProgrammingError):
@@ -564,3 +551,77 @@ def test_journal_connection_lifetime_repeated_process_start_stop(tmp_path):
         assert result.returncode == 0, result.stderr
         assert "closed-before-teardown" in result.stdout
         assert "Exception ignored in atexit" not in result.stderr
+
+
+def test_move_journal_rows_uses_ts_index_and_skips_write_lock_when_empty(tmp_path):
+    from src.journal import store
+
+    old_ts = (datetime.now(UTC) - timedelta(days=5)).isoformat()
+    fresh_ts = datetime.now(UTC).isoformat()
+    _journal(tmp_path, 3, fresh_ts)
+
+    conn = store.connect(tmp_path)
+    assert conn is not None
+    try:
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT seq FROM main.journal_events "
+            "WHERE ts < ? ORDER BY ts, seq LIMIT ?",
+            [old_ts, 100],
+        ).fetchall()
+        plan_text = " ".join(str(row) for row in plan)
+        assert "journal_events_ts" in plan_text
+
+        # Hold the SQLite write lock from an independent handle: the pre-check
+        # returns (0, 0) using the covering index without waiting for BEGIN IMMEDIATE.
+        blocker = sqlite3.connect(store.db_path(tmp_path), timeout=0.05)
+        blocker.execute("BEGIN IMMEDIATE")
+        try:
+            assert store._move_journal_rows(conn, tmp_path, old_ts, 100) == (0, 0)
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+
+        # Archive eligible old rows while keeping MAX(seq) intact even when
+        # the newest row itself has a timestamp older than cutoff.
+        older_ts = (datetime.now(UTC) - timedelta(days=6)).isoformat()
+        _journal(tmp_path, 2, older_ts)
+        max_before = conn.execute(
+            "SELECT MAX(seq) FROM main.journal_events"
+        ).fetchone()[0]
+        arch_path = tmp_path / "runtime" / "journal_archive.db"
+        conn.execute(f"ATTACH DATABASE '{arch_path}' AS jarch")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS jarch.journal_events ("
+            "seq INTEGER PRIMARY KEY, ts TEXT NOT NULL, data TEXT NOT NULL)"
+        )
+        try:
+            moved, size = store._move_journal_rows(conn, tmp_path, old_ts, 100)
+        finally:
+            conn.execute("DETACH DATABASE jarch")
+        assert moved == 1
+        assert size > 0
+        assert (
+            conn.execute("SELECT MAX(seq) FROM main.journal_events").fetchone()[0]
+            == max_before
+        )
+    finally:
+        conn.close()
+
+
+def test_journal_connection_uses_wal_normal_synchronous(tmp_path):
+    from src.journal import store
+
+    conn = store.connect(tmp_path)
+    assert conn is not None
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    op_conn = connect(tmp_path)
+    assert op_conn is not None
+    try:
+        assert op_conn.execute("PRAGMA synchronous").fetchone()[0] == 0
+    finally:
+        op_conn.close()

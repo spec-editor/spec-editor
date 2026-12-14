@@ -56,6 +56,7 @@ implements_module(
     "COM-1885",
     "COM-1886",
     "COM-1983",
+    "COM-2925",
     "REQ-204",
 )
 
@@ -82,11 +83,27 @@ _CLASSES: tuple[tuple[str, tuple[str, ...], str], ...] = (
     # no_edits had no class, so nobody proposed anything and its elements stayed blocked.
     ("3g", ("refused as no_edits",), "retry"),
     # owner 22.10: the intake question of a source the owner already approved -- analyse it
-    ("3f", ("which elements does this source affect",), "analyze"),
+    (
+        "3f",
+        ("which elements does this source affect", "elements this source affects"),
+        "analyze",
+    ),
     ("3e", ("stale", "already merged"), "dismiss"),
 )
 #: Duty decisions that are never applied automatically (COM-1570); the question text and its options never decide this.
 _NEVER_DECISIONS = frozenset({"close", "not_a_bug", "owner_approved"})
+#: Distinct fixed subtypes split out of the catch-all ``other`` bucket so high-agreement
+#: notices earn their own auto-answer switch without being dragged down by low-agreement
+#: classes such as ``failed_plan_no_remedy``.
+OTHER_SUBTYPE_CLASSES: tuple[str, ...] = (
+    "acknowledge_notice",
+    "duty_limit_pause",
+    "confirmed_element_change",
+    "acceptance_failure",
+    "failed_plan_no_remedy",
+    "promotion_remedy",
+    "idle_plan_resumed",
+)
 #: The fixed class list of the duty agent (COM-1571); any other name is recorded as ``other``.
 FIXED_CLASSES = (
     "3a",
@@ -98,6 +115,7 @@ FIXED_CLASSES = (
     "3f",
     "3g",
     "accept_minor_at_round_limit",
+    *OTHER_SUBTYPE_CLASSES,
     "other",
 )
 #: Action class of COM-2599: accept a cross-validation refusal at the round limit when every remark is minor.
@@ -162,11 +180,49 @@ def fixed_class(name: Any) -> str:
 
 
 @implements("COM-1571")
+def reclassify_other_subtype(question: Question) -> str | None:
+    """Subtype in :data:`OTHER_SUBTYPE_CLASSES` for a question outside ``3a..3g``, else ``None``."""
+    low = (question.question or "").lower()
+    opts = [str(o).strip().lower() for o in (question.options or [])]
+    if opts == ["acknowledge"]:
+        return "acknowledge_notice"
+    if (
+        opts == ["leave unchanged", "handle manually"]
+        or ("hourly ceiling" in low and "duty actions" in low)
+        or ("per-element limit" in low and "actions reached" in low)
+    ):
+        return "duty_limit_pause"
+    if "would change the confirmed" in low or (
+        bool(opts) and opts[0].startswith("apply (the new statement holds)")
+    ):
+        return "confirmed_element_change"
+    if "acceptance keeps failing" in low:
+        return "acceptance_failure"
+    if "reconciliation posted no task or plan as a remedy" in low or (
+        opts == ["replan", "acknowledge"] and "failed" in low
+    ):
+        return "failed_plan_no_remedy"
+    if "consecutive blue promotions failed" in low or opts == [
+        "apply remedy",
+        "hand to operator",
+    ]:
+        return "promotion_remedy"
+    if "idle_plan" in low or (
+        "was resumed" in low and "no plan or task came of it" in low
+    ):
+        return "idle_plan_resumed"
+    return None
+
+
+@implements("COM-1571")
 def classify_escalation(question: Question) -> str | None:
     """
 
-    Class 3a-3g of an escalation question, or None when no class fits.
+    Class 3a-3g or distinct ``other`` subtype of an escalation question, or None when no class fits.
     """
+    subtype = reclassify_other_subtype(question)
+    if subtype == "acknowledge_notice":
+        return subtype
     text = (question.question or "").lower()
     ctx_kind = (question.context or {}).get("kind")
     is_delivery_question = ctx_kind == "doc_verification_park" or text.startswith(
@@ -177,7 +233,7 @@ def classify_escalation(question: Question) -> str | None:
             continue
         if any(m in text for m in markers):
             return cls
-    return None
+    return subtype
 
 
 def evidence_ok(cls: str, evidence: list[dict[str, Any]] | None) -> bool:
@@ -459,7 +515,12 @@ def class_agreements(ql: QuestionList) -> dict[str, list[bool]]:
         proposal = ctx.get("proposal") or {}
         if proposal.get("actor") != ACTOR or ctx.get("answered_by") in (None, ACTOR):
             continue
-        out.setdefault(proposal.get("class"), []).append(
+        cls = proposal.get("class")
+        if cls == "other":
+            sub = reclassify_other_subtype(q)
+            if sub is not None:
+                cls = sub
+        out.setdefault(cls, []).append(
             (q.answer or "").strip() == proposal.get("answer")
         )
     return out
@@ -670,6 +731,115 @@ def duty_kpis(
     }
 
 
+_LIVE_PLAN_TASK_KINDS = (
+    "task/queued",
+    "task/requeued",
+    "task/claimed",
+    "task/done",
+    "task/failed",
+    "task/duplicate-dropped",
+    "provider/run_failure",
+    "run/start",
+    "run/end",
+    "run/aborted",
+)
+_LIVE_TASK_STATUSES = frozenset({"claimed", "running", "queued"})
+_TASK_KIND_TO_STATUS = {
+    "task/queued": "queued",
+    "task/requeued": "queued",
+    "provider/run_failure": "queued",
+    "task/claimed": "claimed",
+    "run/start": "running",
+    "run/end": "ended",
+    "run/aborted": "aborted",
+    "task/done": "done",
+    "task/failed": "failed",
+    "task/duplicate-dropped": "dropped",
+}
+
+
+def _is_replan_decision(decision: str | None) -> bool:
+    decided = (decision or "").strip().lower()
+    return decided in ("replan", "re-plan") or decided.startswith(
+        ("replan:", "replan ", "re-plan:", "re-plan ")
+    )
+
+
+def _question_plan_id(question: Question) -> str | None:
+    ctx = question.context or {}
+    plan_id = ctx.get("plan_id")
+    if isinstance(plan_id, str) and plan_id.strip():
+        return plan_id.strip()
+    subject = ctx.get("subject")
+    if isinstance(subject, str) and subject.strip().startswith("PLAN-"):
+        return subject.strip()
+    ref_plan, _ = task_ref(question.question or "")
+    if ref_plan:
+        return ref_plan
+    match = re.search(r"\b(PLAN-[A-Za-z0-9-]+)", question.question or "")
+    return match.group(1) if match else None
+
+
+@implements("COM-2925")
+def guard_live_plan_replan(
+    project_path: Any,
+    plan_id: str | None,
+    *,
+    decision: str | None = "replan",
+) -> str | None:
+    """Return a block reason when ``decision`` is a re-plan for a plan that has
+    any claimed, running or queued task (including a queued test deployment),
+    or ``None`` when allowed."""
+    if not _is_replan_decision(decision) or not plan_id or not project_path:
+        return None
+    from src.journal.reader import JournalReader
+
+    prefix = f"{plan_id}::"
+    task_status: dict[str, str] = {}
+    run_to_task: dict[str, str] = {}
+    for event in JournalReader(project_path).iter_events(kinds=_LIVE_PLAN_TASK_KINDS):
+        payload = event.payload or {}
+        ev_plan = str(payload.get("plan_id") or "")
+        raw_task_id = str(payload.get("task_id") or "")
+        ev_run_id = str(getattr(event, "run_id", None) or payload.get("run_id") or "")
+
+        if (
+            event.kind in ("run/end", "run/aborted")
+            and ev_run_id
+            and ev_run_id in run_to_task
+        ):
+            task_key = run_to_task.pop(ev_run_id)
+            if task_status.get(task_key) == "running":
+                task_status[task_key] = _TASK_KIND_TO_STATUS[event.kind]
+            continue
+
+        candidate_id = raw_task_id or (
+            ev_run_id if event.kind in ("run/start", "run/end", "run/aborted") else ""
+        )
+        if not (candidate_id.startswith(prefix) or ev_plan == plan_id):
+            continue
+        if candidate_id.startswith(prefix):
+            task_key = candidate_id[len(prefix) :]
+        elif candidate_id:
+            task_key = candidate_id
+        else:
+            continue
+
+        status = _TASK_KIND_TO_STATUS[event.kind]
+        if event.kind == "run/start" and ev_run_id:
+            run_to_task[ev_run_id] = task_key
+        elif event.kind in ("task/done", "task/failed", "task/duplicate-dropped"):
+            if ev_run_id:
+                run_to_task.pop(ev_run_id, None)
+        task_status[task_key] = status
+
+    live = {tid: st for tid, st in task_status.items() if st in _LIVE_TASK_STATUSES}
+    if live:
+        summary = ", ".join(f"{tid}={st}" for tid, st in sorted(live.items()))
+        return f"plan {plan_id} has live task(s): {summary}"
+    return None
+
+
 def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
     """No answer: journal ``duty/failed`` and raise exactly one incident per question."""
     _emit_duty(ql, "duty/failed", {"question_id": q.id, "error": error})
@@ -690,6 +860,7 @@ def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
 @implements(
     "COM-1569",
     "COM-1885",
+    "COM-2925",
     "REQ-333",
     note="a low-risk retry for a lost task is applied at once, class switch or not.",
 )
@@ -743,6 +914,14 @@ def propose_from_duty_agent(
             error = "minor accept is only an accept"
         if decision and not evidence_ok(fixed_class(decision["class"]), evidence):
             error = "evidence missing for the class"
+        if decision and not error:
+            live_plan_error = guard_live_plan_replan(
+                ql._store.project_path,
+                _question_plan_id(q),
+                decision=decision["decision"],
+            )
+            if live_plan_error:
+                error = live_plan_error
     except Exception as exc:
         error = f"duty agent failed: {exc}"
     if error:
@@ -1283,11 +1462,17 @@ def duty_prompt(
     shortened first. The reply format puts the JSON decision first.
     """
     ctx = q.context or {}
+    allowed = ", ".join(FIXED_CLASSES)
     head = [
         "Decide this escalation question. Reply with the strict JSON object "
-        f"{{class, decision, risk, reason}} FIRST, before any explanation; decision is one of {list(q.options)}.",
+        f"{{class, decision, risk, reason}} FIRST, before any explanation; "
+        f"class MUST be one of [{allowed}]; decision is one of {list(q.options)}.",
         f"Question: {q.question}",
     ]
+    if minor_rule is None:
+        suggested = classify_escalation(q)
+        if suggested is not None:
+            head.append(f"Suggested class: {suggested}")
     if ctx.get("element_id"):
         head.append(f"Element: {ctx['element_id']}")
     remarks = [str(r) for r in ctx.get("validator_remarks") or []]
