@@ -377,6 +377,12 @@ class RemoteStorage(StorageAdapter):
 
     # Members of FilesystemStorage that callers outside the layer still use
     # (SRC-BUG-1792 E3 removes these calls; until then they run in the server).
+    def _resolve_path(self, element_id: str) -> Path:
+        rel = self.get_element_path(element_id)
+        if not rel:
+            raise KeyError(f"Element not found: {element_id}")
+        return self._aspects_path / rel
+
     def current_revision(self) -> str:
         return str(self._call("current_revision"))
 

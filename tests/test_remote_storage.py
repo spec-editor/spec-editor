@@ -193,3 +193,22 @@ def test_an_unreachable_server_fails_the_call_and_never_writes_locally(
     with pytest.raises(remote.RemoteStorageError):
         client.write_element(_module(), intent="create")
     assert not (tmp_path / "aspects").exists()
+
+
+def test_remote_resolve_path_delegates_to_get_element_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    remote.ensure_token(tmp_path)
+    client = remote.RemoteStorage(tmp_path, port=8088, retry_s=0.1)
+
+    def _call(op: str, **args):
+        if op == "get_element_path":
+            return "modules/MOD-004.md" if args["element_id"] == "MOD-004" else None
+        raise AssertionError(f"Unexpected op: {op}")
+
+    monkeypatch.setattr(client, "_call", _call)
+    assert (
+        client._resolve_path("MOD-004") == tmp_path / "aspects" / "modules/MOD-004.md"
+    )
+    with pytest.raises(KeyError, match="MISSING"):
+        client._resolve_path("MISSING")

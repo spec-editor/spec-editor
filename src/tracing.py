@@ -841,6 +841,9 @@ def _in_product_tree(source: str, product_root: Path) -> bool:
     return Path(source).resolve().is_relative_to(product_root.resolve())
 
 
+_reading_trace_levels = threading.local()
+
+
 @implements(
     "COM-1540",
     "COM-1540.read_trace_levels_from_index",
@@ -856,18 +859,25 @@ def read_trace_levels_from_index(aspects_root: Path, element_id: str) -> dict | 
 
 
     """
+    if getattr(_reading_trace_levels, "active", False):
+        return None
     from src.storage.filesystem import shared_storage_if_ready
+    from src.storage.remote import RemoteStorageError
 
-    storage = shared_storage_if_ready(aspects_root.parent, refresh=False)
-    if storage is None:
-        return None
-    if not storage.exists(element_id):
-        return None  # a miss must not make _resolve_path rebuild the index
+    _reading_trace_levels.active = True
     try:
-        path = storage._resolve_path(element_id)
-    except KeyError:
-        return None
-    return _stat_cache(path, _read_trace_levels)
+        storage = shared_storage_if_ready(aspects_root.parent, refresh=False)
+        if storage is None:
+            return None
+        try:
+            if not storage.exists(element_id):
+                return None  # a miss must not make _resolve_path rebuild the index
+            path = storage._resolve_path(element_id)
+        except (KeyError, OSError, RemoteStorageError):
+            return None
+        return _stat_cache(path, _read_trace_levels)
+    finally:
+        _reading_trace_levels.active = False
 
 
 @implements("WID-080", silent=True)
@@ -966,6 +976,8 @@ def _element_and_ancestors(element_id: str) -> list[str]:
     The chain is cached per poll period, so a traced call reads no element
     file from disk every time.
     """
+    if getattr(_reading_trace_levels, "active", False):
+        return [element_id]
     key = (str(Path.cwd()), element_id)
     now = time.monotonic()
     cached = _ancestor_chain_cache.get(key)
