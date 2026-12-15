@@ -113,3 +113,47 @@ def test_package_version_check_blocks_every_release_publisher():
     release = jobs["github-release"]
     assert "memory-budget" in release["needs"]
     assert "needs.memory-budget.result == 'success'" in release["if"]
+
+
+def test_release_workflow_publishes_all_plugins_and_extensions():
+    """"""
+    jobs = _load(".github/workflows/release.yml")["jobs"]
+    expected_publishers = {
+        "publish-pypi",
+        "publish-vscode",
+        "publish-dsh-plugin",
+        "publish-claude-plugin",
+        "publish-antigravity-plugin",
+        "publish-jetbrains",
+        "publish-zed",
+    }
+    assert expected_publishers.issubset(jobs)
+
+    vscode_steps = jobs["publish-vscode"]["steps"]
+    assert any("vsce package" in s.get("run", "") for s in vscode_steps)
+    assert any(
+        s.get("uses") == "actions/upload-artifact@v4"
+        and s.get("with", {}).get("name") == "vscode-vsix"
+        for s in vscode_steps
+    )
+
+    dsh_steps = jobs["publish-dsh-plugin"]["steps"]
+    assert any("npm publish" in s.get("run", "") for s in dsh_steps)
+
+    claude_job = jobs["publish-claude-plugin"]
+    assert "publish-pypi" in claude_job["needs"]
+    assert any(
+        "packages/claude-plugin/uv.lock" in s.get("run", "")
+        for s in claude_job["steps"]
+    )
+
+    antigravity_job = jobs["publish-antigravity-plugin"]
+    assert "publish-pypi" in antigravity_job["needs"]
+    assert any(
+        "packages/antigravity-plugin" in s.get("run", "")
+        for s in antigravity_job["steps"]
+    )
+
+    release = jobs["github-release"]
+    assert release.get("permissions", {}).get("contents") == "write"
+    assert expected_publishers.issubset(set(release["needs"]))

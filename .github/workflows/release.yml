@@ -19,10 +19,22 @@ on:
         description: "Publish to VSCode Marketplace"
         type: boolean
         default: true
+      publish_dsh:
+        description: "Publish DeepSeek Harness plugin to npm"
+        type: boolean
+        default: true
+      publish_claude_plugin:
+        description: "Sync Claude Code plugin uv.lock on main"
+        type: boolean
+        default: true
+      publish_antigravity_plugin:
+        description: "Package Antigravity plugin zip artifact"
+        type: boolean
+        default: true
       publish_jetbrains:
         description: "Publish to JetBrains Marketplace"
         type: boolean
-        default: false
+        default: true
       publish_zed:
         description: "Publish to ZED Extension Registry"
         type: boolean
@@ -58,6 +70,8 @@ jobs:
       # @implements COM-2054 -- every publisher depends on this gate.
       - name: Check release package versions
         run: python scripts/check_release_versions.py
+      - name: Check agent plugins are synchronized
+        run: python scripts/sync_agent_plugins.py --check
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q -p no:xdist -o addopts= -m slow tests/test_journal_incremental_cache.py
       # @implements COM-609 -- the stand builds the frontend and drives it with
@@ -154,7 +168,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Build frontend
         working-directory: packages/frontend
         run: |
@@ -167,6 +181,12 @@ jobs:
           npm run build
           npm install -g @vscode/vsce
           vsce package --no-dependencies
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix
+          path: packages/vscode-extension/*.vsix
+          if-no-files-found: error
       - name: Publish to VSCode Marketplace
         working-directory: packages/vscode-extension
         env:
@@ -179,12 +199,152 @@ jobs:
           npx @vscode/vsce publish --packagePath $(ls *.vsix | head -1) -p "$VSCE_TOKEN"
 
   # ===========================================================================
+  # DeepSeek Harness Plugin (npm: dsh-plugin-spec-editor)
+  # ===========================================================================
+
+  publish-dsh-plugin:
+    needs: [ci-gate, memory-budget]
+    if: github.event.inputs.publish_dsh != 'false'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Verify DSH plugin version matches VERSION
+        run: |
+          set -euo pipefail
+          root_ver="$(tr -d '[:space:]' < VERSION)"
+          pkg_ver="$(node -e "console.log(require('./packages/dsh-plugin/package.json').version)")"
+          test "$root_ver" = "$pkg_ver"
+          echo "version=$pkg_ver" >> "$GITHUB_OUTPUT"
+        id: dsh_ver
+      - name: Publish DSH plugin to npm
+        working-directory: packages/dsh-plugin
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.dsh_ver.outputs.version }}"
+          if npm view "dsh-plugin-spec-editor@$VER" version >/dev/null 2>&1; then
+            echo "dsh-plugin-spec-editor@$VER is already published on npm; skipping"
+            exit 0
+          fi
+          if [ -n "$NPM_TOKEN" ]; then
+            NODE_AUTH_TOKEN="$NPM_TOKEN" npm publish --access public --provenance
+          else
+            npm install -g npm@latest >/dev/null 2>&1 || true
+            if ! npm publish --access public --provenance; then
+              echo "::warning::NPM_TOKEN is not configured and npm Trusted Publisher OIDC publish did not succeed; skipping npm publish"
+              exit 0
+            fi
+          fi
+
+  # ===========================================================================
+  # Claude Code Plugin (refresh packages/claude-plugin/uv.lock after PyPI)
+  # ===========================================================================
+
+  publish-claude-plugin:
+    needs: [ci-gate, memory-budget, publish-pypi]
+    if: github.event.inputs.publish_claude_plugin != 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Wait for spec-editor on PyPI and regenerate uv.lock
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          ok=0
+          for _ in $(seq 1 18); do
+            if python3 -c "import json, urllib.request; data = json.load(urllib.request.urlopen('https://pypi.org/pypi/spec-editor/json')); assert '$VER' in data['releases']" 2>/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::warning::spec-editor==$VER not visible on PyPI yet; skipping uv.lock update"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/claude-lock"
+          cp packages/claude-plugin/pyproject.toml "$RUNNER_TEMP/claude-lock/"
+          (cd "$RUNNER_TEMP/claude-lock" && uv lock --no-config --no-cache)
+          cp "$RUNNER_TEMP/claude-lock/uv.lock" packages/claude-plugin/uv.lock
+      - name: Commit updated Claude plugin uv.lock to main
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          if git diff --quiet -- packages/claude-plugin/uv.lock; then
+            echo "packages/claude-plugin/uv.lock already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packages/claude-plugin/uv.lock
+          git commit -m "chore(claude-plugin): lock spec-editor v$VER [skip ci]"
+          git push origin HEAD:main
+
+  # ===========================================================================
+  # Antigravity Plugin (validate + zip bundle for release/manual upload)
+  # ===========================================================================
+
+  publish-antigravity-plugin:
+    needs: [ci-gate, memory-budget, publish-pypi]
+    if: github.event.inputs.publish_antigravity_plugin != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Antigravity plugin version and pin
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          ver = Path("VERSION").read_text().strip()
+          plugin = json.loads(Path("packages/antigravity-plugin/plugin.json").read_text())
+          assert plugin["version"] == ver, f"plugin.json version {plugin['version']} != {ver}"
+          mcp = json.loads(Path("packages/antigravity-plugin/mcp_config.json").read_text())
+          args = mcp["mcpServers"]["spec-editor"]["args"]
+          assert f"spec-editor=={ver}" in args, f"Expected spec-editor=={ver} in {args}"
+          PY
+      - name: Package Antigravity plugin zip
+        run: |
+          set -euo pipefail
+          VER="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist-antigravity
+          (cd packages/antigravity-plugin && zip -r "$GITHUB_WORKSPACE/dist-antigravity/spec-editor-antigravity-plugin-${VER}.zip" . -x "*.DS_Store")
+      - name: Upload Antigravity plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-plugin-zip
+          path: dist-antigravity/spec-editor-antigravity-plugin-*.zip
+          if-no-files-found: error
+      - name: Write Antigravity publish summary
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          {
+            echo "### Antigravity Plugin"
+            echo "- Built \`spec-editor-antigravity-plugin-${VER}.zip\` and attached as workflow/release artifact."
+            echo "- Submit or update via Google Antigravity Plugin Form: https://forms.gle/2EX5RFYPoJe1UgxR9"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ===========================================================================
   # JetBrains Marketplace
   # ===========================================================================
 
   publish-jetbrains:
     needs: [ci-gate, memory-budget]
-    if: github.event.inputs.publish_jetbrains == 'true'
+    if: github.event.inputs.publish_jetbrains != 'false'
     runs-on: ubuntu-latest
     environment: jetbrains-marketplace
     steps:
@@ -198,7 +358,13 @@ jobs:
         working-directory: packages/jetbrains-extension
         env:
           JETBRAINS_TOKEN: ${{ secrets.JETBRAINS_TOKEN }}
-        run: ./gradlew publishPlugin --no-daemon
+        run: |
+          ./gradlew buildPlugin --no-daemon
+          if [ -z "$JETBRAINS_TOKEN" ]; then
+            echo "::warning::JETBRAINS_TOKEN secret is not configured; skipping JetBrains Marketplace publish"
+            exit 0
+          fi
+          ./gradlew publishPlugin --no-daemon
 
   # ===========================================================================
   # ZED Extension Registry
@@ -230,7 +396,16 @@ jobs:
   # ===========================================================================
 
   github-release:
-    needs: [ci-gate, memory-budget, publish-pypi, publish-vscode, publish-jetbrains, publish-zed]
+    needs:
+      - ci-gate
+      - memory-budget
+      - publish-pypi
+      - publish-vscode
+      - publish-dsh-plugin
+      - publish-claude-plugin
+      - publish-antigravity-plugin
+      - publish-jetbrains
+      - publish-zed
     if: always() && !cancelled() && needs.ci-gate.result == 'success' && needs.memory-budget.result == 'success' && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions:
@@ -240,10 +415,23 @@ jobs:
       - name: Get version
         id: version
         run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+      - name: Download VSCode VSIX asset
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: vscode-vsix
+          path: release-assets
+      - name: Download Antigravity plugin zip asset
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: antigravity-plugin-zip
+          path: release-assets
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "v${{ steps.version.outputs.version }}"
+          files: release-assets/*
           body: |
             ## Spec Editor v${{ steps.version.outputs.version }}
 
@@ -252,10 +440,13 @@ jobs:
             pip install spec-editor==${{ steps.version.outputs.version }}
             ```
 
-            ### Extensions
-            - VSCode: install from [Marketplace](https://marketplace.visualstudio.com/items?itemName=spec-editor.spec-editor-vscode)
-            - ZED: configure context_server in settings.json
-            - JetBrains: install from [Marketplace](https://plugins.jetbrains.com/plugin/spec-editor)
+            ### Extensions & Agent Plugins
+            - **VSCode**: install from [Marketplace](https://marketplace.visualstudio.com/items?itemName=spec-editor.spec-editor-vscode) or attach `.vsix` asset
+            - **DeepSeek Harness (dsh)**: `dsh plugin install npm:dsh-plugin-spec-editor`
+            - **Claude Code**: install from `packages/claude-plugin` (`spec-editor==${{ steps.version.outputs.version }}`)
+            - **Antigravity**: install from `packages/antigravity-plugin` or attached zip asset
+            - **JetBrains**: install from [Marketplace](https://plugins.jetbrains.com/plugin/spec-editor)
+            - **ZED**: configure `context_server` in `settings.json`
 
             ### Changes
             See [CHANGELOG.md](https://github.com/spec-editor/spec-editor/blob/main/CHANGELOG.md)
