@@ -9,6 +9,7 @@
   <a href="tests/"><img src="https://img.shields.io/badge/tests-9000+-green.svg" alt="9000+ tests"></a>
   <a href="#vs-code-extension"><img src="https://img.shields.io/badge/VS_Code-extension-blue.svg" alt="VS Code extension"></a>
   <a href="#web-ui"><img src="https://img.shields.io/badge/Web_UI-included-green.svg" alt="Web UI"></a>
+  <a href="#deepseek-harness-plugin"><img src="https://img.shields.io/badge/DeepSeek_Harness-plugin-blue.svg" alt="DeepSeek Harness plugin"></a>
 </p>
 
 <p align="center">
@@ -697,6 +698,26 @@ and files over 256 KiB in `.claude-plugin/`, `.mcp.json` and the declared
 skills folder. Exactly 256 KiB is allowed. It prints findings and exits
 non-zero if any are found, or exits 0 with no findings. It does not install
 or fetch anything.
+
+---
+
+## DeepSeek Harness Plugin
+
+Spec Editor also includes a plugin bundle for [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) in [`packages/dsh-plugin/`](packages/dsh-plugin/README.md) (`dsh-plugin-spec-editor`), bundling the `@deepseek-ai/dsh-mcp-client` bridge together with the `write-source` and `check-traceability` skills.
+
+**Install the full bundle into a `dsh` profile:**
+
+```bash
+dsh plugin --profile desktop add /path/to/spec-editor/packages/dsh-plugin
+```
+
+**Or install MCP client configuration directly via the CLI:**
+
+```bash
+spec-editor mcp install --client deepseek-harness -p /path/to/your/project
+```
+
+See [`packages/dsh-plugin/README.md`](packages/dsh-plugin/README.md) for `cordis.patch.yml` / Streamable HTTP options, and [`packages/antigravity-plugin/README.md`](packages/antigravity-plugin/README.md) for the sibling Antigravity plugin bundle.
 
 ---
 

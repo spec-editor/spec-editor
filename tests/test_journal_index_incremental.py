@@ -3,6 +3,8 @@
 import json
 import time
 
+import pytest
+
 from src.journal import index as idx
 from src.journal import store
 from src.tracing import implements_module, verifies
@@ -91,6 +93,7 @@ def test_daily_files_are_indexed_independently(tmp_path):
     )
 
 
+@pytest.mark.perf
 def test_cold_build_timing(tmp_path):
     jd = tmp_path / "journal"
     jd.mkdir()

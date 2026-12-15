@@ -119,7 +119,10 @@ testpaths = ["tests", "plugins/*/tests"]
 addopts = "-v --tb=short --dist loadgroup -m 'not slow'"
 # @implements REQ-151: slow tests (the 856k-event memory budget) are deselected by default;
 # the release check runs them with `pytest -m slow`.
-markers = ["slow: long-running tests excluded from the default run, run by the release check"]
+markers = [
+    "slow: long-running tests excluded from the default run, run by the release check",
+    "perf: strict wall-clock latency/throughput benchmarks skipped on shared GitHub CI runners",
+]
 
 # ── Parallel execution (pytest-xdist) ──
 # Run: pytest -n auto          (one worker per CPU core)

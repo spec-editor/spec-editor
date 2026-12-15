@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Spec Editor">
+  <defs>
+    <linearGradient id="se-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="se-accent" x1="32" y1="32" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="104" height="104" rx="24" fill="url(#se-bg)" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="2"/>
+  <path d="M40 42 L64 42 L86 64 L64 86 L40 86" fill="none" stroke="url(#se-accent)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M40 64 L86 64" fill="none" stroke="#94A3B8" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="40" cy="42" r="7.5" fill="#F8FAFC" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="40" cy="64" r="6.5" fill="#F8FAFC" stroke="#818CF8" stroke-width="3"/>
+  <circle cx="40" cy="86" r="7.5" fill="#F8FAFC" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="86" cy="64" r="8.5" fill="#38BDF8" stroke="#F8FAFC" stroke-width="3"/>
+</svg>

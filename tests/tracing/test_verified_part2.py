@@ -141,6 +141,7 @@ def test_append_op_event_refuses_empty_operation(tmp_path):
         conn.close()
 
 
+@pytest.mark.perf
 @verifies("COM-842.append_op_event", note="a burst of 100k op events lands in")
 def test_op_burst_lands_in_own_store_without_delaying_journal(
     monkeypatch, tmp_path, _in_model
@@ -172,6 +173,7 @@ def test_op_burst_lands_in_own_store_without_delaying_journal(
     conn.close()
 
 
+@pytest.mark.perf
 @verifies("COM-842.append_op_event", note="while runtime/op_events.db is")
 def test_op_burst_on_stalled_store_loses_only_op_events(
     monkeypatch, tmp_path, _in_model, _writer_retry_boundary
@@ -729,6 +731,7 @@ def test_counting_ignores_foreign_op_events(monkeypatch, tmp_path, _in_model, co
     assert _own_op_rows(tmp_path, "foreign") == 1
 
 
+@pytest.mark.perf
 @verifies("COM-1059", note="a burst of 100k op events is written in batches by")
 def test_op_event_burst_journal_latency(monkeypatch, tmp_path, _in_model):
     """

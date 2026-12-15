@@ -30,7 +30,6 @@ import re
 import shlex
 import sys
 import time
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 

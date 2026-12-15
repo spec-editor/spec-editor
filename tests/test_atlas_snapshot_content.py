@@ -56,6 +56,7 @@ def test_atlas_snapshot_etag_304_cache_per_revision(parts):
     assert atlas_snapshot.snapshot_bytes(storage, methodology, path)[0] != rev
 
 
+@pytest.mark.perf
 def test_atlas_snapshot_performance_cached_under_50ms(parts):
     atlas_snapshot.snapshot_bytes(*parts)
     start = time.perf_counter()

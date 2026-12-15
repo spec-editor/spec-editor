@@ -1,14 +1,20 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "spec-editor",
+  "displayName": "Spec Editor",
   "version": "2.0.0",
-  "description": "Specification-driven development: read, write, and trace the project model from Antigravity over MCP.",
+  "description": "Active memory layer for AI coding over MCP: reverse-engineer requirements from existing code, evolve structured specs, and verify @implements traceability.",
+  "logo": "assets/logo.svg",
+  "license": "Apache-2.0",
+  "suggestedPrompts": [
+    "Reverse-engineer requirements and architecture components from this codebase into the Spec Editor model",
+    "Summarize the current Spec Editor project model and highlight any open gaps or pending tasks",
+    "Check traceability between requirements, architecture components, and source code"
+  ],
   "author": {
     "name": "Spec Editor Team",
     "url": "https://github.com/spec-editor"
   },
   "homepage": "https://github.com/spec-editor/spec-editor",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/spec-editor/spec-editor"
-  }
+  "repository": "https://github.com/spec-editor/spec-editor"
 }

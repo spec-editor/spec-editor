@@ -665,6 +665,7 @@ class TestRunMetricsFold:
         # constant per event, independent of the 5 accumulated records
         assert 1 <= len(calls) < 5
 
+    @pytest.mark.perf
     def test_run_metrics_fold_tail_time(self) -> None:
         import time
 
@@ -681,6 +682,7 @@ class TestRunMetricsFold:
         apply(proj, tail, state)
         assert time.monotonic() - start < 5.0
 
+    @pytest.mark.perf
     def test_run_metrics_startup_journal_fold_time(self) -> None:
         import time
 
