@@ -915,7 +915,7 @@ def _refused_reengineer(project: Path, monkeypatch, started, cancel_failures=0):
     real = system_tools.handle_system_command
     if not commercial_plugin_present():
         real = _stand_in_queue(project)
-    left = {"cancel": cancel_failures}
+    left = {"cancel": cancel_failures, "refused": False}
     queued: list[str] = []
 
     def routed(arguments, storage=None):
@@ -923,11 +923,13 @@ def _refused_reengineer(project: Path, monkeypatch, started, cancel_failures=0):
         if command == "worker_start":
             return dict(started)
         if command == "list_tasks":
-            try:  # the loop's own start check journals config/start-refused
-                refuse_unloadable_config(project, process="execution_loop")
-            except ConfigRefusedError:
-                pass
-            drain_op_events()
+            if not left["refused"]:
+                left["refused"] = True
+                try:  # the loop's own start check journals config/start-refused once
+                    refuse_unloadable_config(project, process="execution_loop")
+                except ConfigRefusedError:
+                    pass
+                drain_op_events(timeout=5.0)
         if command == "cancel_task" and left["cancel"]:
             left["cancel"] -= 1
             return {"status": "error", "message": "queue busy"}

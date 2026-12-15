@@ -423,8 +423,11 @@ def test_kind_filtered_reads_over_100000_events(tmp_path, monkeypatch):
     )
     decoded = []
     reads = []
+    real_read_events = reader_module.read_events
 
     def fake_read_events(project_path, **filters):
+        if Path(project_path).resolve() != tmp_path.resolve():
+            return real_read_events(project_path, **filters)
         reads.append(filters)
         kinds = set(filters["kinds"])
         rows = [e for e in stored if e.kind in kinds]

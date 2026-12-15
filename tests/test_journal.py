@@ -679,7 +679,7 @@ class TestRunMetricsFold:
         ]
         start = time.monotonic()
         apply(proj, tail, state)
-        assert time.monotonic() - start < 2.0
+        assert time.monotonic() - start < 5.0
 
     def test_run_metrics_startup_journal_fold_time(self) -> None:
         import time

@@ -1367,16 +1367,15 @@ def _wait_for_task(path: str, task_id: str, as_json: bool) -> dict[str, Any]:
     journalled ``config/start-refused`` or when the contour is not up within
     the start bound.
     """
-    from datetime import datetime
-
     from src.agents.open_core_analysis import report_reengineer_phase_progress
+    from src.journal.models import now_ts
     from src.journal.reader import JournalReader
 
     def emit(line: str) -> None:
         click.echo(line, err=as_json)
 
     began = time.monotonic()
-    since = datetime.now(UTC).isoformat()
+    since = now_ts()
     active_phase = ""
     phase_min_seq = 0
     saw_journal_phase = False

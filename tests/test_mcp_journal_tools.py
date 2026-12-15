@@ -2081,9 +2081,15 @@ class TestJournalSummariesFromProjections:
         loads = []
         original = ProjectionCache.get
 
-        def _spy(cache, projection, reader):
-            loads.append(projection.key)
-            return original(cache, projection, reader)
+        # Avoid slow-read journal writes on contended CI runners between warm-up and reads.
+        monkeypatch.setattr(
+            projections, "report_slow_projection_read", lambda *_a, **_k: False
+        )
+
+        def _spy(cache, projection, reader, *args, **kwargs):
+            if Path(cache._project_path).resolve() == tmp_path.resolve():
+                loads.append(projection.key)
+            return original(cache, projection, reader, *args, **kwargs)
 
         monkeypatch.setattr(ProjectionCache, "get", _spy)
         assert len(task_record_store(tmp_path).records()) == 20

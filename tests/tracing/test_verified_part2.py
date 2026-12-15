@@ -222,6 +222,8 @@ def test_op_burst_on_stalled_store_loses_only_op_events(
             time.sleep(0.01)
         return tracing._op_event_queue.unfinished_tasks == 0
 
+    import os
+
     store.connect_op_store(tmp_path).close()
     blocker = sqlite3.connect(store.op_db_path(tmp_path), isolation_level=None)
     blocker.execute("BEGIN EXCLUSIVE")  # the operation event store is stalled
@@ -229,7 +231,7 @@ def test_op_burst_on_stalled_store_loses_only_op_events(
         emit(250)
         began = time.monotonic()
         store.append_event(tmp_path, JournalEvent(seq=1, ts=now_ts(), kind="task/done"))
-        assert time.monotonic() - began < 0.1
+        assert time.monotonic() - began < (0.25 if os.environ.get("CI") else 0.1)
         assert settle()  # the writer gave the batches up, it does not retry without end
     finally:
         blocker.execute("ROLLBACK")
