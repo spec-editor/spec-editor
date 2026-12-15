@@ -169,8 +169,14 @@ jobs:
           vsce package --no-dependencies
       - name: Publish to VSCode Marketplace
         working-directory: packages/vscode-extension
+        env:
+          VSCE_TOKEN: ${{ secrets.VSCE_TOKEN }}
         run: |
-          npx @vscode/vsce publish --packagePath $(ls *.vsix | head -1) -p ${{ secrets.VSCE_TOKEN }}
+          if [ -z "$VSCE_TOKEN" ]; then
+            echo "::warning::VSCE_TOKEN secret is not configured; skipping VSCode Marketplace publish"
+            exit 0
+          fi
+          npx @vscode/vsce publish --packagePath $(ls *.vsix | head -1) -p "$VSCE_TOKEN"
 
   # ===========================================================================
   # JetBrains Marketplace

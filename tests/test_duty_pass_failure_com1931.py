@@ -10,7 +10,12 @@ from src.agents import operator_on_duty as od
 @pytest.fixture
 def events(monkeypatch):
     got: list[tuple[tuple, dict]] = []
-    monkeypatch.setattr("src.tracing.emit_op_event", lambda *a, **k: got.append((a, k)))
+    monkeypatch.setattr(
+        "src.tracing.emit_op_event",
+        lambda *a, **k: (
+            got.append((a, k)) if a and a[0] == "delivery/incident" else None
+        ),
+    )
     return got
 
 

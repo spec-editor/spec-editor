@@ -20,6 +20,7 @@ implements_module("COM-1384", "COM-1340", "COM-602")
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_PKG = "spec_editor" if os.environ.get("SPEC_EDITOR_ACCEPTANCE_INSTALLED") else "src"
 
 
 @pytest.fixture
@@ -46,7 +47,7 @@ def installation(tmp_path):
         [
             sys.executable,
             "-m",
-            "src.main",
+            f"{_PKG}.main",
             "init",
             "-p",
             str(project),
@@ -85,7 +86,7 @@ def test_new_project_from_zero_stdio_restart_and_registry(installation):
     ]
     for _ in range(2):
         result = subprocess.run(
-            [sys.executable, "-m", "src.main", "mcp", "-p", str(project)],
+            [sys.executable, "-m", f"{_PKG}.main", "mcp", "-p", str(project)],
             input="".join(json.dumps(request) + "\n" for request in requests),
             cwd=outside,
             env=env,
@@ -116,7 +117,7 @@ def test_new_project_from_zero_stdio_restart_and_registry(installation):
                 ), agent
         assert "JournalContinuityError" not in result.stderr
     result = subprocess.run(
-        [sys.executable, "-m", "src.main", "validate", "-p", str(project)],
+        [sys.executable, "-m", f"{_PKG}.main", "validate", "-p", str(project)],
         cwd=outside,
         env=env,
         capture_output=True,
@@ -176,7 +177,7 @@ def test_new_project_from_zero_ui_command_free_port(installation, tmp_path):
                     [
                         sys.executable,
                         "-m",
-                        "src.main",
+                        f"{_PKG}.main",
                         "ui",
                         "--no-open",
                         "-p",
@@ -289,11 +290,11 @@ with run_context(project_path=str(project), agent=role, run_id='fresh-agent-task
     result = asyncio.run(agent.run('Complete the test task.'))
 assert result.content == 'task completed', result
 print('agent-task-ok')
-"""
+""".replace("from src.", f"from {_PKG}.")
     server_args = ["-p", str(project), "--transport", "http", "--port", str(port)]
     with (tmp_path / "mcp.log").open("w+") as output:
         server = subprocess.Popen(
-            [sys.executable, "-m", "src.main", "mcp", *server_args],
+            [sys.executable, "-m", f"{_PKG}.main", "mcp", *server_args],
             cwd=outside,
             env=env,
             stdout=output,

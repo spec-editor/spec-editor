@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "spec-editor",
   "displayName": "Spec Editor",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Active memory layer for AI coding over MCP: reverse-engineer requirements from existing code, evolve structured specs, and verify @implements traceability.",
   "logo": "assets/logo.svg",
   "license": "Apache-2.0",

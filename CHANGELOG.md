@@ -2,6 +2,15 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.0.2] — 2026-12-15
+
+Patch release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), fixing installed-wheel acceptance verification, CI test isolation, and release workflow token guards.
+
+### Fixed
+- Resolve installed `spec_editor` package namespace cleanly inside `tests/test_new_project_from_zero.py` when `SPEC_EDITOR_ACCEPTANCE_INSTALLED=1`.
+- Filter background `op/finished` events in `tests/test_duty_pass_failure_com1931.py`.
+- Skip VS Code Marketplace upload with a warning when `VSCE_TOKEN` is unset in `.github/workflows/release.yml`.
+
 ## [2.0.1] — 2026-12-15
 
 Maintenance release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), adding Antigravity and DeepSeek Harness integrations, Claude Code directory metadata, and CI stabilization.

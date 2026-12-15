@@ -1,6 +1,6 @@
 {
   "name": "@spec-editor/web",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "Spec Editor web UI shell",
   "type": "module",
