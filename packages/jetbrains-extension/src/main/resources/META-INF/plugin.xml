@@ -2,7 +2,7 @@
     <id>com.speceditor</id>
     <name>Spec Editor</name>
     <!-- @implements COM-613 -->
-    <version>2.0.0</version>
+    <version>2.0.1</version>
     <vendor url="https://github.com/spec-editor/spec-editor">Spec Editor Team</vendor>
 
     <description><![CDATA[

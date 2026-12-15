@@ -9,7 +9,7 @@
         command: uvx
         args:
           - --from
-          - spec-editor==2.0
+          - spec-editor==2.0.1
           - spec-editor
           - mcp
           - -p

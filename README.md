@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/demo.gif">▶ Watch the demo (GIF)</a>
+  <a href="https://spec-editor.com/demos/">▶ Watch the screencasts (with voiceover)</a>
 </p>
 
 <!-- @implements COM-2053 -->

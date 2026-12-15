@@ -2,6 +2,18 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.0.1] — 2026-12-15
+
+Maintenance release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), adding Antigravity and DeepSeek Harness integrations, Claude Code directory metadata, and CI stabilization.
+
+### Added
+- Added Antigravity (`packages/antigravity-plugin/`) and DeepSeek Harness (`packages/dsh-plugin/`) plugin bundles plus `spec-editor mcp install --client antigravity|deepseek-harness` adapters.
+- Prepared Claude Code plugin directory metadata and 512×512 icon (`assets/icon.png`), plus Antigravity Marketplace bundle logo (`assets/logo.svg`), `displayName`, and `suggestedPrompts`.
+
+### Changed & Fixed
+- Stabilized GitHub Actions CI isolation, timeouts, and burst bounds; gated strict wall-clock timing benchmarks behind `@pytest.mark.perf`.
+- Removed outdated `docs/demo.gif` and legacy GitHub Pages configuration.
+
 ## [2.0] — 2026-12-08
 
 <!-- @implements COM-613 -->

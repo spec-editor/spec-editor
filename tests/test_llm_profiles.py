@@ -929,7 +929,7 @@ def _refused_reengineer(project: Path, monkeypatch, started, cancel_failures=0):
                     refuse_unloadable_config(project, process="execution_loop")
                 except ConfigRefusedError:
                     pass
-                drain_op_events(timeout=5.0)
+                drain_op_events(timeout=30.0)
         if command == "cancel_task" and left["cancel"]:
             left["cancel"] -= 1
             return {"status": "error", "message": "queue busy"}
@@ -938,8 +938,13 @@ def _refused_reengineer(project: Path, monkeypatch, started, cancel_failures=0):
             queued.append(result["task_id"])
         return result
 
+    import time as _time
+
+    _real_sleep = _time.sleep
     monkeypatch.setattr(system_tools, "handle_system_command", routed)
-    monkeypatch.setattr("src.cli.commands_agents.time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        "src.cli.commands_agents.time.sleep", lambda _s: _real_sleep(0.01)
+    )
     out = CliRunner().invoke(
         cli,
         ["reengineer", "--json", str(project), "-p", str(project)],

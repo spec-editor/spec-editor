@@ -1,5 +1,6 @@
 {
   "name": "spec-editor",
+  "description": "Spec Editor official plugin marketplace — active memory layer for requirements, architecture, and @implements code traceability over MCP.",
   "owner": {
     "name": "Spec Editor Team"
   },

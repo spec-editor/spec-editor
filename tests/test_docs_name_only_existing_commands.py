@@ -201,43 +201,47 @@ def test_readme_wording(monkeypatch):
 @verifies("COM-613", note="public version metadata and the top changelog agree.")
 def test_public_release_versions():
     """"""
-    assert (ROOT / "VERSION").read_text().strip() == "2.0"
+    expected = (ROOT / "VERSION").read_text().strip()
+    assert expected
+    semver = f"{expected}.0" if len(expected.split(".")) == 2 else expected
     assert (
         tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-        == "2.0"
+        == expected
     )
     for package in ("frontend", "web", "vscode-extension"):
         assert (
             json.loads((ROOT / f"packages/{package}/package.json").read_text())[
                 "version"
             ]
-            == "2.0.0"
+            == semver
         )
     zed = ROOT / "packages/zed-extension"
-    assert tomllib.loads((zed / "extension.toml").read_text())["version"] == "2.0.0"
+    assert tomllib.loads((zed / "extension.toml").read_text())["version"] == semver
     assert (
-        tomllib.loads((zed / "Cargo.toml").read_text())["package"]["version"] == "2.0.0"
+        tomllib.loads((zed / "Cargo.toml").read_text())["package"]["version"] == semver
     )
     locked = tomllib.loads((zed / "Cargo.lock").read_text())["package"]
     assert (
-        next(p["version"] for p in locked if p["name"] == "spec-editor-zed") == "2.0.0"
+        next(p["version"] for p in locked if p["name"] == "spec-editor-zed") == semver
     )
     jetbrains = ROOT / "packages/jetbrains-extension"
     assert re.search(
-        r'^version = "2\.0\.0"$', (jetbrains / "build.gradle.kts").read_text(), re.M
+        rf'^version = "{re.escape(semver)}"$',
+        (jetbrains / "build.gradle.kts").read_text(),
+        re.M,
     )
     assert (
-        "pluginVersion=2.0.0"
+        f"pluginVersion={semver}"
         in (jetbrains / "gradle.properties").read_text().splitlines()
     )
     assert (
         ElementTree.parse(
             jetbrains / "src/main/resources/META-INF/plugin.xml"
         ).findtext("version")
-        == "2.0.0"
+        == semver
     )
     changelog = (ROOT / "CHANGELOG.md").read_text()
-    assert re.findall(r"^## \[([^]]+)\]", changelog, re.M)[0] == "2.0"
+    assert re.findall(r"^## \[([^]]+)\]", changelog, re.M)[0] == expected
     for doc in [*DOCS, "docs/ARCHITECTURE.md", "docs/FAQ.md"]:
         assert not re.search(r"(?<![\d.])2\.3(?!\d)", (ROOT / doc).read_text()), doc
 

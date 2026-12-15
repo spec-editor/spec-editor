@@ -1,0 +1,24 @@
+# Voice-over of screencast 2, traceability gaps (REQ-284).
+voice: en-US-AndrewMultilingualNeural
+model: edge-tts
+music: null
+
+lines:
+  - caption: "Traces: find missing links, code and tests"
+    say: "Traces finds missing links, code, and tests across the project."
+  - caption: "Stacked bars: open the missing-link segment to list its elements"
+    say: "Each bar breaks an aspect down; open the missing-link segment."
+  - caption: "Elements that lack a link in this aspect"
+    say: "Here are the elements that lack a link in this aspect."
+  - caption: "Inspect the core requirements in Traces"
+    say: "Now inspect the core requirements in Traces."
+  - caption: "Requirements missing implementation or tests"
+    say: "Filter straight to requirements missing implementation or tests."
+  - caption: "The trace score counts the uncovered links and points"
+    say: "The trace score counts every uncovered link and point."
+  - caption: "Only gaps: show the elements that need work"
+    say: "Toggle Only gaps to show just the elements that need work."
+  - caption: "Open gap DS-001 to inspect the element needing work"
+    say: "Open the first gap to inspect what is missing."
+  - caption: "Element DS-001: the requirement to carry through to code and tests"
+    say: "Now you have the exact requirement to carry through to code and tests."

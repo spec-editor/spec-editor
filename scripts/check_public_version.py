@@ -25,13 +25,14 @@ REMOVED = re.compile(r"spec-editor\s+(analyze|drain|hold|release|slots)\b")
 
 def violations() -> list[str]:
     found: list[str] = []
-    if (ROOT / "VERSION").read_text().strip() != "2.0":
-        found.append("VERSION is not 2.0")
+    expected = (ROOT / "VERSION").read_text().strip()
+    if not expected:
+        found.append("VERSION is empty")
     pyproject = (ROOT / "pyproject.toml").read_text()
     match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
     if match:
-        if match.group(1) != "2.0":
-            found.append("pyproject.toml version is not 2.0")
+        if expected and match.group(1) != expected:
+            found.append(f"pyproject.toml version {match.group(1)!r} != VERSION {expected!r}")
     elif not (
         re.search(r'^dynamic\s*=\s*\[[^\]]*"version"', pyproject, re.M)
         and re.search(r'^version\s*=\s*\{\s*file\s*=\s*"VERSION"\s*\}', pyproject, re.M)

@@ -1,11 +1,14 @@
 {
   "name": "spec-editor",
-  "version": "2.0.0",
-  "description": "Specification-driven development: read, write and trace the project model from Claude Code over MCP.",
+  "version": "2.0.1",
+  "description": "Active memory layer for AI coding over MCP: reverse-engineer requirements from existing code, evolve structured specs, and verify @implements traceability.",
+  "author": {
+    "name": "Spec Editor Team",
+    "url": "https://github.com/spec-editor"
+  },
   "license": "Apache-2.0",
   "homepage": "https://github.com/spec-editor/spec-editor",
   "repository": "https://github.com/spec-editor/spec-editor",
-  "documentation": "https://github.com/spec-editor/spec-editor/blob/main/docs/QUICKSTART.md",
-  "support": "https://github.com/spec-editor/spec-editor/issues",
+  "icon": "./assets/icon.png",
   "skills": "./plugin-skills"
 }
