@@ -233,6 +233,8 @@ jobs:
     needs: [ci-gate, memory-budget, publish-pypi, publish-vscode, publish-jetbrains, publish-zed]
     if: always() && !cancelled() && needs.ci-gate.result == 'success' && needs.memory-budget.result == 'success' && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Get version

@@ -27,6 +27,10 @@ def test_agent_plugins_are_in_sync_and_detect_drift(tmp_path: Path):
     shutil.copytree(REPO_ROOT / ".claude-plugin", tmp_path / ".claude-plugin")
     shutil.copy(REPO_ROOT / ".mcp.json", tmp_path / ".mcp.json")
     shutil.copytree(
+        REPO_ROOT / "packages/claude-plugin",
+        tmp_path / "packages/claude-plugin",
+    )
+    shutil.copytree(
         REPO_ROOT / "packages/antigravity-plugin",
         tmp_path / "packages/antigravity-plugin",
     )
@@ -42,6 +46,16 @@ def test_agent_plugins_are_in_sync_and_detect_drift(tmp_path: Path):
     assert (
         json.loads((tmp_path / ".claude-plugin/plugin.json").read_text())["version"]
         == "2.1.0"
+    )
+    assert (
+        json.loads(
+            (tmp_path / "packages/claude-plugin/.claude-plugin/plugin.json").read_text()
+        )["version"]
+        == "2.1.0"
+    )
+    assert (
+        "spec-editor==2.1"
+        in (tmp_path / "packages/claude-plugin/pyproject.toml").read_text()
     )
     assert (
         json.loads((tmp_path / "packages/antigravity-plugin/plugin.json").read_text())[
@@ -76,6 +90,25 @@ def test_antigravity_and_dsh_plugin_manifests():
     )
     assert "spec-editor" in agy_mcp["mcpServers"]
     assert (REPO_ROOT / "packages/antigravity-plugin/rules/AGENTS.md").is_file()
+
+    claude_dir = REPO_ROOT / "packages/claude-plugin"
+    claude_manifest = json.loads(
+        (claude_dir / ".claude-plugin/plugin.json").read_text()
+    )
+    assert claude_manifest["name"] == "spec-editor"
+    assert claude_manifest["version"]
+    claude_mcp = json.loads((claude_dir / ".mcp.json").read_text())
+    assert claude_mcp["mcpServers"]["spec-editor"]["command"] == "uv"
+    assert "--frozen" in claude_mcp["mcpServers"]["spec-editor"]["args"]
+    for rel in (
+        "server.py",
+        "uv.lock",
+        "pyproject.toml",
+        "LICENSE",
+        "README.md",
+        "assets/icon.png",
+    ):
+        assert (claude_dir / rel).is_file(), rel
 
     dsh_pkg = json.loads((REPO_ROOT / "packages/dsh-plugin/package.json").read_text())
     assert dsh_pkg["name"] == "dsh-plugin-spec-editor"

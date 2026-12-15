@@ -1,0 +1,7 @@
+[project]
+name = "spec-editor-claude-plugin"
+version = "2.0.2"
+requires-python = ">=3.11, <3.16"
+dependencies = [
+    "spec-editor==2.0.2",
+]

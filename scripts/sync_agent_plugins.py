@@ -3,6 +3,7 @@
 
 Keeps ``plugin-skills/`` and ``VERSION`` as the single source of truth for:
 - Root Claude Code plugin (``.claude-plugin/plugin.json``, ``.mcp.json``)
+- Directory Claude Code plugin (``packages/claude-plugin/``)
 - Antigravity plugin (``packages/antigravity-plugin/``)
 - DeepSeek Harness plugin (``packages/dsh-plugin/``)
 
@@ -64,7 +65,9 @@ def _sync_bytes(path: Path, data: bytes, *, check: bool, changed: list[Path]) ->
         path.write_bytes(data)
 
 
-def _sync_skills_dir(src_dir: Path, dst_dir: Path, *, check: bool, changed: list[Path]) -> None:
+def _sync_skills_dir(
+    src_dir: Path, dst_dir: Path, *, check: bool, changed: list[Path]
+) -> None:
     src_files = {
         p.relative_to(src_dir): p.read_bytes()
         for p in sorted(src_dir.rglob("*"))
@@ -89,16 +92,22 @@ def _sync_skills_dir(src_dir: Path, dst_dir: Path, *, check: bool, changed: list
                     parent.rmdir()
 
 
-def _sync_json_version(path: Path, version: str, *, check: bool, changed: list[Path]) -> None:
+def _sync_json_version(
+    path: Path, version: str, *, check: bool, changed: list[Path]
+) -> None:
     if not path.is_file():
         return
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("version") != version:
         data["version"] = version
-        _sync_text(path, json.dumps(data, indent=2) + "\n", check=check, changed=changed)
+        _sync_text(
+            path, json.dumps(data, indent=2) + "\n", check=check, changed=changed
+        )
 
 
-def _sync_mcp_pin(path: Path, pin_version: str, *, check: bool, changed: list[Path]) -> None:
+def _sync_mcp_pin(
+    path: Path, pin_version: str, *, check: bool, changed: list[Path]
+) -> None:
     if not path.is_file():
         return
     text = path.read_text(encoding="utf-8")
@@ -118,14 +127,31 @@ def sync_agent_plugins(project_path: Path, *, check: bool = False) -> SyncResult
         raise FileNotFoundError(f"Canonical skills folder not found: {skills_src}")
 
     for rel_dst in (
+        Path("packages/claude-plugin/skills"),
         Path("packages/antigravity-plugin/skills"),
         Path("packages/dsh-plugin/skills"),
     ):
         _sync_skills_dir(skills_src, project / rel_dst, check=check, changed=changed)
 
     # Claude Code root plugin
-    _sync_json_version(project / ".claude-plugin/plugin.json", semver, check=check, changed=changed)
+    _sync_json_version(
+        project / ".claude-plugin/plugin.json", semver, check=check, changed=changed
+    )
     _sync_mcp_pin(project / ".mcp.json", pin_version, check=check, changed=changed)
+
+    # Claude Code directory plugin (packages/claude-plugin)
+    _sync_json_version(
+        project / "packages/claude-plugin/.claude-plugin/plugin.json",
+        semver,
+        check=check,
+        changed=changed,
+    )
+    _sync_mcp_pin(
+        project / "packages/claude-plugin/pyproject.toml",
+        pin_version,
+        check=check,
+        changed=changed,
+    )
 
     # Antigravity plugin
     agy_manifest = project / "packages/antigravity-plugin/plugin.json"
@@ -133,11 +159,26 @@ def sync_agent_plugins(project_path: Path, *, check: bool = False) -> SyncResult
         agy_data = json.loads(agy_manifest.read_text(encoding="utf-8"))
         if "version" in agy_data and agy_data.get("version") != semver:
             agy_data["version"] = semver
-            _sync_text(agy_manifest, json.dumps(agy_data, indent=2) + "\n", check=check, changed=changed)
-    _sync_mcp_pin(project / "packages/antigravity-plugin/mcp_config.json", pin_version, check=check, changed=changed)
+            _sync_text(
+                agy_manifest,
+                json.dumps(agy_data, indent=2) + "\n",
+                check=check,
+                changed=changed,
+            )
+    _sync_mcp_pin(
+        project / "packages/antigravity-plugin/mcp_config.json",
+        pin_version,
+        check=check,
+        changed=changed,
+    )
 
     # DeepSeek Harness plugin
-    _sync_json_version(project / "packages/dsh-plugin/package.json", semver, check=check, changed=changed)
+    _sync_json_version(
+        project / "packages/dsh-plugin/package.json",
+        semver,
+        check=check,
+        changed=changed,
+    )
     dsh_patch = project / "packages/dsh-plugin/cordis.patch.yml"
     if dsh_patch.is_file():
         text = dsh_patch.read_text(encoding="utf-8")
@@ -150,9 +191,17 @@ def sync_agent_plugins(project_path: Path, *, check: bool = False) -> SyncResult
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sync skills and version pins across agent plugins.")
-    parser.add_argument("--project-path", default=".", help="Repository root (default: .)")
-    parser.add_argument("--check", action="store_true", help="Exit non-zero if any plugin file is out of sync")
+    parser = argparse.ArgumentParser(
+        description="Sync skills and version pins across agent plugins."
+    )
+    parser.add_argument(
+        "--project-path", default=".", help="Repository root (default: .)"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit non-zero if any plugin file is out of sync",
+    )
     args = parser.parse_args(argv)
 
     result = sync_agent_plugins(Path(args.project_path), check=args.check)
