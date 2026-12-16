@@ -26,7 +26,7 @@ use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, task::JoinSet}
 pub type Result<T> = std::result::Result<T, String>;
 
 /// Supported supervised worker process kinds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerKind {
     Agy,
@@ -35,6 +35,7 @@ pub enum WorkerKind {
     Pytest,
     Git,
     PythonHook,
+    #[default]
     Custom,
 }
 
@@ -49,12 +50,6 @@ impl WorkerKind {
             Self::PythonHook => "python_hook",
             Self::Custom => "custom",
         }
-    }
-}
-
-impl Default for WorkerKind {
-    fn default() -> Self {
-        Self::Custom
     }
 }
 
@@ -221,6 +216,7 @@ impl ProjectLoopLock {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&lock_path)
             .map_err(|e| format!("open loop lock {}: {e}", lock_path.display()))?;
 
