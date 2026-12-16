@@ -122,11 +122,7 @@ impl StorageCallResponse {
         Self::err("KeyError", "builtins", message, Map::new())
     }
 
-    fn model_error(
-        error_type: &str,
-        message: impl Into<String>,
-        element_id: Option<&str>,
-    ) -> Self {
+    fn model_error(error_type: &str, message: impl Into<String>, element_id: Option<&str>) -> Self {
         let mut attrs = Map::new();
         if let Some(id) = element_id {
             attrs.insert("element_id".into(), Value::String(id.into()));
@@ -393,10 +389,7 @@ fn render_element_markdown(element: &Map<String, Value>) -> Result<String> {
         }
     }
     let yaml = serde_yaml_ng::to_string(&fm).map_err(|e| e.to_string())?;
-    let content = element
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let content = element.get("content").and_then(Value::as_str).unwrap_or("");
     let mut out = String::with_capacity(yaml.len() + content.len() + 16);
     out.push_str("---\n");
     out.push_str(&yaml);
@@ -438,9 +431,8 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
     }
 
     let args = req.args.as_object();
-    let get_str = |key: &str| -> Option<&str> {
-        args.and_then(|m| m.get(key)).and_then(Value::as_str)
-    };
+    let get_str =
+        |key: &str| -> Option<&str> { args.and_then(|m| m.get(key)).and_then(Value::as_str) };
     let get_usize = |key: &str| -> usize {
         args.and_then(|m| m.get(key))
             .and_then(Value::as_u64)
@@ -466,9 +458,7 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                 Err(e) => return StorageCallResponse::remote_error(e.to_string()),
             };
             let Some(record) = guard.get(element_id) else {
-                return StorageCallResponse::key_error(format!(
-                    "Element '{element_id}' not found"
-                ));
+                return StorageCallResponse::key_error(format!("Element '{element_id}' not found"));
             };
             match record_to_element_json(record) {
                 Ok(val) => StorageCallResponse::ok(val),
@@ -554,10 +544,7 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
 
             let before_hash = if let Some(ref prev) = existing {
                 if let Ok(prev_bytes) = fs::read(&prev.path) {
-                    state
-                        .journal
-                        .put_blob("elements", ".md", &prev_bytes)
-                        .ok()
+                    state.journal.put_blob("elements", ".md", &prev_bytes).ok()
                 } else {
                     Some(prev.file_hash.clone())
                 }
@@ -616,13 +603,11 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                         "after_hash": after_hash,
                     },
                 });
-                match state
-                    .journal_writer
-                    .append_batch(vec![Append {
-                        owner: None,
-                        event,
-                        request_id: None,
-                    }]) {
+                match state.journal_writer.append_batch(vec![Append {
+                    owner: None,
+                    event,
+                    request_id: None,
+                }]) {
                     Ok(_) => {
                         if let Err(e) = model_history::fold(state.journal.as_ref()) {
                             eprintln!("se-server projection fold error: {e}");
@@ -647,9 +632,7 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                 Err(e) => return StorageCallResponse::remote_error(e.to_string()),
             };
             let Some(existing) = index.get(element_id).cloned() else {
-                return StorageCallResponse::key_error(format!(
-                    "Element '{element_id}' not found"
-                ));
+                return StorageCallResponse::key_error(format!("Element '{element_id}' not found"));
             };
             let before_hash = fs::read(&existing.path)
                 .ok()
@@ -984,7 +967,9 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
             let count = index
                 .records()
                 .iter()
-                .filter(|r| r.index_fields.get("aspect").and_then(PyValue::text) == Some(aspect_name))
+                .filter(|r| {
+                    r.index_fields.get("aspect").and_then(PyValue::text) == Some(aspect_name)
+                })
                 .count();
             StorageCallResponse::ok(json!(count))
         }
@@ -1031,11 +1016,7 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
     }
 }
 
-fn allocate_id_locked(
-    index: &ModelIndex,
-    reserved: &mut HashSet<String>,
-    prefix: &str,
-) -> String {
+fn allocate_id_locked(index: &ModelIndex, reserved: &mut HashSet<String>, prefix: &str) -> String {
     let tag = format!("{prefix}-");
     let mut max_num: u64 = 0;
     for id in index.ids().iter().chain(reserved.iter()) {
@@ -1129,11 +1110,7 @@ async fn mcp_handler(
             })),
         ),
         "tools/call" => {
-            let name = req
-                .params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = req
                 .params
                 .get("arguments")
@@ -1184,10 +1161,7 @@ async fn mcp_handler(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned(),
-                        args: arguments
-                            .get("args")
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
+                        args: arguments.get("args").cloned().unwrap_or_else(|| json!({})),
                         token: arguments
                             .get("token")
                             .and_then(Value::as_str)

@@ -70,9 +70,9 @@ jobs:
       # @implements COM-2054 -- every publisher depends on this gate.
       - name: Check release package versions
         run: python scripts/check_release_versions.py
+      - run: python -m pip install -e ".[dev]"
       - name: Check agent plugins are synchronized
         run: python scripts/sync_agent_plugins.py --check
-      - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q -p no:xdist -o addopts= -m slow tests/test_journal_incremental_cache.py
       # @implements COM-609 -- the stand builds the frontend and drives it with
       # Chromium. Dependency order: e2e links e2e-kit, the frontend links e2e.

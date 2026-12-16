@@ -3,7 +3,6 @@
 import json
 import os
 import sys
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -63,7 +62,6 @@ from src.mcp.server_helpers import (
     _query_slowest_operations_sync,
     _read_operator_kpis_sync,
     _ReadCoalescer,
-    _reengineer_step_error_reason,
     _registry_get_sync,
     _run_transcript_get_sync,
     _runtime_summary_sync,

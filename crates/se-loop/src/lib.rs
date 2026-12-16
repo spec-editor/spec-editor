@@ -21,12 +21,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::AsyncWriteExt,
-    process::Command,
-    sync::Semaphore,
-    task::JoinSet,
-};
+use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, task::JoinSet};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -428,7 +423,12 @@ pub async fn invoke_python_boundary(req: &PythonHookRequest) -> Result<PythonHoo
     let output = if let Some(secs) = req.timeout_secs {
         tokio::time::timeout(Duration::from_secs(secs), child.wait_with_output())
             .await
-            .map_err(|_| format!("python boundary '{}' timed out after {secs}s", req.entrypoint))?
+            .map_err(|_| {
+                format!(
+                    "python boundary '{}' timed out after {secs}s",
+                    req.entrypoint
+                )
+            })?
             .map_err(|e| format!("wait python boundary: {e}"))?
     } else {
         child
@@ -490,7 +490,13 @@ async fn prepare_git_worktree(
         .map_err(|e| format!("create worktrees root {}: {e}", worktrees_root.display()))?;
     let safe_id: String = task_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let wt_path = worktrees_root.join(format!("slot-{slot_id}-{safe_id}"));
     if wt_path.exists() {
@@ -637,9 +643,7 @@ async fn execute_claimed_task(
     // 4. Done-gate orchestration (external command or on-demand stateless Python hook).
     let mut done_gate_passed = worker_ok;
     let mut done_gate_error = failed_reason.clone();
-    if worker_ok
-        && let Some(gate) = &task.done_gate
-    {
+    if worker_ok && let Some(gate) = &task.done_gate {
         match gate {
             DoneGateSpec::Command { command } => {
                 let mut gate_cmd = command.clone();
@@ -833,10 +837,8 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
                 let task: QueuedTask = match serde_json::from_str(&raw) {
                     Ok(t) => t,
                     Err(_) => {
-                        let _ = fs::rename(
-                            &claimed_path,
-                            queue_dir.join("failed").join(&file_name),
-                        );
+                        let _ =
+                            fs::rename(&claimed_path, queue_dir.join("failed").join(&file_name));
                         drop(permit);
                         continue;
                     }
@@ -861,7 +863,11 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
             }
         }
 
-        if should_drain || (config.exit_when_idle && list_pending_files(&queue_dir.join("pending")).is_empty() && join_set.is_empty()) {
+        if should_drain
+            || (config.exit_when_idle
+                && list_pending_files(&queue_dir.join("pending")).is_empty()
+                && join_set.is_empty())
+        {
             break;
         }
 
@@ -897,10 +903,8 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "se-loop-test-{label}-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("se-loop-test-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
@@ -979,9 +983,7 @@ mod tests {
         let mut cfg = LoopConfig::new(project.clone(), 4);
         cfg.exit_when_idle = true;
         cfg.poll_interval_ms = 10;
-        run_execution_loop_with_config(cfg)
-            .await
-            .expect("loop run");
+        run_execution_loop_with_config(cfg).await.expect("loop run");
 
         for i in 0..8 {
             let receipt_path = queue_dir.join("done").join(format!("task-{i:02}.json"));
