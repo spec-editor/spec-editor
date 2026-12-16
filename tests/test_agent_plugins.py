@@ -31,10 +31,6 @@ def test_agent_plugins_are_in_sync_and_detect_drift(tmp_path: Path):
         tmp_path / "packages/claude-plugin",
     )
     shutil.copytree(
-        REPO_ROOT / "packages/claude-directory-plugin",
-        tmp_path / "packages/claude-directory-plugin",
-    )
-    shutil.copytree(
         REPO_ROOT / "packages/antigravity-plugin",
         tmp_path / "packages/antigravity-plugin",
     )
@@ -54,14 +50,6 @@ def test_agent_plugins_are_in_sync_and_detect_drift(tmp_path: Path):
     assert (
         json.loads(
             (tmp_path / "packages/claude-plugin/.claude-plugin/plugin.json").read_text()
-        )["version"]
-        == "2.1.0"
-    )
-    assert (
-        json.loads(
-            (
-                tmp_path / "packages/claude-directory-plugin/.claude-plugin/plugin.json"
-            ).read_text()
         )["version"]
         == "2.1.0"
     )
@@ -121,31 +109,6 @@ def test_antigravity_and_dsh_plugin_manifests():
         "assets/icon.png",
     ):
         assert (claude_dir / rel).is_file(), rel
-
-    claude_community = REPO_ROOT / "packages/claude-directory-plugin"
-    community_manifest = json.loads(
-        (claude_community / ".claude-plugin/plugin.json").read_text()
-    )
-    assert community_manifest["name"] == "spec-editor"
-    assert community_manifest["license"] == "Apache-2.0"
-    assert community_manifest["icon"] == "./.claude-plugin/icon.png"
-    assert community_manifest["version"]
-    for rel in (
-        ".claude-plugin/icon.png",
-        "LICENSE",
-        "README.md",
-        "skills/write-source/SKILL.md",
-        "skills/check-traceability/SKILL.md",
-    ):
-        assert (claude_community / rel).is_file(), rel
-    for forbidden in (".mcp.json", "server.py", "pyproject.toml", "uv.lock"):
-        assert not (claude_community / forbidden).exists(), forbidden
-    non_image_bytes = sum(
-        p.stat().st_size
-        for p in claude_community.rglob("*")
-        if p.is_file() and p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico"}
-    )
-    assert non_image_bytes < 500 * 1024
 
     dsh_pkg = json.loads((REPO_ROOT / "packages/dsh-plugin/package.json").read_text())
     assert dsh_pkg["name"] == "dsh-plugin-spec-editor"

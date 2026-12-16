@@ -4,7 +4,6 @@
 Keeps ``plugin-skills/`` and ``VERSION`` as the single source of truth for:
 - Root Claude Code plugin (``.claude-plugin/plugin.json``, ``.mcp.json``)
 - Directory Claude Code plugin (``packages/claude-plugin/``)
-- Community Directory Claude Code plugin (``packages/claude-directory-plugin/``)
 - Antigravity plugin (``packages/antigravity-plugin/``)
 - DeepSeek Harness plugin (``packages/dsh-plugin/``)
 
@@ -129,7 +128,6 @@ def sync_agent_plugins(project_path: Path, *, check: bool = False) -> SyncResult
 
     for rel_dst in (
         Path("packages/claude-plugin/skills"),
-        Path("packages/claude-directory-plugin/skills"),
         Path("packages/antigravity-plugin/skills"),
         Path("packages/dsh-plugin/skills"),
     ):
@@ -151,14 +149,6 @@ def sync_agent_plugins(project_path: Path, *, check: bool = False) -> SyncResult
     _sync_mcp_pin(
         project / "packages/claude-plugin/pyproject.toml",
         pin_version,
-        check=check,
-        changed=changed,
-    )
-
-    # Claude Code community directory plugin (packages/claude-directory-plugin)
-    _sync_json_version(
-        project / "packages/claude-directory-plugin/.claude-plugin/plugin.json",
-        semver,
         check=check,
         changed=changed,
     )
