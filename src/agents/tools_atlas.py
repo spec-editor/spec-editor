@@ -81,7 +81,7 @@ def _guard(
     changed after ``expected``; a write elsewhere does not refuse."""
     if not hasattr(storage, "apply_with_revision"):
         return _refusal("unsupported", "storage has no revision support")
-    current = _revisioned(storage).current_revision()
+    current = _revisioned(storage).model_revision()
     if expected != current:
         changed = _revisioned(storage).changed_since(expected, touched or [])
         if changed:
@@ -100,9 +100,7 @@ async def atlas_allocate_id_tool(
         new_id = storage.allocate_id(_type_id_prefix(storage, aspect, element_type))
     except Exception as exc:
         return _refusal("allocate_failed", str(exc))
-    revision = (
-        storage.current_revision() if hasattr(storage, "current_revision") else ""
-    )
+    revision = storage.model_revision() if hasattr(storage, "model_revision") else ""
     return {"status": "ok", "id": new_id, "revision": revision}
 
 

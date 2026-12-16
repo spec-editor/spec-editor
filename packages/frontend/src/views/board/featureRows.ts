@@ -2,8 +2,10 @@
  * views/board/featureRows.ts — the feature-level row model of the
  * Delivery «Features» tab, built from the same rows as the Board cards.
  *
+ * @implements CON-170 — drop elements without a source, read source_kind, show approved feature sources only.
  * @implements CON-171 — stage of the least advanced element, progress N of M, where now, waits for.
- * @implements CON-173 — Show / Type / search filters and the Done today fold.
+ * @implements CON-173 — Show / Type / search filters, source-kind tabs, milestone alignment and the Done today fold.
+ * @implements CON-173.filter_delivery_sources
  * @implements CON-174 — sources that are not approved sit in the Backlog.
  */
 import { whereNowLabel } from "./DeliveryBoard";
@@ -42,7 +44,16 @@ export interface FeatureSourceRow {
   /** Optional source tags and explicit release/milestone label for screen grouping. */
   tags?: string[] | null;
   release?: string | null;
+  /** Optional element type and milestone membership (SRC-1257 / COM-3041). */
+  element_type?: string | null;
+  milestone?: string | null;
+  milestones?: string[] | null;
+  /** CON-170: source kind supplied by delivery_board (feature, bug, technical, check). */
+  source_kind?: string | null;
 }
+
+export const SOURCE_KINDS = ["feature", "bug", "technical", "check"] as const;
+export type SourceKind = (typeof SOURCE_KINDS)[number];
 
 export const STAGES = ["Analysis", "Planned", "Coding", "Testing", "Tested", "Release", "Done"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -79,7 +90,8 @@ export interface FeatureElement {
 export interface FeatureRow {
   id: string;
   title: string;
-  type: "feature" | "bug";
+  type: SourceKind;
+  sourceKind: SourceKind;
   stage: Stage;
   confirmed: number;
   /** Tested target elements, counted apart from confirmed. */
@@ -102,6 +114,8 @@ export interface FeatureRow {
   usage: Usage | null;
   /** Derived release group label (e.g. "Release 2.0", "Release 2.0.1", "Next version"), or null. */
   release: string | null;
+  /** Optional milestone ids including this source (SRC-1257 / COM-3041). */
+  milestones: string[];
 }
 
 export interface ReleaseGroup {
@@ -212,12 +226,43 @@ export function groupFeaturesByRelease(rows: FeatureRow[]): ReleaseGroup[] {
 
 export interface FeatureFilters {
   show: "open" | "done" | "all";
-  type: "all" | "feature" | "bug";
+  type: "all" | SourceKind;
   search: string;
   stage: "all" | Stage;
+  milestone?: string;
 }
 
-export const DEFAULT_FILTERS: FeatureFilters = { show: "open", type: "all", search: "", stage: "all" };
+export const DELIVERY_SOURCE_KIND_TABS = [
+  { id: "features", kind: "feature" as const, label: "Features", tip: "One row per open feature source." },
+  { id: "bugs", kind: "bug" as const, label: "Bugs", tip: "One row per open bug source." },
+  { id: "technical", kind: "technical" as const, label: "Technical", tip: "One row per open technical source." },
+  { id: "checks", kind: "check" as const, label: "Checks", tip: "One row per open consistency check source." },
+] as const;
+
+export type DeliverySourceTabId = (typeof DELIVERY_SOURCE_KIND_TABS)[number]["id"];
+
+export const DEFAULT_FILTERS: FeatureFilters = { show: "open", type: "feature", search: "", stage: "all" };
+
+const CONFIRMED_OPEN_RE = /^Confirmed source .+ has open elements\b/i;
+
+function resolveSourceKind(
+  id: string,
+  members: Array<{ lane: string; row: FeatureSourceRow }>,
+  own: FeatureSourceRow,
+  title: string,
+): SourceKind {
+  const raw =
+    own.source_kind ??
+    members.find((m) => typeof m.row.source_kind === "string" && m.row.source_kind.trim())?.row.source_kind;
+  if (typeof raw === "string" && raw.trim()) {
+    const norm = raw.trim().toLowerCase();
+    if ((SOURCE_KINDS as readonly string[]).includes(norm)) return norm as SourceKind;
+    return norm === "breakpoint" ? "bug" : "technical";
+  }
+  if (/BUG/i.test(id)) return "bug";
+  if (CONFIRMED_OPEN_RE.test(title)) return "check";
+  return "feature";
+}
 
 const firstLine = (t: string | null | undefined): string => (t ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 
@@ -226,13 +271,20 @@ const sameDay = (iso: string | null | undefined, now: Date): boolean => {
   return !!t && !Number.isNaN(t.getTime()) && t.toDateString() === now.toDateString();
 };
 
-/** One row per source: its elements grouped, stage and progress derived. */
+/**
+ * One row per source: its elements grouped, stage and progress derived.
+ * Elements without a source are dropped; source kind comes from delivery_board.
+ */
+// @implements CON-170
+// @implements CON-171
 export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourceRow[] }>, now: Date = new Date(), featureUsage: Record<string, Usage> = {}): FeatureRow[] {
   const groups = new Map<string, Array<{ lane: string; row: FeatureSourceRow }>>();
   for (const l of lanes) {
     for (const row of l.rows) {
-      if (row.archived || row.element.startsWith("HOST-")) continue;
-      const key = row.source ?? row.element;
+      const el = typeof row.element === "string" ? row.element.trim() : "";
+      if (row.archived || !el || el.startsWith("HOST-") || el.startsWith("M-") || row.element_type === "milestone") continue;
+      const key = typeof row.source === "string" ? row.source.trim() : "";
+      if (!key || key.startsWith("M-")) continue;
       groups.set(key, [...(groups.get(key) ?? []), { lane: l.lane, row }]);
     }
   }
@@ -266,10 +318,20 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
     const title = own.title?.trim() || firstLine(own.text) || id;
     const allTags = Array.from(new Set(members.flatMap((m) => m.row.tags ?? [])));
     const explicitRelease = members.map((m) => m.row.release).find((v) => typeof v === "string" && v.trim()) ?? null;
+    const rowMilestones = Array.from(
+      new Set(
+        members
+          .flatMap((m) => [...(m.row.milestones ?? []), ...(m.row.milestone ? [m.row.milestone] : [])])
+          .map((v) => String(v).trim())
+          .filter(Boolean),
+      ),
+    );
+    const sourceKind = resolveSourceKind(id, members, own, title);
     out.push({
       id,
       title,
-      type: /BUG/i.test(id) ? "bug" : "feature",
+      type: sourceKind,
+      sourceKind,
       stage: least.stage,
       confirmed: targets.filter((e) => e.confirmed).length,
       tested: targets.filter((e) => e.tested).length,
@@ -289,6 +351,7 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
       createdAt: own.created_at ?? null,
       usage: featureUsage[id] ?? null,
       release: deriveReleaseGroup(explicitRelease, allTags, title),
+      milestones: rowMilestones,
     });
   }
   return out;
@@ -298,9 +361,8 @@ const SEVERITY = ["critical", "high", "medium", "low"];
 
 /**
  * Pipeline order: wave, then severity, then age (older first); the id never decides.
- *
- * @implements CON-206
  */
+// @implements CON-206
 export function pipelineOrder(rows: FeatureRow[]): FeatureRow[] {
   const sev = (s: string | null) => { const i = SEVERITY.indexOf((s ?? "").toLowerCase()); return i < 0 ? SEVERITY.length : i; };
   const age = (t: string | null) => { const v = t ? Date.parse(t) : NaN; return Number.isNaN(v) ? Number.POSITIVE_INFINITY : v; };
@@ -313,13 +375,36 @@ export function pipelineOrder(rows: FeatureRow[]): FeatureRow[] {
 }
 
 /** Table rows (approved, after filters) and the Done today fold, plus the Backlog. */
+// @implements CON-170
+// @implements CON-173
+// @implements CON-173.filter_delivery_sources
+// @implements CON-174
 export function splitFeatures(rows: FeatureRow[], f: FeatureFilters = DEFAULT_FILTERS) {
   const q = f.search.trim().toLowerCase();
+  const milestoneFilter = (f.milestone ?? "").trim();
+  const hasRowMilestones = Boolean(milestoneFilter) && rows.some((r) => r.milestones.length > 0);
   const match = (r: FeatureRow) =>
-    (f.type === "all" || r.type === f.type) && (f.stage === "all" || r.stage === f.stage) && (!q || r.id.toLowerCase().includes(q) || r.title.toLowerCase().includes(q));
+    (f.type === "all" || r.type === f.type)
+    && (f.stage === "all" || r.stage === f.stage)
+    && (!hasRowMilestones || r.milestones.includes(milestoneFilter))
+    && (!q || r.id.toLowerCase().includes(q) || r.title.toLowerCase().includes(q));
   const backlog = rows.filter((r) => !r.approved && !r.done && match(r));
   const shown = rows.filter((r) => r.approved && match(r) && (f.show === "all" || (f.show === "done") === r.done));
   // CON-173: the Done today fold stays under the default Show = Open as well.
   const doneToday = rows.filter((r) => r.approved && r.doneToday && match(r));
   return { table: orderByRank(pipelineOrder(shown.filter((r) => !r.doneToday))), doneToday, backlog };
+}
+
+/**
+ * Filter grouped Delivery source rows for a given source-kind tab or filter
+ * (`feature` by default for the Features tab; `bug`, `technical` or `check`
+ * for their respective tabs/filters), aligned with milestone filtering.
+ */
+// @implements CON-173
+// @implements CON-173.filter_delivery_sources
+export function filterDeliverySources(rows: FeatureRow[], overrides: Partial<FeatureFilters> = {}) {
+  const merged: FeatureFilters = { ...DEFAULT_FILTERS, ...overrides };
+  const milestoneFilter = (merged.milestone ?? "").trim();
+  const scoped = milestoneFilter ? rows.filter((r) => r.milestones.includes(milestoneFilter)) : rows;
+  return splitFeatures(scoped, { ...merged, milestone: undefined });
 }

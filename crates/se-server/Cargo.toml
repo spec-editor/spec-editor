@@ -1,0 +1,21 @@
+[package]
+name = "se-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "se-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8.9"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = "0.4.3"
+se-model-index = { path = "../se-model-index" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10.0"
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tracestorage = { path = "../tracestorage" }
+viz-source-spec-editor = { path = "../viz-source-spec-editor" }

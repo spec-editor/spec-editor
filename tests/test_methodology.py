@@ -1092,14 +1092,19 @@ def _token_diffs(en, tr, path="$"):
 def test_translation_structure(lang):
     """
     title, description and tags; tokens intact; file loads."""
-    from src.config.methodology import load_methodology
+    from src.config.methodology import (
+        _is_language_layer,
+        load_methodology,
+        merge_language_layer,
+    )
 
     root = Path(__file__).resolve().parent.parent / "data" / "methodologies"
     path = root / f"waterfall-{lang}.yaml"
     if not path.exists():
         pytest.skip(f"{path.name} not delivered")
     en = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
-    tr = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw_tr = yaml.safe_load(path.read_text(encoding="utf-8"))
+    tr = merge_language_layer(en, raw_tr) if _is_language_layer(raw_tr) else raw_tr
     diffs = [f"{path.name} {d}" for d in _structure_diffs(en, tr)]
     diffs += [f"{path.name} {d}" for d in _token_diffs(en, tr)]
     assert not diffs, "\n".join(diffs)
@@ -1885,6 +1890,7 @@ async def test_metrics_hierarchy_unchanged(tmp_path: Path):
                 id=element_id,
                 title=f"Existing {element_type}",
                 parent=parent,
+                derived_from=["SRC-1"],
             )
         )
     report = await run_validate_tool(storage, MethodologyEngine(methodology))
@@ -2097,6 +2103,7 @@ def test_validate_strict_warnings_consistent(tmp_path):
             element_type="module",
             id="MOD-001",
             title="Standalone module",
+            derived_from=["SRC-1"],
         )
     )
 
@@ -2112,6 +2119,7 @@ def test_validate_strict_warnings_consistent(tmp_path):
             element_type="module",
             id="MOD-001",
             title="Initialized module",
+            derived_from=["SRC-1"],
             attributes={"undeclared_flag": True},
         )
     )
@@ -2311,3 +2319,735 @@ def test_plan_lifecycle_table_loaded_and_extensible(tmp_path: Path):
     assert review_state is not None
     assert review_state.deadline.kind == PlanDeadlineKind.FIXED
     assert review_state.deadline.seconds == 1800
+
+
+@verifies("COM-3039")
+def test_milestone_type_and_gate(tmp_path: Path):
+    from src.config.methodology import (
+        MILESTONE_KINDS,
+        check_kernel,
+        declare_milestone_type,
+        evaluate_milestone_gate,
+        get_hierarchy,
+        get_relationship_type,
+    )
+    from src.mcp.validator import validate
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus, RelationshipEntry
+
+    kernel = load_methodology(data_path("methodologies/_kernel.yaml"))
+    waterfall = load_methodology(data_path("methodologies/waterfall.yaml"))
+    assert check_kernel(kernel) == []
+    assert check_kernel(waterfall) == []
+
+    for method in (kernel, waterfall):
+        milestone_et = get_element_type(method, "sources", "milestone")
+        assert milestone_et is not None
+        assert milestone_et.has_declared_parent()
+        assert milestone_et.parent is None
+        assert get_hierarchy(method, "sources") == {"source": None, "milestone": None}
+
+        attrs = {a.name: a for a in milestone_et.attributes}
+        assert "kind" in attrs
+        assert attrs["kind"].required is True
+        assert attrs["kind"].values == list(MILESTONE_KINDS)
+        assert "target" in attrs
+
+        includes_rt = get_relationship_type(method, "includes")
+        assert includes_rt is not None
+        assert includes_rt.source_aspects == ["sources"]
+        assert {
+            "sources",
+            "modules",
+            "non_functional",
+            "implementation",
+        }.issubset(set(includes_rt.target_aspects))
+        assert includes_rt.cardinality == "many-to-many"
+
+    # declare_milestone_type adds milestone and includes to a methodology lacking them
+    minimal = Methodology(**MINIMAL_METHODOLOGY)
+    gaps_before = check_kernel(minimal)
+    assert any("sources" in g for g in gaps_before)
+    declare_milestone_type(minimal)
+    assert get_element_type(minimal, "sources", "milestone") is not None
+    assert get_relationship_type(minimal, "includes") is not None
+    # Idempotent
+    declare_milestone_type(minimal)
+    sources_aspect = get_aspect(minimal, "sources")
+    assert sources_aspect is not None
+    assert sum(1 for et in sources_aspect.element_types if et.name == "milestone") == 1
+    assert (
+        sum(1 for rt in sources_aspect.relationship_types if rt.name == "includes") == 1
+    )
+
+    # evaluate_milestone_gate: passes only when every included element is confirmed
+    # and the milestone's own acceptance checks have passed.
+    req_a = Element(
+        aspect="non_functional",
+        element_type="requirement",
+        id="REQ-901",
+        title="Requirement A",
+        status=ElementStatus.CONFIRMED,
+    )
+    req_b = Element(
+        aspect="modules",
+        element_type="component",
+        id="COM-901",
+        title="Component B",
+        status=ElementStatus.CONFIRMED,
+    )
+    milestone = Element(
+        aspect="sources",
+        element_type="milestone",
+        id="M-1.0",
+        title="Release 1.0",
+        status=ElementStatus.REVIEWED,
+        attributes={
+            "kind": "release",
+            "target": "2026-12-31",
+            "acceptance": [{"id": "AC-1", "expected": "smoke check passes"}],
+        },
+        relationships={
+            "includes": [
+                RelationshipEntry(role="includes", target="REQ-901"),
+                RelationshipEntry(role="includes", target="COM-901"),
+            ]
+        },
+    )
+
+    all_confirmed = {"REQ-901": req_a, "COM-901": req_b}
+
+    # Passes when all included elements are confirmed and own checks pass
+    ok = evaluate_milestone_gate(milestone, all_confirmed, own_checks_passed=True)
+    assert ok.passed is True
+    assert ok.included_total == 2
+    assert ok.confirmed_ids == ["REQ-901", "COM-901"]
+    assert ok.unconfirmed_ids == []
+    assert ok.missing_ids == []
+    assert ok.own_checks_passed is True
+    assert ok.reasons == []
+
+    # Passes with per-check mapping when all declared acceptance checks pass
+    ok_map = evaluate_milestone_gate(
+        milestone, all_confirmed, own_checks_passed={"AC-1": True}
+    )
+    assert ok_map.passed is True
+
+    # Fails when own acceptance checks fail (even if all included elements are confirmed)
+    own_fail = evaluate_milestone_gate(
+        milestone, all_confirmed, own_checks_passed=False
+    )
+    assert own_fail.passed is False
+    assert own_fail.own_checks_passed is False
+    assert own_fail.failed_checks == ["AC-1"]
+
+    # Fails when own acceptance check result is not passed in mapping or not recorded
+    own_unrecorded = evaluate_milestone_gate(milestone, all_confirmed)
+    assert own_unrecorded.passed is False
+    assert own_unrecorded.failed_checks == ["AC-1"]
+
+    # Fails when any included element is not confirmed
+    unconfirmed = {
+        "REQ-901": req_a,
+        "COM-901": req_b.model_copy(update={"status": ElementStatus.TESTED}),
+    }
+    not_confirmed = evaluate_milestone_gate(
+        milestone, unconfirmed, own_checks_passed=True
+    )
+    assert not_confirmed.passed is False
+    assert not_confirmed.unconfirmed_ids == ["COM-901"]
+
+    # Fails when any included element is missing
+    missing_el = evaluate_milestone_gate(
+        milestone, {"REQ-901": req_a}, own_checks_passed=True
+    )
+    assert missing_el.passed is False
+    assert missing_el.missing_ids == ["COM-901"]
+
+    # Validation rejects invalid milestone kind and accepts valid milestone
+    (tmp_path / "methodology.yaml").write_text(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="milestone",
+            id="M-BAD",
+            title="Bad kind milestone",
+            status=ElementStatus.DRAFT,
+            attributes={"kind": "invalid-kind"},
+        )
+    )
+    bad_report = validate(storage, waterfall, fix=False)
+    assert any(
+        e.element_id == "M-BAD" and e.field == "attributes.kind"
+        for e in bad_report.errors
+    )
+
+
+@verifies("REQ-516")
+def test_milestone_m20_release_scope(tmp_path: Path):
+    from src.config.methodology import (
+        RELEASE_2_0_MILESTONE_ID,
+        RELEASE_2_0_SCOPE,
+        check_kernel,
+        ensure_release_2_0_milestone,
+        evaluate_milestone_gate,
+    )
+    from src.mcp.validator import validate
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus, RelationshipEntry
+
+    waterfall = load_methodology(data_path("methodologies/waterfall.yaml"))
+    assert check_kernel(waterfall) == []
+
+    (tmp_path / "methodology.yaml").write_text(
+        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    storage = FilesystemStorage(tmp_path)
+
+    # Seed the release 2.0 scope elements so M-2.0 validates cleanly end-to-end
+    src_anchor = Element(
+        aspect="sources",
+        element_type="source",
+        id="SRC-1257",
+        title="Release 2.0 milestone scope",
+        status=ElementStatus.CONFIRMED,
+    )
+    storage.write_element(src_anchor)
+
+    mod = Element(
+        aspect="modules",
+        element_type="module",
+        id="MOD-005",
+        title="Methodology Engine Module",
+        status=ElementStatus.CONFIRMED,
+        derived_from=["SRC-1257"],
+        attributes={
+            "acceptance": [{"id": "AC-1", "expected": "methodology validates cleanly"}],
+            "estimate": {
+                "size": "S",
+                "novelty": "edit",
+                "modules": ["MOD-005"],
+                "risk": "low",
+            },
+        },
+    )
+    storage.write_element(mod)
+
+    for group_name, ids in RELEASE_2_0_SCOPE.items():
+        for eid in ids:
+            is_req = eid.startswith("REQ-")
+            el = Element(
+                aspect="non_functional" if is_req else "modules",
+                element_type="requirement" if is_req else "component",
+                id=eid,
+                title=f"Release 2.0 {group_name} ({eid})",
+                status=ElementStatus.CONFIRMED,
+                parent=None if is_req else "MOD-005",
+                derived_from=["SRC-1257"],
+                relationships=(
+                    {
+                        "applies_to": [
+                            RelationshipEntry(role="applies_to", target="MOD-005")
+                        ]
+                    }
+                    if is_req
+                    else {}
+                ),
+                attributes={
+                    "acceptance": [{"id": "AC-1", "expected": f"{eid} verified"}],
+                    "estimate": {
+                        "size": "S",
+                        "novelty": "edit",
+                        "modules": ["MOD-005"],
+                        "risk": "low",
+                    },
+                },
+            )
+            storage.write_element(el)
+            if not is_req:
+                mod.children.append(eid)
+    storage.write_element(mod)
+
+    ensure_release_2_0_milestone(storage)
+    m20 = storage.read_element(RELEASE_2_0_MILESTONE_ID)
+    assert m20 is not None
+    assert m20.id == "M-2.0"
+    assert m20.aspect == "sources"
+    assert m20.element_type == "milestone"
+    assert m20.attributes.get("kind") == "release"
+    assert m20.attributes.get("target")
+
+    included_targets = {entry.target for entry in m20.relationships.get("includes", [])}
+    assert set(RELEASE_2_0_SCOPE.keys()) == {
+        "full_test_suite",
+        "screencasts_and_gallery",
+        "native_core_benchmark",
+        "vscode_extension",
+        "final_checks",
+    }
+    for group_name, ids in RELEASE_2_0_SCOPE.items():
+        assert set(ids).issubset(included_targets), (
+            f"M-2.0 is missing {group_name} scope elements: {set(ids) - included_targets}"
+        )
+
+    report = validate(storage, waterfall, fix=False)
+    m20_errors = [e for e in report.errors if e.element_id == "M-2.0"]
+    m20_warnings = [w for w in report.warnings if w.element_id == "M-2.0"]
+    assert m20_errors == []
+    assert m20_warnings == []
+
+    gate_ok = evaluate_milestone_gate(m20, storage, own_checks_passed=True)
+    assert gate_ok.passed is True
+    assert gate_ok.included_total == len(included_targets)
+
+    # Demoting one included element blocks the milestone gate
+    one_id = RELEASE_2_0_SCOPE["full_test_suite"][0]
+    one_el = storage.read_element(one_id)
+    assert one_el is not None
+    one_el.status = ElementStatus.REVIEWED
+    storage.write_element(one_el, actor="human:owner")
+    gate_blocked = evaluate_milestone_gate(m20, storage, own_checks_passed=True)
+    assert gate_blocked.passed is False
+    assert one_id in gate_blocked.unconfirmed_ids
+
+    # When running against a project checkout that carries a live model on disk,
+    # validate its M-2.0 milestone element as well if present.
+    repo_root = Path(__file__).resolve().parent.parent
+    live_m20_path = repo_root / "aspects" / "sources" / "M-2.0.md"
+    if live_m20_path.is_file():
+        live_storage = FilesystemStorage(repo_root)
+        live_m20 = live_storage.read_element("M-2.0")
+        assert live_m20 is not None
+        assert live_m20.aspect == "sources"
+        assert live_m20.element_type == "milestone"
+        assert live_m20.attributes.get("kind") == "release"
+        live_includes = {
+            entry.target for entry in live_m20.relationships.get("includes", [])
+        }
+        for ids in RELEASE_2_0_SCOPE.values():
+            assert set(ids).issubset(live_includes)
+
+
+@verifies(
+    "COM-3042",
+    "COM-3042.merge_language_layer",
+    note="merge_language_layer and load_methodology overlay path-keyed texts onto base structure with English fallback",
+)
+def test_merge_language_layer_and_english_fallback(tmp_path: Path):
+    """Loading a path-keyed language layer merges texts onto base structure with English fallback."""
+    import shutil
+
+    import yaml
+
+    from src.config.languages import methodology_filename
+    from src.config.methodology import (
+        MethodologyManager,
+        get_aspect,
+        get_element_type,
+        get_relationship_type,
+        load_methodology,
+        merge_language_layer,
+    )
+    from src.config.methodology_catalog import describe_catalog
+
+    repo_root = Path(__file__).resolve().parent.parent
+    en_src = repo_root / "data" / "methodologies" / methodology_filename("en")
+    en_dst = tmp_path / methodology_filename("en")
+    shutil.copy2(en_src, en_dst)
+
+    base_raw = yaml.safe_load(en_dst.read_text(encoding="utf-8"))
+    base_snapshot = yaml.safe_load(en_dst.read_text(encoding="utf-8"))
+
+    layer_data = {
+        "base": methodology_filename("en"),
+        "language": "de",
+        "texts": {
+            "description": "Deutsche Methodikbeschreibung",
+            "common_attributes.operations.title": "Elementoperationen",
+            "aspects.sources.title": "Quellanforderungen",
+            "aspects.sources.description": "Beschreibung der Quellanforderungen",
+            "aspects.sources.element_types.source.title": "Quellanforderung",
+            "aspects.sources.element_types.source.attributes.source_file.title": "Name der Quelldatei",
+            "aspects.modules.relationship_types.consists_of.title": "Besteht aus",
+        },
+    }
+
+    # 1. Direct merge_language_layer check (pure, non-mutating, rejects structural paths)
+    merged_raw = merge_language_layer(base_raw, layer_data)
+    assert base_raw == base_snapshot
+    assert merged_raw["description"] == "Deutsche Methodikbeschreibung"
+    assert "de" in merged_raw["tags"]
+
+    with pytest.raises(ValueError, match="non-text field"):
+        merge_language_layer(
+            base_raw,
+            {
+                "texts": {
+                    "aspects.modules.relationship_types.consists_of.cardinality": "1-to-1"
+                }
+            },
+        )
+
+    # 2. End-to-end load_methodology check with English fallback for omitted paths
+    de_path = tmp_path / methodology_filename("de")
+    de_path.write_text(
+        yaml.safe_dump(layer_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    en_method = load_methodology(en_dst)
+    de_method = load_methodology(de_path)
+
+    # Translated texts were merged
+    assert de_method.description == "Deutsche Methodikbeschreibung"
+    assert "de" in de_method.tags
+    de_ops = next(a for a in de_method.common_attributes if a.name == "operations")
+    assert de_ops.title == "Elementoperationen"
+
+    de_sources = get_aspect(de_method, "sources")
+    assert de_sources is not None
+    assert de_sources.title == "Quellanforderungen"
+    assert de_sources.description == "Beschreibung der Quellanforderungen"
+
+    de_source_et = get_element_type(de_method, "sources", "source")
+    assert de_source_et is not None
+    assert de_source_et.title == "Quellanforderung"
+    de_sf_attr = next(a for a in de_source_et.attributes if a.name == "source_file")
+    assert de_sf_attr.title == "Name der Quelldatei"
+
+    de_consists = get_relationship_type(de_method, "consists_of")
+    assert de_consists is not None
+    assert de_consists.title == "Besteht aus"
+
+    # Omitted texts fall back to English from the single base structure file
+    en_risk = next(a for a in en_method.common_attributes if a.name == "risk_level")
+    de_risk = next(a for a in de_method.common_attributes if a.name == "risk_level")
+    assert de_risk.title == en_risk.title
+
+    en_modules = get_aspect(en_method, "modules")
+    de_modules = get_aspect(de_method, "modules")
+    assert en_modules is not None and de_modules is not None
+    assert de_modules.title == en_modules.title
+    assert de_modules.description == en_modules.description
+
+    en_mod_et = get_element_type(en_method, "modules", "module")
+    de_mod_et = get_element_type(de_method, "modules", "module")
+    assert en_mod_et is not None and de_mod_et is not None
+    assert de_mod_et.title == en_mod_et.title
+
+    en_prio = next(
+        a
+        for a in get_element_type(en_method, "sources", "source").attributes
+        if a.name == "priority"
+    )
+    de_prio = next(a for a in de_source_et.attributes if a.name == "priority")
+    assert de_prio.title == en_prio.title
+
+    en_refines = get_relationship_type(en_method, "refines")
+    de_refines = get_relationship_type(de_method, "refines")
+    assert en_refines is not None and de_refines is not None
+    assert de_refines.title == en_refines.title
+
+    # Structure and kernel items match base
+    assert [a.name for a in de_method.aspects] == [a.name for a in en_method.aspects]
+    assert (
+        de_consists.cardinality
+        == get_relationship_type(en_method, "consists_of").cardinality
+    )
+
+    # MethodologyManager.load and describe_catalog both work seamlessly on the layer
+    manager = MethodologyManager(tmp_path)
+    loaded_via_mgr = manager.load("waterfall-de")
+    assert loaded_via_mgr.description == "Deutsche Methodikbeschreibung"
+
+    entries = {e.name: e for e in describe_catalog(manager)}
+    assert "waterfall-de" in entries
+    assert entries["waterfall-de"].error is None
+    assert entries["waterfall-de"].language == "de"
+    assert entries["waterfall-de"].description == "Deutsche Methodikbeschreibung"
+
+
+@verifies(
+    "COM-3043",
+    "COM-3043.migrate_methodology_translations",
+    note="migrate_methodology_translations converts the nine bundled translations to text layers with identical merged output",
+)
+def test_migrate_nine_translations_merged_equals_current(tmp_path: Path):
+    """Migrating full translations to path-keyed text layers preserves merged methodologies."""
+    import shutil
+
+    from src.config.languages import SUPPORTED_LANGUAGES, methodology_filename
+    from src.config.methodology import (
+        _HUMAN_TEXT_FIELDS,
+        _is_language_layer,
+        load_methodology,
+        merge_language_layer,
+        migrate_methodology_translations,
+    )
+    from src.config.translation_parity import methodology_differences
+
+    repo_root = Path(__file__).resolve().parent.parent
+    bundled_dir = repo_root / "data" / "methodologies"
+    en_name = methodology_filename("en")
+    en_path = bundled_dir / en_name
+    en_raw = yaml.safe_load(en_path.read_text(encoding="utf-8"))
+    non_en = [lang for lang in SUPPORTED_LANGUAGES if lang != "en"]
+    assert len(non_en) == 9
+
+    # 1. Verify the nine bundled translations are already migrated path-keyed text layers
+    for lang in non_en:
+        path = bundled_dir / methodology_filename(lang)
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert _is_language_layer(raw), f"{path.name} must be a path-keyed text layer"
+        assert "aspects" not in raw
+        assert raw.get("base") == en_name
+        assert raw.get("language") == lang
+        texts = raw.get("texts")
+        assert isinstance(texts, dict) and texts
+        for key, val in texts.items():
+            assert key.rsplit(".", 1)[-1] in _HUMAN_TEXT_FIELDS, (lang, key)
+            assert isinstance(val, str), (lang, key)
+        assert methodology_differences(en_path, path) == [], lang
+
+    # 2. Construct full pre-migration copies in tmp_path and run migrate_methodology_translations
+    shutil.copy2(en_path, tmp_path / en_name)
+    before: dict[str, dict] = {}
+    for lang in non_en:
+        bundled_raw = yaml.safe_load(
+            (bundled_dir / methodology_filename(lang)).read_text(encoding="utf-8")
+        )
+        full_copy = merge_language_layer(en_raw, bundled_raw)
+        dst = tmp_path / methodology_filename(lang)
+        dst.write_text(
+            yaml.safe_dump(full_copy, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        assert not _is_language_layer(yaml.safe_load(dst.read_text(encoding="utf-8")))
+        before[lang] = load_methodology(dst).model_dump()
+
+    migrated = migrate_methodology_translations(tmp_path)
+    assert [p.name for p in migrated] == [methodology_filename(lang) for lang in non_en]
+
+    for lang in non_en:
+        dst = tmp_path / methodology_filename(lang)
+        migrated_raw = yaml.safe_load(dst.read_text(encoding="utf-8"))
+        assert _is_language_layer(migrated_raw), lang
+        assert "aspects" not in migrated_raw, lang
+        after = load_methodology(dst).model_dump()
+        assert after == before[lang], f"merged output changed for {lang}"
+        assert methodology_differences(tmp_path / en_name, dst) == [], lang
+
+    # 3. Migration is idempotent once files are text layers
+    assert migrate_methodology_translations(tmp_path) == []
+
+
+@verifies(
+    "COM-3046",
+    "COM-3046.declare_source_kind",
+    "COM-3046.default_source_kind",
+    note="kernel declares source kind enum and write_element_tool defaults kind at creation time",
+)
+def test_source_kind_kernel_and_filing_default(tmp_path: Path):
+    import asyncio
+
+    from src.agents.tools import (
+        default_source_kind,
+        set_tool_caller,
+        system_caller,
+        write_element_tool,
+    )
+    from src.config._data_path import data_path
+    from src.config.methodology import (
+        SOURCE_KINDS,
+        AspectDef,
+        AttributeDef,
+        ElementTypeDef,
+        check_kernel,
+        declare_source_kind,
+    )
+    from src.journal.context import run_context
+    from src.storage.filesystem import FilesystemStorage
+
+    # 1. Kernel and waterfall declare kind on sources.source with allowed values.
+    for fname in ("_kernel.yaml", "waterfall.yaml"):
+        m = load_methodology(data_path("methodologies") / fname)
+        source_et = get_element_type(m, "sources", "source")
+        assert source_et is not None
+        kind_attr = next((a for a in source_et.attributes if a.name == "kind"), None)
+        assert kind_attr is not None
+        assert kind_attr.values == list(SOURCE_KINDS)
+        assert list(SOURCE_KINDS) == ["feature", "bug", "technical", "check"]
+        assert check_kernel(m) == []
+
+    # 2. declare_source_kind repairs a minimal methodology missing kind or values, idempotently.
+    minimal = Methodology(
+        name="minimal-source-kind",
+        version="1.0",
+        description="Minimal methodology for source kind declaration test",
+        aspects=[
+            AspectDef(
+                name="sources",
+                title="Sources",
+                element_types=[
+                    ElementTypeDef(
+                        name="source",
+                        title="Source",
+                        attributes=[
+                            AttributeDef(
+                                name="kind",
+                                type="string",
+                                values=["feature"],
+                                title="Partial kind",
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+    gaps = check_kernel(minimal)
+    assert any("attribute 'kind' is missing values" in g for g in gaps)
+    declare_source_kind(minimal)
+    declare_source_kind(minimal)  # idempotent
+    source_et = get_element_type(minimal, "sources", "source")
+    assert source_et is not None
+    kind_attr = next(a for a in source_et.attributes if a.name == "kind")
+    assert kind_attr.values == ["feature", "bug", "technical", "check"]
+
+    # 3. Filing defaults via write_element_tool + default_source_kind.
+    waterfall = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    storage = FilesystemStorage(tmp_path)
+
+    # Operator filing (via authenticated human:operator claim) -> technical
+    set_tool_caller("operator-cli", str(tmp_path))
+    try:
+        res_op = asyncio.run(
+            write_element_tool(
+                storage,
+                waterfall,
+                aspect="sources",
+                element_type="source",
+                title="Operator maintenance task",
+                intent="create",
+                from_actor="human:operator",
+            )
+        )
+    finally:
+        set_tool_caller("", "")
+    assert res_op["status"] == "ok", res_op
+    assert storage.read_element(res_op["element_id"]).attributes["kind"] == "technical"
+
+    # System / agent filing -> technical
+    with system_caller(tmp_path), run_context(agent="system:duty"):
+        res_sys = asyncio.run(
+            write_element_tool(
+                storage,
+                waterfall,
+                aspect="sources",
+                element_type="source",
+                title="System telemetry cleanup",
+                intent="create",
+            )
+        )
+    assert res_sys["status"] == "ok", res_sys
+    assert storage.read_element(res_sys["element_id"]).attributes["kind"] == "technical"
+
+    # Consistency / health check filing -> check
+    with system_caller(tmp_path), run_context(agent="system:consistency"):
+        res_chk = asyncio.run(
+            write_element_tool(
+                storage,
+                waterfall,
+                aspect="sources",
+                element_type="source",
+                title="Model consistency finding",
+                intent="create",
+                attributes={"detected_by": "health_check"},
+            )
+        )
+    assert res_chk["status"] == "ok", res_chk
+    assert storage.read_element(res_chk["element_id"]).attributes["kind"] == "check"
+
+    # Bug filing -> bug
+    with system_caller(tmp_path):
+        res_bug = asyncio.run(
+            write_element_tool(
+                storage,
+                waterfall,
+                aspect="sources",
+                element_type="source",
+                id="SRC-BUG-9001",
+                title="Crash on startup",
+                intent="create",
+            )
+        )
+    assert res_bug["status"] == "ok", res_bug
+    assert storage.read_element("SRC-BUG-9001").attributes["kind"] == "bug"
+
+    # Owner / explicit feature filing -> feature (and explicit kind wins over actor)
+    with system_caller(tmp_path), run_context(agent="system:duty"):
+        res_explicit = asyncio.run(
+            write_element_tool(
+                storage,
+                waterfall,
+                aspect="sources",
+                element_type="source",
+                title="Owner requested feature",
+                intent="create",
+                attributes={"kind": "feature"},
+            )
+        )
+    assert res_explicit["status"] == "ok", res_explicit
+    assert (
+        storage.read_element(res_explicit["element_id"]).attributes["kind"] == "feature"
+    )
+    assert default_source_kind(actor="human:owner") == "feature"
+    assert default_source_kind(tags=["bug"]) == "bug"
+    assert default_source_kind(tags=["check"]) == "check"
+
+
+@verifies("COM-3048")
+def test_waterfall_required_cross_aspect_links():
+    from src.config.methodology import (
+        RelationshipTypeDef,
+        get_required_cross_aspect_relationships,
+    )
+
+    default_rt = RelationshipTypeDef(
+        name="rel",
+        title="Rel",
+        source_aspects=["a"],
+        target_aspects=["b"],
+    )
+    assert default_rt.required is False
+    assert default_rt.accepts_code_binding is False
+
+    expected: dict[str, list[tuple[str, bool]]] = {
+        "sources": [],
+        "modules": [("implements", True)],
+        "user_scenarios": [("interacts_with", True)],
+        "user_interface": [("interacts_with", True)],
+        "data_entities": [("implemented_by", True)],
+        "non_functional": [("applies_to", False)],
+        "implementation": [("implements", True)],
+        "metrics": [("measures", False)],
+    }
+
+    for filename in ("waterfall.yaml", "waterfall-ru.yaml"):
+        m = load_methodology(data_path("methodologies") / filename)
+        aspect_names = [a.name for a in m.aspects]
+        assert set(aspect_names) == set(expected), filename
+        for aspect_name, exp_rels in expected.items():
+            reqs = get_required_cross_aspect_relationships(m, aspect_name)
+            actual = [(rt.name, rt.accepts_code_binding) for rt in reqs]
+            assert actual == exp_rels, (
+                f"{filename} / {aspect_name}: {actual} != {exp_rels}"
+            )
+            for rt in reqs:
+                assert rt.required is True
+                assert any(t != aspect_name for t in rt.target_aspects)

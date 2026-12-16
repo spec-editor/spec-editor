@@ -99,6 +99,7 @@ export function loadViewMode(): ViewMode {
 }
 
 /** SSR-safe persist of the view mode; silently no-ops if storage is unavailable. */
+// @implements COM-3076
 export function saveViewMode(mode: ViewMode): void {
   if (typeof window === "undefined") return;
   try {
@@ -106,6 +107,20 @@ export function saveViewMode(mode: ViewMode): void {
   } catch {
     // Storage may be unavailable (private browsing, VSCode webview
     // restrictions) — view mode simply won't persist across reloads.
+  }
+  if (typeof fetch === "function") {
+    try {
+      void fetch("/api/funnel/ui-view", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view_id: mode }),
+        keepalive: true,
+      }).catch(() => {
+        // Best-effort local journal recording; never block view switching.
+      });
+    } catch {
+      // Ignore if fetch is unavailable or throws synchronously.
+    }
   }
 }
 

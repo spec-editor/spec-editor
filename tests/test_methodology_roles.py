@@ -8,12 +8,16 @@ import pytest
 import yaml
 
 from src.config.methodology import (
+    SOURCE_KINDS,
     Methodology,
     MethodologyManager,
     RoleDef,
     check_kernel,
+    declare_source_kind,
+    get_element_type,
     load_methodology,
 )
+from src.tracing import verifies
 
 
 def _write_yaml(path: Path, data: dict) -> None:
@@ -178,6 +182,66 @@ class TestCheckKernel:
         kernel_path = data_path("methodologies") / "_kernel.yaml"
         m = load_methodology(kernel_path)
         assert check_kernel(m) == []
+
+    @verifies("COM-3046", "COM-3046.declare_source_kind")
+    def test_check_kernel_enforces_source_kind_values(self):
+        from src.config._data_path import data_path
+
+        waterfall = load_methodology(data_path("methodologies") / "waterfall.yaml")
+        source_et = get_element_type(waterfall, "sources", "source")
+        assert source_et is not None
+        kind_attr = next(a for a in source_et.attributes if a.name == "kind")
+        assert kind_attr.values == list(SOURCE_KINDS)
+
+        # Removing a required allowed value is flagged by check_kernel.
+        kind_attr.values = ["feature", "bug"]
+        gaps = check_kernel(waterfall)
+        assert any(
+            "element_type 'source' attribute 'kind' is missing values" in g
+            and "technical" in g
+            and "check" in g
+            for g in gaps
+        )
+
+        # declare_source_kind restores the full set and clears the gap.
+        declare_source_kind(waterfall)
+        assert check_kernel(waterfall) == []
+        assert kind_attr.values == list(SOURCE_KINDS)
+
+    @verifies("COM-3046", "COM-3046.declare_source_kind")
+    def test_load_methodology_propagates_source_kind_values(self, tmp_path):
+        data = {
+            "name": "legacy-source-kind",
+            "version": "1.0",
+            "description": "Methodology with source.kind declared without values",
+            "aspects": [
+                {
+                    "name": "sources",
+                    "title": "Sources",
+                    "element_types": [
+                        {
+                            "name": "source",
+                            "title": "Source",
+                            "attributes": [
+                                {
+                                    "name": "kind",
+                                    "type": "string",
+                                    "title": "Source kind",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        path = tmp_path / "methodology.yaml"
+        _write_yaml(path, data)
+        loaded = load_methodology(path)
+        source_et = get_element_type(loaded, "sources", "source")
+        assert source_et is not None
+        kind_attr = next(a for a in source_et.attributes if a.name == "kind")
+        assert kind_attr.values == list(SOURCE_KINDS)
+        assert check_kernel(loaded) == []
 
 
 # ======================================================================

@@ -100,7 +100,9 @@ class _UiHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/"):
             target = (
                 path
-                if path.startswith(("/api/model/", "/api/v1/", "/api/atlas/"))
+                if path.startswith(
+                    ("/api/model/", "/api/v1/", "/api/atlas/", "/api/funnel/")
+                )
                 else path[4:]
             )
         elif path.startswith("/plugins/") or path == "/capabilities":

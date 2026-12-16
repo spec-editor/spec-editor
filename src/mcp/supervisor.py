@@ -318,13 +318,15 @@ def live_ui_command(project_path: str | Path) -> list[str]:
     ]  # fmt: skip
 
 
-@implements("COM-1735")
+@implements("COM-1735", "COM-773.agents_start_full_system")
 def spawn_live_ui(project_path: str | Path, mcp_port: int) -> subprocess.Popen:
     """Start the live UI against blue MCP ``mcp_port`` from the pinned build.
 
     The pinned port is passed as SPEC_EDITOR_CONTROL_PORT, so the UI never follows a
-    stand's runtime/mcp-http.json.
+    stand's runtime/mcp-http.json. Output goes to :func:`src.mcp.control_contour.ui_log_path`.
     """
+    from src.mcp.control_contour import ui_log_path
+
     project_path = Path(project_path).resolve()
     env = dict(os.environ)
     try:
@@ -340,9 +342,25 @@ def spawn_live_ui(project_path: str | Path, mcp_port: int) -> subprocess.Popen:
     blue_root = env.get("SPEC_EDITOR_BLUE_ROOT")
     if blue_root:
         env["SPEC_EDITOR_FRONTEND_DIR"] = str(Path(blue_root) / "packages/frontend/out")
-    return subprocess.Popen(
-        live_ui_command(project_path), env=env, cwd=blue_root, stdin=subprocess.DEVNULL
-    )  # noqa: S603 — our own argv
+    log_path = ui_log_path(project_path)
+    log_fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("a", encoding="utf-8")
+    except OSError:
+        log_fh = None
+    try:
+        return subprocess.Popen(  # noqa: S603 — our own argv
+            live_ui_command(project_path),
+            env=env,
+            cwd=blue_root,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh if log_fh is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_fh is not None else subprocess.DEVNULL,
+        )
+    finally:
+        if log_fh is not None:
+            log_fh.close()
 
 
 def _stop_child(proc: subprocess.Popen) -> None:

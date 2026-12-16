@@ -330,6 +330,7 @@ def test_validate_stale_paths_and_fix(storage, tmp_path):
             aspect="modules",
             element_type="module",
             content="x",
+            relationships={"consists_of": [{"role": "member", "target": "COM-20"}]},
         ),
         intent="create",
     )
@@ -342,6 +343,7 @@ def test_validate_stale_paths_and_fix(storage, tmp_path):
             parent="MOD-1",
             content="x",
             attributes={"code_locations": ["old/moved_loc.py", "gone_loc.py", "ok.py"]},
+            relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
         ),
         intent="create",
     )
@@ -354,6 +356,7 @@ def test_validate_stale_paths_and_fix(storage, tmp_path):
             parent="MOD-1",
             content="x",
             provenance=Provenance(source="old/moved_prov.py:15"),
+            relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
         ),
         intent="create",
     )
@@ -366,6 +369,7 @@ def test_validate_stale_paths_and_fix(storage, tmp_path):
             parent="MOD-1",
             content="x",
             provenance=Provenance(source="gone_prov.py:8"),
+            relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
         ),
         intent="create",
     )
@@ -379,6 +383,7 @@ def test_validate_stale_paths_and_fix(storage, tmp_path):
             content="x",
             attributes={"code_locations": ["ok.py"]},
             provenance=Provenance(source="kpi_template:throughput"),
+            relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
         ),
         intent="create",
     )
@@ -584,6 +589,7 @@ def test_renamed_symbol_reported_as_stale(storage, tmp_path):
             aspect="modules",
             element_type="module",
             content="Billing module.",
+            relationships={"consists_of": [{"role": "member", "target": "COM-30"}]},
         ),
         intent="create",
     )
@@ -598,6 +604,7 @@ def test_renamed_symbol_reported_as_stale(storage, tmp_path):
             source="src/billing.py:3",
             symbol="src/billing.py::create_invoice",
         ),
+        relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
     )
     el_moved = Element(
         id="COM-31",
@@ -610,6 +617,7 @@ def test_renamed_symbol_reported_as_stale(storage, tmp_path):
             source="src/billing.py:7",
             symbol="src/billing.py::Ledger.record",
         ),
+        relationships={"depends_on": [{"role": "dep", "target": "MOD-1"}]},
     )
     storage.write_element(el_renamed, intent="create")
     storage.write_element(el_moved, intent="create")

@@ -23,11 +23,13 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
 from src.storage.adapter import StorageAdapter
 from src.storage.models import Element, ElementSummary, WriteResult
+from src.tracing import implements
 
 TOKEN_FILE = Path("runtime") / "storage-call.token"
 
@@ -43,6 +45,9 @@ OPERATIONS: dict[str, str] = {
     "find_related": "summaries",
     "search": "summaries",
     "list_by_type": "summaries",
+    "model_revision": "plain",
+    "subtree_ids": "plain",
+    "element_location": "plain",
     "get_summaries": "summary_map",
     "get_element_path": "plain",
     "get_element_paths": "plain",
@@ -111,6 +116,7 @@ def _error_payload(exc: BaseException) -> dict[str, Any]:
     }
 
 
+@implements("COM-3017", "COM-3017.handle_storage_call")
 def handle_storage_call(
     project_path: str | Path, arguments: dict[str, Any], storage: Any = None
 ) -> dict[str, Any]:
@@ -234,6 +240,7 @@ def reply_from_body(raw: str) -> dict[str, Any]:
     raise RemoteStorageError(f"tool error: {str(result)[:300]}")
 
 
+@implements("COM-3017")
 class RemoteStorage(StorageAdapter):
     """:class:`StorageAdapter` whose every operation runs in the owning server.
 
@@ -377,15 +384,14 @@ class RemoteStorage(StorageAdapter):
 
     # Members of FilesystemStorage that callers outside the layer still use
     # (SRC-BUG-1792 E3 removes these calls; until then they run in the server).
-    def _resolve_path(self, element_id: str) -> Path:
-        rel = self.get_element_path(element_id)
-        if not rel:
-            raise KeyError(f"Element not found: {element_id}")
-        return self._aspects_path / rel
-
     def current_revision(self) -> str:
         return str(self._call("current_revision"))
 
+    @implements("COM-3018", "COM-3018.model_revision")
+    def model_revision(self) -> str:
+        return str(self._call("model_revision"))
+
+    @implements("COM-3018", "COM-3018.list_by_type")
     def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
         return [
             ElementSummary.model_validate(s)
@@ -393,6 +399,23 @@ class RemoteStorage(StorageAdapter):
                 "list_by_type", aspect_name=aspect_name, element_type=element_type
             )
         ]
+
+    @implements("COM-3018", "COM-3018.subtree_ids")
+    def subtree_ids(self, roots: str | Iterable[str]) -> set[str]:
+        root_list = [roots] if isinstance(roots, str) else list(roots)
+        if not root_list:
+            return set()
+        return set(self._call("subtree_ids", roots=root_list))
+
+    @implements("COM-3018", "COM-3018.element_location")
+    def element_location(self, element_id: str) -> str | None:
+        try:
+            return self._call("element_location", element_id=element_id)
+        except RemoteStorageError as exc:
+            if "unknown operation" not in str(exc):
+                raise
+            rel = self.get_element_path(element_id)
+            return str(self._aspects_path / rel) if rel else None
 
     def get_summaries(self, element_ids: Any) -> dict[str, ElementSummary]:
         value = self._call("get_summaries", element_ids=list(element_ids))
@@ -434,11 +457,35 @@ def server_port(project_path: str | Path) -> int | None:
     return None
 
 
+def _live_server_record_port(project_path: Path) -> int | None:
+    """Return the recorded port when ``runtime/mcp-http.json`` names a live server PID."""
+    try:
+        record = json.loads(
+            (project_path / "runtime" / "mcp-http.json").read_text(encoding="utf-8")
+        )
+        pid = int(record["pid"])
+        port = int(record["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if pid <= 0 or port <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        return port
+    return port
+
+
+@implements("COM-3017", "COM-3017.connect_remote")
 def connect_remote(project_path: str | Path, retry_s: float) -> RemoteStorage | None:
     """A :class:`RemoteStorage` when a server owning this project runs, else None."""
     if not token_path(project_path).is_file():
         return None
     port = server_port(project_path)
+    if port is None:
+        port = _live_server_record_port(Path(project_path))
     if port is None:
         return None
     return RemoteStorage(project_path, port, retry_s)

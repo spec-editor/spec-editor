@@ -400,8 +400,7 @@ def test_continuous_validation_uses_run_validate_rules(bound_project):
     )
     for aspect in definition["aspects"]:
         for link in aspect.get("relationship_types", []):
-            if link["name"] == "applies_to":
-                link["required"] = True
+            link["required"] = link["name"] == "applies_to"
     methodology_path = bound_project / "methodology.yaml"
     methodology_path.write_text(yaml.safe_dump(definition))
     storage = shared_storage(bound_project)

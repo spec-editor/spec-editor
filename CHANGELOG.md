@@ -2,6 +2,25 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.0.3] — 2026-12-16
+
+Release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), hardening storage boundaries, methodology schema coverage, UI burndown/responsive views, duty automation, and multi-marketplace release publishing.
+
+### Added
+- **Storage boundary & remote operations**: Added `StorageAdapter.model_revision()`, `subtree_ids()`, `list_by_type()`, and `RemoteStorage.element_location()` with `get_element_path` fallback for `spec-editor agents status` and CLI tracing.
+- **Methodology & milestones**: Added `sources.milestone` (`includes` links) and declared `sources.source.attributes.kind` values (`feature`, `bug`, `technical`, `check`), along with `reengineer` starting-rule checks (`test_reengineer_starting_rules.py`) and check templates (`COM-3026`).
+- **Code duplication & impact analysis**: Added persistent duplication detector & store (`src/code_index/duplication.py`, `src/code_index/duplication_store.py`), MCP `duplication_report`, Atlas Traces duplication mode (`WID-166`/`WID-167`), and `impact` CLI command.
+- **Opt-in onboarding telemetry & funnel**: Added first-run step recording (`src/journal/first_run.py`), privacy-preserving stats funnel (`src/journal/funnel.py`), error signature helpers, and telemetry extraction (`src/mcp/server_telemetry.py`).
+- **Native Rust workspace groundwork**: Added initial `se-server` and `se-loop` workspace crates (`crates/se-server/`, `crates/se-loop/`, `src/native_parity.py`).
+- **Delivery board & mobile UX**: Added delivery burndown view (`DeliveryBurndown.tsx`), milestone/confirmed-source card indicators, owner inbox responsive screens, and phone/tablet UI views.
+- **Core bonus & contribution support**: Added open-core `bonus` plugin hook (`plugins/bonus/`), `contribution_runner`, and `bonus_credits` foundation.
+- **Multi-marketplace release workflow**: Automated PyPI, VS Code Marketplace, DeepSeek Harness (`npm`), Claude Code (`uv.lock` sync), Antigravity zip, JetBrains, and GitHub Release publishing in `.github/workflows/release.yml`.
+
+### Fixed & Changed
+- **Clean CLI output & event flush**: Silenced spurious file-queue warnings on `get_queue_url` during `spec-editor reengineer` (`COM-2287`) and flushed CLI events cleanly on exit (`COM-2926`).
+- **Duty & loop safety**: Added actionable `duty_limit_pause` options, `OWNER_ONLY_CLASSES` guardrails, automatic duplicate execution-loop detection and termination (`duty/duplicate-loops-stopped`), and `runtime_tools` subtree fallback compatibility.
+- **CI stability**: Gated strict wall-clock storage/startup benchmarks behind `@pytest.mark.perf` and resolved `ruff`, `ruff format`, and `mypy` findings across `src/` and `tests/`.
+
 ## [2.0.2] — 2026-12-15
 
 Patch release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), fixing installed-wheel acceptance verification, CI test isolation, and release workflow token guards.

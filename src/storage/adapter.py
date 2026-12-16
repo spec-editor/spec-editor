@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import Literal
 
 from src.storage.models import Element, ElementSummary, WriteResult
+from src.tracing import implements
 
 
 class StorageAdapter(ABC):
@@ -104,6 +105,30 @@ class StorageAdapter(ABC):
             offset: Number of results to skip (0 = no skip)
             limit: Max results to return (0 = no limit)
         """
+        ...
+
+    @abstractmethod
+    @implements("COM-3018", "COM-3018.list_by_type")
+    def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
+        """Summaries of one aspect's elements of one type, sorted by id."""
+        ...
+
+    @abstractmethod
+    @implements("COM-3018", "COM-3018.model_revision")
+    def model_revision(self) -> str:
+        """Return the current opaque revision token for the model."""
+        ...
+
+    @abstractmethod
+    @implements("COM-3018", "COM-3018.subtree_ids")
+    def subtree_ids(self, roots: str | Iterable[str]) -> set[str]:
+        """Return ``roots`` plus every descendant ID reachable via parent links."""
+        ...
+
+    @abstractmethod
+    @implements("COM-3018", "COM-3018.element_location")
+    def element_location(self, element_id: str) -> str | None:
+        """Return the backend-specific location of an element, or None if absent."""
         ...
 
     def get_summaries(self, element_ids: Iterable[str]) -> dict[str, ElementSummary]:

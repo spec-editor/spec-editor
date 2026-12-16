@@ -57,6 +57,13 @@ implements_module(
     "COM-1886",
     "COM-1983",
     "COM-2925",
+    "COM-3028",
+    "COM-3030",
+    "COM-3031",
+    "COM-3032",
+    "COM-3034",
+    "COM-3036",
+    "COM-3037",
     "REQ-204",
 )
 
@@ -104,6 +111,23 @@ OTHER_SUBTYPE_CLASSES: tuple[str, ...] = (
     "promotion_remedy",
     "idle_plan_resumed",
 )
+#: Subtypes of ``OTHER_SUBTYPE_CLASSES`` that may be auto-answered by duty.
+ACTIONABLE_QUESTION_CLASSES: frozenset[str] = frozenset(
+    {
+        "acknowledge_notice",
+        "acceptance_failure",
+        "failed_plan_no_remedy",
+        "promotion_remedy",
+        "idle_plan_resumed",
+    }
+)
+#: Subtypes of ``OTHER_SUBTYPE_CLASSES`` that require owner authority and are never auto-answered (COM-3031).
+OWNER_ONLY_CLASSES: frozenset[str] = frozenset(
+    {
+        "duty_limit_pause",
+        "confirmed_element_change",
+    }
+)
 #: The fixed class list of the duty agent (COM-1571); any other name is recorded as ``other``.
 FIXED_CLASSES = (
     "3a",
@@ -120,6 +144,29 @@ FIXED_CLASSES = (
 )
 #: Action class of COM-2599: accept a cross-validation refusal at the round limit when every remark is minor.
 MINOR_ACCEPT_CLASS = "accept_minor_at_round_limit"
+ACKNOWLEDGE_NOTICE_CLASS = "acknowledge_notice"
+ACKNOWLEDGE_NOTICE_AUTO_ANSWERS = frozenset({"acknowledge"})
+ACCEPTANCE_FAILURE_CLASS = "acceptance_failure"
+ACCEPTANCE_FAILURE_AUTO_ANSWERS = frozenset({"retry", "refine"})
+IDLE_PLAN_RESUMED_CLASS = "idle_plan_resumed"
+IDLE_PLAN_RESUMED_AUTO_ANSWERS = frozenset({"replan", "park"})
+FAILED_PLAN_NO_REMEDY_CLASS = "failed_plan_no_remedy"
+FAILED_PLAN_NO_REMEDY_AUTO_ANSWERS = frozenset({"replan", "acknowledge"})
+FAILED_PLAN_NO_REMEDY_MAX_REPLANS_PER_PLAN = 1
+PROMOTION_REMEDY_CLASS = "promotion_remedy"
+PROMOTION_REMEDY_AUTO_ANSWERS = frozenset({"apply remedy", "hand to operator"})
+DETERMINISTIC_PROMOTION_REASONS = frozenset(
+    {
+        "server_release_check_failed",
+        "release_canary_failed",
+        "candidate_smoke_test_failed",
+        "candidate_verification_failed",
+        "public_tree_audit_failed",
+        "config_unloadable",
+        "deploy/stale-plugin-bundle",
+        "removed_attribute_remains",
+    }
+)
 #: Classes the duty agent answers itself when local.yaml sets duty.answer_mode (owner 21.10, R5):
 #: empty findings -> accept, findings -> retry, environment -> retry. Everything else stays a proposal.
 ANSWER_CLASSES = frozenset({"3a", "3c0", "3c", "3f", "3d", "3g"})
@@ -179,15 +226,17 @@ def fixed_class(name: Any) -> str:
     return name if isinstance(name, str) and name in FIXED_CLASSES else "other"
 
 
-@implements("COM-1571")
+@implements("COM-1571", "COM-3032")
 def reclassify_other_subtype(question: Question) -> str | None:
     """Subtype in :data:`OTHER_SUBTYPE_CLASSES` for a question outside ``3a..3g``, else ``None``."""
     low = (question.question or "").lower()
     opts = [str(o).strip().lower() for o in (question.options or [])]
+    ctx = question.context or {}
     if opts == ["acknowledge"]:
         return "acknowledge_notice"
     if (
-        opts == ["leave unchanged", "handle manually"]
+        ctx.get("kind") == "duty_limit_pause"
+        or opts == ["replan", "park", "reset limit & retry"]
         or ("hourly ceiling" in low and "duty actions" in low)
         or ("per-element limit" in low and "actions reached" in low)
     ):
@@ -272,6 +321,7 @@ def run_in_verify_copy(command: list[str], source_dir: str) -> dict[str, Any]:
     }
 
 
+@implements("COM-1570", "COM-3031")
 def guard_auto_answer(
     question: Question,
     *,
@@ -284,8 +334,9 @@ def guard_auto_answer(
 ) -> str | None:
     """Reason the question must go to the human untouched, or None if allowed.
 
-    Only the category, the audience and the duty's own ``decision`` exclude a question;
-    words of the question text or its options never do.
+    Only the category, the audience, owner-only classes and the duty's own
+    ``decision`` exclude a question; words of the question text or its options
+    never do otherwise.
 
     ``allow_product`` lets one product question through: the intake question of
     a source the owner already approved (class 3f).
@@ -295,6 +346,8 @@ def guard_auto_answer(
         return "product"
     if getattr(question, "audience", "team") == "owner":
         return "owner"
+    if reclassify_other_subtype(question) in OWNER_ONLY_CLASSES:
+        return "owner-only-class"
     if decided in _NEVER_DECISIONS or (
         "release hold" in decided and "owner" in decided
     ):
@@ -329,7 +382,7 @@ def source_owner_approved(project_path: Any, text: str) -> bool:
         return False
 
 
-@implements("COM-1569")
+@implements("COM-1569", "COM-1971")
 def propose_escalation_answer(
     ql: QuestionList,
     question_id: str,
@@ -375,7 +428,9 @@ def propose_escalation_answer(
         return None
     if not evidence_ok(cls, evidence):
         return None
-    answer = next(a for c, _m, a in _CLASSES if c == cls)
+    answer = next((a for c, _m, a in _CLASSES if c == cls), None)
+    if answer is None or answer not in (q.options or []):
+        return None
     proposal = {
         "question_id": q.id,
         "class": cls,
@@ -535,7 +590,11 @@ def class_enabled_map(ql: QuestionList) -> dict[str, bool]:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
+    for cls in OWNER_ONLY_CLASSES:
+        state.pop(cls, None)
     for cls, agreed in class_agreements(ql).items():
+        if cls in OWNER_ONLY_CLASSES:
+            continue
         if answer_enabled(agreed):
             state[cls] = True
         elif sum(agreed) / len(agreed) < DISABLE_BELOW_AGREEMENT:
@@ -859,8 +918,14 @@ def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
 
 @implements(
     "COM-1569",
+    "COM-1572",
     "COM-1885",
+    "COM-1971",
     "COM-2925",
+    "COM-3030",
+    "COM-3034",
+    "COM-3036",
+    "COM-3037",
     "REQ-333",
     note="a low-risk retry for a lost task is applied at once, class switch or not.",
 )
@@ -896,7 +961,7 @@ def propose_from_duty_agent(
         reply, cost = agent(q)
         decision = parse_duty_decision(reply)
         error = None if decision else "missing or invalid duty decision"
-        if decision and decision["decision"] not in q.options:
+        if decision and decision["decision"] not in (q.options or []):
             error = "decision is not one of the question's options"
         if decision and forbid_retry and decision["decision"] == "retry":
             error = "retry is not allowed at the round limit"
@@ -958,6 +1023,16 @@ def propose_from_duty_agent(
 
     if cls == MINOR_ACCEPT_CLASS:
         return _apply_minor_accept(ql, q, proposal)
+    if cls == ACKNOWLEDGE_NOTICE_CLASS and mode == "answer":
+        return apply_acknowledge_notice_policy(ql, q, proposal)
+    if cls == ACCEPTANCE_FAILURE_CLASS and mode == "answer":
+        return apply_acceptance_failure_policy(ql, q, proposal)
+    if cls == IDLE_PLAN_RESUMED_CLASS and mode == "answer":
+        return apply_idle_plan_resumed_policy(ql, q, proposal)
+    if cls == FAILED_PLAN_NO_REMEDY_CLASS and mode == "answer":
+        return apply_failed_plan_no_remedy_policy(ql, q, proposal)
+    if cls == PROMOTION_REMEDY_CLASS and mode == "answer":
+        return apply_promotion_remedy_policy(ql, q, proposal)
     enabled = class_enabled_map(ql).get(cls) is True or (
         is_lost_task_question(q)
         and proposal["risk"] == "low"
@@ -966,6 +1041,8 @@ def propose_from_duty_agent(
     blocked = guard_auto_answer(
         q, confidence=DUTY_CONFIDENCE, decision=proposal["answer"]
     )
+    if cls in OWNER_ONLY_CLASSES:
+        blocked = blocked or "owner-only-class"
     if mode == "answer" and enabled and not blocked:
         return answer_as_operator(ql, q.id, proposal)
     if mode == "answer" and (blocked == "never-automatic" or not enabled):
@@ -1047,6 +1124,640 @@ def _apply_minor_accept(
     return proposal
 
 
+def _question_element_id(q: Question) -> str:
+    ctx = q.context or {}
+    elem = ctx.get("element_id")
+    if isinstance(elem, str) and elem.strip():
+        return elem.strip()
+    elems = ctx.get("element_ids")
+    if isinstance(elems, (list, tuple)):
+        for item in elems:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    match = re.match(r"^\[team:[^\]]+\]\[([^\]]+)\]", q.question or "")
+    if match:
+        for item in match.group(1).split(","):
+            if item.strip():
+                return item.strip()
+    return _proposal_subject(q)
+
+
+@implements("COM-1572", "COM-3028")
+def apply_acknowledge_notice_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded auto-answers (``acknowledge``) for ``acknowledge_notice``.
+
+    Enabled via ``duty.apply_classes.acknowledge_notice`` in ``local.yaml`` or
+    ``duty_classes.json`` (``>= 90%`` agreement over ``>= 20`` human answers).
+    Bounded by ``duty.action_ceiling_per_hour`` and ``duty.action_limit_per_element``.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql, q.id, ACKNOWLEDGE_NOTICE_CLASS, blocked, proposal.get("answer")
+            )
+        return proposal
+    if answer not in ACKNOWLEDGE_NOTICE_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    cfg_enabled = apply_classes.get(ACKNOWLEDGE_NOTICE_CLASS)
+    if cfg_enabled is None:
+        enabled = class_enabled_map(ql).get(ACKNOWLEDGE_NOTICE_CLASS) is True
+    else:
+        enabled = cfg_enabled is True
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, ACKNOWLEDGE_NOTICE_CLASS, "class-off", proposal.get("answer")
+        )
+        return proposal
+
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    target_element = _question_element_id(q)
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == ACKNOWLEDGE_NOTICE_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == ACKNOWLEDGE_NOTICE_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": ACKNOWLEDGE_NOTICE_CLASS,
+            "subject": q.id,
+            "element_id": target_element,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-1572",
+        operation="apply_acknowledge_notice_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+@implements("COM-3030")
+def apply_acceptance_failure_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded auto-answers (``retry`` / ``refine``) for ``acceptance_failure``.
+
+    Enabled via ``duty.apply_classes.acceptance_failure`` in ``local.yaml`` or
+    ``duty_classes.json``. Bounded by ``duty.action_ceiling_per_hour`` and
+    ``duty.action_limit_per_element``. Decisions in ``_NEVER_DECISIONS`` (such as
+    ``close``) are permanently forbidden.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql, q.id, ACCEPTANCE_FAILURE_CLASS, blocked, proposal.get("answer")
+            )
+        return proposal
+    if answer not in ACCEPTANCE_FAILURE_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    cfg_enabled = apply_classes.get(ACCEPTANCE_FAILURE_CLASS)
+    if cfg_enabled is None:
+        enabled = class_enabled_map(ql).get(ACCEPTANCE_FAILURE_CLASS) is True
+    else:
+        enabled = cfg_enabled is True
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, ACCEPTANCE_FAILURE_CLASS, "class-off", proposal.get("answer")
+        )
+        return proposal
+
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    target_element = _question_element_id(q)
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == ACCEPTANCE_FAILURE_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == ACCEPTANCE_FAILURE_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": ACCEPTANCE_FAILURE_CLASS,
+            "subject": q.id,
+            "element_id": target_element,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-3030",
+        operation="apply_acceptance_failure_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+@implements("COM-3034")
+def apply_idle_plan_resumed_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded auto-answers (``replan`` / ``park``) for ``idle_plan_resumed``.
+
+    Enabled via ``duty.apply_classes.idle_plan_resumed`` in ``local.yaml`` or
+    ``duty_classes.json``. Bounded by ``duty.action_ceiling_per_hour`` and
+    ``duty.action_limit_per_element``. Decisions are strictly constrained to
+    ``["replan", "park"]``.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q,
+        confidence=DUTY_CONFIDENCE,
+        allow_product=True,
+        decision=proposal.get("answer"),
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql, q.id, IDLE_PLAN_RESUMED_CLASS, blocked, proposal.get("answer")
+            )
+        return proposal
+    if answer not in IDLE_PLAN_RESUMED_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    cfg_enabled = apply_classes.get(IDLE_PLAN_RESUMED_CLASS)
+    if cfg_enabled is None:
+        enabled = class_enabled_map(ql).get(IDLE_PLAN_RESUMED_CLASS) is True
+    else:
+        enabled = cfg_enabled is True
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, IDLE_PLAN_RESUMED_CLASS, "class-off", proposal.get("answer")
+        )
+        return proposal
+
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    target_element = _question_element_id(q)
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == IDLE_PLAN_RESUMED_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == IDLE_PLAN_RESUMED_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": IDLE_PLAN_RESUMED_CLASS,
+            "subject": q.id,
+            "element_id": target_element,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-3034",
+        operation="apply_idle_plan_resumed_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+@implements("COM-3036")
+def apply_failed_plan_no_remedy_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded opt-in auto-answers (``replan`` / ``acknowledge``) for ``failed_plan_no_remedy``.
+
+    Enabled via ``duty.apply_classes.failed_plan_no_remedy`` in ``local.yaml`` or
+    ``duty_classes.json``. Bounded by ``duty.action_ceiling_per_hour``,
+    ``duty.action_limit_per_element``, and at most 1 automatic ``replan`` per failed plan.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql, q.id, FAILED_PLAN_NO_REMEDY_CLASS, blocked, proposal.get("answer")
+            )
+        return proposal
+    if answer not in FAILED_PLAN_NO_REMEDY_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    cfg_enabled = apply_classes.get(FAILED_PLAN_NO_REMEDY_CLASS)
+    if cfg_enabled is None:
+        enabled = class_enabled_map(ql).get(FAILED_PLAN_NO_REMEDY_CLASS) is True
+    else:
+        enabled = cfg_enabled is True
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, FAILED_PLAN_NO_REMEDY_CLASS, "class-off", proposal.get("answer")
+        )
+        return proposal
+
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    target_element = _question_element_id(q)
+    plan_id = _question_plan_id(q)
+
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == FAILED_PLAN_NO_REMEDY_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == FAILED_PLAN_NO_REMEDY_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    if answer == "replan" and plan_id:
+        prior_journal_replans = sum(
+            1
+            for e in JournalReader(project).iter_events(kinds=["duty/action"])
+            if (e.payload or {}).get("class") == FAILED_PLAN_NO_REMEDY_CLASS
+            and (e.payload or {}).get("plan_id") == plan_id
+            and str(((e.payload or {}).get("after") or {}).get("answer") or "")
+            .strip()
+            .lower()
+            == "replan"
+        )
+        prior_answered_replans = sum(
+            1
+            for aq in ql.list_answered()
+            if ((aq.context or {}).get("proposal") or {}).get("actor") == ACTOR
+            and ((aq.context or {}).get("proposal") or {}).get("class")
+            == FAILED_PLAN_NO_REMEDY_CLASS
+            and _question_plan_id(aq) == plan_id
+            and str(aq.answer or "").strip().lower() == "replan"
+        )
+        if (
+            max(prior_journal_replans, prior_answered_replans)
+            >= FAILED_PLAN_NO_REMEDY_MAX_REPLANS_PER_PLAN
+        ):
+            return proposal
+
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": FAILED_PLAN_NO_REMEDY_CLASS,
+            "subject": q.id,
+            "element_id": target_element,
+            "plan_id": plan_id,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-3036",
+        operation="apply_failed_plan_no_remedy_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
+def _extract_promotion_reason(q: Question) -> str:
+    ctx = q.context or {}
+    reason = str(ctx.get("reason") or "").strip()
+    if reason:
+        return reason
+    cause_key = str(ctx.get("cause_key") or "").strip()
+    if cause_key.startswith("promotion-failure::"):
+        parts = cause_key.split("::", 2)
+        if len(parts) >= 2 and parts[1].strip():
+            return parts[1].strip()
+    text = str(q.question or "")
+    match = re.search(r"failed with ([^\s]+)", text)
+    if match:
+        return match.group(1).rstrip(".,;:")
+    for candidate in DETERMINISTIC_PROMOTION_REASONS:
+        if candidate in text or candidate in cause_key:
+            return candidate
+    return ""
+
+
+def _is_deterministic_promotion_defect(q: Question) -> bool:
+    ctx = q.context or {}
+    if ctx.get("ambiguous") is True:
+        return False
+    reason = _extract_promotion_reason(q)
+    return reason in DETERMINISTIC_PROMOTION_REASONS
+
+
+@implements("COM-3037")
+def apply_promotion_remedy_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded auto-answers for ``promotion_remedy`` questions.
+
+    Enabled via ``duty.apply_classes.promotion_remedy`` in ``local.yaml`` or
+    ``duty_classes.json``. Clear deterministic source-code defects blocking
+    promotion allow ``"apply remedy"`` (at most once per failure signature;
+    duty never edits code directly), while ambiguous failures cannot auto-apply
+    ``"apply remedy"`` and remain ``"hand to operator"``.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql, q.id, PROMOTION_REMEDY_CLASS, blocked, proposal.get("answer")
+            )
+        return proposal
+    if answer not in PROMOTION_REMEDY_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    cfg_enabled = apply_classes.get(PROMOTION_REMEDY_CLASS)
+    if cfg_enabled is None:
+        enabled = class_enabled_map(ql).get(PROMOTION_REMEDY_CLASS) is True
+    else:
+        enabled = cfg_enabled is True
+    if not enabled:
+        report_unappliable_proposal(
+            ql, q.id, PROMOTION_REMEDY_CLASS, "class-off", proposal.get("answer")
+        )
+        return proposal
+
+    if answer == "apply remedy" and not _is_deterministic_promotion_defect(q):
+        report_unappliable_proposal(
+            ql,
+            q.id,
+            PROMOTION_REMEDY_CLASS,
+            "ambiguous-promotion-failure",
+            proposal.get("answer"),
+        )
+        return proposal
+
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    ctx = q.context or {}
+    signature = str(ctx.get("signature") or ctx.get("cause_key") or "").strip()
+    target_subject = signature or _question_element_id(q)
+
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == PROMOTION_REMEDY_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_subject = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == PROMOTION_REMEDY_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_subject
+    )
+    if applied_subject >= element_limit:
+        return proposal
+
+    if answer == "apply remedy" and signature:
+        prior_sig_journal = sum(
+            1
+            for e in JournalReader(project).iter_events(kinds=["duty/action"])
+            if (e.payload or {}).get("class") == PROMOTION_REMEDY_CLASS
+            and (e.payload or {}).get("signature") == signature
+            and str(((e.payload or {}).get("after") or {}).get("answer") or "")
+            .strip()
+            .lower()
+            == "apply remedy"
+        )
+        prior_sig_answered = sum(
+            1
+            for aq in ql.list_answered()
+            if ((aq.context or {}).get("proposal") or {}).get("actor") == ACTOR
+            and ((aq.context or {}).get("proposal") or {}).get("class")
+            == PROMOTION_REMEDY_CLASS
+            and str(
+                (aq.context or {}).get("signature")
+                or (aq.context or {}).get("cause_key")
+                or ""
+            ).strip()
+            == signature
+            and str(aq.answer or "").strip().lower() == "apply remedy"
+        )
+        if max(prior_sig_journal, prior_sig_answered) >= 1:
+            return proposal
+
+    if answer_as_operator(ql, q.id, proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": PROMOTION_REMEDY_CLASS,
+            "subject": q.id,
+            "element_id": target_subject,
+            "signature": signature or None,
+            "question_id": q.id,
+            "reason": proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": proposal["answer"]},
+        },
+        project_path=str(project),
+        element_id="COM-3037",
+        operation="apply_promotion_remedy_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return proposal
+
+
 def _proposal_subject(q: Question, subject: str | None = None) -> str:
     if subject:
         return subject
@@ -1063,7 +1774,7 @@ def _proposal_subject(q: Question, subject: str | None = None) -> str:
     return q.id
 
 
-@implements("COM-2100")
+@implements("COM-2100", "COM-3031")
 def report_unappliable_proposal(
     ql: QuestionList,
     question_id: str,
@@ -1099,8 +1810,17 @@ def report_unappliable_proposal(
             "unappliable_subject": subj,
         },
     )
+    from src.agents.duty_runtime import ACTION_CLASSES
+
     proposed = answer or ((q.context or {}).get("proposal") or {}).get("answer")
-    setting = f"duty.apply_classes.{cls}" if reason == "class-off" else None
+    is_owner_only = (
+        cls in OWNER_ONLY_CLASSES or reclassify_other_subtype(q) in OWNER_ONLY_CLASSES
+    )
+    setting = (
+        f"duty.apply_classes.{cls}"
+        if reason == "class-off" and not is_owner_only and cls in ACTION_CLASSES
+        else None
+    )
     setting_hint = f"; enable {setting} to apply" if setting else ""
     summary = (
         f"duty could not apply its decision on {question_id} ({reason}); "
@@ -1211,7 +1931,9 @@ def _is_team_escalation(q: Question) -> bool:
     if (q.context or {}).get("kind") in VALIDATION_FINDING_KINDS:
         return False  # validation findings are work for the analysts (COM-2039), no duty model call
     blocked = guard_auto_answer(
-        q, confidence=1.0, allow_product=classify_escalation(q) == "3f"
+        q,
+        confidence=1.0,
+        allow_product=classify_escalation(q) in ("3f", IDLE_PLAN_RESUMED_CLASS),
     )
     return blocked not in ("product", "owner")
 
@@ -1445,7 +2167,7 @@ def prompt_budget_tokens(project_path: Any) -> int:
     )
 
 
-@implements("COM-1983", "COM-1984", "COM-1569")
+@implements("COM-1983", "COM-1984", "COM-1569", "COM-1971", "COM-3030", "COM-3034")
 def duty_prompt(
     q: Question,
     budget_tokens: int = DEFAULT_PROMPT_BUDGET_TOKENS,
@@ -1466,13 +2188,40 @@ def duty_prompt(
     head = [
         "Decide this escalation question. Reply with the strict JSON object "
         f"{{class, decision, risk, reason}} FIRST, before any explanation; "
-        f"class MUST be one of [{allowed}]; decision is one of {list(q.options)}.",
+        f"class MUST be one of [{allowed}]; decision MUST be strictly one of {list(q.options)}.",
         f"Question: {q.question}",
     ]
     if minor_rule is None:
         suggested = classify_escalation(q)
         if suggested is not None:
             head.append(f"Suggested class: {suggested}")
+        if suggested == ACCEPTANCE_FAILURE_CLASS:
+            head.append(
+                "Acceptance failure policy: decide 'retry' for an environment error or "
+                "a judge without evidence, and 'refine' for clear assertion fixes; "
+                "'close' is never applied automatically."
+            )
+        if suggested == IDLE_PLAN_RESUMED_CLASS:
+            head.append(
+                "Idle plan resumed policy: decide 'replan' to re-plan the stuck element "
+                "with its batch, or 'park' to park the element when re-planning cannot "
+                "make progress; decisions are strictly constrained to ['replan', 'park']."
+            )
+        if suggested == FAILED_PLAN_NO_REMEDY_CLASS:
+            head.append(
+                "Failed plan no remedy policy: decide 'replan' (bounded to at most 1 automatic "
+                "replan per failed plan) when re-planning can recover the failed plan, or "
+                "'acknowledge' to close the notice without re-planning; decisions are strictly "
+                "constrained to ['replan', 'acknowledge']."
+            )
+        if suggested == PROMOTION_REMEDY_CLASS:
+            head.append(
+                "Promotion remedy policy: decide 'apply remedy' only for a clear deterministic "
+                "source-code defect blocking promotion (e.g. server_release_check_failed naming "
+                "file, line, and error) so the conveyor enqueues a hotfix task; duty never edits "
+                "code directly. Leave ambiguous or environmental failures as 'hand to operator'; "
+                "decisions are strictly constrained to ['apply remedy', 'hand to operator']."
+            )
     if ctx.get("element_id"):
         head.append(f"Element: {ctx['element_id']}")
     remarks = [str(r) for r in ctx.get("validator_remarks") or []]
@@ -1702,17 +2451,22 @@ def answer_enabled(agreements: list[bool]) -> bool:
     )
 
 
-@implements("COM-1572")
+@implements("COM-1572", "COM-1971", "COM-3028")
 def answer_as_operator(
     ql: QuestionList, question_id: str, proposal: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Apply the proposal through the human answer path, as the operator agent."""
     from src.tracing import emit_op_event
 
+    q = next((x for x in ql.list_open() if x.id == question_id), None)
+    if q is None or proposal.get("answer") not in (q.options or []):
+        return None
     class_enabled_map(ql)  # human answers so far decide whether this class may answer
     done = ql.answer(question_id, proposal["answer"], actor=ACTOR)
     if done is None:
         return None
+    if reclassify_other_subtype(done) == "acknowledge_notice":
+        ql.mark_consumed(question_id)
     emit_op_event(
         "question/auto-answered",
         "info",

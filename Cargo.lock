@@ -1561,6 +1561,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "se-loop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "se-model-index"
 version = "0.1.0"
 dependencies = [
@@ -1572,6 +1583,22 @@ dependencies = [
  "viz-source-spec-editor",
  "walkdir",
  "zstd",
+]
+
+[[package]]
+name = "se-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "getrandom",
+ "se-model-index",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "tracestorage",
+ "viz-source-spec-editor",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +16,11 @@ from src.agents.tools import (
 )
 from src.config import get_logger
 from src.config.engine import MethodologyEngine
+from src.mcp.duplication_report import (
+    duplication_report_tool,
+    duplication_scan_tool,
+    impact_report_tool,
+)
 from src.mcp.server_constants import (
     _PLUGIN_TOOL_CLASSES,
     _READ_ONLY_BLOCKED_TOOLS,
@@ -52,7 +58,9 @@ from src.mcp.server_helpers import (
     _pipeline_status_sync,
     _prerequisites_get_sync,
     _projection_get_sync,
+    _query_overlap_sync,
     _query_runtime_sync,
+    _query_slowest_operations_sync,
     _read_operator_kpis_sync,
     _ReadCoalescer,
     _reengineer_step_error_reason,
@@ -78,6 +86,13 @@ from src.mcp.server_schemas import (
     build_mcp_handler_schemas,
     declare_tool_annotations,
 )
+from src.mcp.server_telemetry import (
+    emit_mcp_tool_called,
+    emit_mcp_tool_runtime_event,
+    list_mcp_prompts,
+    note_mcp_tool_outcome,
+    render_mcp_prompt,
+)
 from src.mcp.sse import SseHub
 from src.mcp.sse_journal import JournalSseBridge
 from src.storage.filesystem import shared_storage
@@ -91,6 +106,9 @@ implements_module(
     "REQ-227",
     "COM-2048",
     "COM-2932",
+    "COM-2974",
+    "COM-3059",
+    "CON-215",
     note="Transport-agnostic MCPHandler extracted from src/mcp/server.py.",
 )
 
@@ -124,11 +142,7 @@ class MCPHandler:
             adapter or _server_attr("StandaloneAdapter", StandaloneAdapter)()
         )
         self._sse_hub = _server_attr("SseHub", SseHub)()
-        # Tails the journal for events written by producers that don't call
-        # ``_sse_hub.notify(...)`` directly (plugins, CLI, pipeline runner,
-        # agents) — see src/mcp/sse_journal.py. Only started for HTTP
-        # transport, when a project path is known (mcp_server(), below);
-        # left unset (no background thread) for stdio/tests.
+        # Tails the journal for HTTP SSE notifications (src/mcp/sse_journal.py).
         self._journal_bridge: JournalSseBridge | None = None
         self._storage: Any = None
         # ── Per-project state: key = resolved project path string ──
@@ -148,11 +162,7 @@ class MCPHandler:
     @implements("COM-1361.serve_single_project")
     def check_project_key(self, call_key: str | None) -> bool:
         """True when the call may proceed; a foreign/missing key is journalled."""
-        # A call that names no key addresses the engine's own project (REQ-010:
-        # one project per engine until a foreign client exists): the web UI, the
-        # operator tools and the stdio clients send none. Only a DIFFERENT key is
-        # foreign (operator 2026-10-14, SRC-BUG-512: the strict form failed every
-        # release smoke with 403 and would have broken the UI on promotion).
+        # Missing key addresses this engine's project unless another key is named.
         if self._project_key is None or call_key == self._project_key:
             return True
         if not call_key and not self._registry_is_strict():
@@ -177,17 +187,7 @@ class MCPHandler:
     def guard_write_project(
         self, tool: str, call_key: str | None, call_path: str | None
     ) -> dict[str, Any] | None:
-        """Refusal for a state-changing call whose project identity is missing/foreign.
-
-        A write names its caller's project key and optionally its path; a
-        supplied path must equal the engine's. Neither key nor path addresses the
-        engine's own project when the engine resolves exactly one project
-        (COM-1361, option A); it is refused when the registry holds several.
-        Returns ``None`` when the call may proceed.
-
-
-
-        """
+        """Refusal for a state-changing call whose project identity is missing/foreign."""
         if (
             tool not in _server_attr("_WRITE_TOOLS", _WRITE_TOOLS)
             and tool != "allocate_id"
@@ -399,6 +399,17 @@ class MCPHandler:
             adapter, storage, str(pp), file_path, element_id
         )
         handlers["git_branches"] = lambda **kw: _git_branches_sync(adapter)
+        handlers["impact_report"] = lambda since="HEAD", **kw: impact_report_tool(
+            str(pp), since=since, storage=storage
+        )
+        handlers["duplication_scan"] = lambda min_lines=8, code_dir="", **kw: (
+            duplication_scan_tool(
+                str(pp), min_lines=min_lines, code_dir=code_dir, storage=storage
+            )
+        )
+        handlers["duplication_report"] = lambda module_id="", **kw: (
+            duplication_report_tool(str(pp), module_id=module_id, storage=storage)
+        )
         handlers["generate_diagram"] = (
             lambda aspect="", diagram_type="graph", node_path="", relation_scope="", engine="template", format="mermaid", **kw: (
                 _generate_diagram_sync(
@@ -467,12 +478,19 @@ class MCPHandler:
         handlers["summarize_runtime"] = lambda **kw: _summarize_runtime_sync(
             str(pp), **kw
         )
+        handlers["query_slowest_operations"] = lambda **kw: (
+            _query_slowest_operations_sync(str(pp), **kw)
+        )
+        handlers["query_overlap"] = lambda **kw: _query_overlap_sync(str(pp), **kw)
         handlers["profile_list"] = lambda **kw: __import__(
             "src.profiling", fromlist=["list_profiles"]
         ).list_profiles(str(pp), host=kw.get("host"), revision=kw.get("revision"))
         handlers["profile_get"] = lambda **kw: __import__(
             "src.profiling", fromlist=["read_profile"]
         ).read_profile(str(pp), kw["profile_id"])
+        handlers["profile_summary"] = lambda **kw: __import__(
+            "src.profiling", fromlist=["summarize_profile"]
+        ).summarize_profile(str(pp), kw["profile_id"])
         handlers["profile_capture"] = lambda **kw: __import__(
             "src.profiling", fromlist=["capture_profile"]
         ).capture_profile(str(pp), **kw)
@@ -621,10 +639,21 @@ class MCPHandler:
         "COM-376",
         "COM-2267",
         "COM-1047",
+        "COM-3078",
         note="REQ-048's budget is met by the process; the role's session owns its project; even an interrupted call has an outcome.",
     )
     def handle_request(self, method: str, params: dict | None = None) -> dict:
         """Handle a single JSON-RPC method call. Returns result dict."""
+        try:
+            return self._handle_request_inner(method, params)
+        except Exception as exc:
+            if self._project_path is not None:
+                from src.journal.error_signature import capture_error_signature
+
+                capture_error_signature(self._project_path, exc)
+            raise
+
+    def _handle_request_inner(self, method: str, params: dict | None = None) -> dict:
         params = params or {}
 
         if method == "initialize":
@@ -738,154 +767,59 @@ class MCPHandler:
         finding in the installation's own store, never in the project's aspects.
 
         """
-        counts = self.__dict__.setdefault("_tool_failure_counts", {})
-        key = (project_path, payload["run_id"], payload["tool"])
-        if payload["ok"]:
-            counts.pop(key, None)
-            return
-        counts[key] = counts.get(key, 0) + 1
-        if counts[key] == self.TOOL_FAILURE_FINDING_THRESHOLD:
-            from src.roles.self_improvement import record_tool_finding
+        note_mcp_tool_outcome(
+            self,
+            project_path,
+            payload,
+            threshold=self.TOOL_FAILURE_FINDING_THRESHOLD,
+        )
 
-            record_tool_finding(
-                project_path,
-                payload["tool"],
-                payload["role"],
-                f"tool failed {counts[key]} times in a row: {payload.get('error', '')}",
-            )
+    @implements("COM-3057", "COM-3057.record_mcp_tool_runtime_event", silent=True)
+    def record_mcp_tool_runtime_event(
+        self,
+        tool_name: str,
+        caller: dict[str, Any],
+        duration_ms: float,
+        outcome: str,
+        project_path: str,
+    ) -> None:
+        """Record one MCP tool call in ``op_events.db`` under its own tool name and caller."""
+        emit_mcp_tool_runtime_event(
+            tool_name,
+            caller,
+            duration_ms,
+            outcome,
+            project_path,
+            logger=logger,
+        )
 
     @implements("COM-1047")
     def _record_tool_call(
         self, params: dict, result: dict, started: float, *, session: dict | None = None
     ) -> None:
-        """Emit the one ``mcp/tool_called`` event of a ``tools/call``.
-
-        Queued like every op event (COM-547), so the call pays only for
-        enqueueing. Role, run and task come from the session header of the
-        HTTP request (the one ``mcp/access_resolved`` carries its role from).
-        Never raises: a missing event must not fail the call.
-
-
-        """
-        try:
-            from src.tracing import emit_op_event
-
-            tool_name = params.get("name", "")
-            if (
-                tool_name == "spec_editor_system"
-                and (params.get("arguments") or {}).get("command") == "storage_call"
-            ):
-                return  # SRC-BUG-1792: internal storage calls; writes journal element/changed
-            session = session if session is not None else (_session_header.get() or {})
-            role = session.get("role") or ""
-            caller = {
-                "kind": "agent" if role else session.get("client_kind") or "unknown",
-                "connection": session.get("connection") or "",
-            }
-            if role:
-                caller.update(role=role, run_id=session.get("run_id") or "")
-            elif session.get("screen"):
-                caller["screen"] = session["screen"]
-            project_path = str(self._project_path or "")
-            kind = "read" if _is_read_tool(tool_name) else "write"
-            payload = {
-                "tool": tool_name,
-                "role": role,
-                "caller": caller,
-                "run_id": session.get("run_id") or "",
-                "task_id": session.get("task_id") or "",
-                "duration_ms": round(
-                    (_server_attr("time", time).perf_counter() - started) * 1000, 3
-                ),
-                "result_size": len(json.dumps(result, default=str)),
-                "ok": not result.get("isError", False),
-                "kind": kind,
-            }
-            if not payload["ok"]:
-                payload["error"] = _reengineer_step_error_reason(result)
-                _server_attr("logger", logger).error(
-                    "mcp_tool_failed tool=%s role=%s run_id=%s error=%s",
-                    tool_name,
-                    payload["role"],
-                    payload["run_id"],
-                    payload["error"],
-                )
-            if project_path:
-                self._note_tool_outcome(project_path, payload)
-            emit_op_event(
-                "mcp/tool_called",
-                "info",
-                "mcp/tool_called",
-                payload,
-                element_id="COM-1047",
-                telemetry=True,  # queued, retried, spilled like delivery (COM-1147)
-                batched=True,
-                operation="record_tool_call",
-                project_path=project_path or None,
-                run_id=payload["run_id"] or None,
-                agent=role or None,
-                duration_ms=payload["duration_ms"],
-                outcome="ok" if payload["ok"] else "error",
-            )
-            if project_path:
-                self._call_bursts.report_call_burst(project_path, caller, tool_name)
-        except Exception:
-            _server_attr("logger", logger).debug(
-                "mcp_tool_called_emit_failed", exc_info=True
-            )
+        """Emit the one ``mcp/tool_called`` event of a ``tools/call``."""
+        emit_mcp_tool_called(
+            self,
+            params,
+            result,
+            started,
+            session=session,
+            logger=logger,
+        )
 
     @implements("DSC-015", note="served by ``PromptLoader`` alone, never touching")
     def _handle_prompts_list(self) -> dict:
-        """MCP ``prompts/list`` — prompt definitions from data/prompts/*.yaml.
-
-
-        project storage, so an empty/unset/partial project yields the same
-        definitions instead of a storage error.
-        """
-        import re
-
-        from src.config.prompt_loader import PromptLoader
-
-        try:
-            loader = PromptLoader()
-        except Exception as exc:
-            return self._error(f"Prompt definitions unavailable: {exc}")
-        prompts = []
-        for name in loader.list_keys():
-            variables = sorted(set(re.findall(r"\{(\w+)\}", loader.get(name))))
-            prompts.append(
-                {
-                    "name": name,
-                    "arguments": [
-                        {"name": var, "required": False} for var in variables
-                    ],
-                }
-            )
-        return {"prompts": prompts}
+        """MCP ``prompts/list`` — prompt definitions from data/prompts/*.yaml."""
+        res = list_mcp_prompts()
+        return self._error(res["_error"]) if "_error" in res else res
 
     @implements("DSC-015")
     def _handle_prompts_get(self, params: dict) -> dict:
         """MCP ``prompts/get`` — render one prompt template (storage-free)."""
-        import re
+        res = render_mcp_prompt(params)
+        return self._error(res["_error"]) if "_error" in res else res
 
-        from src.config.prompt_loader import PromptLoader
-
-        name = params.get("name", "")
-        arguments = params.get("arguments") or {}
-        try:
-            template = PromptLoader().get(name)
-        except (FileNotFoundError, KeyError) as exc:
-            return self._error(f"Unknown prompt: {name} ({exc})")
-        # Substitute only supplied {vars}; leave others (and literal braces) intact.
-        text = re.sub(
-            r"\{(\w+)\}",
-            lambda m: str(arguments.get(m.group(1), m.group(0))),
-            template,
-        )
-        return {
-            "messages": [{"role": "user", "content": {"type": "text", "text": text}}]
-        }
-
+    @implements("COM-3076")
     def _do_initialize(self, params: dict | None = None) -> dict:
         """Return initialize response. Captures client name for tool filtering."""
         from importlib.metadata import version as get_version
@@ -894,6 +828,15 @@ class MCPHandler:
         if params:
             client_info = params.get("clientInfo", {})
             self._client_name = client_info.get("name", "")
+
+        if self._project_path is not None:
+            from src.journal.first_run import record_first_run_step
+
+            record_first_run_step(
+                self._project_path,
+                "mcp_connected",
+                client_name=self._client_name,
+            )
 
         try:
             pkg_version = get_version("spec-editor")
@@ -935,6 +878,7 @@ class MCPHandler:
         "COM-2743",
         "COM-1803",
         "COM-2967",
+        "COM-3057",
         note="explicit --read-only enforcement for HTTP clients; schema-declared arguments only, refused by name; the atlas tools take no identity of their own;; every code tool of this run stays in the; one grading for the single and the batch; the write tools check the caller's path in their own; atlas_* tools share this one dispatch for MCP and HTTP.; model answers survive repeated calls;; the recording boundary logs this error.; write_recovered_status: whatever a skill; a write record stores link types unchecked;",
     )
     def _dispatch_tool(self, params: dict) -> dict:
@@ -1007,7 +951,10 @@ class MCPHandler:
         # requested directory, including explicit paths and symlink targets.
         session = _session_header.get() or {
             "role": os.environ.get("SPEC_EDITOR_MCP_ROLE", ""),
+            "run_id": os.environ.get("SPEC_EDITOR_MCP_RUN_ID", ""),
+            "task_id": os.environ.get("SPEC_EDITOR_MCP_TASK_ID", ""),
             "code_dir": os.environ.get("SPEC_EDITOR_MCP_CODE_DIR", ""),
+            "connection": os.environ.get("SPEC_EDITOR_MCP_CONNECTION", ""),
         }
         from src.providers.mcp_access import is_reengineer_role
 
@@ -1156,6 +1103,22 @@ class MCPHandler:
 
         handler = handlers.get(tool_name)
         if handler:
+            started = _server_attr("time", time).perf_counter()
+            role = session.get("role") or ""
+            tool_caller: dict[str, Any] = {
+                "kind": "agent" if role else session.get("client_kind") or "unknown",
+                "role": role,
+                "run": session.get("run_id") or "",
+                "process": (
+                    session["process"]
+                    if session.get("process") is not None
+                    else os.getpid()
+                ),
+                "connection": session.get("connection") or "",
+            }
+            if session.get("screen"):
+                tool_caller["screen"] = session["screen"]
+            outcome = "error"
             try:
                 import asyncio
 
@@ -1183,7 +1146,6 @@ class MCPHandler:
                     caller = arguments.get("_caller") or "mcp-anonymous"
                     set_tool_caller(caller, project_path)
 
-                @implements("COM-1306.check_live_children")
                 def _run_handler():
                     result = handler(**tool_args)
                     if asyncio.iscoroutine(result):
@@ -1217,7 +1179,7 @@ class MCPHandler:
                             "tree",
                             "element_attributes",
                         }:
-                            revision = state["storage"].current_revision()
+                            revision = state["storage"].model_revision()
                         elif tool_name in {
                             "list_environments",
                             "gates_pending",
@@ -1229,7 +1191,7 @@ class MCPHandler:
                             from src.journal.store import last_seq
 
                             revision = (
-                                state["storage"].current_revision(),
+                                state["storage"].model_revision(),
                                 last_seq(project_path),
                             )
                         elif tool_name == "economy_get":
@@ -1307,9 +1269,25 @@ class MCPHandler:
                         },
                     )
 
+                outcome = "error" if result.get("isError", False) else "ok"
                 return result
             except Exception as exc:
+                from src.journal.error_signature import capture_error_signature
+
+                capture_error_signature(project_path, exc)
+                outcome = "error"
                 return self._error(f"{type(exc).__name__}: {exc}")
+            finally:
+                duration_ms = round(
+                    (_server_attr("time", time).perf_counter() - started) * 1000, 3
+                )
+                self.record_mcp_tool_runtime_event(
+                    tool_name,
+                    tool_caller,
+                    duration_ms,
+                    outcome,
+                    project_path,
+                )
         else:
             return self._error(
                 f"Unknown tool '{tool_name}' for project '{project_path}'."

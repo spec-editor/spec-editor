@@ -42,10 +42,11 @@ export function ShellToolsMenu({ collapsed, children }: { collapsed: boolean; ch
     const close = (event: Event) => {
       if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) setOpen(false);
     };
-    document.addEventListener("mousedown", close);
+    // @implements REQ-517 — pointerdown handles touch taps as well as mouse clicks.
+    document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", close);
     return () => {
-      document.removeEventListener("mousedown", close);
+      document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", close);
     };
   }, [open]);

@@ -61,8 +61,18 @@ def test_relationship_to_deprecated_target_is_reported() -> None:
     assert [h.element_id for h in hits] == ["MOD-1"] and "MOD-2" in hits[0].message
 
 
+def _optional_methodology():
+    methodology = METHODOLOGY.model_copy(deep=True)
+    for aspect in methodology.aspects:
+        for rt in aspect.relationship_types:
+            rt.required = False
+    return methodology
+
+
 def test_element_without_relationship_and_without_derived_from() -> None:
-    report = _report(_el(id="MOD-1", derived_from=[]))
+    report = _report(
+        _el(id="MOD-1", derived_from=[]), methodology=_optional_methodology()
+    )
     assert [h.element_id for h in _hits(report, "traceability_no_relationship")] == [
         "MOD-1"
     ]
@@ -178,7 +188,8 @@ def test_each_finding_uses_applicable_required_link(kind, link, element) -> None
     """"""
     from src.config.methodology import RelationshipTypeDef
 
-    methodology = METHODOLOGY.model_copy(deep=True)
+    optional = _optional_methodology()
+    methodology = optional.model_copy(deep=True)
     # An earlier optional definition must not hide an applicable required one.
     methodology.aspects[-1].relationship_types.append(
         RelationshipTypeDef(
@@ -192,7 +203,7 @@ def test_each_finding_uses_applicable_required_link(kind, link, element) -> None
     other = _el(
         id="STP-2", aspect="user_scenarios", element_type="step", parent="SCN-2"
     )
-    warnings = _hits(_report(element, other), kind)
+    warnings = _hits(_report(element, other, methodology=optional), kind)
     errors = _hits(_report(element, other, methodology=methodology), kind)
     assert len(warnings) == len(errors) == 1
     assert warnings[0].severity == "warning" and errors[0].severity == "error"

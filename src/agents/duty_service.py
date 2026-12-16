@@ -1,5 +1,7 @@
 """Resident duty orchestration; effects belong to the delivery extension."""
 
+import os
+import signal
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +17,7 @@ from src.agents.duty_runtime import (
     TASK_OR_PLAN_EFFECT_CLASSES,
     apply_duty_action,
     apply_stall_remedy,
+    check_duplicate_execution_loops,
     has_task_or_plan_effect,
     publish_duty_report,
     run_duty_cycle,
@@ -30,10 +33,15 @@ from src.journal.reader import JournalReader
 from src.mcp.kpi import materialize_kpi_values, raise_kpi_breach
 from src.tracing import emit_op_event, implements, implements_module
 
-implements_module("COM-1679", "COM-1680", "COM-1681", "COM-2882")
+implements_module("COM-1679", "COM-1680", "COM-1681", "COM-2882", "COM-3032")
 
 
 ACTOR = "agent:operator-on-duty"
+DUTY_LIMIT_PAUSE_OPTIONS: tuple[str, ...] = (
+    "replan",
+    "park",
+    "reset limit & retry",
+)
 
 
 @implements("COM-1942", "COM-1679")
@@ -50,6 +58,32 @@ def load_duty_projection(project_path: str | Path) -> dict[str, Any]:
         projection = DutyProjection()
         reader = JournalReader(project_path)
         return apply(projection, reader.iter_events(), projection.initial())
+
+
+def _stop_duplicate_loop_pid(pid: int, *, grace_s: float = 2.0) -> None:
+    """Terminate an orphaned duplicate execution loop, escalating to SIGKILL if it ignores SIGTERM."""
+    if pid <= 1 or pid == os.getpid():
+        return
+
+    def _send(sig: int) -> None:
+        try:
+            pgid = os.getpgid(pid)
+            if pgid == pid:
+                os.killpg(pid, sig)
+            else:
+                os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    _send(signal.SIGTERM)
+    deadline = time.monotonic() + max(0.0, grace_s)
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        time.sleep(0.1)
+    _send(signal.SIGKILL)
 
 
 def _enabled_classes(project: Path) -> dict[str, bool]:
@@ -96,6 +130,7 @@ def _action_limit_per_element(project: Path) -> int:
     "COM-2690",
     "COM-1744",
     "COM-1745",
+    "COM-3032",
     note="an unanswered team question becomes an operator incident.; no projection is saved during the pass.",
 )
 @projection_saves_forbidden()
@@ -129,22 +164,64 @@ def run_resident_duty_pass(
             outcome="ok",
         )
 
-    def ask(text: str) -> None:
+    def _is_limit_pause(text: str) -> bool:
+        low = text.lower()
+        return ("hourly ceiling" in low and "duty actions" in low) or (
+            "per-element limit" in low and "actions reached" in low
+        )
+
+    def ask(
+        text: str,
+        *,
+        action: dict[str, Any] | None = None,
+        before_state: Any = None,
+    ) -> None:
         if text in state["escalated_questions"]:
             return
         if any(
             q.source == "duty" and q.question == text for q in questions.list_open()
         ):
             return
-        question = questions.ask(
-            ACTOR,
-            text,
-            ["leave unchanged", "handle manually"],
-            audience="owner",
-            category="technical",
-            source="duty",
-            context={"kind": "duty_forbidden"},
-        )
+        if _is_limit_pause(text):
+            b = before_state if isinstance(before_state, dict) else {}
+            act = action or {}
+            remedy = str(act.get("class") or "")
+            subject = str(act.get("subject") or "")
+            element_id = (
+                act.get("element_id")
+                or b.get("element_id")
+                or (subject if subject and not subject.startswith("PLAN-") else None)
+            )
+            plan_id = (
+                act.get("plan_id")
+                or b.get("plan_id")
+                or (subject if subject.startswith("PLAN-") else None)
+            )
+            question = questions.ask(
+                ACTOR,
+                text,
+                list(DUTY_LIMIT_PAUSE_OPTIONS),
+                audience="owner",
+                category="product",
+                source="duty",
+                context={
+                    "kind": "duty_limit_pause",
+                    "element_id": element_id,
+                    "plan_id": plan_id,
+                    "remedy": remedy,
+                    "subject": subject,
+                },
+            )
+        else:
+            question = questions.ask(
+                ACTOR,
+                text,
+                ["leave unchanged", "handle manually"],
+                audience="owner",
+                category="technical",
+                source="duty",
+                context={"kind": "duty_forbidden"},
+            )
         emit("duty/escalated", {"question_id": question.id, "question": text})
 
     run_duty_cycle(now, state["last_cycle_at"], emit)
@@ -155,6 +232,24 @@ def run_resident_duty_pass(
     from src.agents.operator_on_duty import raise_blocked_question_incident
 
     raise_blocked_question_incident(questions, datetime.fromtimestamp(now, UTC))
+    dup_loops = snapshot.get("execution_loops") or ()
+    if len(dup_loops) >= 2:
+        stopped_dups = check_duplicate_execution_loops(
+            dup_loops,
+            os.getpid(),
+            stop=_stop_duplicate_loop_pid,
+            ask=ask,
+            keep_pid=snapshot.get("registered_loop_pid"),
+        )
+        if stopped_dups:
+            emit(
+                "duty/duplicate-loops-stopped",
+                {
+                    "server_pid": os.getpid(),
+                    "stopped_pids": stopped_dups,
+                    "loops": list(dup_loops),
+                },
+            )
     current_faults = {f"{f['check']}:{f['subject']}" for f in snapshot["findings"]}
     for key in state["faults"].keys() - current_faults:
         check, subject = key.split(":", 1)
@@ -217,6 +312,20 @@ def run_resident_duty_pass(
         agreements = [
             d["agreed"] for d in state["decisions"].values() if d["class"] == cls
         ]
+        last_before: list[Any] = [None]
+
+        def _before(
+            c: str = cls, s: str = subject, slot: list[Any] = last_before
+        ) -> Any:
+            val = delivery.duty_subject_state(project, c, s)
+            slot[0] = val
+            return val
+
+        def _ask(
+            text: str, a: dict[str, Any] = action, slot: list[Any] = last_before
+        ) -> None:
+            ask(text, action=a, before_state=slot[0])
+
         try:
             if cls in STALL_REMEDY_CLASSES:
                 apply_stall_remedy(
@@ -226,11 +335,11 @@ def run_resident_duty_pass(
                     cost_usd=action.get("cost_usd", 0),
                     owner_enabled=enabled.get(cls) is True,
                     agreements=agreements,
-                    before=lambda: delivery.duty_subject_state(project, cls, subject),
+                    before=_before,
                     do=lambda: delivery.execute_duty_remedy(project, cls, subject),
                     after=lambda: delivery.duty_subject_state(project, cls, subject),
                     emit=emit,
-                    ask=ask,
+                    ask=_ask,
                     open_proposals=open_proposals,
                     no_effect=no_effect,
                     applied_counts=applied_counts,
@@ -250,11 +359,11 @@ def run_resident_duty_pass(
                     cost_usd=action.get("cost_usd", 0),
                     owner_enabled=enabled.get(cls) is True,
                     agreements=agreements,
-                    before=lambda: delivery.duty_subject_state(project, cls, subject),
+                    before=_before,
                     do=lambda: delivery.execute_duty_remedy(project, cls, subject),
                     after=lambda: delivery.duty_subject_state(project, cls, subject),
                     emit=emit,
-                    ask=ask,
+                    ask=_ask,
                     open_proposals=open_proposals,
                     no_effect=no_effect,
                     applied_counts=applied_counts,

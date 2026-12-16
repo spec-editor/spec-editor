@@ -214,7 +214,7 @@ class _FixtureStorage:
             {"kind": "not-a-projection-input"},
         ]
 
-    def current_revision(self) -> str:
+    def model_revision(self) -> str:
         return "rev-1"
 
     def list_all(self) -> list:

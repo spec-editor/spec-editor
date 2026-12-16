@@ -13,7 +13,7 @@ from typing import Any
 
 from src.tracing import implements, implements_module
 
-implements_module("COM-1452", "COM-1453", "COM-1454")
+implements_module("COM-1452", "COM-1453", "COM-1454", "COM-3059")
 
 
 def _role_of(command: str) -> str:
@@ -422,6 +422,103 @@ def read_profile(project: str | Path, profile_id: str) -> dict[str, Any]:
         None,
     )
     return data
+
+
+@implements("COM-3059")
+def summarize_profile(project: str | Path, profile_id: str) -> dict[str, Any]:
+    """Summarize a captured speedscope profile grouped by thread and by function."""
+    data = read_profile(project, profile_id)
+    profile = data["profile"]
+    frames: list[dict[str, Any]] = profile.get("shared", {}).get("frames") or []
+    raw_profiles: list[dict[str, Any]] = profile.get("profiles") or []
+
+    def _frame_key(idx: int) -> tuple[str, str]:
+        if 0 <= idx < len(frames):
+            f = frames[idx]
+            return (str(f.get("name") or "<unknown>"), str(f.get("file") or ""))
+        return (f"<frame:{idx}>", "")
+
+    def _frame_element_for(idx: int) -> str | None:
+        if 0 <= idx < len(frames):
+            return frames[idx].get("element")
+        return None
+
+    total_samples = 0
+    thread_counts: dict[str, int] = {}
+    fn_inclusive: dict[tuple[str, str], int] = {}
+    fn_self: dict[tuple[str, str], int] = {}
+    fn_element: dict[tuple[str, str], str | None] = {}
+
+    for idx, prof in enumerate(raw_profiles):
+        thread_name = str(prof.get("name") or f"thread-{idx}")
+        samples = prof.get("samples") or ()
+        count = len(samples)
+        thread_counts[thread_name] = thread_counts.get(thread_name, 0) + count
+        total_samples += count
+        for stack in samples:
+            if not stack:
+                continue
+            seen: set[tuple[str, str]] = set()
+            for frame_idx in stack:
+                key = _frame_key(frame_idx)
+                if key not in fn_element:
+                    fn_element[key] = _frame_element_for(frame_idx)
+                if key not in seen:
+                    seen.add(key)
+                    fn_inclusive[key] = fn_inclusive.get(key, 0) + 1
+            leaf_key = _frame_key(stack[-1])
+            fn_self[leaf_key] = fn_self.get(leaf_key, 0) + 1
+
+    by_thread = [
+        {
+            "thread": thread,
+            "samples": count,
+            "share": round(count / total_samples, 6) if total_samples else 0.0,
+        }
+        for thread, count in sorted(
+            thread_counts.items(), key=lambda item: (-item[1], item[0])
+        )
+    ]
+
+    all_fn_keys = set(fn_inclusive) | set(fn_self)
+    by_function = [
+        {
+            "function": name,
+            "file": file_path,
+            "element": fn_element.get((name, file_path)),
+            "samples": fn_inclusive.get((name, file_path), 0),
+            "share": round(fn_inclusive.get((name, file_path), 0) / total_samples, 6)
+            if total_samples
+            else 0.0,
+            "self_samples": fn_self.get((name, file_path), 0),
+            "self_share": round(fn_self.get((name, file_path), 0) / total_samples, 6)
+            if total_samples
+            else 0.0,
+        }
+        for (name, file_path) in sorted(
+            all_fn_keys,
+            key=lambda k: (
+                -fn_self.get(k, 0),
+                -fn_inclusive.get(k, 0),
+                k[0],
+                k[1],
+            ),
+        )
+    ]
+
+    return {
+        "id": data["id"],
+        "process": data.get("process"),
+        "pid": data.get("pid"),
+        "mode": data.get("mode"),
+        "duration": data.get("duration"),
+        "revision": data.get("revision"),
+        "host": data.get("host"),
+        "created_at": data.get("created_at"),
+        "total_samples": total_samples,
+        "by_thread": by_thread,
+        "by_function": by_function,
+    }
 
 
 @implements("COM-1453")

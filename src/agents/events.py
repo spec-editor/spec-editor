@@ -82,20 +82,11 @@ def get_event_bus(project_path: str | Path) -> EventBus:
     return cast(EventBus, wrapper)  # duck-typed — has publish/subscribe/close
 
 
-#: Projects whose missing-queue_url warning was already shown in this process,
-#: so a command that waits and polls the queue warns once, not on every poll.
-_warned_missing_queue_url: set[str] = set()
-
-
-@implements(
-    "COM-529", "COM-2287", note="the missing-queue_url warning is shown once per"
-)
+@implements("COM-529", "COM-2287")
 def get_queue_url(
     project_path: str | Path, *, explicit_queue_url: str | None = None
 ) -> str:
     """Read queue URL from local.yaml or env. Adds project_slug prefix for Redis.
-
-
 
     A server started with ``E2E_*`` env (the e2e fixture project, see
     ``packages/e2e/global-setup.ts``) defaults to the file-based queue and
@@ -105,9 +96,6 @@ def get_queue_url(
     is present only in the environment, this raises instead of silently
     connecting to whatever shared queue happens to be configured in the
     parent shell.
-
-
-    project per process, not on every call while a command waits.
     """
     is_fixture = any(key.startswith("E2E_") for key in os.environ)
     proj = Path(project_path)
@@ -132,18 +120,6 @@ def get_queue_url(
             url = data.get("queue_url", "")
 
     if not url:
-        import sys
-
-        key = str(proj.resolve())
-        if key not in _warned_missing_queue_url:
-            _warned_missing_queue_url.add(key)
-            print(
-                "WARNING: No queue_url in local.yaml. "
-                "Using file-based queue at tasks/. "
-                "Run `spec-editor init` to recreate with Redis, or add "
-                "'queue_url: redis://localhost:6379' to local.yaml.",
-                file=sys.stderr,
-            )
         return f"file://{proj / 'tasks'}"
 
     # Resolve relative file:// paths

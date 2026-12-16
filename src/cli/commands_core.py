@@ -10,6 +10,8 @@ import click
 from rich.table import Table
 
 from src.cli.commands import cli, console
+from src.cli.options import dry_run_option, json_output_option
+from src.config.layered_settings import read_project_settings, write_project_settings
 from src.config.methodology import load_methodology
 from src.mcp.metrics import MetricsReport, compute_metrics
 from src.mcp.validator import ValidationReport, validate
@@ -486,6 +488,160 @@ def status_cmd(
     print_ui_link(project_path)
 
 
+@implements("COM-2996", "COM-2996.show_feedback_widget_status")
+def show_feedback_widget_status(project_path: str | Path) -> dict[str, Any]:
+    """Return the resolved product feedback widget setting (off by default)."""
+    settings = read_project_settings(project_path)
+    raw: Any = settings.get("feedback_widget")
+    enabled = False
+    location = "footer"
+    public_endpoint = ""
+
+    if isinstance(raw, bool):
+        enabled = raw
+    elif isinstance(raw, dict):
+        enabled = bool(raw.get("enabled", False))
+        raw_loc = raw.get("location") or raw.get("placement") or "footer"
+        location = str(raw_loc).strip() or "footer"
+        raw_ep = raw.get("public_endpoint") or raw.get("endpoint") or ""
+        public_endpoint = str(raw_ep).strip().rstrip("/")
+    elif raw is not None:
+        enabled = bool(raw)
+
+    return {
+        "enabled": enabled,
+        "state": "on" if enabled else "off",
+        "location": location,
+        "public_endpoint": public_endpoint,
+    }
+
+
+def _trigger_product_feedback_widget_sync(project_path: Path) -> Any:
+    """Invoke the commercial plugin's widget sync command when registered."""
+    from src.mcp.system_tools import _get_plugin_system_commands
+
+    try:
+        handler = _get_plugin_system_commands().get("sync_product_feedback_widget")
+    except Exception:
+        return None
+    if callable(handler):
+        return handler({"project_path": str(project_path)})
+    return None
+
+
+@cli.command("widget")
+@click.argument(
+    "state",
+    required=False,
+    default=None,
+    type=click.Choice(["on", "off"], case_sensitive=False),
+)
+@click.option(
+    "--path",
+    "-p",
+    default=".",
+    envvar="SPEC_EDITOR_PROJECT",
+    type=click.Path(exists=True),
+    help="Path to project (or SPEC_EDITOR_PROJECT)",
+)
+@click.option(
+    "--location",
+    default=None,
+    help="Where to place the widget button (default: footer)",
+)
+@click.option(
+    "--endpoint",
+    "public_endpoint",
+    default=None,
+    help="Public endpoint URL for the product feedback widget",
+)
+@dry_run_option
+@json_output_option
+@implements("COM-2996", "COM-2996.toggle_product_feedback_widget", "COM-600")
+def toggle_product_feedback_widget(
+    state: str | None,
+    path: str,
+    location: str | None,
+    public_endpoint: str | None,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Show or toggle the product feedback widget for this project."""
+    from src.cli.commands_agents import (
+        PLUGIN_MISSING_EXIT,
+        PLUGIN_MISSING_NOTICE,
+        commercial_plugin_present,
+    )
+
+    if not commercial_plugin_present():
+        click.echo(PLUGIN_MISSING_NOTICE)
+        raise SystemExit(PLUGIN_MISSING_EXIT)
+
+    project_path = Path(path).resolve()
+    current = show_feedback_widget_status(project_path)
+
+    if state is None and location is None and public_endpoint is None:
+        details = [f"location: {current['location']}"]
+        if current["public_endpoint"]:
+            details.append(f"endpoint: {current['public_endpoint']}")
+        click.echo(
+            f"Product feedback widget: {current['state']} ({', '.join(details)})"
+        )
+        click.echo("Turn on:  spec-editor widget on")
+        click.echo("Turn off: spec-editor widget off")
+        return current
+
+    new_enabled = (state.lower() == "on") if state is not None else current["enabled"]
+    new_location = (
+        location.strip()
+        if location is not None and location.strip()
+        else current["location"]
+    )
+    new_endpoint = (
+        public_endpoint.strip().rstrip("/")
+        if public_endpoint is not None
+        else current["public_endpoint"]
+    )
+
+    settings = read_project_settings(project_path)
+    existing_raw = settings.get("feedback_widget")
+    new_cfg: dict[str, Any] = (
+        dict(existing_raw) if isinstance(existing_raw, dict) else {}
+    )
+    new_cfg["enabled"] = new_enabled
+    new_cfg["location"] = new_location
+    if public_endpoint is not None:
+        if new_endpoint:
+            new_cfg["public_endpoint"] = new_endpoint
+        else:
+            new_cfg.pop("public_endpoint", None)
+
+    state_word = "on" if new_enabled else "off"
+    if dry_run:
+        click.echo(
+            f"[dry-run] Would set product feedback widget to {state_word} "
+            f"(location: {new_location})"
+        )
+        return {
+            "enabled": new_enabled,
+            "state": state_word,
+            "location": new_location,
+            "public_endpoint": new_cfg.get("public_endpoint", ""),
+            "dry_run": True,
+        }
+
+    settings["feedback_widget"] = new_cfg
+    write_project_settings(project_path, settings)
+    sync_result = _trigger_product_feedback_widget_sync(project_path)
+    click.echo(f"Product feedback widget: {state_word} (location: {new_location})")
+    return {
+        "enabled": new_enabled,
+        "state": state_word,
+        "location": new_location,
+        "public_endpoint": new_cfg.get("public_endpoint", ""),
+        "synced": sync_result is not None,
+    }
+
+
 @implements("COM-2804", "COM-2804.print_status_summary")
 def _status_summary(
     project_path: Path, lifecycle: dict[str, Any], storage: FilesystemStorage
@@ -495,6 +651,7 @@ def _status_summary(
     return {
         "project": str(project_path),
         "pipeline": lifecycle,
+        "feedback_widget": show_feedback_widget_status(project_path),
         "elements_by_status": dict(sorted(report.by_status.items())),
         "elements_by_aspect": dict(sorted(report.aspects.items())),
         "metrics": report.model_dump(
@@ -519,6 +676,21 @@ def print_status_summary(summary: dict[str, Any]) -> None:
         highlight=False,
         soft_wrap=True,
     )
+    widget = summary.get("feedback_widget")
+    if isinstance(widget, dict):
+        state = "on" if widget.get("enabled") else "off"
+        details: list[str] = []
+        if widget.get("enabled"):
+            details.append(f"location: {widget.get('location') or 'footer'}")
+            if widget.get("public_endpoint"):
+                details.append(f"endpoint: {widget['public_endpoint']}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        console.print(
+            f"Product feedback widget: {state}{suffix}",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
     metrics = summary["metrics"]
     table = Table(title="Connectivity metrics")
     table.add_column("Metric", style="cyan")

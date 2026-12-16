@@ -1997,3 +1997,61 @@ def test_run_warmup_steps_raising_step_incident():
         WARMUP_STEPS[0]
     ]
     assert lifecycle.state == PIPELINE_STARTING
+
+
+@verifies("COM-773", "COM-773.agents_start_full_system")
+def test_spawn_live_ui_writes_to_ui_log_path(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    from src.mcp import control_contour, supervisor
+
+    seen_kwargs: list[dict] = []
+
+    def fake_popen(cmd, **kw):
+        seen_kwargs.append(kw)
+        return SimpleNamespace(pid=4242)
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        supervisor, "project_ports", lambda _p: {"ui": 3081, "mcp": 8089}
+    )
+
+    child = supervisor.spawn_live_ui(tmp_path, 8089)
+    assert child.pid == 4242
+    log_path = control_contour.ui_log_path(tmp_path)
+    assert log_path.exists()
+    assert seen_kwargs and seen_kwargs[0]["stdin"] is subprocess.DEVNULL
+    assert seen_kwargs[0]["stdout"] is not subprocess.DEVNULL
+    assert seen_kwargs[0]["stderr"] == subprocess.STDOUT
+    assert seen_kwargs[0]["stdout"].closed
+
+
+@verifies("COM-773", "COM-773.agents_start_full_system")
+def test_supervised_mcp_skips_live_ui_when_disabled(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+    from src.mcp import supervisor
+
+    captured: list[dict] = []
+
+    def fake_run_supervisor(*args, **kwargs):
+        captured.append(kwargs)
+        return supervisor.SupervisorResult(exit_code=0)
+
+    monkeypatch.setattr(supervisor, "run_supervisor", fake_run_supervisor)
+    monkeypatch.setenv("SPEC_EDITOR_NO_LIVE_UI", "1")
+    res = CliRunner().invoke(
+        cli, ["mcp", "-p", str(tmp_path), "--transport", "http", "--supervised"]
+    )
+    assert res.exit_code == 0, res.output
+    assert captured and captured[0]["live_ui"] is None
+
+    captured.clear()
+    monkeypatch.delenv("SPEC_EDITOR_NO_LIVE_UI", raising=False)
+    res2 = CliRunner().invoke(
+        cli, ["mcp", "-p", str(tmp_path), "--transport", "http", "--supervised"]
+    )
+    assert res2.exit_code == 0, res2.output
+    assert captured and captured[0]["live_ui"] is not None

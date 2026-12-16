@@ -19,7 +19,18 @@ from uuid import uuid4
 from src.tracing import implements, implements_module
 
 implements_module(
-    "COM-1677", "COM-1678", "COM-1679", "COM-1680", "COM-1681", "COM-343", "COM-2882"
+    "COM-1572",
+    "COM-1677",
+    "COM-1678",
+    "COM-1679",
+    "COM-1680",
+    "COM-1681",
+    "COM-343",
+    "COM-2882",
+    "COM-3030",
+    "COM-3034",
+    "COM-3036",
+    "COM-3037",
 )
 
 
@@ -67,6 +78,11 @@ ACTION_CLASSES = (
             "consume-closed-source-answers",
             "gate-advisory",
             "accept_minor_at_round_limit",
+            "acknowledge_notice",
+            "acceptance_failure",
+            "failed_plan_no_remedy",
+            "promotion_remedy",
+            "idle_plan_resumed",
         }
     )
     | STALL_REMEDY_CLASSES
@@ -211,6 +227,7 @@ def check_duplicate_execution_loops(
     *,
     stop: Callable[[int], Any],
     ask: Callable[[str], None],
+    keep_pid: int | None = None,
 ) -> list[int]:
     """
 
@@ -225,7 +242,12 @@ def check_duplicate_execution_loops(
         f"Duplicate execution loops for one project: pids {pids[0]} and {pids[1]}. "
         "The loop that is not the control server's child is stopped."
     )
-    stopped = [int(x["pid"]) for x in loops if x.get("parent_pid") != server_pid]
+    has_child = any(x.get("parent_pid") == server_pid for x in loops)
+    if has_child:
+        stopped = [int(x["pid"]) for x in loops if x.get("parent_pid") != server_pid]
+    else:
+        survivor = keep_pid if keep_pid in pids else max(pids)
+        stopped = [pid for pid in pids if pid != survivor]
     for pid in stopped:
         stop(pid)
     return stopped
@@ -281,7 +303,7 @@ def plan_is_dead(state: dict[str, Any]) -> bool:
     )
 
 
-@implements("COM-2353", "COM-2882")
+@implements("COM-2353", "COM-2882", "COM-3030")
 def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
     """
 
@@ -357,6 +379,40 @@ def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
             state.get("status") == "open"
             and state.get("minor_only") is True
             and state.get("at_round_limit") is True
+        )
+    if cls == "acknowledge_notice":
+        return (
+            state.get("status") == "open"
+            and state.get("category") == "technical"
+            and state.get("audience") == "team"
+            and state.get("decision") == "acknowledge"
+        )
+    if cls == "acceptance_failure":
+        return (
+            state.get("status") == "open"
+            and state.get("category") == "technical"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"retry", "refine"}
+        )
+    if cls == "idle_plan_resumed":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"replan", "park"}
+        )
+    if cls == "failed_plan_no_remedy":
+        return (
+            state.get("status") == "open"
+            and state.get("category") == "technical"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"replan", "acknowledge"}
+            and int(state.get("prior_replans", 0)) < 1
+        )
+    if cls == "promotion_remedy":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"apply remedy", "hand to operator"}
         )
     if cls == "replan-superseded-element":
         return (

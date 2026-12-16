@@ -564,6 +564,22 @@ def test_in_process_runner(tmp_path, monkeypatch):
             "behaviour": [
                 write("user_scenarios", "high_level_scenario", "Shopping"),
                 write("user_scenarios", "detailed_scenario", "Buy", parent=0),
+                (
+                    "add_relationship",
+                    lambda r: {
+                        "source_id": r[0]["element_id"],
+                        "rel_type": "interacts_with",
+                        "target_id": "SCR-001",
+                    },
+                ),
+                (
+                    "add_relationship",
+                    lambda r: {
+                        "source_id": r[1]["element_id"],
+                        "rel_type": "interacts_with",
+                        "target_id": "SCR-001",
+                    },
+                ),
             ],
             "connectivity": [],
         }
@@ -835,6 +851,7 @@ def test_reengineer_derived_from_and_parent_folder(tmp_path):
                 },
             )
             assert sec["status"] == "ok", sec
+            ids["Store"] = sec["element_id"]
             return {
                 "elements": [
                     {
@@ -868,6 +885,16 @@ def test_reengineer_derived_from_and_parent_folder(tmp_path):
                 },
             )
             assert det["status"] == "ok", det
+            for sid in (sec["element_id"], det["element_id"]):
+                rel = await call_tool(
+                    "add_relationship",
+                    {
+                        "source_id": sid,
+                        "rel_type": "interacts_with",
+                        "target_id": ids["Store"],
+                    },
+                )
+                assert rel["status"] == "ok", rel
             return {}
         return {}
 
@@ -3037,3 +3064,430 @@ def test_reengineer_quality_metrics_summary_and_journal(tmp_path, capsys):
         "share": pytest.approx(0.75),
     }
     assert payload["recent_commits_named"] == {"named": 1, "total": 2, "share": 0.5}
+
+
+@verifies(
+    "COM-2993.record_and_diff_reengineer_quality",
+    "COM-2993",
+    "COM-2821.print_reengineer_closing",
+)
+def test_reengineer_quality_metrics_diff_previous_run(tmp_path, capsys):
+    """record_and_diff_reengineer_quality stores first-run E1 metrics with the
+    project and a second run after linking one more endpoint to an entity prints
+    every metric together with its difference to the previous run."""
+    from src.agents.reengineer_coverage import (
+        REENGINEER_QUALITY_HISTORY_REL,
+        compute_reengineer_quality,
+        record_and_diff_reengineer_quality,
+    )
+    from src.cli.commands_agents import print_reengineer_closing
+    from src.storage.models import Element, ElementStatus, Provenance, RelationshipEntry
+
+    code = tmp_path / "code"
+    (code / "src" / "ui").mkdir(parents=True)
+    (code / "src" / "orders.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (code / "src" / "api.py").write_text("r = 1\ns = 2\n", encoding="utf-8")
+    (code / "src" / "ui" / "Orders.tsx").write_text(
+        "export const Orders = () => null;\nexport const Row = () => null;\n",
+        encoding="utf-8",
+    )
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "project.yaml").write_text(
+        "key: diffdemo\nid: diffdemo\n", encoding="utf-8"
+    )
+    shutil.copy(
+        REPO / "data" / "methodologies" / "waterfall.yaml",
+        project / "methodology.yaml",
+    )
+    store = FilesystemStorage(project)
+    elements = [
+        Element(
+            id="SRC-001",
+            aspect="sources",
+            element_type="source",
+            title="Reengineer: code",
+            status=ElementStatus.CONFIRMED,
+            content="Source codebase",
+        ),
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/orders.py:1"),
+            relationships={
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="operates on orders")
+                ]
+            },
+            content="Orders module",
+        ),
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Billing",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:2"),
+            content="Billing module",
+        ),
+        Element(
+            id="ENT-001",
+            aspect="data_entities",
+            element_type="entity",
+            title="Order",
+            status=ElementStatus.REVIEWED,
+            children=["FIE-001"],
+            provenance=Provenance(source="src/orders.py:2"),
+            content="Order entity",
+        ),
+        Element(
+            id="FIE-001",
+            aspect="data_entities",
+            element_type="field",
+            title="Amount",
+            status=ElementStatus.REVIEWED,
+            parent="ENT-001",
+            provenance=Provenance(source="src/orders.py:3"),
+            content="Order amount field",
+        ),
+        Element(
+            id="END-001",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="POST /orders",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:1"),
+            relationships={
+                "implements": [
+                    RelationshipEntry(target="MOD-001", role="implemented by orders")
+                ],
+                "operates_on": [
+                    RelationshipEntry(target="ENT-001", role="creates order")
+                ],
+            },
+            content="Create order endpoint",
+        ),
+        Element(
+            id="END-002",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="GET /billing",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/api.py:2"),
+            relationships={
+                "implements": [
+                    RelationshipEntry(target="MOD-002", role="implemented by billing")
+                ]
+            },
+            content="Billing endpoint without entity link",
+        ),
+        Element(
+            id="SCR-001",
+            aspect="user_interface",
+            element_type="screen",
+            title="Orders Screen",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:1"),
+            relationships={
+                "uses": [RelationshipEntry(target="END-001", role="calls create order")]
+            },
+            content="Orders screen",
+        ),
+        Element(
+            id="SCR-002",
+            aspect="user_interface",
+            element_type="screen",
+            title="Orphan Screen",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:99"),
+            content="Screen with no links",
+        ),
+        Element(
+            id="STP-001",
+            aspect="user_scenarios",
+            element_type="step",
+            title="Place order",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="src/ui/Orders.tsx:2"),
+            relationships={
+                "interacts_with": [
+                    RelationshipEntry(target="SCR-001", role="uses orders screen")
+                ]
+            },
+            content="Step linked to screen",
+        ),
+    ]
+    for el in elements:
+        store.write_element(el)
+
+    # First run: persists E1 metrics with the project and prints without deltas.
+    print_reengineer_closing(str(code), str(project), threshold=0.5)
+    first_out = capsys.readouterr().out
+    assert "endpoints linked to entity: 1 of 2 (50%)\n" in first_out
+
+    history_file = project / REENGINEER_QUALITY_HISTORY_REL
+    assert history_file.is_file()
+    stored_first = json.loads(history_file.read_text(encoding="utf-8"))
+    assert stored_first["latest"]["endpoints_to_entity"] == {
+        "linked": 1,
+        "total": 2,
+        "share": 0.5,
+    }
+    assert len(stored_first["runs"]) == 1
+
+    # Link the second endpoint (END-002) to ENT-001 and run closing again.
+    end2 = store.read_element("END-002")
+    end2.relationships["operates_on"] = [
+        RelationshipEntry(target="ENT-001", role="reads order billing")
+    ]
+    store.write_element(end2)
+
+    print_reengineer_closing(str(code), str(project), threshold=0.5)
+    second_out = capsys.readouterr().out
+    expected_second_lines = (
+        "elements without any link: 1 (0)",
+        "graph components: 2 (largest: 89%, 8 of 9) (-1, largest +22%)",
+        "non-field elements linked to another aspect: 7 of 8 (88%) (0, 0%)",
+        "steps linked to screen or endpoint: 1 of 1 (100%) (0, 0%)",
+        "screens linked to endpoint: 1 of 2 (50%) (0, 0%)",
+        "endpoints linked to module: 2 of 2 (100%) (0, 0%)",
+        "endpoints linked to entity: 2 of 2 (100%) (+1, +50%)",
+        "modules linked to entity: 1 of 2 (50%) (0, 0%)",
+        "valid code references: 8 of 9 (89%) (0, 0%)",
+        "source files named by model: 3 of 3 (100%) (0, 0%)",
+        "recent code commits named by model: 0 of 0 (0%) (0, 0%)",
+    )
+    for expected in expected_second_lines:
+        assert expected in second_out, f"missing {expected!r} in:\n{second_out}"
+
+    stored_second = json.loads(history_file.read_text(encoding="utf-8"))
+    assert stored_second["latest"]["endpoints_to_entity"] == {
+        "linked": 2,
+        "total": 2,
+        "share": 1.0,
+    }
+    assert len(stored_second["runs"]) == 2
+
+    # Direct record_and_diff_reengineer_quality check on an unchanged third run.
+    third_quality = compute_reengineer_quality(
+        code, [store.read_element(s.id) for s in store.list_all()]
+    )
+    third_recorded = record_and_diff_reengineer_quality(project, third_quality)
+    assert third_recorded["previous"] == stored_second["latest"]
+    assert third_recorded["diff"]["endpoints_to_entity"] == {
+        "linked": 0,
+        "total": 0,
+        "share": 0.0,
+    }
+    assert third_recorded["diff"]["graph_components"] == 0
+
+
+@verifies("COM-3064", "COM-3064.link_detailed_scenario_targets")
+def test_reengineer_detailed_scenario_links_screens_endpoints(tmp_path):
+    """Core-only behaviour phase uses e2e evidence, reports covered share, and links
+    each detailed_scenario directly to the screens and endpoints its steps use."""
+    import asyncio
+    import shutil
+
+    from src.agents.open_core_analysis import (
+        REENGINEER_PHASES,
+        link_detailed_scenario_targets,
+        run_open_core_reengineer,
+    )
+    from src.agents.tools import system_caller
+    from src.config.methodology import load_methodology
+    from src.mcp.validator import validate
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus, Provenance
+
+    assert "end-to-end tests" in REENGINEER_PHASES["behaviour"]
+    assert "variants" in REENGINEER_PHASES["behaviour"]
+    assert "detailed_scenario" in REENGINEER_PHASES["behaviour"]
+    assert "directly" in REENGINEER_PHASES["behaviour"]
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    shutil.copy(
+        Path(__file__).resolve().parents[2] / "data" / "methodology.yaml",
+        project / "methodology.yaml",
+    )
+    methodology = load_methodology(project / "methodology.yaml")
+    storage = FilesystemStorage(project)
+
+    code = tmp_path / "app_code"
+    (code / "screens" / "checkout").mkdir(parents=True)
+    (code / "server").mkdir(parents=True)
+    (code / "e2e").mkdir(parents=True)
+
+    (code / "screens" / "checkout" / "index.tsx").write_text(
+        "import { useEffect } from 'react';\n"
+        "export default function CheckoutScreen() {\n"
+        "  useEffect(() => { fetch('/api/checkout'); }, []);\n"
+        "  function submit() {\n"
+        "    if (!valid) { setError('Card expired'); return; }\n"
+        "    fetch('/api/checkout', { method: 'POST' });\n"
+        "  }\n"
+        "  return <div />;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (code / "server" / "routes.ts").write_text(
+        "app.post('/api/checkout', handleCheckout);\n",
+        encoding="utf-8",
+    )
+    (code / "e2e" / "checkout.spec.ts").write_text(
+        "test('main path checkout', async ({ page }) => {\n"
+        "  await page.goto('/checkout');\n"
+        "  await fetch('/api/checkout');\n"
+        "});\n"
+        "test('rejects checkout when card expired', async ({ page }) => {\n"
+        "  await page.goto('/checkout');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (code / "e2e" / "analytics.spec.ts").write_text(
+        "test('tracks dashboard telemetry', async ({ page }) => {\n"
+        "  await page.goto('/telemetry');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    storage.write_element(
+        Element(
+            id="SEC-001",
+            aspect="user_interface",
+            element_type="section",
+            title="Storefront",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="screens/checkout/index.tsx:1"),
+            content="Storefront section",
+        )
+    )
+    storage.write_element(
+        Element(
+            id="SCR-001",
+            aspect="user_interface",
+            element_type="screen",
+            title="Checkout Screen",
+            parent="SEC-001",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="screens/checkout/index.tsx:2"),
+            content="Checkout screen",
+        )
+    )
+    storage.write_element(
+        Element(
+            id="END-001",
+            aspect="implementation",
+            element_type="api_endpoint",
+            title="POST /api/checkout",
+            status=ElementStatus.REVIEWED,
+            provenance=Provenance(source="server/routes.ts:1"),
+            content="Checkout endpoint",
+        )
+    )
+
+    seen_prompts: list[str] = []
+    reported: list[str] = []
+
+    async def analyst(name, context):
+        seen_prompts.append(context["source_text"])
+        return {
+            "elements": [
+                {
+                    "aspect": "user_scenarios",
+                    "element_type": "high_level_scenario",
+                    "title": "Purchasing",
+                    "content": "Complete a purchase.",
+                    "provenance_source": "screens/checkout/index.tsx:1",
+                },
+                {
+                    "aspect": "user_scenarios",
+                    "element_type": "detailed_scenario",
+                    "title": "Checkout",
+                    "parent": "Purchasing",
+                    "content": "Checkout flow including expired card rule variant.",
+                    "provenance_source": "screens/checkout/index.tsx:2",
+                },
+                {
+                    "aspect": "user_scenarios",
+                    "element_type": "step",
+                    "title": "Submit checkout form",
+                    "parent": "Checkout",
+                    "content": "User submits checkout and calls POST /api/checkout.",
+                    "provenance_source": "screens/checkout/index.tsx:4",
+                },
+            ],
+            "links": [
+                {
+                    "source": "Submit checkout form",
+                    "rel_type": "interacts_with",
+                    "target": "SCR-001",
+                },
+                {
+                    "source": "END-001",
+                    "rel_type": "implements",
+                    "target": "Submit checkout form",
+                },
+            ],
+        }
+
+    with system_caller(project):
+        result = asyncio.run(
+            run_open_core_reengineer(
+                storage,
+                methodology,
+                code,
+                analyst,
+                str(project),
+                phases=("behaviour",),
+                report=reported.append,
+                max_passes=1,
+            )
+        )
+
+    assert result["status"] in ("ok", "partial"), result
+    assert seen_prompts, "behaviour analyst was not called"
+    behaviour_prompt = "\n".join(seen_prompts)
+    assert "e2e/checkout.spec.ts" in behaviour_prompt
+    assert "rejects checkout when card expired" in behaviour_prompt
+    assert "Card expired" in behaviour_prompt
+    assert "2/3" in behaviour_prompt
+
+    e2e_report = result["e2e_tests"]
+    assert e2e_report["total"] == 3
+    assert e2e_report["covered"] == 2
+    assert e2e_report["share"] == round(2 / 3, 4)
+    assert "e2e/checkout.spec.ts" in e2e_report["covered_files"]
+    assert "e2e/analytics.spec.ts" in e2e_report["uncovered_files"]
+    assert any("e2e tests covered by scenarios: 2/3" in line for line in reported), (
+        reported
+    )
+
+    all_elements = [storage.read_element(s.id) for s in storage.list_all()]
+    dsc = next(el for el in all_elements if el.element_type == "detailed_scenario")
+    step = next(el for el in all_elements if el.element_type == "step")
+    ep = storage.read_element("END-001")
+
+    # Step links are preserved.
+    assert any(
+        r.target == "SCR-001" for r in step.relationships.get("interacts_with", [])
+    )
+    assert any(r.target == step.id for r in ep.relationships.get("implements", []))
+
+    # Detailed scenario has direct relationships to both the screen and the endpoint.
+    assert any(
+        r.target == "SCR-001" for r in dsc.relationships.get("interacts_with", [])
+    )
+    assert any(r.target == dsc.id for r in ep.relationships.get("implements", []))
+    assert result["scenario_links"]["linked_count"] == 2
+
+    # Validation passes with zero errors and re-running is idempotent.
+    val_report = validate(storage, methodology, fix=False)
+    assert not val_report.errors, [e.message for e in val_report.errors]
+    again = link_detailed_scenario_targets(storage, methodology)
+    assert again["linked_count"] == 0

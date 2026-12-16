@@ -195,17 +195,111 @@ def _diff_skeleton(want: Any, got: Any, prefix: str = "") -> list[str]:
     return []
 
 
-@implements("COM-1544", "COM-2321")
+def _resolve_text_target(root: Any, dotted_path: str) -> tuple[bool, bool]:
+    """Check whether ``dotted_path`` resolves to a dict containing its leaf key.
+
+    Returns ``(parent_found, leaf_present)``.
+    """
+    parts = dotted_path.split(".")
+    leaf = parts[-1]
+    current = root
+    for segment in parts[:-1]:
+        if isinstance(current, dict):
+            if segment not in current:
+                return False, False
+            current = current[segment]
+        elif isinstance(current, list):
+            match = None
+            for item in current:
+                if isinstance(item, dict) and (
+                    item.get("name") == segment or item.get("id") == segment
+                ):
+                    match = item
+                    break
+            if match is None:
+                return False, False
+            current = match
+        else:
+            return False, False
+    if isinstance(current, dict):
+        return True, leaf in current
+    return False, False
+
+
+def _language_layer_differences(
+    en_path: Path, en_data: Any, layer_data: dict[str, Any]
+) -> list[str]:
+    """Validate a path-keyed language text layer against the English base."""
+    from src.config.methodology import merge_language_layer
+
+    if not isinstance(en_data, dict):
+        return ["shape differs at root"]
+
+    diffs: list[str] = []
+    base_ref = layer_data.get("base")
+    if isinstance(base_ref, str) and base_ref.strip() not in (
+        en_path.name,
+        en_path.stem,
+    ):
+        diffs.append(
+            f"value differs at base: expected {en_path.name!r}, got {base_ref!r}"
+        )
+
+    if "texts" in layer_data:
+        for extra_key in sorted(set(layer_data) - {"base", "language", "texts"}):
+            diffs.append(f"extra {extra_key}")
+        raw_texts = layer_data["texts"]
+        if not isinstance(raw_texts, dict):
+            diffs.append("shape differs at texts")
+            return diffs
+        texts = raw_texts
+    else:
+        texts = {k: v for k, v in layer_data.items() if k not in ("base", "language")}
+
+    for path_key in sorted(texts, key=str):
+        text_val = texts[path_key]
+        if text_val is None:
+            continue
+        if not isinstance(path_key, str) or not path_key.strip():
+            diffs.append(f"invalid text path {path_key!r}")
+            continue
+        leaf = path_key.rsplit(".", 1)[-1]
+        if leaf not in HUMAN_TEXT_FIELDS:
+            diffs.append(f"non-text field at {path_key}")
+            continue
+        if not isinstance(text_val, str):
+            diffs.append(f"non-string text at {path_key}")
+            continue
+        parent_found, leaf_present = _resolve_text_target(en_data, path_key)
+        if not parent_found or not leaf_present:
+            diffs.append(f"extra {path_key}")
+
+    if not diffs:
+        merged = merge_language_layer(en_data, layer_data)
+        if "tags" not in en_data and isinstance(merged.get("tags"), list):
+            if all(t in SUPPORTED_LANGUAGES for t in merged["tags"]):
+                merged.pop("tags")
+        diffs += _diff_skeleton(skeleton(en_data), skeleton(merged))
+
+    return diffs
+
+
+@implements("COM-1544", "COM-2321", "COM-3043")
 def methodology_differences(en_path: Path, lang_path: Path) -> list[str]:
     """Differences of a translated methodology file against English.
 
     Compares structure and values (source_aspects, target_aspects, cardinality,
-    types, flags); only human text fields are excluded. One entry per path.
-
-
-
+    types, flags); only human text fields are excluded. Path-keyed language
+    text layers are validated against the English base and merged before
+    structural comparison. One entry per path.
     """
-    return _diff_skeleton(skeleton(_load(en_path)), skeleton(_load(lang_path)))
+    from src.config.methodology import _is_language_layer
+
+    en_data = _load(en_path)
+    lang_data = _load(lang_path)
+    if _is_language_layer(lang_data):
+        return _language_layer_differences(en_path, en_data, lang_data)
+    return _diff_skeleton(skeleton(en_data), skeleton(lang_data))
 
 
 def methodology_file(language: str) -> str:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import sys
 from contextlib import redirect_stdout
@@ -26,6 +27,11 @@ from pathlib import Path
 
 SELF_DIR = Path(__file__).resolve().parent
 ROOT = SELF_DIR.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.tracing import implements
+
 OWNER_ROLE = "owner"
 ROLE_ENV_VAR = "SPEC_EDITOR_PIPELINE_ROLE"
 
@@ -57,6 +63,32 @@ def _run_audit() -> tuple[bool, str]:
     return exit_code == 0, buffer.getvalue().strip()
 
 
+def _load_storage_boundary():
+    spec = importlib.util.spec_from_file_location(
+        "storage_boundary",
+        SELF_DIR.parent / "tests" / "architecture" / "storage_boundary.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@implements("COM-3019")
+def _run_storage_boundary_gate() -> tuple[bool, str]:
+    """Run the storage boundary gate (check_files) against ``ROOT`` with baseline support."""
+    module = _load_storage_boundary()
+    baseline_path = ROOT / "tests" / "architecture" / "storage_boundary_baseline.json"
+    baseline = (
+        json.loads(baseline_path.read_text(encoding="utf-8"))
+        if baseline_path.is_file()
+        else {}
+    )
+    violations = module.check_files(root=ROOT, baseline=baseline)
+    if not violations:
+        return True, ""
+    return False, json.dumps(violations)
+
+
 def _log_blocked(reason: str, detail: str) -> None:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -68,6 +100,7 @@ def _log_blocked(reason: str, detail: str) -> None:
     )
 
 
+@implements("COM-3019")
 def main() -> int:
     role = _actor_role()
     if role != OWNER_ROLE:
@@ -85,7 +118,14 @@ def main() -> int:
         print(audit_output, file=sys.stderr)
         return 1
 
-    print("Commit gate: OK (owner, clean public-tree audit).")
+    boundary_ok, boundary_output = _run_storage_boundary_gate()
+    if not boundary_ok:
+        _log_blocked("storage_boundary_failed", boundary_output)
+        print("Commit blocked: storage boundary gate failed.\n", file=sys.stderr)
+        print(boundary_output, file=sys.stderr)
+        return 1
+
+    print("Commit gate: OK (owner, clean public-tree audit, storage boundary clean).")
     return 0
 
 

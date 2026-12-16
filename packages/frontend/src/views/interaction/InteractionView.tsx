@@ -303,25 +303,38 @@ function Diagram({
     return el && m ? { id: m[0], title: titles.get(m[0]) ?? (el.textContent ?? "").replace(/^\s*\d+\.\s*/, "") } : null;
   };
 
-  const onMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
+  // @implements REQ-517 — pointer events support both mouse and touch pan/tap on tablet.
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const pointerId = e.pointerId;
     const sx = e.clientX;
     const sy = e.clientY;
     const { x, y } = tr.current;
     let moved = false;
-    const move = (ev: MouseEvent) => {
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 3) moved = true;
       setT((cur) => ({ scale: cur.scale, x: x + ev.clientX - sx, y: y + ev.clientY - sy }));
     };
-    const up = (ev: MouseEvent) => {
-      window.removeEventListener("mousemove", move);
-      window.removeEventListener("mouseup", up);
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
       if (moved) return;
       const step = stepOf(ev.target);
       if (step) onOpen(step.id);
     };
-    window.addEventListener("mousemove", move);
-    window.addEventListener("mouseup", up);
+    const cancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
   };
 
   if (error) return <ErrorBanner message={error} hint={uiText("interactionFailedHint")} onRetry={onRetry} />;
@@ -330,8 +343,8 @@ function Diagram({
       ref={vp}
       className="interaction-viewport"
       data-testid="interaction-viewport"
-      style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden", cursor: "grab" }}
-      onMouseDown={onMouseDown}
+      style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden", cursor: "grab", touchAction: "none" }}
+      onPointerDown={onPointerDown}
       onDoubleClick={fit}
       onMouseMove={(e) => {
         const step = stepOf(e.target);

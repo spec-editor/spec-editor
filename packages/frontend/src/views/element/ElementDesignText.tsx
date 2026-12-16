@@ -25,6 +25,8 @@
  * @implements CON-090 — Code section after Relationships, before Provenance
  * @implements CON-214 — live signals, last live observation, overdue waiting and per-state live coverage
  * @implements WID-115 — the one element card: main column, right panel and Delivery inspector
+ * @implements COM-3040 — milestone detail shows a computed readiness table and N of M ready summary
+ * @implements COM-3047 — element card shows a deduplicated marker when a confirmed source still has open elements
  */
 import { selectElementState } from "@/graph/elementState";
 import { useEffect, useState, type ReactNode } from "react";
@@ -119,6 +121,31 @@ export interface DesignLiveEvidence {
   state_coverage?: DesignLiveOperationCoverage[];
 }
 
+export interface MilestoneReadinessRow {
+  element: string;
+  title?: string | null;
+  status?: string | null;
+  ready?: boolean;
+  where_now?: { state?: string; [key: string]: unknown } | string | null;
+  blocker?: string | null;
+  next_step?: string | null;
+}
+
+export interface MilestoneReadiness {
+  ready: number;
+  total: number;
+  summary?: string;
+  main_blocker?: { element: string; title?: string | null; reason: string } | null;
+  rows: MilestoneReadinessRow[];
+}
+
+export interface ConfirmedSourceOpenMarker {
+  marker?: string;
+  element_id: string;
+  source_id: string;
+  element_status?: string | null;
+}
+
 interface DesignCard extends ElementViewResult {
   title?: string;
   status?: string;
@@ -144,6 +171,8 @@ interface DesignCard extends ElementViewResult {
   acceptance?: DesignCriterion[];
   relationships?: Record<string, { target?: string; target_id?: string; suspect?: boolean | null; changed_side?: string | null; changed_at?: string | null; review_state?: string | null }[]>;
   live_evidence?: DesignLiveEvidence | null;
+  milestone_readiness?: MilestoneReadiness | null;
+  confirmed_source_open_markers?: ConfirmedSourceOpenMarker[];
   own?: DesignOwn;
 }
 
@@ -845,6 +874,86 @@ interface CardProps {
   reload: () => void;
 }
 
+/** @implements COM-3047 — deduplicate confirmed-source-open-elements markers per (element, source) pair. */
+export function deduplicateConfirmedSourceMarkers(
+  markers?: ConfirmedSourceOpenMarker[] | null,
+): ConfirmedSourceOpenMarker[] {
+  if (!markers || markers.length === 0) return [];
+  const seen = new Set<string>();
+  const unique: ConfirmedSourceOpenMarker[] = [];
+  for (const item of markers) {
+    if (!item?.element_id || !item?.source_id) continue;
+    const key = `${item.element_id}\0${item.source_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+/** @implements COM-3047 — deduplicated marker per (element, confirmed source) pair on the element card. */
+function ConfirmedSourceOpenMarkers({
+  elementId,
+  markers,
+  titles,
+  select,
+}: {
+  elementId: string;
+  markers?: ConfirmedSourceOpenMarker[] | null;
+  titles?: Record<string, string>;
+  select: (id: string) => void;
+}) {
+  const unique = deduplicateConfirmedSourceMarkers(markers);
+  if (unique.length === 0) return null;
+  return (
+    <div
+      className="element-design-text-markers"
+      data-testid="confirmed-source-open-markers"
+      role="status"
+    >
+      {unique.map((m) => {
+        const isSourceCard = elementId === m.source_id;
+        const targetId = isSourceCard ? m.element_id : m.source_id;
+        const label = uiText(
+          isSourceCard ? "cardConfirmedSourceOpenSource" : "cardConfirmedSourceOpenElement",
+        );
+        return (
+          <span
+            key={`${m.element_id}:${m.source_id}`}
+            className="element-design-text-marker"
+            data-testid="confirmed-source-open-marker"
+            data-marker={m.marker ?? "confirmed_source_open_elements"}
+            data-element-id={m.element_id}
+            data-source-id={m.source_id}
+          >
+            <span>{label}</span>
+            <button
+              type="button"
+              className="element-id-chip"
+              data-testid="confirmed-source-open-marker-target"
+              data-element-id={targetId}
+              onClick={() => select(targetId)}
+            >
+              {targetId}
+              {titles?.[targetId] && (
+                <span className="element-id-chip-title"> · {titles[targetId]}</span>
+              )}
+            </button>
+            {m.element_status && (
+              <span
+                className="element-design-text-marker-status"
+                data-testid="confirmed-source-open-marker-status"
+              >
+                ({m.element_status})
+              </span>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 /** @implements CON-094 — sticky header: breadcrumb, title, id badge, chip row, last change, actions. */
 function CardHeader({ elementId, d, select, menu }: { elementId: string; d: DesignCard; select: (id: string) => void; menu?: CardMenuItem[] }) {
   const sources = d.derived_from ?? [];
@@ -888,6 +997,12 @@ function CardHeader({ elementId, d, select, menu }: { elementId: string; d: Desi
           </button>
         ))}
       </div>
+      <ConfirmedSourceOpenMarkers
+        elementId={elementId}
+        markers={d.confirmed_source_open_markers}
+        titles={d.titles}
+        select={select}
+      />
       {d.last_change?.ts && (
         <p className="element-design-text-updated" data-testid="design-header-last-change">
           {uiText("cardUpdated")} <time dateTime={d.last_change.ts} title={whenTitle(d.last_change.ts)}>{formatWhen(d.last_change.ts)}</time>
@@ -994,6 +1109,7 @@ function Card({ elementId, d, state, placement, onNavigate, menu, reload }: Card
       <CardHeader elementId={elementId} d={d} select={select} menu={menu} />
       {breakpoint && <BreakpointInspector breakpointId={elementId} />}
       {d.element_type === "kpi" && <KpiCardBlock elementId={elementId} />}
+      {d.element_type === "milestone" && <MilestoneReadinessCard readiness={d.milestone_readiness} select={select} />}
       <Panel testid="design-text" title={uiText("cardText")} empty={uiText("cardEmptyText")} count={d.content || state.loading ? undefined : 0} section="description" type={type} specId="CON-092" state={state}>
         <Description text={d.content ?? ""} onSelect={select} />
       </Panel>
@@ -1120,6 +1236,81 @@ function Card({ elementId, d, state, placement, onNavigate, menu, reload }: Card
         </a>
       </Panel>
     </div>
+  );
+}
+
+function formatMilestoneWhereNow(whereNow: MilestoneReadinessRow["where_now"]): string {
+  if (!whereNow) return "—";
+  if (typeof whereNow === "string") return whereNow;
+  return whereNow.state ? String(whereNow.state) : "—";
+}
+
+// @implements COM-3040
+function MilestoneReadinessCard({
+  readiness,
+  select,
+}: {
+  readiness?: MilestoneReadiness | null;
+  select: (id: string) => void;
+}) {
+  if (!readiness) return null;
+  const rows = readiness.rows ?? [];
+  const summary = readiness.summary ?? `${readiness.ready} of ${readiness.total} ready`;
+  return (
+    <section
+      className="element-design-text-panel milestone-readiness-card"
+      data-testid="milestone-readiness-card"
+    >
+      <header className="milestone-readiness-header">
+        <h4>Readiness</h4>
+        <span className="milestone-readiness-summary" data-testid="milestone-readiness-summary">
+          {summary}
+        </span>
+      </header>
+      {rows.length === 0 ? (
+        <p className="empty-state" data-testid="milestone-readiness-empty">
+          No included elements
+        </p>
+      ) : (
+        <table className="report-table milestone-readiness-table" data-testid="milestone-readiness-table">
+          <thead>
+            <tr>
+              <th>Element</th>
+              <th>Status</th>
+              <th>Where now</th>
+              <th>Blocker</th>
+              <th>Next step</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={row.element}
+                data-testid="milestone-readiness-row"
+                data-element-id={row.element}
+                data-ready={row.ready ? "true" : "false"}
+              >
+                <td>
+                  <button
+                    type="button"
+                    className="element-id-chip"
+                    data-testid="milestone-readiness-chip"
+                    onClick={() => select(row.element)}
+                  >
+                    {row.element}
+                    {row.title && <span className="element-id-chip-title"> · {row.title}</span>}
+                  </button>
+                </td>
+                <td data-testid="milestone-readiness-status">{row.status ?? "—"}</td>
+                <td data-testid="milestone-readiness-where">{formatMilestoneWhereNow(row.where_now)}</td>
+                <td data-testid="milestone-readiness-blocker">{row.blocker ?? "—"}</td>
+                <td data-testid="milestone-readiness-next">{row.next_step ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 

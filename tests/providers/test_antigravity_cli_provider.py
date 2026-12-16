@@ -784,7 +784,7 @@ def test_cli_account_setup_gemini_verifies_login_and_parks_second(
     monkeypatch.setattr(
         provider_setup,
         "probe_account_mcp",
-        lambda p: {"status": "passed", "reason": ""},
+        lambda p, **_kw: {"status": "passed", "reason": ""},
     )
 
     runner = CliRunner()

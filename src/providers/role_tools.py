@@ -18,7 +18,7 @@ import httpx
 from src.code_index.markers import resolve_code_repos
 from src.config.project_identity import load_project_identity
 from src.journal.context import get_run_context
-from src.providers.account import build_child_env
+from src.providers.account import AccountIsolation, build_child_env
 from src.providers.base import (
     LLMProvider,
     LLMUsage,
@@ -41,11 +41,22 @@ class RoleToolsError(RuntimeError):
     transport = True
 
 
+@implements("COM-2729")
 class McpRoleSession:
     """One bounded HTTP or stdio connection, scoped to the served project."""
 
-    def __init__(self, project: Path, role: str, access: McpAccess):
+    def __init__(
+        self,
+        project: Path,
+        role: str,
+        access: McpAccess,
+        *,
+        config_dir: str | Path | None = None,
+    ):
         self.project, self.role, self.access = project, role, access
+        self.config_dir = (
+            Path(config_dir).expanduser().resolve() if config_dir else None
+        )
         self.http: httpx.AsyncClient | None = None
         self.proc: asyncio.subprocess.Process | None = None
         self.sequence = 0
@@ -69,11 +80,16 @@ class McpRoleSession:
                     },
                 )
             else:
+                account = (
+                    AccountIsolation(account_id=self.role, config_dir=self.config_dir)
+                    if self.config_dir is not None
+                    else None
+                )
                 self.proc = await asyncio.create_subprocess_exec(
                     server["command"],
                     *server.get("args", []),
                     cwd=server.get("cwd") or self.project,
-                    env={**build_child_env(None), **server.get("env", {})},
+                    env={**build_child_env(account), **server.get("env", {})},
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,

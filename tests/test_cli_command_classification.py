@@ -188,3 +188,103 @@ def test_public_cli_commands_no_event_store_failed(tmp_path):
         assert (
             "cannot schedule new futures after interpreter shutdown" not in lower_err
         ), f"{name}: {proc.stderr}"
+
+
+@verifies(
+    "COM-2926",
+    "COM-2926.flush_cli_op_events",
+    note="spec-editor agents status in a temporary initialised project exits cleanly with no store error or dropped event and persists op/finished via flush_cli_op_events.",
+)
+def test_agents_status_subprocess_clean_exit_and_op_finished(tmp_path):
+    """"""
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    from src.cli.commands_agents import commercial_plugin_present
+
+    root = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "methodology.yaml").write_text("name: test\nversion: '1.0'\naspects: []\n")
+
+    child_env = {
+        **os.environ,
+        "HOME": str(home),
+        "APPDATA": str(home / "AppData/Roaming"),
+        "SPEC_EDITOR_HOME": str(home / ".spec-editor"),
+        "PYTHONPATH": str(root),
+    }
+    for var in ("SPEC_EDITOR_QUIET", "SPEC_EDITOR_PROJECT"):
+        child_env.pop(var, None)
+    if not commercial_plugin_present():
+        child_env["SPEC_EDITOR_PROFILE"] = "oss"
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "src.main", "agents", "status", "-p", str(proj)],
+        cwd=proj,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lower_err = proc.stderr.lower()
+    assert "event store failed" not in lower_err, proc.stderr
+    assert "journal event dropped" not in lower_err, proc.stderr
+    assert "cannot schedule new futures after interpreter shutdown" not in lower_err, (
+        proc.stderr
+    )
+
+    op_db = proj / "runtime" / "op_events.db"
+    assert op_db.is_file(), "expected op_events.db to be created by CLI tracing"
+    with sqlite3.connect(op_db) as conn:
+        rows = conn.execute(
+            "SELECT event, element_id, operation, outcome "
+            "FROM op_events WHERE event = 'op/finished'"
+        ).fetchall()
+    assert rows, "expected closing op/finished event in the journal"
+    assert any(outcome == "ok" for _, _, _, outcome in rows), rows
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys\n"
+                "from src import tracing\n"
+                "from src.cli import commands\n"
+                "from src.main import cli\n"
+                "flushed = []\n"
+                "_orig_flush = commands.flush_cli_op_events\n"
+                "def _track_flush():\n"
+                "    flushed.append(True)\n"
+                "    return _orig_flush()\n"
+                "commands.flush_cli_op_events = _track_flush\n"
+                "try:\n"
+                "    cli.main(['agents', 'status', '-p', sys.argv[1]])\n"
+                "finally:\n"
+                "    assert flushed, 'flush_cli_op_events was not called'\n"
+                "    w = tracing._op_event_writer\n"
+                "    assert w is None or not w.is_alive(), 'writer still alive after cli.main'\n"
+            ),
+            str(proj),
+        ],
+        cwd=proj,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr
+    probe_err = probe.stderr.lower()
+    assert "event store failed" not in probe_err, probe.stderr
+    assert "journal event dropped" not in probe_err, probe.stderr
+    assert "cannot schedule new futures after interpreter shutdown" not in probe_err, (
+        probe.stderr
+    )

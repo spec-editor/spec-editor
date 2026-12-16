@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -424,7 +424,14 @@ def _shared_storage_after_fork_child() -> None:
 os.register_at_fork(after_in_child=_shared_storage_after_fork_child)
 
 
-@implements("COM-565", "COM-1357")
+@implements(
+    "COM-565",
+    "COM-1357",
+    "COM-3017",
+    "COM-3017.shared_storage",
+    "COM-3020",
+    "COM-3020.shared_storage",
+)
 def shared_storage(
     project_path: Path | str, *, refresh: bool = True
 ) -> "FilesystemStorage":
@@ -437,8 +444,10 @@ def shared_storage(
     ``refresh=False`` returns the held storage as it is, without the
     change-detection step (event emission, COM-1842).
 
-
-
+    For the owning server process (``is_storage_owner``), returns immediately
+    from the held index without a synchronous walk; when ``refresh=True``,
+    foreign changes are checked only via ``refresh_in_background`` at most
+    once per fingerprint reuse interval.
     """
     key = str(Path(project_path).resolve())
     with _shared_storage_lock:
@@ -458,14 +467,27 @@ def shared_storage(
             _shared_storage_cache[key] = storage
             return storage
     if refresh:
-        storage.refresh_if_changed()
+        if key in _STORAGE_OWNER:
+            storage.refresh_in_background()
+        else:
+            storage.refresh_if_changed()
     return storage
+
+
+@implements("COM-3018")
+def cached_shared_storage(project_path: Path | str) -> StorageAdapter | None:
+    """Return the already-cached shared storage for ``project_path``, or None.
+
+    Does not construct a storage, read files, or emit events.
+    """
+    return _shared_storage_cache.get(str(Path(project_path).resolve()))
 
 
 #: Resolved project paths whose model storage this process owns (the control server).
 _STORAGE_OWNER: set[str] = set()
 
 
+@implements("COM-3017", "COM-3017.mark_storage_owner")
 def mark_storage_owner(project_path: Path | str) -> None:
     """Declare this process the only writer of the project's model (SRC-BUG-1792).
 
@@ -486,24 +508,20 @@ def _remote_storage_for(project_path: Path, key: str) -> Any:
     """A RemoteStorage for a non-owner process when the switch is on and a server runs."""
     if key in _STORAGE_OWNER:
         return None
-    try:
-        from src.config.layered_settings import storage_client_settings
+    from src.config.layered_settings import storage_client_settings
 
-        bound = storage_client_settings(project_path)
-        if not bound.get("storage_remote_clients"):
-            return None
-        from src.storage.remote import connect_remote
-
-        return connect_remote(project_path, retry_s=bound["storage_remote_retry_s"])
-    except Exception:
-        logger.warning(
-            "remote_storage_unavailable", project=str(project_path), exc_info=True
-        )
+    bound = storage_client_settings(project_path)
+    if not bound.get("storage_remote_clients"):
         return None
+    from src.storage.remote import connect_remote
+
+    return connect_remote(project_path, retry_s=bound["storage_remote_retry_s"])
 
 
 #: Per-thread keys whose shared storage this thread is constructing right now.
 _shared_storage_building = threading.local()
+#: Per-thread flag set while running inside ``refresh_in_background``.
+_in_background_refresh = threading.local()
 
 
 @implements("COM-410")
@@ -1139,6 +1157,11 @@ class FilesystemStorage(StorageAdapter):
         # read_element / search_elements call ran in parallel request threads under the GIL.
         count, mtime_ns = self.bound_model_fingerprint()
         return f"{count}-{mtime_ns}"
+
+    @implements("COM-3018", "COM-3018.model_revision")
+    def model_revision(self) -> str:
+        """The model's current revision token."""
+        return self.current_revision()
 
     @implements("COM-1513")
     def apply_with_revision(
@@ -2276,7 +2299,7 @@ class FilesystemStorage(StorageAdapter):
             buckets.setdefault(key, set()).add(element_id)
             keys[element_id] = key
 
-    @implements("COM-2127")
+    @implements("COM-2127", "COM-3018", "COM-3018.list_by_type")
     def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
         """Summaries of one aspect's elements of one type, from an index kept
         up to date by writes (no walk over the aspect)."""
@@ -2292,6 +2315,25 @@ class FilesystemStorage(StorageAdapter):
             built = self._type_index = (cache, buckets, keys)
         ids = built[1].get((aspect_name, element_type), ())
         return [cache[eid] for eid in sorted(ids) if eid in cache]
+
+    @implements("COM-3018", "COM-3018.subtree_ids")
+    def subtree_ids(self, roots: str | Iterable[str]) -> set[str]:
+        """Return ``roots`` plus every descendant ID reachable via parent links."""
+        root_set = {roots} if isinstance(roots, str) else set(roots)
+        if not root_set:
+            return set()
+        by_parent: dict[str, list[str]] = {}
+        for summary in self._summary_cache.values():
+            parent = getattr(summary, "parent", None)
+            if parent:
+                by_parent.setdefault(parent, []).append(summary.id)
+        found, pending = set(root_set), list(root_set)
+        while pending:
+            for child in by_parent.get(pending.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    pending.append(child)
+        return found
 
     @property
     def project_path(self) -> Path:
@@ -2395,6 +2437,12 @@ class FilesystemStorage(StorageAdapter):
         """Get the file path of an element."""
         path = self._index.get(element_id)
         return str(path) if path else None
+
+    @implements("COM-3018", "COM-3018.element_location")
+    def element_location(self, element_id: str) -> str | None:
+        """Return the resolved file path of an element, or None if absent."""
+        path = self._index.get(element_id)
+        return str(self._aspects_path / path) if path else None
 
     @implements("WID-136", note="resolved against the aspects directory, so the")
     def get_element_paths(self) -> dict[str, str]:
@@ -2892,24 +2940,36 @@ class FilesystemStorage(StorageAdapter):
             self._walk_cv.notify_all()
         return fingerprint, stamps
 
-    @implements("COM-2877", silent=True)
+    @implements(
+        "COM-2877",
+        "COM-3020",
+        "COM-3020.refresh_in_background",
+        silent=True,
+    )
     def refresh_in_background(self) -> None:
         """Start :meth:`refresh_if_changed` on a daemon thread and return.
 
         The caller never waits for a fingerprint walk or the rebuild lock and
-        keeps reading the held index. While one such refresh runs, further
-        calls start none.
+        keeps reading the held index. Runs at most once per fingerprint reuse
+        interval, and while one such refresh runs, further calls start none.
         """
+        reuse_ns = int(self._fingerprint_reuse_ms() * 1_000_000)
+        if reuse_ns > 0:
+            last_walk = self._last_walk
+            if last_walk is not None and time.monotonic_ns() - last_walk[0] < reuse_ns:
+                return
         running = self._background_refresh
         if not running.acquire(blocking=False):
             return
 
         def refresh() -> None:
+            _in_background_refresh.active = True
             try:
                 self.refresh_if_changed()
             except Exception:
                 logger.warning("background_refresh_failed", exc_info=True)
             finally:
+                _in_background_refresh.active = False
                 running.release()
 
         try:
@@ -2935,7 +2995,12 @@ class FilesystemStorage(StorageAdapter):
             self._last_fingerprint[1],
         )
 
-    @implements("COM-1136", "COM-1715")
+    @implements(
+        "COM-1136",
+        "COM-1715",
+        "COM-3020",
+        "COM-3020.refresh_if_changed",
+    )
     def refresh_if_changed(self) -> bool:
         """Rebuild the index only if the on-disk aspects tree actually changed.
 
@@ -2946,11 +3011,14 @@ class FilesystemStorage(StorageAdapter):
         unconditional ``_rebuild_index()`` — it's idempotent and cheap when
         nothing changed.
 
+        For server-owned storage (``is_storage_owner``), foreground callers
+        return immediately from the held index without walking synchronously;
+        foreign changes are checked only via :meth:`refresh_in_background` at
+        most once per fingerprint reuse interval.
+
         Returns:
             True if a rebuild was performed, False if the fingerprint was
-            unchanged (index left as-is).
-
-
+            unchanged (index left as-is) or deferred to a background refresh.
 
         The op/index_rebuilt event is journalled at most once a minute.
         Incremental: only files whose (mtime_ns, size) differ from the ones
@@ -2958,6 +3026,11 @@ class FilesystemStorage(StorageAdapter):
         summary/search/title cache entries are replaced; deleted files are
         dropped.
         """
+        if is_storage_owner(self._project_path) and not getattr(
+            _in_background_refresh, "active", False
+        ):
+            self.refresh_in_background()
+            return False
         last = self._last_fingerprint
         fingerprint, stamps = self._coalesced_fingerprint()
         if fingerprint == last:

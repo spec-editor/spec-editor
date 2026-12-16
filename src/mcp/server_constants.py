@@ -8,6 +8,10 @@ from src.tracing import implements_module
 
 implements_module(
     "COM-2932",
+    "COM-2974",
+    "COM-3059",
+    "COM-3066",
+    "CON-215",
     note="MCP server constants extracted from src/mcp/server.py.",
 )
 
@@ -39,6 +43,8 @@ _READ_TOOLS = frozenset(
         "coverage_divergence",
         "stale_code_paths",
         "code_bindings",
+        "impact_report",
+        "duplication_report",
         "git_history",
         "git_diff",
         "git_branches",
@@ -73,6 +79,8 @@ _READ_TOOLS = frozenset(
         "delivery_board",
         "query_runtime",
         "summarize_runtime",
+        "query_slowest_operations",
+        "query_overlap",
         "trace_run",
         "run_transcript_get",
         "get_trace",
@@ -80,6 +88,7 @@ _READ_TOOLS = frozenset(
         "get_view_layout",
         "profile_list",
         "profile_get",
+        "profile_summary",
     }
 )
 
@@ -100,6 +109,7 @@ _WRITE_TOOLS = frozenset(
         "confirm_relationship",
         "set_trace",
         "set_view_layout",
+        "duplication_scan",
     }
 )
 
@@ -143,6 +153,8 @@ _READ_ONLY_TOOLS = frozenset(
         "code_bindings",
         "coverage_divergence",
         "stale_code_paths",
+        "impact_report",
+        "duplication_report",
         "export_srs",
         "verify_traceability",
         "verify_implements",
@@ -178,8 +190,11 @@ _READ_ONLY_TOOLS = frozenset(
         "delivery_board",
         "query_runtime",
         "summarize_runtime",
+        "query_slowest_operations",
+        "query_overlap",
         "profile_list",
         "profile_get",
+        "profile_summary",
         "run_transcript_get",
         "gate_status",
         "risk_assess",

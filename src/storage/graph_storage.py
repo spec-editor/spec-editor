@@ -21,6 +21,7 @@ row incremented inside every write transaction.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -86,6 +87,10 @@ class GraphStorage(LadybugGraph, StorageAdapter):
     def current_revision(self) -> str:
         return str(self.revision_number())
 
+    @implements("COM-3018", "COM-3018.model_revision")
+    def model_revision(self) -> str:
+        return self.current_revision()
+
     # -- reads --------------------------------------------------------------
 
     def _get(self, element_id: str) -> Element | None:
@@ -124,6 +129,7 @@ class GraphStorage(LadybugGraph, StorageAdapter):
         )
         return self._page(rows, offset, limit)
 
+    @implements("COM-3018", "COM-3018.list_by_type")
     def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
         rows = self._run(
             "MATCH (:Aspect {name: $a})<-[:InAspect]-(e:Element)-[:OfType]->"
@@ -132,6 +138,23 @@ class GraphStorage(LadybugGraph, StorageAdapter):
             t=element_type,
         )
         return self._page(rows, 0, 0)
+
+    @implements("COM-3018", "COM-3018.subtree_ids")
+    def subtree_ids(self, roots: str | Iterable[str]) -> set[str]:
+        root_set = {roots} if isinstance(roots, str) else set(roots)
+        if not root_set:
+            return set()
+        found, pending = set(root_set), list(root_set)
+        while pending:
+            rows = self._run(
+                "MATCH (e:Element)-[:Parent]->(:Ref {id: $p}) RETURN e.id",
+                p=pending.pop(),
+            )
+            for (child,) in rows:
+                if child not in found:
+                    found.add(child)
+                    pending.append(child)
+        return found
 
     def list_by_status(self, status: ElementStatus | str) -> list[ElementSummary]:
         rows = self._run(
@@ -189,6 +212,11 @@ class GraphStorage(LadybugGraph, StorageAdapter):
         return self._page(rows, offset, limit)
 
     def get_element_path(self, element_id: str) -> str | None:
+        """Elements are not files here."""
+        return None
+
+    @implements("COM-3018", "COM-3018.element_location")
+    def element_location(self, element_id: str) -> str | None:
         """Elements are not files here."""
         return None
 

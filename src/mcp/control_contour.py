@@ -117,6 +117,12 @@ def control_contour_log_path(project: str | Path) -> Path:
     return Path(project).resolve() / "logs" / "control-contour.log"
 
 
+@implements("COM-773", "COM-773.agents_start_full_system")
+def ui_log_path(project: str | Path) -> Path:
+    """Log file where the project's UI server writes stdout/stderr."""
+    return Path(project).resolve() / "logs" / "ui.log"
+
+
 def _log_tail_snippet(log_path: Path, max_lines: int = 10) -> str:
     try:
         lines = [
@@ -187,7 +193,13 @@ def ensure_control_contour(
             ],
             start_new_session=True,
             # COM-772: plugin discovery serves -p even from another cwd.
-            env={**os.environ, "SPEC_EDITOR_PROJECT": project},
+            # COM-773: full-system start launches the UI once via start_web_interface,
+            # so supervised MCP startup must not launch a competing UI process.
+            env={
+                **os.environ,
+                "SPEC_EDITOR_PROJECT": project,
+                "SPEC_EDITOR_NO_LIVE_UI": "1",
+            },
             stdin=subprocess.DEVNULL,
             stdout=log_fh if log_fh is not None else subprocess.DEVNULL,
             stderr=subprocess.STDOUT if log_fh is not None else subprocess.DEVNULL,
@@ -244,6 +256,48 @@ def wait_for_control_contour(
                 False,
                 f"MCP control contour did not answer /capabilities on port {resolved_port} "
                 f"within {timeout:.0f}s (see {log_path})",
+            )
+        time.sleep(poll_interval)
+
+
+@implements("COM-773", "COM-773.agents_start_full_system")
+def wait_for_ui(
+    project: str | Path,
+    *,
+    port: int | None = None,
+    pid: int | None = None,
+    timeout: float = 30.0,
+    poll_interval: float = 0.5,
+) -> tuple[bool, str]:
+    """Wait until ``project``'s web interface listens on its UI port.
+
+    Returns ``(True, "ready")`` once the UI port accepts a connection, or
+    ``(False, reason)`` naming :func:`ui_log_path` (and its tail when present)
+    if ``pid`` exits before listening or ``timeout`` expires.
+    """
+    resolved = str(Path(project).resolve())
+    if port is None:
+        from src.config.project_registry import project_ports
+
+        resolved_port = project_ports(resolved)["ui"]
+    else:
+        resolved_port = port
+    log_path = ui_log_path(resolved)
+    deadline = time.monotonic() + timeout
+    while True:
+        if _port_answers(resolved_port):
+            return True, "ready"
+        if pid is not None and not _alive(pid):
+            return (
+                False,
+                f"web interface exited before listening on port {resolved_port} "
+                f"(see {log_path}){_log_tail_snippet(log_path)}",
+            )
+        if time.monotonic() >= deadline:
+            return (
+                False,
+                f"web interface did not listen on port {resolved_port} "
+                f"within {timeout:.0f}s (see {log_path}){_log_tail_snippet(log_path)}",
             )
         time.sleep(poll_interval)
 

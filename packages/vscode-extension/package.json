@@ -2,7 +2,7 @@
   "name": "spec-editor-vscode",
   "displayName": "Spec Editor",
   "description": "AI-powered requirements engineering with structured specs in your editor",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "publisher": "spec-editor",
   "license": "Apache-2.0",
   "repository": "https://github.com/spec-editor/spec-editor",

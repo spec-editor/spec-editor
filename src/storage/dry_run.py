@@ -1,6 +1,7 @@
 """Dry-run storage adapter — reads from real project, writes to temp dir."""
 
 import traceback
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -183,6 +184,47 @@ class DryRunStorage(StorageAdapter):
         if self._write_storage.exists(element_id):
             return self._write_storage.get_element_path(element_id)
         return self._read_storage.get_element_path(element_id)
+
+    @implements("COM-3018", "COM-3018.element_location")
+    def element_location(self, element_id: str) -> str | None:
+        if self._write_storage.exists(element_id):
+            return self._write_storage.element_location(element_id)
+        return self._read_storage.element_location(element_id)
+
+    @implements("COM-3018", "COM-3018.model_revision")
+    def model_revision(self) -> str:
+        return (
+            f"{self._read_storage.model_revision()}:"
+            f"{self._write_storage.model_revision()}"
+        )
+
+    @implements("COM-3018", "COM-3018.list_by_type")
+    def list_by_type(self, aspect_name: str, element_type: str) -> list[ElementSummary]:
+        real = {
+            s.id: s for s in self._read_storage.list_by_type(aspect_name, element_type)
+        }
+        temp = {
+            s.id: s for s in self._write_storage.list_by_type(aspect_name, element_type)
+        }
+        real.update(temp)
+        return [real[eid] for eid in sorted(real)]
+
+    @implements("COM-3018", "COM-3018.subtree_ids")
+    def subtree_ids(self, roots: str | Iterable[str]) -> set[str]:
+        root_set = {roots} if isinstance(roots, str) else set(roots)
+        if not root_set:
+            return set()
+        by_parent: dict[str, list[str]] = {}
+        for summary in self.list_all():
+            if summary.parent:
+                by_parent.setdefault(summary.parent, []).append(summary.id)
+        found, pending = set(root_set), list(root_set)
+        while pending:
+            for child in by_parent.get(pending.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    pending.append(child)
+        return found
 
     def exists(self, element_id: str) -> bool:
         exists = self._read_storage.exists(element_id) or self._write_storage.exists(

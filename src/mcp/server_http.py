@@ -700,6 +700,48 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_error(502, f"Planka proxy {self.command} error: {exc}")
 
+    @implements("COM-3076")
+    def _handle_funnel_ui_view(self) -> None:
+        """POST /api/funnel/ui-view — record a local web UI view switch in the journal."""
+        from src.journal.first_run import record_first_run_step, sanitize_view_id
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        if length <= 0 or length > 4096:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        try:
+            data = json.loads(self.rfile.read(length))
+        except (ValueError, OSError):
+            self._send_json(400, {"ok": False, "error": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        view_id = sanitize_view_id(
+            data.get("view_id") or data.get("view") or data.get("mode")
+        )
+        if view_id is None:
+            self._send_json(400, {"ok": False, "error": "invalid_view_id"})
+            return
+        handler = getattr(self, "mcp_handler", None)
+        project_path = (
+            getattr(handler, "_project_path", None) if handler is not None else None
+        )
+        if project_path is None:
+            self._send_json(400, {"ok": False, "error": "project_unavailable"})
+            return
+        recorded = record_first_run_step(
+            project_path, "ui_view_opened", view_id=view_id
+        )
+        self._send_json(
+            200,
+            {"ok": True, "view_id": view_id, "recorded": recorded is not None},
+        )
+
     def _send_json(self, status: int, obj: dict) -> None:
         """Write a small JSON response with the given status code."""
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -1059,6 +1101,10 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             language = parse_qs(urlsplit(self.path).query).get("language", ["en"])[0]
             status, body = self.server.atlas_speech.transcribe(audio, language)
             self._send_json(status, body)
+            return
+
+        if self.path.split("?", 1)[0] == "/api/funnel/ui-view":
+            self._handle_funnel_ui_view()
             return
 
         if self.path != "/mcp":

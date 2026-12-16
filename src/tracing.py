@@ -870,12 +870,12 @@ def read_trace_levels_from_index(aspects_root: Path, element_id: str) -> dict | 
         if storage is None:
             return None
         try:
-            if not storage.exists(element_id):
-                return None  # a miss must not make _resolve_path rebuild the index
-            path = storage._resolve_path(element_id)
+            location = storage.element_location(element_id)
         except (KeyError, OSError, RemoteStorageError):
             return None
-        return _stat_cache(path, _read_trace_levels)
+        if not location:
+            return None
+        return _stat_cache(Path(location), _read_trace_levels)
     finally:
         _reading_trace_levels.active = False
 
@@ -3109,6 +3109,9 @@ def start_span(
 
 
     """
+    if getattr(_reading_trace_levels, "active", False):
+        yield None
+        return
     element_id, _, operation = address.partition(".")
     span_root = Path(project_path) if project_path is not None else _process_project
     # COM-2596: an armed ok point records whatever the status; a disarmed point of a
@@ -3490,6 +3493,111 @@ def check_observable(
     }
 
 
+def _load_storage_elements(storage: Any) -> tuple[Any, list[Any]]:
+    """Return (storage_obj, elements) from a storage instance, path, or iterable."""
+    if isinstance(storage, (str, Path)):
+        from src.storage.filesystem import shared_storage
+
+        storage = shared_storage(storage)
+    if hasattr(storage, "list_all"):
+        return storage, list(storage.list_all())
+    return storage, list(storage)
+
+
+def _relationship_targets(element: Any, role: str) -> list[str]:
+    """Extract target IDs for a given relationship role from an element or summary."""
+    relationships = getattr(element, "relationships", None) or {}
+    targets: list[str] = []
+    if isinstance(relationships, Mapping):
+        for rel_role, entries in relationships.items():
+            for entry in entries or ():
+                entry_role = (
+                    entry.get("role", rel_role)
+                    if isinstance(entry, Mapping)
+                    else getattr(entry, "role", rel_role)
+                )
+                if rel_role != role and entry_role != role:
+                    continue
+                target = (
+                    entry.get("target")
+                    if isinstance(entry, Mapping)
+                    else getattr(
+                        entry, "target", entry if isinstance(entry, str) else None
+                    )
+                )
+                if isinstance(target, str) and target not in targets:
+                    targets.append(target)
+    return targets
+
+
+def _module_tested_components(module_id: str, storage: Any) -> list[Any]:
+    """Return every tested component belonging to ``module_id``, sorted by id."""
+    storage_obj, elements = _load_storage_elements(storage)
+    by_id = {el.id: el for el in elements}
+    module = by_id.get(module_id)
+    direct_members: set[str] = set()
+    if module is not None:
+        direct_members.update(getattr(module, "children", None) or ())
+        direct_members.update(_relationship_targets(module, "consists_of"))
+
+    components: list[Any] = []
+    for element in elements:
+        if getattr(element, "element_type", None) != "component":
+            continue
+        status = getattr(element, "status", None)
+        if str(getattr(status, "value", status)) != "tested":
+            continue
+        parent = getattr(element, "parent", None)
+        belongs = parent == module_id or (
+            element.id in direct_members and parent in (None, module_id)
+        )
+        if not belongs:
+            continue
+        if hasattr(storage_obj, "read_element"):
+            try:
+                element = storage_obj.read_element(element.id)
+            except Exception:
+                pass
+        components.append(element)
+    components.sort(key=lambda el: el.id)
+    return components
+
+
+@implements("COM-3021.check_module_observable", "COM-3021")
+def check_module_observable(
+    module_id: str, storage: Any, *, project_path: str | Path | None = None
+) -> dict[str, Any]:
+    """Verify every tested component of ``module_id`` has a decorated operation address or no_runtime."""
+    effective_path = (
+        project_path
+        if project_path is not None
+        else (Path(storage) if isinstance(storage, (str, Path)) else None)
+    )
+    components = _module_tested_components(module_id, storage)
+    observable_count = 0
+    no_runtime_count = 0
+    unobservable: list[str] = []
+    results: dict[str, dict[str, Any]] = {}
+    for component in components:
+        info = check_observable(component, project_path=effective_path)
+        results[component.id] = info
+        if not info["runtime"]:
+            no_runtime_count += 1
+        elif info["verdict"] == "observable":
+            observable_count += 1
+        else:
+            unobservable.append(component.id)
+    return {
+        "module_id": module_id,
+        "passed": len(unobservable) == 0,
+        "tested_count": len(components),
+        "observable_count": observable_count,
+        "no_runtime_count": no_runtime_count,
+        "unobservable": unobservable,
+        "results": results,
+    }
+
+
 def current_code_fingerprint(address: str) -> str | None:
     """The code fingerprint of a registered operation point, or None when unregistered."""
     base = _point_index.get(address)
@@ -3647,6 +3755,110 @@ def derive_live_evidence(
         **waiting,
         "reason": "no call since promotion",
         "expected_at": min(expected).isoformat() if expected else None,
+    }
+
+
+@implements("COM-3022.plan_observability_rollout", "COM-3022")
+def plan_observability_rollout(
+    storage: Any, *, seed_modules: tuple[str, ...] = ("MOD-011", "MOD-001")
+) -> list[str]:
+    """Order modules for observability rollout, starting with dependencies of ``seed_modules``."""
+    _, elements = _load_storage_elements(storage)
+    modules: dict[str, Any] = {}
+    for element in elements:
+        if getattr(element, "element_type", None) != "module":
+            continue
+        status = getattr(element, "status", None)
+        if str(getattr(status, "value", status)) == "deprecated":
+            continue
+        modules[element.id] = element
+
+    deps: dict[str, list[str]] = {mod_id: [] for mod_id in modules}
+    for mod_id, module in modules.items():
+        found: set[str] = set()
+        for target in _relationship_targets(module, "depends_on"):
+            if target in modules and target != mod_id:
+                found.add(target)
+        for child_id in getattr(module, "children", None) or ():
+            if child_id in modules and child_id != mod_id:
+                found.add(child_id)
+        parent = getattr(module, "parent", None)
+        if parent in modules and parent != mod_id:
+            deps[parent].append(mod_id)
+        deps[mod_id].extend(found)
+    for mod_id in deps:
+        deps[mod_id] = sorted(set(deps[mod_id]))
+
+    order: list[str] = []
+    visited: set[str] = set()
+    visiting: set[str] = set()
+
+    def visit(mod_id: str) -> None:
+        if mod_id in visited or mod_id in visiting or mod_id not in modules:
+            return
+        visiting.add(mod_id)
+        for dep_id in deps.get(mod_id, ()):
+            visit(dep_id)
+        visiting.discard(mod_id)
+        visited.add(mod_id)
+        order.append(mod_id)
+
+    for seed in seed_modules:
+        visit(seed)
+    for mod_id in sorted(modules):
+        visit(mod_id)
+    return order
+
+
+@implements("COM-3022.verify_module_live_marks", "COM-3022")
+def verify_module_live_marks(
+    module_id: str,
+    storage: Any,
+    promotion: Any,
+    *,
+    project_path: str | Path | None = None,
+    observations: list[Any] | None = None,
+    marks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Verify a module has zero unobservable tested components and post-release ok live marks."""
+    effective_path = (
+        project_path
+        if project_path is not None
+        else (Path(storage) if isinstance(storage, (str, Path)) else None)
+    )
+    observability = check_module_observable(
+        module_id, storage, project_path=effective_path
+    )
+    components = _module_tested_components(module_id, storage)
+    confirmed: list[str] = []
+    waiting: list[str] = []
+    findings: list[str] = []
+    evidence_by_id: dict[str, dict[str, Any]] = {}
+    for component in components:
+        evidence = derive_live_evidence(
+            component,
+            promotion,
+            observations,
+            project_path=effective_path,
+            marks=marks,
+        )
+        evidence_by_id[component.id] = evidence
+        verdict = evidence["verdict"]
+        if verdict == "confirmed":
+            confirmed.append(component.id)
+        elif verdict == "waiting":
+            waiting.append(component.id)
+        elif verdict == "finding":
+            findings.append(component.id)
+    return {
+        "module_id": module_id,
+        "passed": bool(observability["passed"] and not waiting and not findings),
+        "observability": observability,
+        "confirmed": confirmed,
+        "waiting": waiting,
+        "findings": findings,
+        "unobservable": observability["unobservable"],
+        "evidence": evidence_by_id,
     }
 
 

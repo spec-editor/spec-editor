@@ -20,6 +20,10 @@ import { actionCall, confirmText, sendAction } from "../deliveryActions";
 const BOARD = {
   available: true,
   window: "7d",
+  milestones: [
+    { id: "M-2.0", title: "Release 2.0", kind: "release", target: "2026-12-31" },
+    { id: "M-DONE", title: "Done", kind: "release", target: "2026-10-01" },
+  ],
   lanes: [
     {
       lane: "analysis",
@@ -145,5 +149,110 @@ describe("Delivery tab manual actions", () => {
     expect(srcRow.textContent!.split("SRC-1").length - 1).toBe(1);
     expect(modRow.textContent!.split("MOD-1").length - 1).toBe(1);
     expect(modRow.textContent!.split("SRC-1").length - 1).toBe(1);
+  });
+
+  /** @implements COM-3041 */
+  it("milestone filter narrows cards and shows progress and main blocker", async () => {
+    const setSelect = (val: string) => {
+      const select = container.querySelector<HTMLSelectElement>('[data-testid="delivery-milestone-filter"]')!;
+      expect(select).not.toBeNull();
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+        setter.call(select, val);
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+
+    // Initially no milestone selected: summary is hidden and all 3 cards appear.
+    expect(container.querySelector('[data-testid="delivery-milestone-summary"]')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="delivery-row"]')).toHaveLength(3);
+
+    const m20Board = {
+      available: true,
+      window: "7d",
+      milestones: BOARD.milestones,
+      milestone: {
+        id: "M-2.0",
+        title: "Release 2.0",
+        ready: 1,
+        total: 3,
+        progress: "1 of 3 ready",
+        summary: "1 of 3 ready",
+        main_blocker: {
+          element: "REQ-5",
+          title: "Blocker req",
+          reason: "open question Q-9",
+        },
+      },
+      lanes: [
+        {
+          lane: "coding",
+          count: 1,
+          rows: [
+            {
+              element: "MOD-1",
+              source: "SRC-1",
+              plan: "PLAN-MOD-1",
+              where_now: { state: "running" },
+              last_plan_event: "task/started",
+              next_step: null,
+              question_id: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    const mDoneBoard = {
+      available: false,
+      reason: "no element in flight for milestone M-DONE in window 7d",
+      window: "7d",
+      milestones: BOARD.milestones,
+      milestone: {
+        id: "M-DONE",
+        title: "Done",
+        ready: 1,
+        total: 1,
+        progress: "1 of 1 ready",
+        summary: "1 of 1 ready",
+        main_blocker: null,
+      },
+      lanes: [],
+    };
+
+    callToolJson.mockImplementation(async (tool: string, args: { milestone_id?: string }) => {
+      if (tool === "delivery_board") {
+        if (args.milestone_id === "M-2.0") return m20Board;
+        if (args.milestone_id === "M-DONE") return mDoneBoard;
+        return BOARD;
+      }
+      return {};
+    });
+
+    // Select M-2.0: calls delivery_board with milestone_id, narrows cards, shows progress & blocker.
+    setSelect("M-2.0");
+    await flush();
+    expect(callToolJson).toHaveBeenCalledWith("delivery_board", { window: "7d", milestone_id: "M-2.0" });
+    expect(container.querySelectorAll('[data-testid="delivery-row"]')).toHaveLength(1);
+    expect(text("delivery-milestone-summary")).toContain("M-2.0 (Release 2.0): 1 of 3 ready");
+    expect(text("delivery-milestone-summary")).toContain("Main blocker: REQ-5 — open question Q-9");
+    expect(text("delivery-milestone-progress")).toContain("1 of 3 ready");
+    expect(text("delivery-milestone-blocker")).toContain("REQ-5 — open question Q-9");
+
+    // Select M-DONE: shows progress and "Main blocker: none".
+    setSelect("M-DONE");
+    await flush();
+    expect(callToolJson).toHaveBeenCalledWith("delivery_board", { window: "7d", milestone_id: "M-DONE" });
+    expect(container.querySelectorAll('[data-testid="delivery-row"]')).toHaveLength(0);
+    expect(text("delivery-milestone-progress")).toContain("1 of 1 ready");
+    expect(text("delivery-milestone-blocker")).toContain("Main blocker: none");
+
+    // Clear filter: restores full board and hides summary line.
+    setSelect("");
+    await flush();
+    const boardCalls = callToolJson.mock.calls.filter((c) => c[0] === "delivery_board");
+    expect(boardCalls[boardCalls.length - 1]).toEqual(["delivery_board", { window: "7d" }]);
+    expect(container.querySelector('[data-testid="delivery-milestone-summary"]')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="delivery-row"]')).toHaveLength(3);
   });
 });

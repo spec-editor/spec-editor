@@ -16,6 +16,7 @@
  * @implements CON-051 — breakpoint lifecycle actions in breakpoint row card menus.
  * @implements REQ-023 — deprecated/archived rows are left out by default; lane
  * counters come from the same filtered rows; "Show archive" brings them back marked.
+ * @implements COM-3041 — milestone filter narrows cards and shows progress and main blocker.
  */
 import { useCallback, useEffect, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
@@ -93,11 +94,37 @@ export interface ParallelismKpi {
   line?: string;
 }
 
+export interface MilestoneOption {
+  id: string;
+  title?: string | null;
+  kind?: string | null;
+  target?: string | null;
+}
+
+export interface MilestoneMainBlocker {
+  element: string;
+  title?: string | null;
+  reason: string;
+}
+
+export interface MilestoneSummary {
+  id: string;
+  title?: string | null;
+  ready: number;
+  total: number;
+  progress: string;
+  summary?: string;
+  main_blocker?: MilestoneMainBlocker | null;
+}
+
 interface BoardPayload {
   available: boolean;
   reason?: string;
   window: string;
   lanes: BoardLane[];
+  /** COM-3041: available milestones for filtering and selected milestone summary. */
+  milestones?: MilestoneOption[];
+  milestone?: MilestoneSummary | null;
   /** ISO timestamps; each absent when unknown. */
   deploy_failing?: { signature: string | null; since: string; plans_waiting: number; last_failed_at?: string | null } | null;
   deploy_failed_hosts?: { host: string; consecutive_failed_deploys: number }[];
@@ -205,6 +232,16 @@ export function parallelismKpiText(kpi: ParallelismKpi): string {
   );
 }
 
+// @implements COM-3041
+export function milestoneSummaryText(ms: MilestoneSummary): string {
+  const label = ms.title && ms.title !== ms.id ? `${ms.id} (${ms.title})` : ms.id;
+  const progress = ms.progress || ms.summary || `${ms.ready} of ${ms.total} ready`;
+  const blocker = ms.main_blocker
+    ? `Main blocker: ${ms.main_blocker.element} — ${ms.main_blocker.reason}`
+    : "Main blocker: none";
+  return `${label}: ${progress} · ${blocker}`;
+}
+
 export function nextStepLabel(step: string): string {
   return uiText(`boardNextStep_${step}`);
 }
@@ -257,6 +294,8 @@ export function DeliveryBoard({
   window,
   elementId,
   showArchive: initialShowArchive = false,
+  milestoneId: controlledMilestoneId,
+  onMilestoneChange,
   onOpenElement,
   selectedId,
 }: {
@@ -264,12 +303,24 @@ export function DeliveryBoard({
   /** Narrows the board to this element and its model-tree descendants. */
   elementId?: string | null;
   showArchive?: boolean;
+  milestoneId?: string;
+  onMilestoneChange?: (id: string) => void;
   onOpenElement?: (id: string) => void;
   selectedId?: string | null;
 }) {
   const mcp = useMcp();
   // REQ-023: the board's "Show archive" toggle — off by default.
   const [showArchive, setShowArchive] = useState(initialShowArchive);
+  // COM-3041: selected milestone id for narrowing the board.
+  const [internalMilestoneId, setInternalMilestoneId] = useState<string>("");
+  const milestoneId = controlledMilestoneId ?? internalMilestoneId;
+  const changeMilestone = useCallback(
+    (next: string) => {
+      setInternalMilestoneId(next);
+      onMilestoneChange?.(next);
+    },
+    [onMilestoneChange],
+  );
   const [board, setBoard] = useState<BoardPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   // CON-050: the action awaiting confirmation, and results per row / board.
@@ -288,11 +339,14 @@ export function DeliveryBoard({
   const load = useCallback(() => {
     setBoard(null);
     setError(null);
+    const args: Record<string, string> = { window };
+    if (elementId) args.element_id = elementId;
+    if (milestoneId) args.milestone_id = milestoneId;
     mcp
-      .callToolJson<BoardPayload>("delivery_board", elementId ? { window, element_id: elementId } : { window })
+      .callToolJson<BoardPayload>("delivery_board", args)
       .then(setBoard)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "delivery_board failed"));
-  }, [mcp, window, elementId]);
+  }, [mcp, window, elementId, milestoneId]);
 
   useEffect(() => {
     load();
@@ -381,6 +435,46 @@ export function DeliveryBoard({
       >
         {uiText("treeShowArchive")}
       </button>
+      <select
+        className="toolbar-btn delivery-milestone-filter"
+        aria-label="Milestone"
+        data-testid="delivery-milestone-filter"
+        value={milestoneId}
+        onChange={(e) => changeMilestone(e.target.value)}
+      >
+        <option value="">All milestones</option>
+        {(board.milestones ?? []).map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.title && m.title !== m.id ? `${m.id} — ${m.title}` : m.id}
+          </option>
+        ))}
+        {milestoneId && !(board.milestones ?? []).some((m) => m.id === milestoneId) && (
+          <option value={milestoneId}>
+            {board.milestone?.title && board.milestone.title !== milestoneId
+              ? `${milestoneId} — ${board.milestone.title}`
+              : milestoneId}
+          </option>
+        )}
+      </select>
+      {milestoneId && board.milestone && (
+        <div
+          className="delivery-milestone-summary"
+          data-testid="delivery-milestone-summary"
+        >
+          <span data-testid="delivery-milestone-progress">
+            {board.milestone.title && board.milestone.title !== board.milestone.id
+              ? `${board.milestone.id} (${board.milestone.title})`
+              : board.milestone.id}
+            : {board.milestone.progress || board.milestone.summary || `${board.milestone.ready} of ${board.milestone.total} ready`}
+          </span>
+          {" · "}
+          <span data-testid="delivery-milestone-blocker">
+            {board.milestone.main_blocker
+              ? `Main blocker: ${board.milestone.main_blocker.element} — ${board.milestone.main_blocker.reason}`
+              : "Main blocker: none"}
+          </span>
+        </div>
+      )}
       {board.reason && (
         <p className="empty-state">{uiText("boardUnavailable", { reason: board.reason })}</p>
       )}

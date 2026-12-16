@@ -52,6 +52,7 @@ implements_module(
     "MOD-005.migrate_settings",
     "FIE-028",
     "FIE-029",
+    "COM-2996",
 )
 
 
@@ -93,6 +94,7 @@ DEFAULTS: dict[str, Any] = {
         ),
     },
     "validation": {"flood_limit": 50},
+    "feedback_widget": {"enabled": False, "location": "footer", "public_endpoint": ""},
 }
 
 #: Keys of the host layer (machine facts of the installation).
@@ -145,6 +147,7 @@ PROJECT_KEYS = frozenset(
         "duty",
         "release_check",
         "release_check_interval_s",
+        "feedback_widget",
     }
 )
 _LAYER_KEYS = {"host": MACHINE_KEYS, "project": PROJECT_KEYS, "user": PERSONAL_KEYS}
@@ -307,47 +310,61 @@ def _frontmatter(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-_INSTALLATION_HOST_TTL_S = 30.0
-_installation_host_cache: dict[str, tuple[float, Path | None]] = {}
-
-
-def installation_host_path(home_project: Path | None) -> Path | None:
+def _find_installation_host(home_project: Path | None):
+    """Return ``(storage, element)`` for the installation HOST-* element, or ``(None, None)``."""
     if home_project is None:
-        return None
-    # Operator change 2026-11-20 (owner decision 1b): load_settings runs on many calls, and each one
-    # globbed all ~5 600 element files under the GIL. The installation host changes rarely,
-    # so a found host file is reused for 30 s and looked up again when the file is gone.
-    key = str(home_project)
-    cached = _installation_host_cache.get(key)
-    now = time.monotonic()
-    if cached is not None and now - cached[0] < _INSTALLATION_HOST_TTL_S:
-        if cached[1] is not None and cached[1].is_file():
-            return cached[1]
-    found = None
-    for f in sorted(Path(home_project).glob("aspects/**/HOST-*.md")):
+        return None, None
+    root = Path(home_project)
+    if not root.is_dir():
+        return None, None
+    from src.storage.filesystem import shared_storage
+
+    storage = shared_storage(root)
+    candidates = [
+        *storage.list_by_type("implementation", "host"),
+        *storage.list_by_type("", "host"),
+    ]
+    seen: set[str] = set()
+    for summary in candidates:
+        if summary.id in seen:
+            continue
+        seen.add(summary.id)
         try:
-            raw = f.read_text(encoding="utf-8")
-        except OSError:
+            elem = storage.read_element(summary.id)
+        except KeyError:
             continue
-        if "installation" not in raw:
-            continue
-        if _frontmatter(f).get("installation") is True:
-            found = f
-            break
-    if (
-        found is not None
-    ):  # only a found host is reused; a missing one is looked up again
-        _installation_host_cache[key] = (now, found)
-    return found
+        if elem.attributes.get("installation") is True:
+            return storage, elem
+    return storage, None
 
 
+def _host_facts(storage: Any, elem: Any) -> tuple[dict[str, Any], str]:
+    loc = storage.element_location(elem.id) if storage is not None else None
+    if loc:
+        meta = _frontmatter(Path(loc))
+        return {k: meta[k] for k in MACHINE_KEYS if k in meta}, str(loc)
+    return {
+        k: elem.attributes[k] for k in MACHINE_KEYS if k in elem.attributes
+    }, elem.id
+
+
+@implements("COM-3018")
+def installation_host_path(home_project: Path | None) -> Path | None:
+    storage, elem = _find_installation_host(home_project)
+    if storage is None or elem is None:
+        return None
+    loc = storage.element_location(elem.id)
+    return Path(loc) if loc else None
+
+
+@implements("COM-3018")
 def load_installation_host_facts(home_project: Path | None) -> dict[str, Any]:
     """Machine facts: attributes of the installation host element."""
-    f = installation_host_path(home_project)
-    if f is None:
+    storage, elem = _find_installation_host(home_project)
+    if elem is None:
         return {}
-    meta = _frontmatter(f)
-    return {k: meta[k] for k in MACHINE_KEYS if k in meta}
+    facts, _ = _host_facts(storage, elem)
+    return facts
 
 
 def _env_layer(env: dict[str, str]) -> dict[str, Any]:
@@ -423,11 +440,10 @@ def load_settings(
                 origin[k] = layer
 
     home = Path(home_project) if home_project else home_project_path()
-    host_file = installation_host_path(home)
-    if host_file is not None:
-        meta = _frontmatter(host_file)
-        host = {k: meta[k] for k in MACHINE_KEYS if k in meta}
-        _warn_unknown("host", str(host_file), host)
+    storage, host_elem = _find_installation_host(home)
+    if host_elem is not None:
+        host, host_source = _host_facts(storage, host_elem)
+        _warn_unknown("host", host_source, host)
     else:
         host = {}
     merge("host", host)
@@ -514,10 +530,10 @@ def release_check_settings(
 
 
 #: SRC-BUG-1792: how a process that does not own the model reaches the owning server.
-#: ``storage_remote_clients`` 1 turns remote storage on; ``storage_remote_retry_s`` is how
-#: long a remote call waits for a restarting server before it fails.
+#: ``storage_remote_clients`` 1 (default) turns remote storage on; ``storage_remote_retry_s``
+#: is how long a remote call waits for a restarting server before it fails.
 STORAGE_CLIENT_DEFAULTS: dict[str, float] = {
-    "storage_remote_clients": 0,
+    "storage_remote_clients": 1,
     "storage_remote_retry_s": 300,
 }
 _STORAGE_CLIENT_ENV = {
@@ -526,6 +542,7 @@ _STORAGE_CLIENT_ENV = {
 }
 
 
+@implements("COM-3017")
 def storage_client_settings(
     project_path: str | Path | None = None, *, env: dict[str, str] | None = None
 ) -> dict[str, float]:

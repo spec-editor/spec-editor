@@ -5143,3 +5143,429 @@ def test_card_slice_lagging_equals_full(tmp_path: Path, monkeypatch) -> None:
     assert by_key_e3 == full_e3
     assert by_key_card_e1 == full_card_e1
     assert by_key_card_e3 == full_card_e3
+
+
+@verifies("COM-3063")
+def test_convergence_burndown_recount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import math
+    from datetime import UTC, datetime
+
+    from src.mcp import journal_tools
+
+    fixed_now = datetime(2026, 10, 22, 16, 0, tzinfo=UTC)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(journal_tools, "datetime", _Clock)
+
+    writer = JournalWriter(tmp_path)
+
+    def _emit_created(
+        eid: str,
+        ts: str,
+        *,
+        aspect: str = "sources",
+        element_type: str = "source",
+        status: str = "reviewed",
+        owner_approved: bool | None = True,
+        tags: list[str] | None = None,
+    ) -> None:
+        payload: dict[str, object] = {
+            "element_id": eid,
+            "action": "created",
+            "aspect": aspect,
+            "element_type": element_type,
+            "status": status,
+        }
+        if owner_approved is not None:
+            payload["owner_approved"] = owner_approved
+        if tags is not None:
+            payload["tags"] = tags
+        writer.append("element/changed", payload, elements=[eid], ts=ts)
+
+    def _emit_closed(
+        eid: str,
+        ts: str,
+        *,
+        old_status: str = "reviewed",
+        new_status: str = "confirmed",
+        aspect: str = "sources",
+        element_type: str = "source",
+    ) -> None:
+        writer.append(
+            "status/transition",
+            {
+                "element_id": eid,
+                "old_status": old_status,
+                "new_status": new_status,
+                "by": "agent:tester",
+            },
+            elements=[eid],
+            ts=ts,
+        )
+        # Emit the paired element/changed event too to confirm no double-counting.
+        writer.append(
+            "element/changed",
+            {
+                "element_id": eid,
+                "action": "updated",
+                "aspect": aspect,
+                "element_type": element_type,
+                "status": new_status,
+            },
+            elements=[eid],
+            ts=ts,
+        )
+
+    # Pre-window sources that will be closed on 21.10 (42) and 22.10 (86),
+    # plus 58 open approved non-backlog sources remaining on 22.10.
+    for i in range(42):
+        _emit_created(f"SRC-PRE21-{i}", "2026-10-05T10:00:00Z")
+    for i in range(86):
+        _emit_created(f"SRC-PRE22-{i}", "2026-10-06T10:00:00Z")
+
+    # Excluded from open scope: unapproved drafts and backlog-tagged sources.
+    for i in range(4):
+        _emit_created(
+            f"SRC-UNAPPROVED-{i}",
+            "2026-10-07T10:00:00Z",
+            status="draft",
+            owner_approved=False,
+        )
+    for i in range(3):
+        _emit_created(
+            f"SRC-BACKLOG-{i}",
+            "2026-10-07T11:00:00Z",
+            status="reviewed",
+            owner_approved=True,
+            tags=["backlog"],
+        )
+
+    # 21.10: 40 received (20 approved open + 20 unapproved draft) and 42 closed.
+    for i in range(20):
+        _emit_created(f"SRC-D21-OPEN-{i}", "2026-10-21T09:00:00Z", status="reviewed")
+    for i in range(20):
+        _emit_created(
+            f"SRC-D21-UNAPP-{i}",
+            "2026-10-21T10:00:00Z",
+            status="draft",
+            owner_approved=False,
+        )
+    for i in range(42):
+        _emit_closed(f"SRC-PRE21-{i}", "2026-10-21T15:00:00Z", new_status="confirmed")
+
+    # 22.10: 75 received (38 approved open + 37 unapproved/backlog => 20 + 38 = 58 open)
+    # and 86 closed (80 confirmed + 6 deprecated).
+    for i in range(38):
+        _emit_created(f"SRC-D22-OPEN-{i}", "2026-10-22T09:00:00Z", status="reviewed")
+    for i in range(37):
+        _emit_created(
+            f"SRC-D22-BACKLOG-{i}",
+            "2026-10-22T10:00:00Z",
+            status="reviewed",
+            owner_approved=True,
+            tags=["backlog"],
+        )
+    for i in range(80):
+        _emit_closed(f"SRC-PRE22-{i}", "2026-10-22T14:00:00Z", new_status="confirmed")
+    for i in range(80, 86):
+        _emit_closed(f"SRC-PRE22-{i}", "2026-10-22T15:00:00Z", new_status="deprecated")
+
+    # Non-source elements on 22.10: 5 created, 2 closed => 3 open elements.
+    for i in range(5):
+        _emit_created(
+            f"REQ-D22-{i}",
+            "2026-10-22T11:00:00Z",
+            aspect="requirements",
+            element_type="requirement",
+            status="reviewed",
+            owner_approved=None,
+        )
+    for i in range(2):
+        _emit_closed(
+            f"REQ-D22-{i}",
+            "2026-10-22T13:00:00Z",
+            aspect="requirements",
+            element_type="requirement",
+            new_status="confirmed",
+        )
+
+    src_report = journal_tools.compute_convergence_burndown(tmp_path)
+    assert src_report["unit"] == "sources"
+    assert src_report["days"] == 14
+    assert src_report["as_of"] == "2026-10-22"
+    assert src_report["open_scope"] == 58
+    assert len(src_report["series"]) == 14
+    assert src_report["series"][0]["date"] == "2026-10-09"
+    assert src_report["series"][-1]["date"] == "2026-10-22"
+
+    by_date = {p["date"]: p for p in src_report["series"]}
+    d21 = by_date["2026-10-21"]
+    assert d21["received"] == 40
+    assert d21["closed"] == 42
+    assert d21["confirmed"] == 42
+    assert d21["deprecated"] == 0
+    assert d21["convergence"] == 2
+    assert d21["remaining_scope"] == 69
+
+    d22 = by_date["2026-10-22"]
+    assert d22["received"] == 75
+    assert d22["closed"] == 86
+    assert d22["confirmed"] == 80
+    assert d22["deprecated"] == 6
+    assert d22["convergence"] == 11
+    assert d22["remaining_scope"] == 58
+    assert src_report["today"] == d22
+
+    expected_avg_7d = round((2 + 11) / 7, 2)
+    expected_avg_3d = round((0 + 2 + 11) / 3, 2)
+    assert src_report["avg_convergence"] == expected_avg_7d
+    assert src_report["trend"]["avg_7d"] == expected_avg_7d
+    assert src_report["trend"]["avg_3d"] == expected_avg_3d
+    assert src_report["trend"]["direction"] == "improving"
+
+    proj = src_report["projection"]
+    assert proj["converging"] is True
+    assert proj["days_to_zero"] == math.ceil(58 / (13 / 7))
+    assert proj["projected_zero_date"] is not None
+    assert len(proj["points"]) == 14
+    assert proj["points"][0]["remaining_scope"] < 58
+
+    # Second unit: elements (includes both sources and non-source elements).
+    el_report = journal_tools.compute_convergence_burndown(tmp_path, unit="elements")
+    assert el_report["unit"] == "elements"
+    assert el_report["open_scope"] == 61
+    el_d22 = {p["date"]: p for p in el_report["series"]}["2026-10-22"]
+    assert el_d22["received"] == 80
+    assert el_d22["closed"] == 88
+    assert el_d22["convergence"] == 8
+
+    # Exposed through delivery_board for both units.
+    board = journal_tools.delivery_board(tmp_path, window="24h")
+    assert "convergence_burndown" in board
+    assert board["convergence_burndown"]["sources"]["open_scope"] == 58
+    assert board["convergence_burndown"]["elements"]["open_scope"] == 61
+
+    with pytest.raises(ValueError):
+        journal_tools.compute_convergence_burndown(tmp_path, unit="invalid")
+    with pytest.raises(ValueError):
+        journal_tools.compute_convergence_burndown(tmp_path, days=0)
+
+
+@verifies("COM-3047")
+def test_card_header_fields_confirmed_source_open_markers_for_open_element(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Open derived elements expose one deduplicated marker per confirmed source
+    without filing new sources or scanning all elements.
+    """
+    from src.mcp import journal_tools
+
+    storage = _make_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="SRC-001",
+            aspect="sources",
+            element_type="source",
+            title="Confirmed Source",
+            status=ElementStatus.CONFIRMED,
+        )
+    )
+    storage.write_element(
+        Element(
+            id="SRC-002",
+            aspect="sources",
+            element_type="source",
+            title="Open Source",
+            status=ElementStatus.REVIEWED,
+        )
+    )
+    storage.write_element(
+        Element(
+            id="HOST-001",
+            aspect="implementation",
+            element_type="host",
+            title="Open Host",
+            status=ElementStatus.TESTED,
+            derived_from=["SRC-001", "SRC-001", "SRC-002"],
+        )
+    )
+    storage.write_element(
+        Element(
+            id="HOST-002",
+            aspect="implementation",
+            element_type="host",
+            title="Confirmed Host",
+            status=ElementStatus.CONFIRMED,
+            derived_from=["SRC-001"],
+        )
+    )
+
+    host_open = storage.read_element("HOST-001")
+    host_confirmed = storage.read_element("HOST-002")
+
+    def no_scan(*_a, **_k):
+        raise AssertionError("listed all elements")
+
+    def no_write(*_a, **_k):
+        raise AssertionError("wrote an element")
+
+    monkeypatch.setattr(storage, "list_all", no_scan)
+    monkeypatch.setattr(storage, "write_element", no_write)
+
+    header_open = journal_tools._card_header_fields(
+        tmp_path, storage, host_open, versions=[]
+    )
+    assert header_open["confirmed_source_open_markers"] == [
+        {
+            "marker": "confirmed_source_open_elements",
+            "element_id": "HOST-001",
+            "source_id": "SRC-001",
+            "element_status": "tested",
+        }
+    ]
+
+    header_confirmed = journal_tools._card_header_fields(
+        tmp_path, storage, host_confirmed, versions=[]
+    )
+    assert header_confirmed["confirmed_source_open_markers"] == []
+
+    view = journal_tools.element_view(tmp_path, storage, element_id="HOST-001")
+    assert view["confirmed_source_open_markers"] == [
+        {
+            "marker": "confirmed_source_open_elements",
+            "element_id": "HOST-001",
+            "source_id": "SRC-001",
+            "element_status": "tested",
+        }
+    ]
+
+
+@verifies("COM-3047")
+def test_card_header_fields_confirmed_source_open_markers_for_source_card(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Confirmed source cards expose deduplicated markers from indexed journal
+    events, drop stale closed elements, and never scan all elements or file sources.
+    """
+    from src.mcp import journal_tools
+
+    storage = _make_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="SRC-001",
+            aspect="sources",
+            element_type="source",
+            title="Confirmed Source",
+            status=ElementStatus.CONFIRMED,
+        )
+    )
+    storage.write_element(
+        Element(
+            id="SRC-002",
+            aspect="sources",
+            element_type="source",
+            title="Open Source",
+            status=ElementStatus.REVIEWED,
+        )
+    )
+    storage.write_element(
+        Element(
+            id="HOST-001",
+            aspect="implementation",
+            element_type="host",
+            title="Open Host",
+            status=ElementStatus.TESTED,
+            derived_from=["SRC-001", "SRC-002"],
+        )
+    )
+    storage.write_element(
+        Element(
+            id="HOST-002",
+            aspect="implementation",
+            element_type="host",
+            title="Confirmed Host",
+            status=ElementStatus.CONFIRMED,
+            derived_from=["SRC-001"],
+        )
+    )
+    storage.write_element(
+        Element(
+            id="HOST-003",
+            aspect="implementation",
+            element_type="host",
+            title="Deprecated Host",
+            status=ElementStatus.DEPRECATED,
+            derived_from=["SRC-001"],
+        )
+    )
+
+    writer = JournalWriter(tmp_path)
+    for _ in range(2):
+        writer.append(
+            "delivery/confirmed-source-open-marker",
+            {
+                "marker": "confirmed_source_open_elements",
+                "element_id": "HOST-001",
+                "source_id": "SRC-001",
+                "element_status": "tested",
+            },
+            elements=["HOST-001", "SRC-001"],
+        )
+    for stale_id, stale_status in (
+        ("HOST-002", "confirmed"),
+        ("HOST-003", "deprecated"),
+    ):
+        writer.append(
+            "delivery/confirmed-source-open-marker",
+            {
+                "marker": "confirmed_source_open_elements",
+                "element_id": stale_id,
+                "source_id": "SRC-001",
+                "element_status": stale_status,
+            },
+            elements=[stale_id, "SRC-001"],
+        )
+    writer.append(
+        "delivery/confirmed-source-open-marker",
+        {
+            "marker": "confirmed_source_open_elements",
+            "element_id": "HOST-001",
+            "source_id": "SRC-002",
+            "element_status": "tested",
+        },
+        elements=["HOST-001", "SRC-002"],
+    )
+
+    src_confirmed = storage.read_element("SRC-001")
+    src_open = storage.read_element("SRC-002")
+
+    def no_scan(*_a, **_k):
+        raise AssertionError("listed all elements")
+
+    def no_write(*_a, **_k):
+        raise AssertionError("wrote an element")
+
+    monkeypatch.setattr(storage, "list_all", no_scan)
+    monkeypatch.setattr(storage, "write_element", no_write)
+
+    header_confirmed = journal_tools._card_header_fields(
+        tmp_path, storage, src_confirmed, versions=[]
+    )
+    assert header_confirmed["confirmed_source_open_markers"] == [
+        {
+            "marker": "confirmed_source_open_elements",
+            "element_id": "HOST-001",
+            "source_id": "SRC-001",
+            "element_status": "tested",
+        }
+    ]
+    assert header_confirmed["titles"]["HOST-001"] == "Open Host"
+
+    header_open_source = journal_tools._card_header_fields(
+        tmp_path, storage, src_open, versions=[]
+    )
+    assert header_open_source["confirmed_source_open_markers"] == []

@@ -27,15 +27,16 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from src.journal.store import OP_EVENT_FIELDS
+from src.journal.store import db_path as journal_db_path
 from src.journal.store import op_db_path as db_path
 from src.tracing import implements, implements_module
 
-implements_module("COM-555", "COM-571", "COM-843", "COM-857", "COM-1112")
+implements_module("COM-555", "COM-571", "COM-843", "COM-857", "COM-1112", "COM-3056")
 
 
 _DEFAULT_LIMIT = 200
@@ -107,6 +108,29 @@ def _read_conn(project_path: str | Path) -> sqlite3.Connection | None:
     return conn
 
 
+def _read_journal_conn(project_path: str | Path) -> sqlite3.Connection | None:
+    """Open a read-only connection to the journal store, or None if absent/empty."""
+    path = journal_db_path(project_path)
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.OperationalError as exc:
+        raise StoreUnavailableError(str(exc)) from exc
+    try:
+        created = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'journal_events'"
+        ).fetchone()
+    except sqlite3.Error:
+        pass
+    else:
+        if created is None:
+            conn.close()
+            return None
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
     event = {"seq": row["seq"], **{k: row[k] for k in OP_EVENT_FIELDS}}
     if event["payload"] is not None:
@@ -117,23 +141,27 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
     return event
 
 
-@implements("COM-843")
+@implements("COM-843", "COM-3018")
 def _subtree_ids(project_path: str | Path, roots: set[str]) -> set[str]:
     """``roots`` plus every descendant at any depth (COM-843).
 
-
-    The tree is the one the process already holds (the shared storage's summaries,
-    each carrying its element's parent): no model file is read, no storage is built
-    and no event is written into the store being queried. A process holding no tree
-    knows no descendants, so only ``roots`` come back.
+    The tree is the one the process already holds: no model file is read, no
+    storage is built and no event is written into the store being queried. A
+    process holding no tree knows no descendants, so only ``roots`` come back.
     """
+    if not roots:
+        return set()
     try:
-        from src.storage import filesystem as _fs
+        from src.storage.filesystem import cached_shared_storage
 
-        storage = _fs._shared_storage_cache.get(str(Path(project_path).resolve()))
-        summaries = storage.list_all() if storage is not None else []
+        storage = cached_shared_storage(project_path)
+        if storage is None:
+            return set(roots)
+        if hasattr(storage, "subtree_ids"):
+            return storage.subtree_ids(roots)
+        summaries = storage.list_all()
     except Exception:
-        summaries = []
+        return set(roots)
     by_parent: dict[str, list[str]] = {}
     for summary in summaries:
         parent = getattr(summary, "parent", None)
@@ -460,6 +488,657 @@ def summarize_runtime_schema() -> dict[str, Any]:
 
 
 # ======================================================================
+# query_slowest_operations / query_overlap (COM-3056)
+# ======================================================================
+
+_DEFAULT_SLOWEST_LIMIT = 50
+
+
+def _parse_iso_ts(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
+def _coerce_duration_ms(value: Any, payload: dict[str, Any]) -> float | None:
+    raw = value if value is not None else payload.get("duration_ms")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _event_interval(
+    ts: Any, duration_ms: float | None, payload: dict[str, Any]
+) -> tuple[datetime | None, datetime | None]:
+    end_dt = _parse_iso_ts(ts)
+    if end_dt is None:
+        return None, None
+    start_dt = _parse_iso_ts(payload.get("started_at") or payload.get("start_ts"))
+    if start_dt is None:
+        if duration_ms is not None and duration_ms > 0:
+            start_dt = end_dt - timedelta(milliseconds=duration_ms)
+        else:
+            start_dt = end_dt
+    if start_dt > end_dt:
+        start_dt = end_dt
+    return start_dt, end_dt
+
+
+def _intervals_overlap(
+    a_start: datetime,
+    a_end: datetime,
+    b_start: datetime | None,
+    b_end: datetime | None,
+) -> bool:
+    if b_start is not None and a_end < b_start:
+        return False
+    if b_end is not None and a_start > b_end:
+        return False
+    return True
+
+
+def _extract_caller(
+    payload: dict[str, Any],
+    *,
+    run_id: str | None = None,
+    agent: str | None = None,
+) -> dict[str, Any]:
+    raw_caller = payload.get("caller")
+    caller_obj: dict[str, Any] = raw_caller if isinstance(raw_caller, dict) else {}
+    role = caller_obj.get("role") or payload.get("role") or agent or None
+    run = (
+        caller_obj.get("run")
+        or caller_obj.get("run_id")
+        or payload.get("run")
+        or payload.get("run_id")
+        or run_id
+        or None
+    )
+    if caller_obj.get("process") is not None:
+        process = caller_obj.get("process")
+    elif caller_obj.get("pid") is not None:
+        process = caller_obj.get("pid")
+    elif payload.get("process") is not None:
+        process = payload.get("process")
+    else:
+        process = payload.get("pid")
+    connection = caller_obj.get("connection") or payload.get("connection") or None
+    return {
+        "role": role,
+        "run": run,
+        "process": process,
+        "connection": connection,
+    }
+
+
+def _extract_thread(payload: dict[str, Any]) -> str | int | None:
+    raw_caller = payload.get("caller")
+    caller_obj: dict[str, Any] = raw_caller if isinstance(raw_caller, dict) else {}
+    for container in (payload, caller_obj):
+        for key in ("thread", "thread_name", "thread_id"):
+            val = container.get(key)
+            if val is not None and val != "":
+                return val
+    return None
+
+
+def _is_tool_call_op_event(event: dict[str, Any], payload: dict[str, Any]) -> bool:
+    ev_name = event.get("event") or ""
+    if ev_name in ("mcp/tool_called", "tool/call"):
+        return True
+    if event.get("operation") == "record_tool_call":
+        return True
+    return bool(
+        payload.get("tool")
+        and (ev_name.startswith("mcp/") or isinstance(payload.get("caller"), dict))
+    )
+
+
+def _clamp_limit(limit: int, default: int) -> int:
+    try:
+        n = int(limit) if limit else default
+    except (TypeError, ValueError):
+        n = default
+    return max(1, min(n, _MAX_LIMIT))
+
+
+@implements("COM-3056.query_slowest_operations", silent=True)
+def query_slowest_operations(
+    project_path: str | Path,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = _DEFAULT_SLOWEST_LIMIT,
+) -> dict[str, Any]:
+    """Return operations in ``op_events.db`` ordered by total and maximum duration.
+
+    Reads the operation-event store read-only. Every tool call included carries
+    its caller metadata (``role``, ``run``, ``process``, ``connection``).
+    """
+    limit_n = _clamp_limit(limit, _DEFAULT_SLOWEST_LIMIT)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if since:
+        clauses.append("ts >= ?")
+        params.append(since)
+    if until:
+        clauses.append("ts <= ?")
+        params.append(until)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    try:
+        conn = _read_conn(project_path)
+    except StoreUnavailableError as exc:
+        return {"error": "store unavailable", "detail": str(exc)}
+    if conn is None:
+        return {
+            "since": since,
+            "until": until,
+            "count": 0,
+            "operations": [],
+            "by_max_duration": [],
+        }
+
+    try:
+        with conn:
+            rows = conn.execute(f"{_SELECT}{where} ORDER BY seq ASC", params).fetchall()
+    except sqlite3.Error as exc:
+        return _store_error(exc)
+    finally:
+        conn.close()
+
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        event = _row_to_event(row)
+        payload = event["payload"] if isinstance(event["payload"], dict) else {}
+        dur = _coerce_duration_ms(event["duration_ms"], payload)
+        if dur is None:
+            continue
+        is_tool = _is_tool_call_op_event(event, payload)
+        tool_name = payload.get("tool") if is_tool else None
+        op_name = (
+            str(tool_name)
+            if tool_name and event["operation"] in (None, "", "record_tool_call")
+            else (event["operation"] or event["event"])
+        )
+        key = (event["element_id"], op_name)
+        entry = groups.get(key)
+        if entry is None:
+            entry = {
+                "element_id": event["element_id"],
+                "operation": op_name,
+                "count": 0,
+                "total_duration_ms": 0.0,
+                "max_duration_ms": -1.0,
+                "error_count": 0,
+                "slowest_span_id": None,
+                "slowest_ts": None,
+                "slowest_run_id": None,
+                "is_tool_call": is_tool,
+                "tool": tool_name,
+                "_caller_keys": set(),
+                "callers": [],
+                "caller": None,
+            }
+            groups[key] = entry
+
+        entry["count"] += 1
+        entry["total_duration_ms"] += dur
+        if event["outcome"] == "error" or event["level"] == "error":
+            entry["error_count"] += 1
+        if is_tool:
+            entry["is_tool_call"] = True
+            if tool_name and not entry["tool"]:
+                entry["tool"] = tool_name
+            caller = _extract_caller(payload, run_id=event["run_id"])
+            ckey = (
+                caller["role"],
+                caller["run"],
+                caller["process"],
+                caller["connection"],
+            )
+            if ckey not in entry["_caller_keys"]:
+                entry["_caller_keys"].add(ckey)
+                entry["callers"].append(caller)
+        else:
+            caller = None
+
+        if dur > entry["max_duration_ms"]:
+            entry["max_duration_ms"] = dur
+            entry["slowest_span_id"] = event["span_id"]
+            entry["slowest_ts"] = event["ts"]
+            entry["slowest_run_id"] = event["run_id"]
+            if is_tool:
+                entry["caller"] = caller
+
+    entries: list[dict[str, Any]] = []
+    for entry in groups.values():
+        entry.pop("_caller_keys", None)
+        total = round(entry["total_duration_ms"], 3)
+        mx = round(entry["max_duration_ms"], 3)
+        avg = round(total / entry["count"], 3)
+        item: dict[str, Any] = {
+            "element_id": entry["element_id"],
+            "operation": entry["operation"],
+            "count": entry["count"],
+            "total_duration_ms": total,
+            "max_duration_ms": mx,
+            "avg_duration_ms": avg,
+            "error_count": entry["error_count"],
+            "slowest_span_id": entry["slowest_span_id"],
+            "slowest_ts": entry["slowest_ts"],
+            "slowest_run_id": entry["slowest_run_id"],
+        }
+        if entry["is_tool_call"]:
+            item["tool"] = entry["tool"] or entry["operation"]
+            item["caller"] = entry["caller"]
+            item["callers"] = entry["callers"]
+        entries.append(item)
+
+    by_total = sorted(
+        entries,
+        key=lambda e: (-e["total_duration_ms"], -e["max_duration_ms"], e["operation"]),
+    )[:limit_n]
+    by_max = sorted(
+        entries,
+        key=lambda e: (-e["max_duration_ms"], -e["total_duration_ms"], e["operation"]),
+    )[:limit_n]
+
+    return {
+        "since": since,
+        "until": until,
+        "count": len(by_total),
+        "operations": by_total,
+        "by_max_duration": by_max,
+    }
+
+
+def query_slowest_operations_schema() -> dict[str, Any]:
+    return {
+        "name": "query_slowest_operations",
+        "description": (
+            "[Runtime] Slowest operations in the operation-event store for a time "
+            "window, ordered by total duration and maximum duration. Tool calls "
+            "include caller metadata (role, run, process, connection). Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": _PROJECT_PATH_PROPERTY,
+                "since": {
+                    "type": "string",
+                    "description": "ISO time, inclusive lower bound.",
+                },
+                "until": {
+                    "type": "string",
+                    "description": "ISO time, inclusive upper bound.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max operations to return (default 50, max 2000).",
+                },
+            },
+            "required": ["project_path"],
+        },
+    }
+
+
+@implements("COM-3056.query_overlap", silent=True)
+def query_overlap(
+    project_path: str | Path,
+    *,
+    span_id: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = _DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Return operations, MCP tool calls and threads overlapping a span or time window.
+
+    Reads ``op_events.db`` and ``events.db`` read-only. Every returned tool call
+    includes its caller metadata (``role``, ``run``, ``process``, ``connection``).
+    """
+    limit_n = _clamp_limit(limit, _DEFAULT_LIMIT)
+    if not span_id and not since and not until:
+        return {"error": "span_id or a since/until time window is required"}
+
+    win_start = _parse_iso_ts(since) if since else None
+    win_end = _parse_iso_ts(until) if until else None
+    if since and win_start is None:
+        return {"error": f"invalid since timestamp: {since}"}
+    if until and win_end is None:
+        return {"error": f"invalid until timestamp: {until}"}
+
+    target_info: dict[str, Any] | None = None
+    op_rows: list[sqlite3.Row] = []
+
+    try:
+        op_conn = _read_conn(project_path)
+    except StoreUnavailableError as exc:
+        return {"error": "store unavailable", "detail": str(exc)}
+
+    if op_conn is not None:
+        try:
+            with op_conn:
+                if span_id:
+                    span_rows = op_conn.execute(
+                        f"{_SELECT} WHERE span_id = ? ORDER BY seq ASC", (span_id,)
+                    ).fetchall()
+                    if not span_rows:
+                        return {
+                            "error": f"span not found: {span_id}",
+                            "span_id": span_id,
+                        }
+                    span_events = [_row_to_event(r) for r in span_rows]
+                    starts: list[datetime] = []
+                    ends: list[datetime] = []
+                    target_dur: float | None = None
+                    target_thread: str | int | None = None
+                    for ev in span_events:
+                        payload = (
+                            ev["payload"] if isinstance(ev["payload"], dict) else {}
+                        )
+                        dur = _coerce_duration_ms(ev["duration_ms"], payload)
+                        s_dt, e_dt = _event_interval(ev["ts"], dur, payload)
+                        if s_dt is not None and e_dt is not None:
+                            starts.append(s_dt)
+                            ends.append(e_dt)
+                        if dur is not None and (target_dur is None or dur > target_dur):
+                            target_dur = dur
+                        if target_thread is None:
+                            target_thread = _extract_thread(payload)
+                    if not starts or not ends:
+                        return {
+                            "error": f"span has no valid timestamp: {span_id}",
+                            "span_id": span_id,
+                        }
+                    span_start, span_end = min(starts), max(ends)
+                    if win_start is None:
+                        win_start = span_start
+                    if win_end is None:
+                        win_end = span_end
+                    last_ev = span_events[-1]
+                    target_info = {
+                        "span_id": span_id,
+                        "element_id": last_ev["element_id"],
+                        "operation": last_ev["operation"] or last_ev["event"],
+                        "event": last_ev["event"],
+                        "run_id": last_ev["run_id"],
+                        "ts": last_ev["ts"],
+                        "start": span_start.isoformat(),
+                        "end": span_end.isoformat(),
+                        "duration_ms": (
+                            round(target_dur, 3)
+                            if target_dur is not None
+                            else round(
+                                (span_end - span_start).total_seconds() * 1000, 3
+                            )
+                        ),
+                        "outcome": last_ev["outcome"],
+                        "thread": target_thread,
+                    }
+
+                clauses: list[str] = []
+                params: list[Any] = []
+                if win_start is not None:
+                    clauses.append("julianday(ts) >= julianday(?) - (1.0 / 86400.0)")
+                    params.append(win_start.isoformat())
+                if win_end is not None:
+                    clauses.append(
+                        "(julianday(ts) - COALESCE(duration_ms, 0) / 86400000.0) "
+                        "<= julianday(?) + (1.0 / 86400.0)"
+                    )
+                    params.append(win_end.isoformat())
+                where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                op_rows = op_conn.execute(
+                    f"{_SELECT}{where} ORDER BY seq ASC", params
+                ).fetchall()
+        except sqlite3.Error as exc:
+            return _store_error(exc)
+        finally:
+            op_conn.close()
+    elif span_id:
+        return {"error": f"span not found: {span_id}", "span_id": span_id}
+
+    operations: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, Any]] = []
+    seen_tool_calls: set[tuple[Any, ...]] = set()
+    thread_map: dict[str, dict[str, Any]] = {}
+
+    def _note_thread(
+        thread_val: str | int | None,
+        *,
+        operation: str | None = None,
+        tool: str | None = None,
+    ) -> None:
+        if thread_val is None:
+            return
+        key = str(thread_val)
+        bucket = thread_map.setdefault(
+            key,
+            {
+                "thread": thread_val,
+                "count": 0,
+                "operations": [],
+                "tool_calls": [],
+            },
+        )
+        bucket["count"] += 1
+        if operation and operation not in bucket["operations"]:
+            bucket["operations"].append(operation)
+        if tool and tool not in bucket["tool_calls"]:
+            bucket["tool_calls"].append(tool)
+
+    for row in op_rows:
+        ev = _row_to_event(row)
+        if span_id and ev["span_id"] == span_id:
+            continue
+        payload = ev["payload"] if isinstance(ev["payload"], dict) else {}
+        dur = _coerce_duration_ms(ev["duration_ms"], payload)
+        ev_start, ev_end = _event_interval(ev["ts"], dur, payload)
+        if ev_start is None or ev_end is None:
+            continue
+        if not _intervals_overlap(ev_start, ev_end, win_start, win_end):
+            continue
+        thread_val = _extract_thread(payload)
+
+        if _is_tool_call_op_event(ev, payload):
+            if len(tool_calls) < limit_n:
+                tool_name = str(
+                    payload.get("tool")
+                    or payload.get("name")
+                    or ev["operation"]
+                    or ev["event"]
+                )
+                caller = _extract_caller(payload, run_id=ev["run_id"])
+                dedup_key = (
+                    ev["ts"],
+                    tool_name,
+                    caller["role"],
+                    caller["run"],
+                    caller["connection"],
+                )
+                if dedup_key not in seen_tool_calls:
+                    seen_tool_calls.add(dedup_key)
+                    tool_calls.append(
+                        {
+                            "ts": ev["ts"],
+                            "start": ev_start.isoformat(),
+                            "end": ev_end.isoformat(),
+                            "duration_ms": round(dur, 3) if dur is not None else None,
+                            "tool": tool_name,
+                            "outcome": ev["outcome"]
+                            or ("ok" if payload.get("ok", True) else "error"),
+                            "ok": bool(payload.get("ok", ev["outcome"] != "error")),
+                            "caller": caller,
+                            "thread": thread_val,
+                            "source": "op_events",
+                        }
+                    )
+                    _note_thread(thread_val, tool=tool_name)
+        else:
+            if len(operations) < limit_n:
+                op_name = ev["operation"] or ev["event"]
+                operations.append(
+                    {
+                        "seq": ev["seq"],
+                        "ts": ev["ts"],
+                        "start": ev_start.isoformat(),
+                        "end": ev_end.isoformat(),
+                        "duration_ms": round(dur, 3) if dur is not None else None,
+                        "element_id": ev["element_id"],
+                        "operation": op_name,
+                        "event": ev["event"],
+                        "run_id": ev["run_id"],
+                        "span_id": ev["span_id"],
+                        "parent_span_id": ev["parent_span_id"],
+                        "outcome": ev["outcome"],
+                        "level": ev["level"],
+                        "host": ev["host"],
+                        "thread": thread_val,
+                    }
+                )
+                _note_thread(thread_val, operation=op_name)
+
+    # Also read tool calls from the journal store (events.db) read-only.
+    try:
+        j_conn = _read_journal_conn(project_path)
+    except StoreUnavailableError as exc:
+        return {"error": "store unavailable", "detail": str(exc)}
+
+    if j_conn is not None:
+        try:
+            with j_conn:
+                j_clauses = [
+                    "json_extract(data, '$.kind') IN ('mcp/tool_called', 'tool/call')"
+                ]
+                j_params: list[Any] = []
+                if win_start is not None:
+                    j_clauses.append("julianday(ts) >= julianday(?) - (1.0 / 86400.0)")
+                    j_params.append(win_start.isoformat())
+                j_where = " WHERE " + " AND ".join(j_clauses)
+                j_rows = j_conn.execute(
+                    f"SELECT seq, ts, data FROM journal_events{j_where} ORDER BY seq ASC",
+                    j_params,
+                ).fetchall()
+        except sqlite3.Error as exc:
+            return _store_error(exc)
+        finally:
+            j_conn.close()
+
+        for row in j_rows:
+            if len(tool_calls) >= limit_n:
+                break
+            try:
+                raw = json.loads(row["data"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            raw_payload = raw.get("payload")
+            payload = raw_payload if isinstance(raw_payload, dict) else {}
+            dur = _coerce_duration_ms(None, payload)
+            ev_ts = raw.get("ts") or row["ts"]
+            ev_start, ev_end = _event_interval(ev_ts, dur, payload)
+            if ev_start is None or ev_end is None:
+                continue
+            if not _intervals_overlap(ev_start, ev_end, win_start, win_end):
+                continue
+            tool_name = str(
+                payload.get("tool") or payload.get("name") or raw.get("kind") or ""
+            )
+            caller = _extract_caller(
+                payload, run_id=raw.get("run_id"), agent=raw.get("agent")
+            )
+            dedup_key = (
+                ev_ts,
+                tool_name,
+                caller["role"],
+                caller["run"],
+                caller["connection"],
+            )
+            if dedup_key in seen_tool_calls:
+                continue
+            seen_tool_calls.add(dedup_key)
+            thread_val = _extract_thread(payload)
+            ok = bool(payload.get("ok", payload.get("outcome") != "error"))
+            tool_calls.append(
+                {
+                    "ts": ev_ts,
+                    "start": ev_start.isoformat(),
+                    "end": ev_end.isoformat(),
+                    "duration_ms": round(dur, 3) if dur is not None else None,
+                    "tool": tool_name,
+                    "outcome": payload.get("outcome") or ("ok" if ok else "error"),
+                    "ok": ok,
+                    "caller": caller,
+                    "thread": thread_val,
+                    "source": "journal",
+                }
+            )
+            _note_thread(thread_val, tool=tool_name)
+
+    threads = sorted(thread_map.values(), key=lambda t: str(t["thread"]))
+    return {
+        "window": {
+            "since": win_start.isoformat() if win_start else None,
+            "until": win_end.isoformat() if win_end else None,
+        },
+        "target": target_info,
+        "operations": operations,
+        "tool_calls": tool_calls,
+        "threads": threads,
+        "counts": {
+            "operations": len(operations),
+            "tool_calls": len(tool_calls),
+            "threads": len(threads),
+        },
+    }
+
+
+def query_overlap_schema() -> dict[str, Any]:
+    return {
+        "name": "query_overlap",
+        "description": (
+            "[Runtime] Operations, MCP tool calls (with caller metadata: role, "
+            "run, process, connection) and threads that overlapped a slow "
+            "operation (by span_id) or a since/until time window. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": _PROJECT_PATH_PROPERTY,
+                "span_id": {
+                    "type": "string",
+                    "description": "Span id of a slow operation whose window to inspect.",
+                },
+                "since": {
+                    "type": "string",
+                    "description": "ISO time, inclusive lower bound.",
+                },
+                "until": {
+                    "type": "string",
+                    "description": "ISO time, inclusive upper bound.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max items per category (default 200, max 2000).",
+                },
+            },
+            "required": ["project_path"],
+        },
+    }
+
+
+# ======================================================================
 # trace_run
 # ======================================================================
 
@@ -528,6 +1207,32 @@ def _may_set_trace(caller: str) -> bool:
     return name == OWNER_CALLER or name in TRACE_WRITE_ROLES
 
 
+def _recent_element_hosts(project_path: str | Path, element: str) -> list[str]:
+    """Distinct hosts that recorded op events for ``element`` (or its subtree) in the last 24 hours."""
+    try:
+        conn = _read_conn(project_path)
+    except StoreUnavailableError:
+        return []
+    if conn is None:
+        return []
+    ids = sorted(_subtree_ids(project_path, {element}))
+    cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+    placeholders = ", ".join("?" for _ in ids)
+    try:
+        with conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT host FROM op_events "
+                f"WHERE element_id IN ({placeholders}) AND ts >= ? "
+                f"ORDER BY host ASC",
+                (*ids, cutoff),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    return [str(r["host"]) for r in rows if r["host"]]
+
+
 @implements("COM-857")
 def set_trace(
     project_path: str | Path,
@@ -542,9 +1247,8 @@ def set_trace(
 
     Allowed for the owner (MCP dispatcher and the ``trace set`` CLI both land
     here) and the delivery manager, tester and devops roles; any other caller
-    is refused without a write.
-
-
+    is refused without a write. Reports ``warning`` and ``recent_hosts`` when
+    ``element`` has no emitter on ``host`` in the last 24 hours.
     """
     from src.agents.tools import get_tool_caller
     from src.storage.trace_config import TraceStorageUnavailableError
@@ -559,11 +1263,27 @@ def set_trace(
     if not element or not host:
         return {"error": "element and host are required"}
     try:
-        return _store_set_trace(
+        result = _store_set_trace(
             project_path, element=element, host=host, level=level, ttl=ttl
         )
     except TraceStorageUnavailableError as exc:
         return {"error": str(exc)}
+    if "error" in result:
+        return result
+    recent_hosts = _recent_element_hosts(project_path, element)
+    if host not in recent_hosts:
+        if recent_hosts:
+            warning = (
+                f"Element {element} has no emitter on host {host!r} in the last 24 hours; "
+                f"recent hosts: {', '.join(recent_hosts)}"
+            )
+        else:
+            warning = (
+                f"Element {element} has no emitter on host {host!r} in the last 24 hours; "
+                "no hosts recorded events for it recently"
+            )
+        result = {**result, "warning": warning, "recent_hosts": recent_hosts}
+    return result
 
 
 @implements("COM-857")
@@ -698,7 +1418,8 @@ def set_trace_schema() -> dict[str, Any]:
         "name": "set_trace",
         "description": (
             "[Runtime] Set the trace level of an element on a host. debug/trace "
-            "require ttl (seconds)."
+            "require ttl (seconds). Warns with recent_hosts when the element has "
+            "no emitter on the host in the last 24 hours."
         ),
         "inputSchema": {
             "type": "object",

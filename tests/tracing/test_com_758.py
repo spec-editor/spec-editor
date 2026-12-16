@@ -18,7 +18,7 @@ def test_op_events_without_trace_level_give_no_info_records(monkeypatch, _in_mod
     finish is still recorded (COM-838)."""
     from src import tracing
 
-    recorder = _LevelRecorder(monkeypatch)
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     monkeypatch.setattr(tracing, "_model_has_operation", lambda e, o: True)
     monkeypatch.setattr(tracing, "get_trace", lambda element_id, *_a, **_k: None)
     fn = tracing.implements("COM-9996.ok")(lambda: 1)
@@ -42,7 +42,7 @@ def test_op_events_at_info_trace_level_are_logged_at_info(
     element or an ancestor) puts op/started and op/finished in the log."""
     from src import tracing
 
-    recorder = _LevelRecorder(monkeypatch)
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     monkeypatch.setattr(tracing, "_model_has_operation", lambda e, o: True)
     monkeypatch.setattr(tracing, "get_trace", lambda element_id, *_a, **_k: level)
     fn = tracing.implements("COM-9996.ok")(lambda: 1)
@@ -94,7 +94,8 @@ def test_delivery_events_get_op_row_only_when_level_asks(
     """"""
     from src import tracing
 
-    recorder = _LevelRecorder(monkeypatch)
+    tracing.stamp_build_revision()
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     tracing.emit_op_event(
         "op/finished",
         "trace",
@@ -121,7 +122,8 @@ def test_delivery_event_recorded_at_error_level(monkeypatch, tmp_path, _in_model
         tracing, "poll_trace_config", lambda root, e, h: {"level": "error"}
     )
     tracing._ancestor_chain_cache.clear()
-    recorder = _LevelRecorder(monkeypatch)
+    tracing.stamp_build_revision()
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     try:
         tracing.emit_op_event(
             "op/finished", "info", "m", element_id="COM-9996", operation="op"
@@ -159,7 +161,7 @@ def test_level_filter_applies_to_every_produced_event(
     filtered by their own level against the effective element level."""
     from src import tracing
 
-    recorder = _LevelRecorder(monkeypatch)
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     default = {"started": "info", "finished": "info", "failed": "error"}[status]
     tracing.emit_op_event(
         f"op/{status}",
@@ -222,7 +224,8 @@ def test_level_set_on_ancestor_applies_to_descendant_from_snapshot(
     )
     monkeypatch.setattr(tracing, "_model_trace_level", lambda e: None)
     tracing._ancestor_chain_cache.clear()
-    recorder = _LevelRecorder(monkeypatch)
+    tracing.stamp_build_revision()
+    recorder = _LevelRecorder(monkeypatch, element_id="COM-9996")
     try:
         tracing.emit_op_event(
             "op/started", "info", "m", element_id="COM-9996", operation="op"

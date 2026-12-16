@@ -47,6 +47,13 @@ export async function loadCoverage(
   return { ...div, acceptance_counts };
 }
 
+// @implements WID-166
+export async function loadDuplicationReport(mcp: MethodologyClient): Promise<Json> {
+  const report = await mcp.callToolJson<Json & { error?: string }>("duplication_report", {});
+  if (report.error) throw new Error(report.error);
+  return report;
+}
+
 // Structural subset of the Codex declarations; the bridge object below is
 // checked against it, so a missing mandatory member fails tsc.
 type Json = Record<string, unknown>;
@@ -75,6 +82,7 @@ export interface AtlasHostApi {
   subscribe?(listener: (update: AtlasHostSnapshot | AtlasWriteAck) => void): () => void;
   editing?: AtlasEditingPort;
   loadCoverage?(aspect?: string, signal?: AbortSignal): Promise<AtlasCoverage>;
+  loadDuplicationReport?(signal?: AbortSignal): Promise<Json>;
   readonly overlays?: readonly DiagramOverlay[];
   speech?: Json;
   /** @implements CON-043 — Atlas mounts the same core chat as the element card. */
@@ -536,6 +544,7 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
     // Read pins in navigation mode too; every mutation enforces the Edit gate.
     editing,
     loadCoverage: (aspect) => loadCoverage(mcp, aspect),
+    loadDuplicationReport: () => loadDuplicationReport(mcp),
     get overlays() {
       return getRegisteredDiagramOverlays();
     },

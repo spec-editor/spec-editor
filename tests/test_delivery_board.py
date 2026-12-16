@@ -18,6 +18,7 @@ _ROW_FIELDS = {
     "element",
     "title",
     "source",
+    "source_kind",
     "plan",
     "status",
     "where_now",
@@ -583,3 +584,600 @@ def test_delivery_board_verified_plan_shows_promotion_and_live_confirmation_wait
     assert row["where_now"]["state"] == "waiting_for_live_confirmation"
     assert row["where_now"]["waiting_for"] == "live_confirmation"
     assert row["next_step"] == "confirm_live"
+
+
+@verifies("COM-3041")
+def test_delivery_board_milestone_filter(tmp_path, board_state):
+    from types import SimpleNamespace
+
+    from src.mcp.journal_tools import delivery_board_schema
+    from src.storage.models import ElementStatus, RelationshipEntry
+
+    blocked_q = QuestionList(tmp_path).ask(
+        "operator",
+        "Unblock release item?",
+        ["yes", "no"],
+        source="REQ-5",
+        audience="owner",
+    )
+
+    items = {
+        "M-2.0": SimpleNamespace(
+            id="M-2.0",
+            title="Release 2.0",
+            element_type="milestone",
+            status=ElementStatus.REVIEWED,
+            children=[],
+            attributes={"kind": "release", "target": "2026-12-31"},
+            tags=[],
+            relationships={
+                "includes": [
+                    RelationshipEntry(role="includes", target="REQ-1"),
+                    RelationshipEntry(role="includes", target="REQ-5"),
+                    RelationshipEntry(role="includes", target="REQ-DONE"),
+                ]
+            },
+        ),
+        "M-DONE": SimpleNamespace(
+            id="M-DONE",
+            title="Already Ready",
+            element_type="milestone",
+            status=ElementStatus.CONFIRMED,
+            children=[],
+            attributes={"kind": "checkpoint", "target": "done"},
+            tags=[],
+            relationships={
+                "includes": [RelationshipEntry(role="includes", target="REQ-DONE")]
+            },
+        ),
+        "REQ-1": SimpleNamespace(
+            id="REQ-1",
+            title="First requirement",
+            element_type="requirement",
+            status=ElementStatus.DRAFT,
+            children=[],
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+        "REQ-5": SimpleNamespace(
+            id="REQ-5",
+            title="Blocked requirement",
+            element_type="requirement",
+            status=ElementStatus.DRAFT,
+            children=[],
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+        "REQ-DONE": SimpleNamespace(
+            id="REQ-DONE",
+            title="Confirmed requirement",
+            element_type="requirement",
+            status=ElementStatus.CONFIRMED,
+            children=[],
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+    }
+
+    class _MilestoneStorage:
+        def list_all(self):
+            return list(items.values())
+
+        def list_aspect(self, *args, **kwargs):
+            return []
+
+        def get_summaries(self, ids):
+            return {eid: items[eid] for eid in ids if eid in items}
+
+        def exists(self, eid):
+            return eid in items
+
+        def get_element_path(self, eid):
+            return f"aspects/{items[eid].aspect}/{eid}.md"
+
+        def read_element(self, eid):
+            if eid not in items:
+                raise KeyError(eid)
+            return items[eid]
+
+    storage = _MilestoneStorage()
+    result = delivery_board(
+        tmp_path,
+        window="24h",
+        milestone_id="M-2.0",
+        storage=storage,
+        queue_entries=_queues(),
+    )
+
+    assert result["available"] is True
+    rows = _rows(result)
+    assert set(rows) == {"REQ-1", "REQ-5"}
+    assert [m["id"] for m in result["milestones"]] == ["M-2.0", "M-DONE"]
+
+    ms = result["milestone"]
+    assert ms["id"] == "M-2.0"
+    assert ms["title"] == "Release 2.0"
+    assert ms["ready"] == 1
+    assert ms["total"] == 3
+    assert ms["progress"] == "1 of 3 ready"
+    assert ms["summary"] == "1 of 3 ready"
+    assert ms["main_blocker"]["element"] == "REQ-5"
+    assert blocked_q.id in ms["main_blocker"]["reason"]
+
+    by_id = {r["element"]: r for r in ms["rows"]}
+    assert by_id["REQ-DONE"]["ready"] is True
+    assert by_id["REQ-DONE"]["status"] == "confirmed"
+    assert by_id["REQ-DONE"]["blocker"] is None
+    assert by_id["REQ-1"]["where_now"]["state"] == "running"
+    assert by_id["REQ-1"]["next_step"] == "finish_task"
+    assert by_id["REQ-5"]["where_now"]["state"] == "question"
+    assert blocked_q.id in by_id["REQ-5"]["blocker"]
+    assert by_id["REQ-5"]["next_step"] == "answer_question"
+
+    done_result = delivery_board(
+        tmp_path, window="24h", milestone_id="M-DONE", storage=storage
+    )
+    assert done_result["available"] is False
+    assert done_result["milestone"]["progress"] == "1 of 1 ready"
+    assert done_result["milestone"]["main_blocker"] is None
+
+    assert "milestone_id" in delivery_board_schema()["inputSchema"]["properties"]
+
+
+@verifies("COM-3040")
+def test_milestone_readiness_in_load_card_and_element_view(tmp_path, board_state):
+    from types import SimpleNamespace
+
+    from src.mcp.journal_tools import element_view, load_card
+    from src.storage.models import ElementStatus, RelationshipEntry
+
+    blocked_q = QuestionList(tmp_path).ask(
+        "operator", "Need sign-off?", ["yes", "no"], source="REQ-5", audience="owner"
+    )
+
+    milestone_attrs = {"kind": "release", "target": "2026-12-31"}
+    items = {
+        "M-2.0": SimpleNamespace(
+            id="M-2.0",
+            aspect="sources",
+            title="Release 2.0",
+            element_type="milestone",
+            status=ElementStatus.REVIEWED,
+            content="Release scope",
+            parent=None,
+            children=[],
+            derived_from=[],
+            provenance=None,
+            content_hash=None,
+            attributes=dict(milestone_attrs),
+            tags=[],
+            relationships={
+                "includes": [
+                    RelationshipEntry(role="includes", target="REQ-DONE"),
+                    RelationshipEntry(role="includes", target="REQ-1"),
+                    RelationshipEntry(role="includes", target="REQ-5"),
+                ]
+            },
+        ),
+        "REQ-DONE": SimpleNamespace(
+            id="REQ-DONE",
+            aspect="requirements",
+            title="Confirmed item",
+            element_type="requirement",
+            status=ElementStatus.CONFIRMED,
+            content="",
+            parent=None,
+            children=[],
+            derived_from=[],
+            provenance=None,
+            content_hash=None,
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+        "REQ-1": SimpleNamespace(
+            id="REQ-1",
+            aspect="requirements",
+            title="In progress item",
+            element_type="requirement",
+            status=ElementStatus.DRAFT,
+            content="",
+            parent=None,
+            children=[],
+            derived_from=[],
+            provenance=None,
+            content_hash=None,
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+        "REQ-5": SimpleNamespace(
+            id="REQ-5",
+            aspect="requirements",
+            title="Blocked item",
+            element_type="requirement",
+            status=ElementStatus.DRAFT,
+            content="",
+            parent=None,
+            children=[],
+            derived_from=[],
+            provenance=None,
+            content_hash=None,
+            attributes={},
+            tags=[],
+            relationships={},
+        ),
+    }
+
+    class _CardStorage:
+        def list_all(self):
+            return list(items.values())
+
+        def get_summaries(self, ids):
+            return {eid: items[eid] for eid in ids if eid in items}
+
+        def exists(self, eid):
+            return eid in items
+
+        def get_element_path(self, eid):
+            return f"aspects/{items[eid].aspect}/{eid}.md"
+
+        def read_element(self, eid):
+            if eid not in items:
+                raise KeyError(eid)
+            return items[eid]
+
+    storage = _CardStorage()
+
+    card = load_card(tmp_path, storage, element_id="M-2.0")
+    view = element_view(tmp_path, storage, element_id="M-2.0")
+
+    for payload in (card, view):
+        readiness = payload["milestone_readiness"]
+        assert readiness["ready"] == 1
+        assert readiness["total"] == 3
+        assert readiness["summary"] == "1 of 3 ready"
+        assert readiness["main_blocker"]["element"] == "REQ-5"
+        assert blocked_q.id in readiness["main_blocker"]["reason"]
+        rows_by_id = {r["element"]: r for r in readiness["rows"]}
+        assert rows_by_id["REQ-DONE"]["status"] == "confirmed"
+        assert rows_by_id["REQ-DONE"]["ready"] is True
+        assert rows_by_id["REQ-DONE"]["where_now"]["state"] == "confirmed"
+        assert rows_by_id["REQ-DONE"]["blocker"] is None
+        assert rows_by_id["REQ-1"]["where_now"]["state"] == "in_progress"
+        assert rows_by_id["REQ-1"]["next_step"] == "dispatch_next_task"
+        assert rows_by_id["REQ-5"]["where_now"]["state"] == "question"
+        assert blocked_q.id in rows_by_id["REQ-5"]["blocker"]
+        assert rows_by_id["REQ-5"]["next_step"] == "answer_question"
+
+    # Computed on the fly, never stored on the milestone element.
+    assert items["M-2.0"].attributes == milestone_attrs
+
+    non_milestone_card = load_card(tmp_path, storage, element_id="REQ-1")
+    non_milestone_view = element_view(tmp_path, storage, element_id="REQ-1")
+    assert "milestone_readiness" not in non_milestone_card
+    assert "milestone_readiness" not in non_milestone_view
+
+
+@verifies("CON-170")
+def test_delivery_board_live_features_tab_clean(tmp_path, board_state):
+    from types import SimpleNamespace
+
+    from src.storage.models import ElementStatus
+
+    def _summary(
+        eid,
+        *,
+        aspect="sources",
+        element_type="source",
+        title=None,
+        tags=None,
+        attributes=None,
+    ):
+        return SimpleNamespace(
+            id=eid,
+            aspect=aspect,
+            element_type=element_type,
+            title=title or eid,
+            status=ElementStatus.REVIEWED,
+            children=[],
+            tags=list(tags or []),
+            attributes=dict(attributes or {}),
+            relationships={},
+        )
+
+    items = {
+        "SRC-100": _summary(
+            "SRC-100",
+            title="Owner-facing feature with explicit kind",
+            attributes={"kind": "feature", "owner_approved": True},
+        ),
+        "REQ-100": _summary(
+            "REQ-100",
+            aspect="requirements",
+            element_type="requirement",
+            title="Requirement for SRC-100",
+        ),
+        "SRC-101": _summary(
+            "SRC-101",
+            title="Owner-facing feature without explicit kind",
+            attributes={"owner_approved": True},
+        ),
+        "COM-101": _summary(
+            "COM-101",
+            aspect="modules",
+            element_type="component",
+            title="Component for SRC-101",
+        ),
+        "SRC-BUG-2038": _summary(
+            "SRC-BUG-2038",
+            title="criterion fails identically on consecutive plans",
+            tags=["bug", "production"],
+            attributes={"detected_by": "ops"},
+        ),
+        "COM-BUG-1": _summary(
+            "COM-BUG-1",
+            aspect="modules",
+            element_type="component",
+            title="Fix for SRC-BUG-2038",
+        ),
+        "SRC-200": _summary(
+            "SRC-200",
+            title="Bug with explicit kind attribute",
+            attributes={"kind": "bug"},
+        ),
+        "SRC-1697": _summary(
+            "SRC-1697",
+            title="Confirmed source SRC-127 has open elements COM-119",
+            attributes={},
+        ),
+        "SRC-300": _summary(
+            "SRC-300",
+            title="Consistency check with explicit kind",
+            attributes={"kind": "check"},
+        ),
+        "SRC-400": _summary(
+            "SRC-400",
+            title="Operator technical source",
+            attributes={"kind": "technical"},
+        ),
+        "KPI-001": _summary(
+            "KPI-001",
+            aspect="metrics",
+            element_type="kpi",
+            title="Observed share KPI",
+        ),
+        "REQ-ORPHAN": _summary(
+            "REQ-ORPHAN",
+            aspect="requirements",
+            element_type="requirement",
+            title="Standalone requirement without source",
+        ),
+    }
+
+    class _BoardStorage:
+        def list_all(self):
+            return list(items.values())
+
+        def list_aspect(self, *args, **kwargs):
+            return []
+
+        def exists(self, eid):
+            return eid in items
+
+        def read_element(self, eid):
+            if eid not in items:
+                raise KeyError(eid)
+            return items[eid]
+
+    board_state["elements"] = {
+        "SRC-100": _el(kind="source", phase="analysis", requirement_ids=["REQ-100"]),
+        "REQ-100": _el(phase="in_progress", plan_id="P-feat-1"),
+        "SRC-101": _el(kind="source", phase="analysis", requirement_ids=["COM-101"]),
+        "COM-101": _el(phase="testing", plan_id="P-feat-2"),
+        "SRC-BUG-2038": _el(
+            kind="source", phase="analysis", requirement_ids=["COM-BUG-1"]
+        ),
+        "COM-BUG-1": _el(phase="in_progress", plan_id="P-bug-1"),
+        "SRC-200": _el(kind="source", phase="analysis"),
+        "SRC-1697": _el(kind="source", phase="incoming"),
+        "SRC-300": _el(kind="source", phase="incoming"),
+        "SRC-400": _el(kind="source", phase="analysis"),
+        "KPI-001": _el(phase="in_progress", plan_id="P-kpi"),
+        "REQ-ORPHAN": _el(phase="in_progress", plan_id="P-orphan"),
+    }
+    board_state["plans"] = {
+        "P-feat-1": _plan(),
+        "P-feat-2": _plan(),
+        "P-bug-1": _plan(),
+        "P-kpi": _plan(),
+        "P-orphan": _plan(),
+    }
+
+    ql = QuestionList(tmp_path)
+    ql.ask(
+        "operator",
+        "Agent question?",
+        ["ok"],
+        source="delivery-coordinator",
+        audience="owner",
+    )
+    ql.ask(
+        "operator",
+        "Breaker tripped?",
+        ["reset"],
+        source="breaker:PLAN-COM-2632-8b6e39de",
+        audience="owner",
+    )
+    ql.ask("operator", "KPI threshold?", ["ok"], source="KPI-001", audience="owner")
+
+    board = delivery_board(
+        tmp_path,
+        window="24h",
+        storage=_BoardStorage(),
+        parked_entries=[
+            {
+                "element_id": "COM-PARKED",
+                "title": "Parked work",
+                "plan_id": None,
+                "reason": "hold",
+                "by": "owner",
+            }
+        ],
+    )
+    rows = _rows(board)
+
+    # Source kinds attached from source element metadata for sources and derived rows.
+    assert rows["SRC-100"][1]["source_kind"] == "feature"
+    assert rows["REQ-100"][1]["source"] == "SRC-100"
+    assert rows["REQ-100"][1]["source_kind"] == "feature"
+    assert rows["SRC-101"][1]["source_kind"] == "feature"
+    assert rows["COM-101"][1]["source"] == "SRC-101"
+    assert rows["COM-101"][1]["source_kind"] == "feature"
+
+    assert rows["SRC-BUG-2038"][1]["source_kind"] == "bug"
+    assert rows["COM-BUG-1"][1]["source"] == "SRC-BUG-2038"
+    assert rows["COM-BUG-1"][1]["source_kind"] == "bug"
+    assert rows["SRC-200"][1]["source_kind"] == "bug"
+
+    assert rows["SRC-1697"][1]["source_kind"] == "check"
+    assert rows["SRC-300"][1]["source_kind"] == "check"
+    assert rows["SRC-400"][1]["source_kind"] == "technical"
+
+    # Sourceless elements carry neither source nor source_kind.
+    for sourceless in (
+        "KPI-001",
+        "delivery-coordinator",
+        "breaker:PLAN-COM-2632-8b6e39de",
+        "REQ-ORPHAN",
+        "COM-PARKED",
+    ):
+        assert rows[sourceless][1]["source"] is None
+        assert rows[sourceless][1]["source_kind"] is None
+
+    # Feature-kind filtering keeps only feature sources and excludes bugs,
+    # consistency-check rows, technical rows, and sourceless elements.
+    feature_rows = [
+        row
+        for lane in board["lanes"]
+        for row in lane["rows"]
+        if row.get("source") and row.get("source_kind") == "feature"
+    ]
+    feature_sources = {row["source"] for row in feature_rows}
+    feature_elements = {row["element"] for row in feature_rows}
+    assert feature_sources == {"SRC-100", "SRC-101"}
+    assert feature_elements == {"SRC-100", "REQ-100", "SRC-101", "COM-101"}
+    assert not any("SRC-BUG" in str(r.get("source") or "") for r in feature_rows)
+    assert not any(
+        "Confirmed source" in str(r.get("title") or "")
+        and "has open elements" in str(r.get("title") or "")
+        for r in feature_rows
+    )
+    assert all(r.get("source") is not None for r in feature_rows)
+
+
+@verifies("CON-170")
+def test_delivery_board_source_kind_fallback_read_element(tmp_path, board_state):
+    from types import SimpleNamespace
+
+    items = {
+        "SRC-T1": SimpleNamespace(
+            id="SRC-T1",
+            aspect="sources",
+            element_type="source",
+            title="Internal migration",
+            tags=[],
+            attributes={"kind": "technical"},
+            children=[],
+        ),
+        "SRC-BP-1": SimpleNamespace(
+            id="SRC-BP-1",
+            aspect="sources",
+            element_type="source",
+            title="UI breakpoint capture",
+            tags=[],
+            attributes={"kind": "breakpoint"},
+            children=[],
+        ),
+    }
+
+    class _ReadOnlyStorage:
+        def list_aspect(self, *args, **kwargs):
+            return []
+
+        def exists(self, eid):
+            return eid in items
+
+        def read_element(self, eid):
+            return items[eid]
+
+    board_state["elements"] = {
+        "SRC-T1": _el(kind="source", phase="analysis", requirement_ids=["COM-T1"]),
+        "COM-T1": _el(phase="in_progress", plan_id="P-t1"),
+        "SRC-BP-1": _el(kind="source", phase="analysis"),
+    }
+    board_state["plans"] = {"P-t1": _plan()}
+
+    rows = _rows(delivery_board(tmp_path, window="24h", storage=_ReadOnlyStorage()))
+    assert rows["SRC-T1"][1]["source_kind"] == "technical"
+    assert rows["COM-T1"][1]["source_kind"] == "technical"
+    assert rows["SRC-BP-1"][1]["source_kind"] == "bug"
+
+
+@verifies("COM-3063")
+def test_delivery_board_exposes_convergence_burndown(tmp_path, board_state):
+    from src.journal.writer import JournalWriter
+
+    writer = JournalWriter(tmp_path)
+    ts = NOW.isoformat()
+    writer.append(
+        "element/changed",
+        {
+            "element_id": "SRC-B1",
+            "action": "created",
+            "aspect": "sources",
+            "element_type": "source",
+            "status": "reviewed",
+            "owner_approved": True,
+        },
+        elements=["SRC-B1"],
+        ts=ts,
+    )
+    writer.append(
+        "element/changed",
+        {
+            "element_id": "REQ-B1",
+            "action": "created",
+            "aspect": "requirements",
+            "element_type": "requirement",
+            "status": "reviewed",
+        },
+        elements=["REQ-B1"],
+        ts=ts,
+    )
+    writer.append(
+        "status/transition",
+        {
+            "element_id": "REQ-B1",
+            "old_status": "reviewed",
+            "new_status": "confirmed",
+            "by": "agent:tester",
+        },
+        elements=["REQ-B1"],
+        ts=ts,
+    )
+
+    result = delivery_board(tmp_path, window="24h")
+    burndown = result["convergence_burndown"]
+    assert len(burndown["sources"]["series"]) == 14
+    assert burndown["sources"]["today"]["received"] == 1
+    assert burndown["sources"]["today"]["closed"] == 0
+    assert burndown["sources"]["today"]["convergence"] == -1
+    assert burndown["sources"]["open_scope"] == 1
+    assert burndown["elements"]["today"]["received"] == 2
+    assert burndown["elements"]["today"]["closed"] == 1
+    assert burndown["elements"]["today"]["convergence"] == -1
+    assert burndown["elements"]["open_scope"] == 1

@@ -178,4 +178,35 @@ describe("DeliveryFeatures UI", () => {
     });
     await vi.waitFor(() => expect(onReorder).toHaveBeenCalledWith("SRC-2"));
   });
+
+  it("shows only approved feature sources and excludes sourceless, bug, technical and check rows", async () => {
+    callToolJson.mockResolvedValue({
+      lanes: [
+        {
+          lane: "coding",
+          rows: [
+            { element: "COM-1", source: "SRC-1", source_kind: "feature", owner_approved: true, plan: "PLAN-1", where_now: { state: "running" }, last_plan_event: null, title: "Feature one", next_step: "finish_task", question_id: null, status: "reviewed" },
+            { element: "COM-2", source: "SRC-2", source_kind: "bug", owner_approved: true, plan: "PLAN-2", where_now: { state: "waiting" }, last_plan_event: null, title: "Bug two", next_step: "claim_task", question_id: null, status: "reviewed" },
+            { element: "COM-3", source: "SRC-3", source_kind: "technical", owner_approved: true, plan: "PLAN-3", where_now: { state: "waiting" }, last_plan_event: null, title: "Tech three", next_step: "claim_task", question_id: null, status: "reviewed" },
+            { element: "COM-4", source: "SRC-4", source_kind: "check", owner_approved: true, plan: "PLAN-4", where_now: { state: "waiting" }, last_plan_event: null, title: "Check four", next_step: "claim_task", question_id: null, status: "reviewed" },
+            { element: "KPI-001", source: null, plan: null, where_now: { state: "waiting" }, last_plan_event: null, title: "KPI metric", next_step: null, question_id: null, status: "draft" },
+            { element: "delivery-coordinator", source: null, plan: null, where_now: { state: "waiting" }, last_plan_event: null, title: "Coordinator", next_step: null, question_id: null, status: "draft" },
+            { element: "breaker:PLAN-1", source: null, plan: null, where_now: { state: "waiting" }, last_plan_event: null, title: "Breaker", next_step: null, question_id: null, status: "draft" },
+          ],
+        },
+        {
+          lane: "analysis",
+          rows: [
+            { element: "SRC-5", source: "SRC-5", source_kind: "feature", owner_approved: false, plan: null, where_now: { state: "phase", phase: "incoming" }, last_plan_event: null, title: "Draft feature", next_step: "analyse", question_id: null, status: "draft" },
+          ],
+        },
+      ],
+    });
+    await renderFeatures();
+    const featureIds = Array.from(container.querySelectorAll('[data-testid="features-row"]')).map((el) => el.getAttribute("data-feature"));
+    expect(featureIds).toEqual(["SRC-1"]);
+    const backlogItems = Array.from(container.querySelectorAll('[data-testid="features-backlog-item"]')).map((el) => el.textContent);
+    expect(backlogItems).toHaveLength(1);
+    expect(backlogItems[0]).toContain("SRC-5");
+  });
 });

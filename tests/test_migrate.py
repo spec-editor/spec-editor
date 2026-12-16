@@ -657,8 +657,8 @@ class TestInsertMissingMethodologyBlocks:
         # This hand-written fixture predates every `sources` relationship
         # type in the current template (it has no `relationship_types:`
         # key at all — see the fixture's own comment) -- so migrate adds
-        # both `violates` (contract 0.4) and `about` (contract 8.1) here.
-        assert {"violates", "about", "depends_on"} == {
+        # `violates`, `about`, `depends_on`, and `includes` (COM-3039) here.
+        assert {"violates", "about", "depends_on", "includes"} == {
             r.name for r in src.relationship_types
         }
 

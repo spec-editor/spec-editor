@@ -51,6 +51,7 @@ aspects:
     element_types:
       - name: source
         title: Source Requirement
+        parent: null
         attributes:
           - name: analysis
             type: object
@@ -99,9 +100,11 @@ aspects:
           - name: detected_by
             type: string
             title: "loki | file | health_check | acceptance_test | manual"
+          # @implements COM-3046 -- declare_source_kind: allowed source kind values.
           - name: kind
             type: string
-            title: "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)"
+            values: [feature, bug, technical, check]
+            title: "Source kind: feature, bug, technical or check"
           - name: screen
             type: string
             title: Screen route or title where the breakpoint was captured
@@ -150,6 +153,22 @@ aspects:
           - name: lifecycle
             type: string
             title: "Legacy name of lifecycle_state — read-only, cleared by the next transition"
+      # @implements COM-3039 -- declare_milestone_type: milestone element type in sources.
+      - name: milestone
+        title: Milestone
+        parent: null
+        attributes:
+          - name: kind
+            type: string
+            required: true
+            values: [release, beta, demo, checkpoint]
+            title: "Milestone kind: release, beta, demo or checkpoint"
+          - name: target
+            type: string
+            title: "Target date or condition for the milestone"
+          - name: acceptance
+            type: list
+            title: "Milestone acceptance checks that must pass for its gate"
     relationship_types:
       - name: violates
         title: Incident violates requirement
@@ -184,6 +203,21 @@ aspects:
           - user_interface
           - data_entities
           - non_functional
+        cardinality: many-to-many
+      # @implements COM-3039 -- declare_milestone_type: milestone scope links.
+      - name: includes
+        title: Milestone includes an element required for its scope (COM-3039)
+        source_aspects:
+          - sources
+        target_aspects:
+          - sources
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+          - implementation
+          - metrics
         cardinality: many-to-many
   - name: modules
     title: Software System Modules
@@ -359,6 +393,7 @@ aspects:
         cardinality: many-to-many
       # @implements COM-2297 -- a screen interacts_with an api_endpoint
       # (implementation); a module implements one (relationship below).
+      # @implements COM-3048 -- required cross-aspect link for user_scenarios and user_interface.
       - name: interacts_with
         title: Interacts with UI element
         source_aspects:
@@ -368,6 +403,8 @@ aspects:
           - user_interface
           - implementation
         cardinality: many-to-many
+        required: true
+        accepts_code_binding: true
   - name: user_interface
     title: User Interface
     description:
@@ -518,6 +555,17 @@ aspects:
         target_aspects:
           - data_entities
         cardinality: many-to-many
+      # @implements COM-3048 -- required cross-aspect link for data_entities; @implements code binding accepted.
+      - name: implemented_by
+        title: Implemented by module or code
+        source_aspects:
+          - data_entities
+        target_aspects:
+          - modules
+          - implementation
+        cardinality: many-to-many
+        required: true
+        accepts_code_binding: true
   - name: non_functional
     title: Non-Functional Requirements
     description:
@@ -554,6 +602,7 @@ aspects:
             type: string
             title: Target value
     relationship_types:
+      # @implements COM-3048 -- required cross-aspect link for non_functional.
       - name: applies_to
         title: Applies to
         source_aspects:
@@ -562,6 +611,7 @@ aspects:
           - modules
           - user_interface
         cardinality: many-to-many
+        required: true
   - name: implementation
     title: Implementation (Code)
     description:
@@ -770,6 +820,7 @@ aspects:
             type: string
             title: Capacity hint (cpu/mem)
     relationship_types:
+      # @implements COM-3048 -- required cross-aspect link for modules and implementation; @implements code binding accepted.
       - name: implements
         title: Implements requirement
         source_aspects:
@@ -781,6 +832,8 @@ aspects:
           - user_interface
           - implementation
         cardinality: many-to-many
+        required: true
+        accepts_code_binding: true
       - name: tested_by
         title: Verified by test
         source_aspects:
@@ -919,6 +972,7 @@ aspects:
         target_aspects:
           - metrics
         cardinality: many-to-many
+      # @implements COM-3048 -- required cross-aspect link for metrics.
       - name: measures
         title: Measures (gauge/event → requirement/entity/module)
         source_aspects:
@@ -929,6 +983,7 @@ aspects:
           - non_functional
           - user_scenarios
         cardinality: many-to-many
+        required: true
       - name: contains
         title: Dashboard contains gauge
         source_aspects:
@@ -1073,6 +1128,7 @@ requirement_form:
   # another aspect — a code artifact hangs under a module.
   allowed_parents:
     sources.source: []
+    sources.milestone: []
     modules.module: [modules.module]
     modules.component: [modules.module]
     user_scenarios.high_level_scenario: []
@@ -1354,3 +1410,87 @@ kpi_templates:
     tolerance: 0
     owner_role: duty-coordinator
     review_every: 7d
+check_templates:
+  - id: semgrep
+    name: semgrep
+    title: Semgrep deterministic rule check
+    ecosystem: polyglot
+    tool: semgrep
+    description: Run Semgrep with JSON output and adapt findings to the SRC-1910 {file, line, rule} violation list format.
+    output_format:
+      exit_code: "0 when no violations, non-zero when violations exist or tool fails"
+      schema: json_list
+      fields:
+        - file
+        - line
+        - rule
+    command: >-
+      python3 -c "import json, subprocess, sys;
+      p = subprocess.run(['semgrep', '--json', '--quiet', *sys.argv[1:]], capture_output=True, text=True);
+      data = json.loads(p.stdout) if p.stdout.strip() else {};
+      out = [{'file': str(r.get('path', '')), 'line': int((r.get('start') or {}).get('line') or 1), 'rule': str(r.get('check_id') or 'semgrep')} for r in (data.get('results') or [])];
+      print(json.dumps(out));
+      sys.exit(1 if out else (p.returncode if p.returncode not in (0, 1) else 0))"
+  - id: import-linter
+    name: import-linter
+    title: import-linter Python architecture check
+    ecosystem: python
+    tool: import-linter
+    description: Run import-linter (lint-imports) and adapt broken contract findings to the SRC-1910 {file, line, rule} violation list format.
+    output_format:
+      exit_code: "0 when no violations, non-zero when violations exist or tool fails"
+      schema: json_list
+      fields:
+        - file
+        - line
+        - rule
+    command: >-
+      python3 -c "import json, re, subprocess, sys;
+      p = subprocess.run(['lint-imports'], capture_output=True, text=True);
+      rules = re.findall(r'^([^\n]+?)\s+\(BROKEN\)', p.stdout, re.M);
+      rule = rules[0].strip() if rules else 'import-linter';
+      out = [{'file': (m.group(1) if m.group(1).endswith('.py') else m.group(1).replace('.', '/') + '.py'), 'line': int(m.group(2)), 'rule': rule} for m in re.finditer(r'([\w./-]+)\s*->\s*[\w./-]+\s*\(l\.(\d+)\)', p.stdout)];
+      print(json.dumps(out));
+      sys.exit(1 if out else p.returncode)"
+  - id: dependency-cruiser
+    name: dependency-cruiser
+    title: dependency-cruiser JavaScript/TypeScript architecture check
+    ecosystem: javascript
+    tool: dependency-cruiser
+    description: Run dependency-cruiser with JSON output and adapt violations to the SRC-1910 {file, line, rule} violation list format.
+    output_format:
+      exit_code: "0 when no violations, non-zero when violations exist or tool fails"
+      schema: json_list
+      fields:
+        - file
+        - line
+        - rule
+    command: >-
+      python3 -c "import json, subprocess, sys;
+      p = subprocess.run(['depcruise', '--output-type', 'json', *(sys.argv[1:] or ['.'])], capture_output=True, text=True);
+      data = json.loads(p.stdout) if p.stdout.strip() else {};
+      out = [{'file': str(v.get('from', '')), 'line': int(v.get('line') or 1), 'rule': str(v['rule'].get('name') if isinstance(v.get('rule'), dict) else (v.get('rule') or 'dependency-cruiser'))} for v in ((data.get('summary') or {}).get('violations') or [])];
+      print(json.dumps(out));
+      sys.exit(1 if out else p.returncode)"
+  - id: archunit
+    name: archunit
+    title: ArchUnit JVM architecture check
+    ecosystem: jvm
+    tool: archunit
+    description: Run ArchUnit tests via Maven and adapt violation reports to the SRC-1910 {file, line, rule} violation list format.
+    output_format:
+      exit_code: "0 when no violations, non-zero when violations exist or tool fails"
+      schema: json_list
+      fields:
+        - file
+        - line
+        - rule
+    command: >-
+      python3 -c "import json, re, subprocess, sys;
+      p = subprocess.run(['mvn', '-q', 'test', '-Dtest=*ArchTest'], capture_output=True, text=True);
+      text = p.stdout + '\n' + p.stderr;
+      rules = re.findall(r'Rule \x27([^\x27]+)\x27', text);
+      rule = rules[0] if rules else 'archunit';
+      out = [{'file': m.group(1), 'line': int(m.group(2)), 'rule': rule} for m in re.finditer(r'\(([^():\s]+\.java):(\d+)\)', text)];
+      print(json.dumps(out));
+      sys.exit(1 if out else p.returncode)"

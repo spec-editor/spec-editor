@@ -1,1328 +1,361 @@
-# Migration 1.3 -> 1.4: next_step cardinality changed from 1-to-many to many-to-many (steps may merge as well as branch;
-# the branch label is the relationship role). Existing models stay valid: every 1-to-many chain is a many-to-many chain.
-# Migration 1.2 -> 1.3: next_step cardinality changed from 1-to-1 to 1-to-many (a step may branch
-# into several next steps). Existing models stay valid: every 1-to-1 chain is a 1-to-many chain.
-name: waterfall
-version: '1.4'
-description: 'Классическая каскадная методология разработки требований. Включает аспекты:
-  модули, сценарии, интерфейс, данные и нефункциональные требования. Два типа структурных
-  связей: consists_of (ER-композиция) и refines (уточнение/детализация).
-  Правило импорта (COM-1787, state_import_rule): компонент, импортированный извне,
-  сохраняет собственный набор тестов как критерии приёмки ОДНОГО требования на каждую
-  импортированную единицу, и набор запускается в нашем дереве без изменений. Компонент
-  не декомпозируется заново в новые требования с новыми критериями. Замечания QA
-  владельца к нему становятся источниками SRC-BUG с узкими исправлениями. Сборка
-  компонента входит в шаг сборки поставки с первого дня (COM-1788, include_import_build).'
-domain: software
-tags: [software, requirements, waterfall, generic, ru]
-common_attributes:
-- name: operations
-  type: list
-  title: "Операции элемента — каждая запись: имя (глагол), входы, выходы, ошибки, pre, post, trace"
-- name: operations_reason
-  type: string
-  title: "Причина, по которой элемент с кодом явно указывает пустой operations: [] (COM-540)"
-- name: trace
-  type: string
-  title: "Уровень трассировки элемента по умолчанию (COM-537); переопределяется записью конфигурации хоста (COM-569) — см. MOD-005.get_trace"
-  values: [error, warn, info, debug, trace]
-- name: risk_level
-  type: string
-  title: "Уровень риска требования (необязательный): low, medium, high, critical"
-  values: [low, medium, high, critical]
-- name: verification_method
-  type: string
-  title: "Способ верификации требования (необязательный): analysis, inspection, demonstration, test"
-  values: [analysis, inspection, demonstration, test]
-aspects:
-- name: sources
-  title: Исходные требования
-  description: 'Исходные требования из внешних источников (документы, чаты, PDF).
-    Элементы-источники служат якорями трассировки: каждый элемент спецификации ссылается
-    на источник через derived_from. Источники неизменяемы — их нельзя удалить, только
-    deprecate.'
-  element_types:
-  - name: source
-    title: Исходное требование
-    attributes:
-    # @implements COM-2331
-    - name: owner_rank
-      type: number
-      title: "Ранг владельца: чем выше, тем раньше; нет ранга = без ранга"
-    - name: owner_paused
-      type: boolean
-      title: Владелец приостановил функцию; задачи остаются в очередях, но не берутся
-    - name: analysis
-      type: object
-      title: "Запись анализа, созданная движком: analyst, ts, source_points, superseded (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "Запись об отложенной работе: by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: source_file
-      type: string
-      title: Имя исходного файла
-    - name: priority
-      type: string
-      title: Приоритет (high, medium, low)
-    - name: environment
-      type: string
-      title: ID элемента окружения, где было замечено происшествие
-    - name: signature
-      type: string
-      title: Сигнатура дедупликации (модуль, уровень, нормализованное сообщение)
-    - name: occurrences
-      type: number
-      title: Количество повторений этого инцидента
-    - name: window
-      type: object
-      title: "{first_seen, last_seen}"
-    - name: trace_ids
-      type: list
-      title: Идентификаторы трассировки, связанные с этим инцидентом
-    - name: detected_by
-      type: string
-      title: 'loki | file | health_check | acceptance_test | manual'
-    - name: kind
-      type: string
-      title: 'Вид источника: не задан для старых багов, ''breakpoint'' для захваченных владельцем точек breakpoint (SRC-BP-*)'
-    - name: screen
-      type: string
-      title: Маршрут или название экрана, где сделан захват
-    - name: widget
-      type: string
-      title: spec-id захваченного элемента (data-spec-id), если продукт размечен
-    - name: element_path
-      type: string
-      title: Путь в DOM / accessibility id захваченного элемента
-    - name: data_snapshot
-      type: string
-      title: sha256 сохранённого блоба снимка состояния (journal/blobs)
-    - name: screenshot
-      type: string
-      title: sha256 сохранённого файла скриншота (journal/assets), пусто если скриншоты отключены
-    - name: reporter
-      type: string
-      title: Имя владельца, сделавшего захват (определяется по токену хука)
-    - name: captured_at
-      type: string
-      title: ISO-8601 время захвата, как передано SDK
-    - name: app
-      type: string
-      title: Идентификатор продукта/приложения
-    - name: app_version
-      type: string
-      title: Версия приложения на момент захвата
-    - name: note
-      type: string
-      title: Необязательная однострочная заметка автора в момент захвата
-    - name: session_id
-      type: string
-      title: Группирует захваты одной сессии в инбоксе
-    - name: dialogue_status
-      type: string
-      title: 'dialogue_status: captured | described | formulated | closed'
-    - name: captures
-      type: list
-      title: История отдельных захватов, объединённых в этот breakpoint по сигнатуре
-    - name: binding_status
-      type: string
-      title: 'Статус привязки about (8.2): exact | confirmed | pending'
-    - name: lifecycle_state
-      type: string
-      title: 'Состояние breakpoint (lifecycle_state, FIE-022): active | obsolete | removed (обязательное, по умолчанию active при захвате; `removed` — терминальное состояние, на доске не показывается)'
-    - name: lifecycle
-      type: string
-      title: 'Прежнее имя lifecycle_state — только для чтения, очищается следующим переходом'
-  relationship_types:
-  - name: violates
-    title: Инцидент нарушает требование
-    source_aspects:
-    - sources
-    target_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    cardinality: many-to-many
-  - name: about
-    title: Breakpoint относится к элементу интерфейса или сущности данных
-    source_aspects:
-    - sources
-    target_aspects:
-    - user_interface
-    - data_entities
-    cardinality: many-to-many
-  - name: depends_on
-    title: Источник или элемент зависит от другого источника или элемента (COM-845, REQ-423, declare_source_dependency)
-    source_aspects:
-    - sources
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    target_aspects:
-    - sources
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    cardinality: many-to-many
-- name: modules
-  title: Программные модули
-  description: Архитектурная декомпозиция системы на модули и компоненты. Модуль состоит
-    из компонентов (consists_of). Модули могут зависеть друг от друга (depends_on).
-  element_types:
-  - name: module
-    title: Программный модуль
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: responsibility
-      type: string
-      title: Зона ответственности
-    - name: technology
-      type: string
-      title: Технологический стек
-  - name: component
-    title: Компонент модуля
-    attributes:
-    - name: analysis
-      type: object
-      title: "Запись анализа, созданная движком: analyst, ts, source_points, superseded (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "Запись об отложенной работе: by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: interface
-      type: string
-      title: Публичный интерфейс
-    - name: kind
-      type: string
-      title: "Вид архитектурного правила (тег architecture-rule): access_layer, no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)"
-    - name: protects
-      type: list
-      title: "Компоненты, которые защищает архитектурное правило, напр. COM-133, COM-194 (COM-2004)"
-    - name: check
-      type: string
-      title: "Механическая проверка архитектурного правила из code_reviewer.CHECKS, пусто, если её нет (COM-2004)"
-  relationship_types:
-  - name: consists_of
-    title: Состоит из
-    source_aspects:
-    - modules
-    target_aspects:
-    - modules
-    cardinality: 1-to-many
-  - name: depends_on
-    title: Зависит от
-    source_aspects:
-    - modules
-    target_aspects:
-    - modules
-    - implementation
-    cardinality: many-to-many
-  - name: operates_on
-    title: Модуль работает с сущностью данных (COM-2318)
-    source_aspects:
-    - modules
-    target_aspects:
-    - data_entities
-    cardinality: many-to-many
-  - name: builds
-    title: Модуль собирает артефакт
-    source_aspects:
-    - modules
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-- name: user_scenarios
-  visual:
-    graph:
-      nodes: [step]
-      flow: next_step
-      lanes: interacts_with
-      layout: flow
-  title: Пользовательские сценарии
-  description: 'Иерархия сценариев: цели пользователя на верхнем уровне, детальные
-    сценарии с конкретными шагами (клики, ввод данных) на нижнем. Цепочка уточнения:
-    high_level_scenario → refines → detailed_scenario → refines → step. Шаги связаны
-    последовательно (next_step) и с элементами интерфейса (interacts_with).'
-  element_types:
-  - name: high_level_scenario
-    title: Высокоуровневый сценарий
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: actor
-      type: string
-      title: Роль
-    - name: goal
-      type: string
-      title: Цель
-    - name: preconditions
-      type: string
-      title: Предусловия
-    - name: postconditions
-      type: string
-      title: Постусловия
-  - name: detailed_scenario
-    title: Детальный сценарий
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "Запись об отложенной работе: by, reason, until, release, plan_id (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: actor
-      type: string
-      title: Роль
-    - name: media
-      type: object
-      title: Записанное демо (видео, постер, главы)
-  - name: step
-    title: Шаг сценария
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: action
-      type: string
-      title: Действие
-    - name: expected_result
-      type: string
-      title: Ожидаемый результат
-    - name: ui_action
-      type: string
-      title: UI-действие для записи демо
-    - name: read_only
-      type: boolean
-      title: Не меняет данные (выполняется на production)
-  relationship_types:
-  - name: refines
-    title: Уточняет
-    source_aspects:
-    - user_scenarios
-    target_aspects:
-    - user_scenarios
-    cardinality: 1-to-many
-  - name: next_step
-    title: Следующий шаг
-    source_aspects:
-    - user_scenarios
-    target_aspects:
-    - user_scenarios
-    cardinality: many-to-many
-  - name: interacts_with
-    title: Взаимодействует с
-    source_aspects:
-    - user_scenarios
-    - user_interface
-    target_aspects:
-    - user_interface
-    - implementation
-    cardinality: many-to-many
-- name: user_interface
-  title: Пользовательский интерфейс
-  description: 'Композиция интерфейса: Раздел состоит из экранов, экран из виджетов,
-    виджет из контролов (consists_of). Экраны могут ссылаться друг на друга при навигации
-    (navigates_to).'
-  element_types:
-  - name: section
-    title: Раздел интерфейса
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: access_roles
-      type: string
-      title: Роли с доступом
-  - name: screen
-    title: Экран
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: route
-      type: string
-      title: URL/путь
-  - name: widget
-    title: Виджет
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: data_source
-      type: string
-      title: Источник данных
-  - name: control
-    title: Контрол
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "Запись об отложенной работе: by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: control_type
-      type: string
-      title: Тип (кнопка, поле, список...)
-    - name: label
-      type: string
-      title: Текст/метка
-    - name: validation
-      type: string
-      title: Правила валидации
-  relationship_types:
-  - name: consists_of
-    title: Состоит из
-    source_aspects:
-    - user_interface
-    target_aspects:
-    - user_interface
-    cardinality: 1-to-many
-  - name: navigates_to
-    title: Переход к
-    source_aspects:
-    - user_interface
-    target_aspects:
-    - user_interface
-    cardinality: many-to-many
-- name: data_entities
-  visual:
-    graph:
-      nodes: [entity]
-      embed: {child: field, rows: [data_type, required, unique]}
-      edges:
-      - {rel: references, label: cardinality}
-      layout: er
-  title: Сущности данных
-  description: 'Доменная модель: сущность состоит из полей (consists_of). Сущности
-    могут ссылаться друг на друга (references).'
-  element_types:
-  - name: entity
-    title: Сущность
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: table_name
-      type: string
-      title: Имя таблицы БД
-  - name: field
-    title: Поле
-    attributes:
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: data_type
-      type: string
-      title: Тип данных
-    - name: required
-      type: boolean
-      title: Обязательное
-    - name: unique
-      type: boolean
-      title: Уникальное
-  relationship_types:
-  - name: consists_of
-    title: Состоит из
-    source_aspects:
-    - data_entities
-    target_aspects:
-    - data_entities
-    cardinality: 1-to-many
-  - name: references
-    title: Ссылается на
-    source_aspects:
-    - data_entities
-    target_aspects:
-    - data_entities
-    cardinality: many-to-many
-- name: non_functional
-  title: Нефункциональные требования
-  description: Нефункциональные требования (производительность, безопасность, масштабируемость)
-    применяются к модулям и элементам интерфейса через связь applies_to.
-  element_types:
-  - name: requirement
-    title: Нефункциональное требование
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "Ответ чернового анализа: answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "Запись об отложенной работе: by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "Решения по конфликтам анализа: question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "Запись о завершении анализа: author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "Наблюдение, записанное при применении анализа: text, source, added_at (COM-2095)"
-    - name: category
-      type: string
-      title: Категория
-    - name: metric
-      type: string
-      title: Метрика
-    - name: target_value
-      type: string
-      title: Целевое значение
-  relationship_types:
-  - name: applies_to
-    title: Применяется к
-    source_aspects:
-    - non_functional
-    target_aspects:
-    - modules
-    - user_interface
-    cardinality: many-to-many
-- name: implementation
-  title: Реализация (код)
-  description: 'Трассировка требований к коду: артефакты кода, API-эндпоинты, тесты.
-    Код реализует требования (implements). Тесты проверяют требования (tested_by).'
-  element_types:
-  - name: code_artifact
-    title: Артефакт кода
-    parent: null
-    attributes:
-    - name: file_path
-      type: string
-      title: Путь к файлу
-    - name: language
-      type: string
-      title: Язык программирования
-    - name: change_request
-      type: object
-      title: 'origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan'
-  - name: api_endpoint
-    title: API-эндпоинт
-    parent: null
-    attributes:
-    - name: method
-      type: string
-      title: HTTP-метод
-    - name: route
-      type: string
-      title: Маршрут
-  - name: test_case
-    title: Тестовый сценарий
-    parent: null
-    attributes:
-    - name: test_type
-      type: string
-      title: Тип теста
-    - name: framework
-      type: string
-      title: Фреймворк
-    - name: kind
-      type: string
-      title: 'Вид: deterministic | judge'
-    - name: command
-      type: string
-      title: Команда shell, должна завершиться с кодом 0 (pytest -k ..., npm test
-        -- ...)
-    - name: judge_prompt
-      type: string
-      title: Инструкция для LLM-судьи при kind=judge
-    - name: expected
-      type: string
-      title: Ожидаемый наблюдаемый результат
-  - name: build_artifact
-    title: Артефакт сборки
-    parent: null
-    attributes:
-    - name: build_command
-      type: string
-      title: Как собрать (например make build-core, npm run package)
-    - name: output
-      type: string
-      title: Получаемый артефакт (например *.whl, *.vsix, Docker-образ)
-    - name: tool
-      type: string
-      title: Инструмент сборки (docker, twine, vsce, npm, pip)
-    - name: inputs
-      type: string
-      title: Входные файлы/директории (например src/, packages/vscode-extension/)
-  # @implements REQ-086 — host (HOST-*) replaces environment/deployment;
-  # `kind` is required and limited to dev / test / prod.
-  - name: host
-    title: "Host (dev / test / prod stand)"
-    parent: null
-    attributes:
-      - name: kind
-        type: string
-        required: true
-        values: [dev, test, prod]
-        title: "Kind: dev, test, prod"
-      - name: commit
-        type: string
-        title: Current commit deployed on the host
-      - name: deployed_at
-        type: string
-        title: ISO timestamp of the last deploy
-      - name: plan_id
-        type: string
-        title: Delivery plan the host serves
-      - name: log_config
-        type: string
-        title: Logging settings of the nodes on this host
-      - name: log_channel
-        type: string
-        title: Name of the log channel in local.yaml that observes this host
-      - name: base_url
-        type: string
-        title: Base URL
-      - name: deploy_command
-        type: string
-        title: Optional shell command devops runs to deploy to this host
-      - name: ui_port
-        type: number
-        title: UI port of the stand
-      - name: mcp_port
-        type: number
-        title: MCP port of the stand
-      - name: mcp_url
-        type: string
-        title: MCP URL of the stand
-      - name: build_root
-        type: string
-        title: Directory the stand is built in
-      - name: revisions_root
-        type: string
-        title: Directory holding the stand's kept revisions
-      - name: keep_revisions
-        type: number
-        title: How many revisions to keep
-      - name: current_revision
-        type: string
-        title: Revision currently served by the stand
-      - name: last_build_inputs
-        type: string
-        title: Inputs hash of the last build
-      - name: owner_role
-        type: string
-        title: Role that may bind the stand's ports
-      - name: transport
-        type: string
-        values: [ssh, github-actions, gitlab-ci]
-        title: "Транспорт до хоста: ssh (по умолчанию), github-actions или gitlab-ci"
-        when_absent: "Локальное выполнение на этой машине при отсутствии address либо ssh для удалённого хоста с address"
-      - name: repository
-        type: string
-        title: "GitHub-репозиторий транспорта github-actions"
-      - name: runner_labels
-        type: list
-        title: "Метки self-hosted раннера"
-      - name: workflow
-        type: string
-        title: "Файл workflow транспорта github-actions"
-      - name: routing_default
-        type: boolean
-        title: "Направлять задачи devops и tester на этот хост по умолчанию после реального зафиксированного запуска"
-      - name: onboarding
-        type: string
-        title: "Результаты онбординга раннер-хоста (действие=итог, через запятую)"
-      - name: onboarding_queued_for
-        type: string
-        title: "Отпечаток (репозиторий|метки), для которого поставлены в очередь действия онбординга"
-      - name: onboarded_for
-        type: string
-        title: "Отпечаток, для которого хост прошёл онбординг"
-      - name: onboarding_round
-        type: number
-        title: "Onboarding round (queue identity of the gate actions)"
-      - name: onboarding_error
-        type: string
-        title: "Ошибка упавшего шага онбординга (шаг: результат)"
-      - name: onboarding_run
-        type: string
-        title: "Successful run to resume from (action:run_id:conclusion)"
-      - name: address
-        type: string
-        title: "Адрес удалённого стенда (ssh user@host или контекст docker)"
-        when_absent: "Эта машина (локальный хост); удалённый адрес SSH не требуется"
-      - name: sync
-        type: string
-        values: [rsync, git]
-        title: "Как дерево попадает на удалённый стенд: rsync или git"
-      - name: runner_roles
-        type: list
-        title: "Роли, которым можно выполняться на этом хосте (devops, tester; никогда coding)"
-      - name: programs
-        type: list
-        title: "Программы, доступные на хосте; их читает предпроверка критериев (COM-2336, COM-2359)"
-      - name: stands
-        type: boolean
-        title: "Разрешены ли стенды релиза на этом хосте; false явно запрещает стенды (только сужает выбор, не требуется как разрешение, REQ-488, REQ-511)"
-        when_absent: "Выводится из фактов хоста: эта машина может запускать стенды релиза; удалённый хост может при наличии address и checkout_path (отсутствие никогда не исключает хост)"
-      - name: local_stand
-        type: boolean
-        title: "Хост запускает локальный стенд задачи, которой он нужен (читает размещение, REQ-488)"
-        when_absent: "Выводится из фактов хоста: истина для этой машины (без удалённого address и не CI-транспорт), ложь для удалённого хоста; отсутствие local_stand никогда не исключает хост"
-      - name: os
-        type: string
-        title: "Операционная система хоста; сверяется с системой, нужной задаче (REQ-488)"
-        when_absent: "Выводится из фактов хоста: ОС этой машины для локального хоста либо без сужения для удалённого; отсутствие os никогда не исключает хост"
-      - name: browsers
-        type: list
-        title: "Браузеры, установленные на хосте; сверяются с браузером, нужным задаче (REQ-488)"
-        when_absent: "Выводится из фактов хоста: без сужения, если не указано на элементе хоста; отсутствие browsers никогда не исключает хост"
-      - name: slots
-        type: number
-        title: "Сколько развёртываний, проверок и стендов хост ведёт одновременно; один, если не задано (REQ-488)"
-        when_absent: "Один одновременный слот (1), по факту одного стенда по умолчанию"
-      - name: secret_ref
-        type: string
-        title: "Имя ssh-ключа или токена в local.yaml или связке ключей"
-      - name: checkout_path
-        type: string
-        title: "Путь checkout проекта на удалённом стенде"
-        when_absent: "Текущий checkout рабочей копии на этой машине; удалённому хосту с address нужен checkout_path для запуска стенда"
-      - name: capacity
-        type: string
-        title: "Подсказка по ёмкости (cpu/память)"
-  relationship_types:
-  - name: implements
-    title: Реализует
-    source_aspects:
-    - implementation
-    - modules
-    target_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - implementation
-    cardinality: many-to-many
-  - name: tested_by
-    title: Проверяется тестом
-    source_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-  - name: deployed_to
-    title: Задеплоено в окружение
-    source_aspects:
-    - implementation
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-  - name: resolves
-    title: Изменение устраняет баг (IMP → SRC-BUG)
-    source_aspects:
-    - implementation
-    target_aspects:
-    - sources
-    cardinality: many-to-many
-- name: metrics
-  title: Бизнес-метрики и события
-  description: Бизнес-метрики (счётчики, гистограммы), структурированные события,
-    дашборды Grafana и правила алертинга. Метрики ссылаются на требования и сущности
-    через measures. Дашборды содержат метрики (contains). Алерты срабатывают на метрики
-    (triggers_on).
-  element_types:
-  - name: gauge
-    title: Метрика Prometheus
-    parent: null
-    attributes:
-    - name: metric_type
-      type: string
-      title: Тип
-    - name: metric_name
-      type: string
-      title: Имя метрики
-    - name: help
-      type: string
-      title: Описание
-    - name: labels
-      type: string
-      title: Метки
-    - name: buckets
-      type: string
-      title: Корзины
-    - name: target
-      type: string
-      title: Целевое значение (например, из импортированного SLO)
-  - name: event
-    title: Бизнес-событие
-    parent: gauge
-    attributes:
-    - name: fields
-      type: string
-      title: Поля
-    - name: level
-      type: string
-      title: Уровень
-  - name: dashboard
-    title: Дашборд Grafana
-    parent: event
-    attributes:
-    - name: grafana_uid
-      type: string
-      title: UID дашборда
-    - name: refresh
-      type: string
-      title: Интервал обновления
-  - name: alert
-    title: Правило алертинга
-    parent: dashboard
-    attributes:
-    - name: severity
-      type: string
-      title: Критичность
-    - name: condition
-      type: string
-      title: PromQL-условие
-    - name: for_duration
-      type: string
-      title: Длительность
-    - name: channel
-      type: string
-      title: Канал
-  # @implements COM-1156.declare_kpi_type — только текущее определение;
-  # цели — атрибуты элемента-владельца, не конфигурация, а сам элемент
-  # историю не хранит.
-  - name: kpi
-    title: KPI (ключевой показатель эффективности)
-    parent: null
-    attributes:
-    - name: formula
-      type: string
-      title: "Выражение над мерами журнала cost_usd(role?, kind?), stage_minutes(stage), count(kind, filter), ratio(a, b), median(measure), p90(measure) с суффиксом окна"
-    - name: window
-      type: string
-      values: ["1h", "24h", "7d"]
-      title: "Окно: 1h, 24h, 7d"
-    - name: unit
-      type: string
-      title: Единица измерения значения
-    - name: target
-      type: number
-      title: Целевое значение
-    - name: direction
-      type: string
-      values: [min, max, range]
-      title: "Направление: min, max, range"
-    - name: tolerance
-      type: number
-      title: Допуск, проценты
-    - name: owner_role
-      type: string
-      title: Роль-владелец KPI
-    - name: active_when
-      type: string
-      title: Optional formula enabling breach checks while work is active
-    - name: review_every
-      type: string
-      title: Период пересмотра
-    - name: template
-      type: string
-      title: Шаблон, из которого предложен KPI (происхождение), пусто для KPI, написанных владельцем
-  relationship_types:
-  - name: derived_from
-    title: KPI выведен из gauge или события
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: many-to-many
-  - name: measures
-    title: Измеряет
-    source_aspects:
-    - metrics
-    target_aspects:
-    - modules
-    - data_entities
-    - non_functional
-    - user_scenarios
-    cardinality: many-to-many
-  - name: contains
-    title: Содержит
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: 1-to-many
-  - name: triggers_on
-    title: Срабатывает на
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: many-to-many
-skills:
-- system_analyst
-roles:
-- name: analyst
-  title: Аналитик
-  description: Универсальный инженер по требованиям — создаёт элементы во всех аспектах.
-  skills: [system_analyst]
-  aspects: [sources, modules, user_interface, data_entities, non_functional]
-  analysis: true
-- name: scenario_designer
-  title: Проектировщик сценариев
-  description: Декомпозирует сценарии верхнего уровня на шаги и связывает их.
-  skills: [scenario_decomposer]
-  aspects: [user_scenarios]
-  analysis: true
-- name: ui_designer
-  title: Дизайнер интерфейса
-  description: Моделирует переходы между экранами интерфейса.
-  skills: [ui_navigator]
-  aspects: [user_interface]
-- name: metrics_engineer
-  title: Инженер метрик
-  description: Связывает метрики с сущностями/модулями, дашборды с метриками, алерты с метриками.
-  skills: [metrics_linker]
-  aspects: [metrics]
-- name: traceability_auditor
-  title: Аудитор трассируемости
-  description: Следит, чтобы у каждого элемента был derived_from и не оставалось элементов-сирот.
-  skills: [traceability_checker]
-  aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
-- name: project_manager
-  title: Менеджер проекта
-  description: Координирует контур обратной связи — сбор, анализ, приём, обновление, код.
-  # delegate — навык менеджера по умолчанию (MOD-015): полностью автоматический
-  # цикл decompose → select → delegate → accept → escalate, без подтверждения владельца.
-  skills: [project_manager, delegate]
-  aspects: [sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics]
-- name: developer
-  title: Разработчик
-  description: Реализует требования и исправляет ошибки в коде.
-  skills: [coding_agent]
-  aspects: [implementation]
-- name: tester
-  title: Тестировщик
-  description: Тестирует реализацию на соответствие требованиям.
-  aspects: [implementation, user_scenarios]
-- name: devops
-  title: DevOps-инженер
-  description: Собирает и разворачивает артефакты; диагностирует ошибки сборки.
-  skills: [devops]
-  aspects: [implementation, non_functional]
-- name: sre
-  title: SRE
-  description: Дежурный; разбирает пакеты инцидентов инструментами только для чтения.
-  aspects: [non_functional]
-- name: reengineer
-  title: Реинженер
-  description: Восстанавливает элементы спецификации из существующей кодовой базы.
-  skills: [reengineer]
-  aspects: [modules, implementation]
-
-# ------------------------------------------------------------------
-# Проверки формы требований (COM-287)
-#
-# Все параметры детерминированных проверок формы требований, которые
-# выполняет run_validate (src/mcp/validator.py), объявлены здесь данными:
-# валидатор читает пороги и уровень каждого типа дефекта из методологии,
-# поэтому изменение значения ниже меняет результат валидации без правки
-# кода.
-# ------------------------------------------------------------------
-requirement_form:
-  # Объём одного требования (COM-290).
-  thresholds:
-    max_acceptance_criteria: 6      # критериев приёмки на требование
-    max_content_length: 1200        # символов текста требования
-
-  # Уровень каждого типа дефекта: error | warning.
-  levels:
-    # Критерий с пустым ожидаемым результатом никто не может проверить, а
-    # родитель недопустимого типа ломает структуру, через которую читают
-    # всю модель.
-    acceptance_expected_empty: error
-    parent_type_not_allowed: error
-    # Накопленный долг по форме: показываем, чтобы его вычищали, а не
-    # чтобы на нём падала вся валидация.
-    requirement_without_acceptance: warning
-    acceptance_count_over_threshold: warning
-    content_length_over_threshold: warning
-    legacy_test_case_element: warning
-    missing_code_reference: warning
-    # Операции (COM-537..COM-540): неразрешённая ссылка `<элемент>.<операция>`
-    # так же структурна, как битая связь; имя и покрытие — накопленный долг
-    # по форме, тот же уровень, что и выше.
-    operation_reference_unresolved: error
-    operation_naming: warning
-    operation_coverage_missing: warning
-    operation_entry_form: warning
-    implements_coverage_mismatch: warning
-    planned_operation_without_plan: warning
-    derivation_ring: error
-
-  # Типы элементов, которые являются требованиями и потому несут критерии
-  # приёмки (aspect.element_type). Документы-источники (неизменяемые
-  # originals), аспект implementation (трасса к коду) и шаги сценариев
-  # (описаны через action/expected_result) требованиями не являются, и
-  # критериев с них не спрашивают.
-  requirement_element_types:
-    - modules.module
-    - modules.component
-    - user_scenarios.high_level_scenario
-    - user_scenarios.detailed_scenario
-    - user_interface.section
-    - user_interface.screen
-    - user_interface.widget
-    - user_interface.control
-    - data_entities.entity
-    - data_entities.field
-    - non_functional.requirement
-    - metrics.gauge
-    - metrics.event
-    - metrics.dashboard
-    - metrics.alert
-    - metrics.kpi
-
-  # Допустимые типы родителя для каждого типа элемента (COM-291). Пустой
-  # список означает, что тип корневой и не может висеть ни под чем;
-  # элемент вообще без родителя здесь дефектом не считается. Родитель
-  # может жить в другом аспекте — артефакт кода висит под модулем.
-  allowed_parents:
-    sources.source: []
-    modules.module: [modules.module]
-    modules.component: [modules.module]
-    user_scenarios.high_level_scenario: []
-    user_scenarios.detailed_scenario: [user_scenarios.high_level_scenario]
-    user_scenarios.step: [user_scenarios.detailed_scenario]
-    user_interface.section: []
-    user_interface.screen: [user_interface.section]
-    user_interface.widget: [user_interface.screen]
-    user_interface.control: [user_interface.widget]
-    data_entities.entity: []
-    data_entities.field: [data_entities.entity]
-    non_functional.requirement: [non_functional.requirement]
-    metrics.gauge: []
-    metrics.event: [metrics.gauge]
-    metrics.dashboard: [metrics.event]
-    metrics.alert: [metrics.dashboard]
-    metrics.kpi: []
-    implementation.code_artifact: [modules.module, modules.component]
-    implementation.api_endpoint: [implementation.code_artifact]
-    implementation.test_case: [implementation.code_artifact, implementation.api_endpoint]
-    implementation.build_artifact: []
-    implementation.host: []
-
-# @implements COM-1156.declare_kpi_templates — стартовые KPI, которые
-# предлагаются при инициализации проекта по аспектам; записи `kpi_templates`
-# становятся элементами kpi с происхождением `template`. Целевые значения —
-# заглушки, которые владелец правит сам.
-kpi_templates:
-  - id: sources-open-bugs
-    aspect: sources
-    title: Открытые источники инцидентов
-    formula: count(source, open) over 7d
-    window: 7d
-    unit: sources
-    target: 0
-    direction: max
-    tolerance: 10
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: implementation-cost
-    aspect: implementation
-    title: Стоимость кодирования в день
-    formula: cost_usd(coder) over 24h
-    window: 24h
-    unit: USD
-    target: 20
-    direction: max
-    tolerance: 20
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: modules-stage-time
-    aspect: modules
-    title: Медианная длительность этапа
-    formula: median(stage_minutes(coding)) over 7d
-    window: 7d
-    unit: min
-    target: 30
-    direction: max
-    tolerance: 25
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: non-functional-validation-errors
-    aspect: non_functional
-    title: Доля ошибок валидации
-    formula: ratio(count(validation, error), count(validation, all)) over 24h
-    window: 24h
-    unit: ratio
-    target: 0.05
-    direction: max
-    tolerance: 20
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: start-deploy-success-ratio
-    aspect: metrics
-    title: Deploy success ratio
-    formula: ratio(count(deploy, pass), count(deploy, all)) over 1h
-    window: 1h
-    unit: ratio
-    target: 0.9
-    direction: max
-    tolerance: 10
-    owner_role: devops
-    review_every: 7d
-  - id: start-deploy-consecutive-failures
-    aspect: metrics
-    title: Consecutive deploy failures
-    formula: streak(deploy_failures) over 1h
-    window: 1h
-    unit: deploys
-    target: 2
-    direction: min
-    tolerance: 0
-    owner_role: devops
-    review_every: 7d
-  - id: start-verify-pass-ratio
-    aspect: metrics
-    title: Verify pass ratio
-    formula: ratio(count(fix_stats, verify/pass), count(fix_stats, verify)) over 24h
-    window: 24h
-    unit: ratio
-    target: 0.8
-    direction: max
-    tolerance: 10
-    owner_role: tester
-    review_every: 7d
-  - id: start-verify-unverifiable-share
-    aspect: metrics
-    title: Unverifiable share
-    formula: ratio(count(fix_stats, verify/unverifiable), count(fix_stats, verify)) over 24h
-    window: 24h
-    unit: ratio
-    target: 0.1
-    direction: min
-    tolerance: 20
-    owner_role: tester
-    review_every: 7d
-  - id: start-verify-duplicates
-    aspect: metrics
-    title: Duplicate verifies
-    formula: count(verify_duplicates) over 24h
-    window: 24h
-    unit: verifies
-    target: 0
-    direction: min
-    tolerance: 0
-    owner_role: tester
-    review_every: 7d
-  - id: start-verify-queue-age
-    aspect: metrics
-    title: Verify queue age
-    formula: median(stage_minutes(verify_queue_age)) over 1h
-    window: 1h
-    unit: min
-    target: 30
-    direction: min
-    tolerance: 25
-    owner_role: tester
-    review_every: 7d
-  - id: start-delivery-confirmations-per-hour
-    aspect: metrics
-    title: Confirmations per hour in flight
-    formula: count(task, confirmed) over 1h
-    active_when: count(work, in_flight) over 1h
-    window: 1h
-    unit: tasks
-    target: 1
-    direction: max
-    tolerance: 50
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: start-delivery-plans-without-next-step
-    aspect: metrics
-    title: Plans without a next step over 30 min
-    formula: count(plan, no_next_step_30m) over 1h
-    window: 1h
-    unit: plans
-    target: 0
-    direction: min
-    tolerance: 0
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: start-delivery-parked-without-reason
-    aspect: metrics
-    title: Parked without reason
-    formula: count(plan, parked_no_reason) over 24h
-    window: 24h
-    unit: plans
-    target: 0
-    direction: min
-    tolerance: 0
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: start-delivery-cost-per-confirmed-source
-    aspect: metrics
-    title: $ per confirmed source
-    formula: ratio(cost_usd(), count(source, confirmed)) over 7d
-    window: 7d
-    unit: USD
-    target: 5
-    direction: min
-    tolerance: 25
-    owner_role: delivery-coordinator
-    review_every: 7d
-  - id: start-analysis-validator-passes-per-source
-    aspect: metrics
-    title: Validator passes per source
-    formula: ratio(count(validation_rounds, round), count(validation_rounds, source)) over 7d
-    window: 7d
-    unit: passes
-    target: 2
-    direction: min
-    tolerance: 25
-    owner_role: analysis-coordinator
-    review_every: 7d
-  - id: start-analysis-revise-share
-    aspect: metrics
-    title: Revise share
-    formula: ratio(count(validation_rounds, round/revise), count(validation_rounds, round)) over 7d
-    window: 7d
-    unit: ratio
-    target: 0.3
-    direction: min
-    tolerance: 20
-    owner_role: analysis-coordinator
-    review_every: 7d
-  - id: start-analysis-fast-lane-share
-    aspect: metrics
-    title: Fast-lane share
-    formula: ratio(count(analysis, fast_lane), count(analysis, all)) over 7d
-    window: 7d
-    unit: ratio
-    target: 0.3
-    direction: max
-    tolerance: 20
-    owner_role: analysis-coordinator
-    review_every: 7d
-  - id: start-analysis-cost-per-source
-    aspect: metrics
-    title: Analysis cost per source
-    formula: ratio(cost_usd(analyst), count(source, analyzed)) over 7d
-    window: 7d
-    unit: USD
-    target: 2
-    direction: min
-    tolerance: 25
-    owner_role: analysis-coordinator
-    review_every: 7d
-  - id: start-duty-sweep-age
-    aspect: metrics
-    title: Sweep age
-    formula: median(stage_minutes(sweep_age)) over 1h
-    window: 1h
-    unit: min
-    target: 30
-    direction: min
-    tolerance: 25
-    owner_role: duty-coordinator
-    review_every: 7d
-  - id: start-duty-loop-heartbeat-age
-    aspect: metrics
-    title: Loop heartbeat age
-    formula: median(stage_minutes(heartbeat_age)) over 1h
-    window: 1h
-    unit: min
-    target: 5
-    direction: min
-    tolerance: 20
-    owner_role: duty-coordinator
-    review_every: 7d
-  - id: start-duty-role-liveness
-    aspect: metrics
-    title: In-server role liveness
-    formula: ratio(count(role, alive), count(role, all)) over 1h
-    window: 1h
-    unit: ratio
-    target: 1
-    direction: max
-    tolerance: 0
-    owner_role: duty-coordinator
-    review_every: 7d
-  - id: start-duty-fault-to-detection
-    aspect: metrics
-    title: Fault-to-detection time
-    formula: median(stage_minutes(fault_to_detection)) over 24h
-    window: 24h
-    unit: min
-    target: 10
-    direction: min
-    tolerance: 50
-    owner_role: duty-coordinator
-    review_every: 7d
-  - id: start-duty-repeated-proposals
-    aspect: metrics
-    title: Repeated identical proposals
-    formula: count(duty, repeated_proposal) over 24h
-    window: 24h
-    unit: proposals
-    target: 0
-    direction: min
-    tolerance: 0
-    owner_role: duty-coordinator
-    review_every: 7d
+base: waterfall.yaml
+language: ru
+texts:
+  description: 'Классическая каскадная методология разработки требований. Включает аспекты: модули, сценарии, интерфейс, данные
+    и нефункциональные требования. Два типа структурных связей: consists_of (ER-композиция) и refines (уточнение/детализация).
+    Правило импорта (COM-1787, state_import_rule): компонент, импортированный извне, сохраняет собственный набор тестов как
+    критерии приёмки ОДНОГО требования на каждую импортированную единицу, и набор запускается в нашем дереве без изменений.
+    Компонент не декомпозируется заново в новые требования с новыми критериями. Замечания QA владельца к нему становятся источниками
+    SRC-BUG с узкими исправлениями. Сборка компонента входит в шаг сборки поставки с первого дня (COM-1788, include_import_build).'
+  common_attributes.operations.title: 'Операции элемента — каждая запись: имя (глагол), входы, выходы, ошибки, pre, post,
+    trace'
+  common_attributes.operations_reason.title: 'Причина, по которой элемент с кодом явно указывает пустой operations: [] (COM-540)'
+  common_attributes.trace.title: Уровень трассировки элемента по умолчанию (COM-537); переопределяется записью конфигурации
+    хоста (COM-569) — см. MOD-005.get_trace
+  common_attributes.risk_level.title: 'Уровень риска требования (необязательный): low, medium, high, critical'
+  common_attributes.verification_method.title: 'Способ верификации требования (необязательный): analysis, inspection, demonstration,
+    test'
+  aspects.sources.title: Исходные требования
+  aspects.sources.description: 'Исходные требования из внешних источников (документы, чаты, PDF). Элементы-источники служат
+    якорями трассировки: каждый элемент спецификации ссылается на источник через derived_from. Источники неизменяемы — их
+    нельзя удалить, только deprecate.'
+  aspects.sources.element_types.source.title: Исходное требование
+  aspects.sources.element_types.source.attributes.analysis.title: 'Запись анализа, созданная движком: analyst, ts, source_points,
+    superseded (COM-2095)'
+  aspects.sources.element_types.source.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint, settled,
+    source_id (COM-2095)'
+  aspects.sources.element_types.source.attributes.parked.title: 'Запись об отложенной работе: by, reason, until, release,
+    plan_id (COM-2095)'
+  aspects.sources.element_types.source.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id, decided_by
+    (COM-2095)'
+  aspects.sources.element_types.source.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author, source_id,
+    at, fingerprint (COM-2095)'
+  aspects.sources.element_types.source.attributes.source_file.title: Имя исходного файла
+  aspects.sources.element_types.source.attributes.owner_rank.title: 'Ранг владельца: чем выше, тем раньше; нет ранга = без
+    ранга'
+  aspects.sources.element_types.source.attributes.owner_paused.title: Владелец приостановил функцию; задачи остаются в очередях,
+    но не берутся
+  aspects.sources.element_types.source.attributes.priority.title: Приоритет (high, medium, low)
+  aspects.sources.element_types.source.attributes.environment.title: ID элемента окружения, где было замечено происшествие
+  aspects.sources.element_types.source.attributes.signature.title: Сигнатура дедупликации (модуль, уровень, нормализованное
+    сообщение)
+  aspects.sources.element_types.source.attributes.occurrences.title: Количество повторений этого инцидента
+  aspects.sources.element_types.source.attributes.trace_ids.title: Идентификаторы трассировки, связанные с этим инцидентом
+  aspects.sources.element_types.source.attributes.kind.title: 'Вид источника: не задан для старых багов, ''breakpoint'' для
+    захваченных владельцем точек breakpoint (SRC-BP-*)'
+  aspects.sources.element_types.source.attributes.screen.title: Маршрут или название экрана, где сделан захват
+  aspects.sources.element_types.source.attributes.widget.title: spec-id захваченного элемента (data-spec-id), если продукт
+    размечен
+  aspects.sources.element_types.source.attributes.element_path.title: Путь в DOM / accessibility id захваченного элемента
+  aspects.sources.element_types.source.attributes.data_snapshot.title: sha256 сохранённого блоба снимка состояния (journal/blobs)
+  aspects.sources.element_types.source.attributes.screenshot.title: sha256 сохранённого файла скриншота (journal/assets),
+    пусто если скриншоты отключены
+  aspects.sources.element_types.source.attributes.reporter.title: Имя владельца, сделавшего захват (определяется по токену
+    хука)
+  aspects.sources.element_types.source.attributes.captured_at.title: ISO-8601 время захвата, как передано SDK
+  aspects.sources.element_types.source.attributes.app.title: Идентификатор продукта/приложения
+  aspects.sources.element_types.source.attributes.app_version.title: Версия приложения на момент захвата
+  aspects.sources.element_types.source.attributes.note.title: Необязательная однострочная заметка автора в момент захвата
+  aspects.sources.element_types.source.attributes.session_id.title: Группирует захваты одной сессии в инбоксе
+  aspects.sources.element_types.source.attributes.captures.title: История отдельных захватов, объединённых в этот breakpoint
+    по сигнатуре
+  aspects.sources.element_types.source.attributes.binding_status.title: 'Статус привязки about (8.2): exact | confirmed |
+    pending'
+  aspects.sources.element_types.source.attributes.lifecycle_state.title: 'Состояние breakpoint (lifecycle_state, FIE-022):
+    active | obsolete | removed (обязательное, по умолчанию active при захвате; `removed` — терминальное состояние, на доске
+    не показывается)'
+  aspects.sources.element_types.source.attributes.lifecycle.title: Прежнее имя lifecycle_state — только для чтения, очищается
+    следующим переходом
+  aspects.sources.element_types.milestone.title: Веха
+  aspects.sources.element_types.milestone.attributes.kind.title: 'Тип вехи: release, beta, demo или checkpoint'
+  aspects.sources.element_types.milestone.attributes.target.title: Целевая дата или условие вехи
+  aspects.sources.element_types.milestone.attributes.acceptance.title: Приёмочные проверки вехи для её ворот
+  aspects.sources.relationship_types.violates.title: Инцидент нарушает требование
+  aspects.sources.relationship_types.about.title: Breakpoint относится к элементу интерфейса или сущности данных
+  aspects.sources.relationship_types.depends_on.title: Источник или элемент зависит от другого источника или элемента (COM-845,
+    REQ-423, declare_source_dependency)
+  aspects.sources.relationship_types.includes.title: Веха включает элемент, необходимый для её объёма (COM-3039)
+  aspects.modules.title: Программные модули
+  aspects.modules.description: Архитектурная декомпозиция системы на модули и компоненты. Модуль состоит из компонентов (consists_of).
+    Модули могут зависеть друг от друга (depends_on).
+  aspects.modules.element_types.module.title: Программный модуль
+  aspects.modules.element_types.module.attributes.observation.title: 'Наблюдение, записанное при применении анализа: text,
+    source, added_at (COM-2095)'
+  aspects.modules.element_types.module.attributes.responsibility.title: Зона ответственности
+  aspects.modules.element_types.module.attributes.technology.title: Технологический стек
+  aspects.modules.element_types.component.title: Компонент модуля
+  aspects.modules.element_types.component.attributes.analysis.title: 'Запись анализа, созданная движком: analyst, ts, source_points,
+    superseded (COM-2095)'
+  aspects.modules.element_types.component.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.modules.element_types.component.attributes.parked.title: 'Запись об отложенной работе: by, reason, until, release,
+    plan_id (COM-2095)'
+  aspects.modules.element_types.component.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id,
+    decided_by (COM-2095)'
+  aspects.modules.element_types.component.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author, source_id,
+    at, fingerprint (COM-2095)'
+  aspects.modules.element_types.component.attributes.observation.title: 'Наблюдение, записанное при применении анализа: text,
+    source, added_at (COM-2095)'
+  aspects.modules.element_types.component.attributes.interface.title: Публичный интерфейс
+  aspects.modules.element_types.component.attributes.kind.title: 'Вид архитектурного правила (тег architecture-rule): access_layer,
+    no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)'
+  aspects.modules.element_types.component.attributes.protects.title: Компоненты, которые защищает архитектурное правило, напр.
+    COM-133, COM-194 (COM-2004)
+  aspects.modules.element_types.component.attributes.check.title: Механическая проверка архитектурного правила из code_reviewer.CHECKS,
+    пусто, если её нет (COM-2004)
+  aspects.modules.relationship_types.consists_of.title: Состоит из
+  aspects.modules.relationship_types.depends_on.title: Зависит от
+  aspects.modules.relationship_types.operates_on.title: Модуль работает с сущностью данных (COM-2318)
+  aspects.modules.relationship_types.builds.title: Модуль собирает артефакт
+  aspects.user_scenarios.title: Пользовательские сценарии
+  aspects.user_scenarios.description: 'Иерархия сценариев: цели пользователя на верхнем уровне, детальные сценарии с конкретными
+    шагами (клики, ввод данных) на нижнем. Цепочка уточнения: high_level_scenario → refines → detailed_scenario → refines
+    → step. Шаги связаны последовательно (next_step) и с элементами интерфейса (interacts_with).'
+  aspects.user_scenarios.element_types.high_level_scenario.title: Высокоуровневый сценарий
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.observation.title: 'Наблюдение, записанное при применении
+    анализа: text, source, added_at (COM-2095)'
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.actor.title: Роль
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.goal.title: Цель
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.preconditions.title: Предусловия
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.postconditions.title: Постусловия
+  aspects.user_scenarios.element_types.detailed_scenario.title: Детальный сценарий
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.draft_analysis.title: 'Ответ чернового анализа: answer,
+    fingerprint, settled, source_id (COM-2095)'
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.parked.title: 'Запись об отложенной работе: by, reason,
+    until, release, plan_id (COM-2095)'
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.observation.title: 'Наблюдение, записанное при применении
+    анализа: text, source, added_at (COM-2095)'
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.actor.title: Роль
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.media.title: Записанное демо (видео, постер, главы)
+  aspects.user_scenarios.element_types.step.title: Шаг сценария
+  aspects.user_scenarios.element_types.step.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.user_scenarios.element_types.step.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.user_scenarios.element_types.step.attributes.action.title: Действие
+  aspects.user_scenarios.element_types.step.attributes.expected_result.title: Ожидаемый результат
+  aspects.user_scenarios.element_types.step.attributes.ui_action.title: UI-действие для записи демо
+  aspects.user_scenarios.element_types.step.attributes.read_only.title: Не меняет данные (выполняется на production)
+  aspects.user_scenarios.relationship_types.refines.title: Уточняет
+  aspects.user_scenarios.relationship_types.next_step.title: Следующий шаг
+  aspects.user_scenarios.relationship_types.interacts_with.title: Взаимодействует с
+  aspects.user_interface.title: Пользовательский интерфейс
+  aspects.user_interface.description: 'Композиция интерфейса: Раздел состоит из экранов, экран из виджетов, виджет из контролов
+    (consists_of). Экраны могут ссылаться друг на друга при навигации (navigates_to).'
+  aspects.user_interface.element_types.section.title: Раздел интерфейса
+  aspects.user_interface.element_types.section.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.user_interface.element_types.section.attributes.access_roles.title: Роли с доступом
+  aspects.user_interface.element_types.screen.title: Экран
+  aspects.user_interface.element_types.screen.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.user_interface.element_types.screen.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id,
+    decided_by (COM-2095)'
+  aspects.user_interface.element_types.screen.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author,
+    source_id, at, fingerprint (COM-2095)'
+  aspects.user_interface.element_types.screen.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.user_interface.element_types.screen.attributes.route.title: URL/путь
+  aspects.user_interface.element_types.widget.title: Виджет
+  aspects.user_interface.element_types.widget.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.user_interface.element_types.widget.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id,
+    decided_by (COM-2095)'
+  aspects.user_interface.element_types.widget.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author,
+    source_id, at, fingerprint (COM-2095)'
+  aspects.user_interface.element_types.widget.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.user_interface.element_types.widget.attributes.data_source.title: Источник данных
+  aspects.user_interface.element_types.control.title: Контрол
+  aspects.user_interface.element_types.control.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.user_interface.element_types.control.attributes.parked.title: 'Запись об отложенной работе: by, reason, until, release,
+    plan_id (COM-2095)'
+  aspects.user_interface.element_types.control.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id,
+    decided_by (COM-2095)'
+  aspects.user_interface.element_types.control.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author,
+    source_id, at, fingerprint (COM-2095)'
+  aspects.user_interface.element_types.control.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.user_interface.element_types.control.attributes.control_type.title: Тип (кнопка, поле, список...)
+  aspects.user_interface.element_types.control.attributes.label.title: Текст/метка
+  aspects.user_interface.element_types.control.attributes.validation.title: Правила валидации
+  aspects.user_interface.relationship_types.consists_of.title: Состоит из
+  aspects.user_interface.relationship_types.navigates_to.title: Переход к
+  aspects.data_entities.title: Сущности данных
+  aspects.data_entities.description: 'Доменная модель: сущность состоит из полей (consists_of). Сущности могут ссылаться друг
+    на друга (references).'
+  aspects.data_entities.element_types.entity.title: Сущность
+  aspects.data_entities.element_types.entity.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.data_entities.element_types.entity.attributes.table_name.title: Имя таблицы БД
+  aspects.data_entities.element_types.field.title: Поле
+  aspects.data_entities.element_types.field.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.data_entities.element_types.field.attributes.data_type.title: Тип данных
+  aspects.data_entities.element_types.field.attributes.required.title: Обязательное
+  aspects.data_entities.element_types.field.attributes.unique.title: Уникальное
+  aspects.data_entities.relationship_types.consists_of.title: Состоит из
+  aspects.data_entities.relationship_types.references.title: Ссылается на
+  aspects.data_entities.relationship_types.implemented_by.title: Реализуется модулем или кодом
+  aspects.non_functional.title: Нефункциональные требования
+  aspects.non_functional.description: Нефункциональные требования (производительность, безопасность, масштабируемость) применяются
+    к модулям и элементам интерфейса через связь applies_to.
+  aspects.non_functional.element_types.requirement.title: Нефункциональное требование
+  aspects.non_functional.element_types.requirement.attributes.draft_analysis.title: 'Ответ чернового анализа: answer, fingerprint,
+    settled, source_id (COM-2095)'
+  aspects.non_functional.element_types.requirement.attributes.parked.title: 'Запись об отложенной работе: by, reason, until,
+    release, plan_id (COM-2095)'
+  aspects.non_functional.element_types.requirement.attributes.conflict_decisions.title: 'Решения по конфликтам анализа: question_id,
+    decided_by (COM-2095)'
+  aspects.non_functional.element_types.requirement.attributes.analysis_finished_by.title: 'Запись о завершении анализа: author,
+    source_id, at, fingerprint (COM-2095)'
+  aspects.non_functional.element_types.requirement.attributes.observation.title: 'Наблюдение, записанное при применении анализа:
+    text, source, added_at (COM-2095)'
+  aspects.non_functional.element_types.requirement.attributes.category.title: Категория
+  aspects.non_functional.element_types.requirement.attributes.metric.title: Метрика
+  aspects.non_functional.element_types.requirement.attributes.target_value.title: Целевое значение
+  aspects.non_functional.relationship_types.applies_to.title: Применяется к
+  aspects.implementation.title: Реализация (код)
+  aspects.implementation.description: 'Трассировка требований к коду: артефакты кода, API-эндпоинты, тесты. Код реализует
+    требования (implements). Тесты проверяют требования (tested_by).'
+  aspects.implementation.element_types.code_artifact.title: Артефакт кода
+  aspects.implementation.element_types.code_artifact.attributes.file_path.title: Путь к файлу
+  aspects.implementation.element_types.code_artifact.attributes.language.title: Язык программирования
+  aspects.implementation.element_types.api_endpoint.title: API-эндпоинт
+  aspects.implementation.element_types.api_endpoint.attributes.method.title: HTTP-метод
+  aspects.implementation.element_types.api_endpoint.attributes.route.title: Маршрут
+  aspects.implementation.element_types.test_case.title: Тестовый сценарий
+  aspects.implementation.element_types.test_case.attributes.test_type.title: Тип теста
+  aspects.implementation.element_types.test_case.attributes.framework.title: Фреймворк
+  aspects.implementation.element_types.test_case.attributes.kind.title: 'Вид: deterministic | judge'
+  aspects.implementation.element_types.test_case.attributes.command.title: Команда shell, должна завершиться с кодом 0 (pytest
+    -k ..., npm test -- ...)
+  aspects.implementation.element_types.test_case.attributes.judge_prompt.title: Инструкция для LLM-судьи при kind=judge
+  aspects.implementation.element_types.test_case.attributes.expected.title: Ожидаемый наблюдаемый результат
+  aspects.implementation.element_types.build_artifact.title: Артефакт сборки
+  aspects.implementation.element_types.build_artifact.attributes.build_command.title: Как собрать (например make build-core,
+    npm run package)
+  aspects.implementation.element_types.build_artifact.attributes.output.title: Получаемый артефакт (например *.whl, *.vsix,
+    Docker-образ)
+  aspects.implementation.element_types.build_artifact.attributes.tool.title: Инструмент сборки (docker, twine, vsce, npm,
+    pip)
+  aspects.implementation.element_types.build_artifact.attributes.inputs.title: Входные файлы/директории (например src/, packages/vscode-extension/)
+  aspects.implementation.element_types.host.attributes.transport.title: 'Транспорт до хоста: ssh (по умолчанию), github-actions
+    или gitlab-ci'
+  aspects.implementation.element_types.host.attributes.transport.when_absent: Локальное выполнение на этой машине при отсутствии
+    address либо ssh для удалённого хоста с address
+  aspects.implementation.element_types.host.attributes.repository.title: GitHub-репозиторий транспорта github-actions
+  aspects.implementation.element_types.host.attributes.runner_labels.title: Метки self-hosted раннера
+  aspects.implementation.element_types.host.attributes.workflow.title: Файл workflow транспорта github-actions
+  aspects.implementation.element_types.host.attributes.routing_default.title: Направлять задачи devops и tester на этот хост
+    по умолчанию после реального зафиксированного запуска
+  aspects.implementation.element_types.host.attributes.onboarding.title: Результаты онбординга раннер-хоста (действие=итог,
+    через запятую)
+  aspects.implementation.element_types.host.attributes.onboarding_queued_for.title: Отпечаток (репозиторий|метки), для которого
+    поставлены в очередь действия онбординга
+  aspects.implementation.element_types.host.attributes.onboarded_for.title: Отпечаток, для которого хост прошёл онбординг
+  aspects.implementation.element_types.host.attributes.onboarding_error.title: 'Ошибка упавшего шага онбординга (шаг: результат)'
+  aspects.implementation.element_types.host.attributes.address.title: Адрес удалённого стенда (ssh user@host или контекст
+    docker)
+  aspects.implementation.element_types.host.attributes.address.when_absent: Эта машина (локальный хост); удалённый адрес SSH
+    не требуется
+  aspects.implementation.element_types.host.attributes.sync.title: 'Как дерево попадает на удалённый стенд: rsync или git'
+  aspects.implementation.element_types.host.attributes.runner_roles.title: Роли, которым можно выполняться на этом хосте (devops,
+    tester; никогда coding)
+  aspects.implementation.element_types.host.attributes.programs.title: Программы, доступные на хосте; их читает предпроверка
+    критериев (COM-2336, COM-2359)
+  aspects.implementation.element_types.host.attributes.stands.title: Разрешены ли стенды релиза на этом хосте; false явно
+    запрещает стенды (только сужает выбор, не требуется как разрешение, REQ-488, REQ-511)
+  aspects.implementation.element_types.host.attributes.stands.when_absent: 'Выводится из фактов хоста: эта машина может запускать
+    стенды релиза; удалённый хост может при наличии address и checkout_path (отсутствие никогда не исключает хост)'
+  aspects.implementation.element_types.host.attributes.local_stand.title: Хост запускает локальный стенд задачи, которой он
+    нужен (читает размещение, REQ-488)
+  aspects.implementation.element_types.host.attributes.local_stand.when_absent: 'Выводится из фактов хоста: истина для этой
+    машины (без удалённого address и не CI-транспорт), ложь для удалённого хоста; отсутствие local_stand никогда не исключает
+    хост'
+  aspects.implementation.element_types.host.attributes.os.title: Операционная система хоста; сверяется с системой, нужной
+    задаче (REQ-488)
+  aspects.implementation.element_types.host.attributes.os.when_absent: 'Выводится из фактов хоста: ОС этой машины для локального
+    хоста либо без сужения для удалённого; отсутствие os никогда не исключает хост'
+  aspects.implementation.element_types.host.attributes.browsers.title: Браузеры, установленные на хосте; сверяются с браузером,
+    нужным задаче (REQ-488)
+  aspects.implementation.element_types.host.attributes.browsers.when_absent: 'Выводится из фактов хоста: без сужения, если
+    не указано на элементе хоста; отсутствие browsers никогда не исключает хост'
+  aspects.implementation.element_types.host.attributes.slots.title: Сколько развёртываний, проверок и стендов хост ведёт одновременно;
+    один, если не задано (REQ-488)
+  aspects.implementation.element_types.host.attributes.slots.when_absent: Один одновременный слот (1), по факту одного стенда
+    по умолчанию
+  aspects.implementation.element_types.host.attributes.secret_ref.title: Имя ssh-ключа или токена в local.yaml или связке
+    ключей
+  aspects.implementation.element_types.host.attributes.checkout_path.title: Путь checkout проекта на удалённом стенде
+  aspects.implementation.element_types.host.attributes.checkout_path.when_absent: Текущий checkout рабочей копии на этой машине;
+    удалённому хосту с address нужен checkout_path для запуска стенда
+  aspects.implementation.element_types.host.attributes.capacity.title: Подсказка по ёмкости (cpu/память)
+  aspects.implementation.relationship_types.implements.title: Реализует
+  aspects.implementation.relationship_types.tested_by.title: Проверяется тестом
+  aspects.implementation.relationship_types.deployed_to.title: Задеплоено в окружение
+  aspects.implementation.relationship_types.resolves.title: Изменение устраняет баг (IMP → SRC-BUG)
+  aspects.metrics.title: Бизнес-метрики и события
+  aspects.metrics.description: Бизнес-метрики (счётчики, гистограммы), структурированные события, дашборды Grafana и правила
+    алертинга. Метрики ссылаются на требования и сущности через measures. Дашборды содержат метрики (contains). Алерты срабатывают
+    на метрики (triggers_on).
+  aspects.metrics.element_types.gauge.title: Метрика Prometheus
+  aspects.metrics.element_types.gauge.attributes.metric_type.title: Тип
+  aspects.metrics.element_types.gauge.attributes.metric_name.title: Имя метрики
+  aspects.metrics.element_types.gauge.attributes.help.title: Описание
+  aspects.metrics.element_types.gauge.attributes.labels.title: Метки
+  aspects.metrics.element_types.gauge.attributes.buckets.title: Корзины
+  aspects.metrics.element_types.gauge.attributes.target.title: Целевое значение (например, из импортированного SLO)
+  aspects.metrics.element_types.event.title: Бизнес-событие
+  aspects.metrics.element_types.event.attributes.fields.title: Поля
+  aspects.metrics.element_types.event.attributes.level.title: Уровень
+  aspects.metrics.element_types.dashboard.title: Дашборд Grafana
+  aspects.metrics.element_types.dashboard.attributes.grafana_uid.title: UID дашборда
+  aspects.metrics.element_types.dashboard.attributes.refresh.title: Интервал обновления
+  aspects.metrics.element_types.alert.title: Правило алертинга
+  aspects.metrics.element_types.alert.attributes.severity.title: Критичность
+  aspects.metrics.element_types.alert.attributes.condition.title: PromQL-условие
+  aspects.metrics.element_types.alert.attributes.for_duration.title: Длительность
+  aspects.metrics.element_types.alert.attributes.channel.title: Канал
+  aspects.metrics.element_types.kpi.title: KPI (ключевой показатель эффективности)
+  aspects.metrics.element_types.kpi.attributes.formula.title: Выражение над мерами журнала cost_usd(role?, kind?), stage_minutes(stage),
+    count(kind, filter), ratio(a, b), median(measure), p90(measure) с суффиксом окна
+  aspects.metrics.element_types.kpi.attributes.window.title: 'Окно: 1h, 24h, 7d'
+  aspects.metrics.element_types.kpi.attributes.unit.title: Единица измерения значения
+  aspects.metrics.element_types.kpi.attributes.target.title: Целевое значение
+  aspects.metrics.element_types.kpi.attributes.direction.title: 'Направление: min, max, range'
+  aspects.metrics.element_types.kpi.attributes.tolerance.title: Допуск, проценты
+  aspects.metrics.element_types.kpi.attributes.owner_role.title: Роль-владелец KPI
+  aspects.metrics.element_types.kpi.attributes.review_every.title: Период пересмотра
+  aspects.metrics.element_types.kpi.attributes.template.title: Шаблон, из которого предложен KPI (происхождение), пусто для
+    KPI, написанных владельцем
+  aspects.metrics.relationship_types.derived_from.title: KPI выведен из gauge или события
+  aspects.metrics.relationship_types.measures.title: Измеряет
+  aspects.metrics.relationship_types.contains.title: Содержит
+  aspects.metrics.relationship_types.triggers_on.title: Срабатывает на
+  roles.analyst.title: Аналитик
+  roles.analyst.description: Универсальный инженер по требованиям — создаёт элементы во всех аспектах.
+  roles.scenario_designer.title: Проектировщик сценариев
+  roles.scenario_designer.description: Декомпозирует сценарии верхнего уровня на шаги и связывает их.
+  roles.ui_designer.title: Дизайнер интерфейса
+  roles.ui_designer.description: Моделирует переходы между экранами интерфейса.
+  roles.metrics_engineer.title: Инженер метрик
+  roles.metrics_engineer.description: Связывает метрики с сущностями/модулями, дашборды с метриками, алерты с метриками.
+  roles.traceability_auditor.title: Аудитор трассируемости
+  roles.traceability_auditor.description: Следит, чтобы у каждого элемента был derived_from и не оставалось элементов-сирот.
+  roles.project_manager.title: Менеджер проекта
+  roles.project_manager.description: Координирует контур обратной связи — сбор, анализ, приём, обновление, код.
+  roles.developer.title: Разработчик
+  roles.developer.description: Реализует требования и исправляет ошибки в коде.
+  roles.tester.title: Тестировщик
+  roles.tester.description: Тестирует реализацию на соответствие требованиям.
+  roles.devops.title: DevOps-инженер
+  roles.devops.description: Собирает и разворачивает артефакты; диагностирует ошибки сборки.
+  roles.sre.description: Дежурный; разбирает пакеты инцидентов инструментами только для чтения.
+  roles.reengineer.title: Реинженер
+  roles.reengineer.description: Восстанавливает элементы спецификации из существующей кодовой базы.
+  kpi_templates.sources-open-bugs.title: Открытые источники инцидентов
+  kpi_templates.implementation-cost.title: Стоимость кодирования в день
+  kpi_templates.modules-stage-time.title: Медианная длительность этапа
+  kpi_templates.non-functional-validation-errors.title: Доля ошибок валидации

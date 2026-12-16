@@ -19,10 +19,12 @@ def test_host_excludes_runner_attributes_before_and_after_kernel_merge(path):
     """Check every shipped copy and the effective schema exported to clients."""
     declared = yaml.safe_load(path.read_text(encoding="utf-8"))
     effective = export_effective_methodology(load_methodology(path))
-    for document, types_key, common_key in (
-        (declared, "element_types", "common_attributes"),
+    documents = [
         (effective, "elementTypes", "commonAttributes"),
-    ):
+    ]
+    if "aspects" in declared:
+        documents.insert(0, (declared, "element_types", "common_attributes"))
+    for document, types_key, common_key in documents:
         host = next(
             element_type
             for aspect in document["aspects"]

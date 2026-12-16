@@ -7,12 +7,15 @@ from src.mcp.server_constants import (
     _READ_ONLY_PREFIXES,
     _READ_ONLY_TOOLS,
 )
-from src.tracing import implements_module
+from src.tracing import implements, implements_module
 
 implements_module(
     "COM-2932",
     "COM-1452",
     "COM-2048",
+    "COM-2974",
+    "COM-3059",
+    "CON-215",
     note="MCP tool schema builders and annotation helpers extracted from src/mcp/server.py.",
 )
 
@@ -29,6 +32,16 @@ _PROFILE_TOOL_SCHEMAS: dict[str, dict] = {
     "profile_get": {
         "name": "profile_get",
         "description": "Read a captured profile artifact.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"profile_id": {"type": "string"}},
+            "required": ["profile_id"],
+        },
+    },
+    "profile_summary": {
+        "name": "profile_summary",
+        "description": "Summarize a captured speedscope profile grouped by thread and by function.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -195,6 +208,89 @@ def _git_branches_schema() -> dict:
             "type": "object",
             "properties": {
                 **_PROJECT_PATH_SCHEMA,
+            },
+            "required": ["project_path"],
+        },
+    }
+
+
+@implements("COM-2974")
+def _impact_report_schema() -> dict:
+    return {
+        "name": "impact_report",
+        "description": (
+            "[Code] Report model elements whose code changed between a git "
+            "revision (default HEAD) and the working tree, resolved by "
+            "@implements markers, symbol anchors, code_locations, and "
+            "provenance, indicating whether each element changed too."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_PROJECT_PATH_SCHEMA,
+                "since": {
+                    "type": "string",
+                    "description": (
+                        "Git revision ref to compare the working tree against "
+                        "(default: HEAD)."
+                    ),
+                },
+            },
+            "required": ["project_path"],
+        },
+    }
+
+
+@implements("COM-3066")
+def _duplication_scan_schema() -> dict:
+    return {
+        "name": "duplication_scan",
+        "description": (
+            "[Code] Scan the project codebase and active model elements for "
+            "copied code blocks, duplicate model rules, and conflicts; "
+            "idempotently upsert findings and record a metrics snapshot."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_PROJECT_PATH_SCHEMA,
+                "min_lines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": (
+                        "Minimum significant lines per copied code block (default: 8)."
+                    ),
+                },
+                "code_dir": {
+                    "type": "string",
+                    "description": (
+                        "Optional code directory to scan (default: project_path)."
+                    ),
+                },
+            },
+            "required": ["project_path"],
+        },
+    }
+
+
+@implements("CON-215")
+def _duplication_report_schema() -> dict:
+    return {
+        "name": "duplication_report",
+        "description": (
+            "[Code] Read-only duplication report returning project-level and "
+            "per-module duplication metrics (copy share, multi-place rule count, "
+            "conflict count), structured duplication groups, metrics history, "
+            "and formatted text report."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_PROJECT_PATH_SCHEMA,
+                "module_id": {
+                    "type": "string",
+                    "description": "Optional module ID filter (default: all modules).",
+                },
             },
             "required": ["project_path"],
         },
@@ -434,6 +530,18 @@ def _summarize_runtime_schema() -> dict:
     return summarize_runtime_schema()
 
 
+def _query_slowest_operations_schema() -> dict:
+    from src.mcp.runtime_tools import query_slowest_operations_schema
+
+    return query_slowest_operations_schema()
+
+
+def _query_overlap_schema() -> dict:
+    from src.mcp.runtime_tools import query_overlap_schema
+
+    return query_overlap_schema()
+
+
 def _set_trace_schema() -> dict:
     from src.mcp.runtime_tools import set_trace_schema
 
@@ -597,6 +705,9 @@ def build_mcp_handler_schemas(
         _git_history_schema(),
         _git_diff_schema(),
         _git_branches_schema(),
+        _impact_report_schema(),
+        _duplication_scan_schema(),
+        _duplication_report_schema(),
         _get_file_tree_schema(),
         _generate_diagram_schema(),
         _is_run_active_schema(),
@@ -625,6 +736,8 @@ def build_mcp_handler_schemas(
         _delivery_board_schema(),
         _query_runtime_schema(),
         _summarize_runtime_schema(),
+        _query_slowest_operations_schema(),
+        _query_overlap_schema(),
         *_PROFILE_TOOL_SCHEMAS.values(),
         _trace_run_schema(),
         _run_transcript_get_schema(),

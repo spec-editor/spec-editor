@@ -10,7 +10,9 @@ def _native_journal_iter(reader, **filters):
     return iter_events(reader, **filters)
 
 
+import copy
 import logging
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -122,7 +124,7 @@ class ElementTypeDef(BaseModel):
         return "parent" in self.model_fields_set
 
 
-@implements("FIE-011")
+@implements("FIE-011", "COM-3048", "COM-3048.declare_required_cross_aspect_links")
 class RelationshipTypeDef(BaseModel):
     """Definition of a relationship type between elements."""
 
@@ -145,6 +147,15 @@ class RelationshipTypeDef(BaseModel):
             "least one relationship of this type before an AnalysisDoc "
             "change to it is accepted. False (the default) means the "
             "methodology does not mandate this link."
+        ),
+    )
+    accepts_code_binding: bool = Field(
+        default=False,
+        description=(
+            "COM-3048 / REQ-015: whether an @implements code binding "
+            "(src/code_index/bindings.py) is accepted in place of an "
+            "explicit relationship of this type when code is the natural "
+            "target for the source aspect."
         ),
     )
 
@@ -582,7 +593,7 @@ class PlanLifecycleDef(BaseModel):
         return self
 
 
-@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005")
+@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005", "COM-3026")
 class Methodology(BaseModel):
     """Methodology — full description of the requirements structure."""
 
@@ -609,6 +620,14 @@ class Methodology(BaseModel):
         description=(
             "@implements COM-1156.declare_kpi_templates — starting `kpi` "
             "elements per aspect, proposed at project init."
+        ),
+    )
+    check_templates: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description=(
+            "Architecture check templates for common ecosystems, each defining "
+            "a deterministic check command producing an exit code and JSON list "
+            "of {file, line, rule} violations."
         ),
     )
     common_attributes: list[AttributeDef] = Field(
@@ -792,13 +811,339 @@ class Methodology(BaseModel):
                 )
         return self
 
+    @implements("COM-3026", "COM-3026.load_check_templates")
+    def load_check_templates(self) -> list[dict[str, Any]]:
+        """Return validated architecture check templates shipped in this methodology."""
+        templates: list[dict[str, Any]] = []
+        for raw in self.check_templates:
+            if not isinstance(raw, dict):
+                raise ValueError("Each check_templates entry must be a mapping")
+            entry = copy.deepcopy(raw)
+            name = str(entry.get("name") or entry.get("id") or "").strip()
+            tool = str(entry.get("tool") or "").strip()
+            command = str(entry.get("command") or "").strip()
+            if not name:
+                raise ValueError(
+                    "Architecture check template must declare a non-empty 'name'"
+                )
+            if not tool:
+                raise ValueError(
+                    f"Architecture check template '{name}' must declare a non-empty 'tool'"
+                )
+            if not command:
+                raise ValueError(
+                    f"Architecture check template '{name}' must declare a non-empty 'command'"
+                )
+            output_format = entry.get("output_format")
+            if isinstance(output_format, dict):
+                fields = set(output_format.get("fields") or ())
+                if not {"file", "line", "rule"}.issubset(fields):
+                    raise ValueError(
+                        f"Architecture check template '{name}' output_format.fields "
+                        "must include {'file', 'line', 'rule'}"
+                    )
+            templates.append(entry)
+        return templates
+
 
 # ------------------------------------------------------------------
 # Loading and helper functions
 # ------------------------------------------------------------------
 
+_HUMAN_TEXT_FIELDS: frozenset[str] = frozenset(
+    {"title", "description", "label", "when_absent"}
+)
 
-@implements("COM-3005")
+
+def _is_language_layer(data: Any) -> bool:
+    """True when ``data`` is a path-keyed language text layer rather than a full methodology."""
+    if not isinstance(data, dict) or "aspects" in data:
+        return False
+    if isinstance(data.get("texts"), dict) or isinstance(data.get("base"), str):
+        return True
+    if (
+        "name" not in data
+        and data
+        and all(
+            isinstance(k, str)
+            and (k == "language" or k.rsplit(".", 1)[-1] in _HUMAN_TEXT_FIELDS)
+            for k in data
+        )
+    ):
+        return True
+    return False
+
+
+def _resolve_language_base_path(path: Path, layer_data: dict[str, Any]) -> Path:
+    """Locate the single base structure file for a language layer."""
+    from src.config._data_path import data_path
+    from src.config.languages import SUPPORTED_LANGUAGES
+
+    base_ref = layer_data.get("base")
+    if isinstance(base_ref, str) and base_ref.strip():
+        ref = base_ref.strip()
+        for root in (path.parent, data_path("methodologies")):
+            candidate = root / ref
+            if candidate.is_file():
+                return candidate
+            if not ref.endswith(".yaml"):
+                alt = root / f"{ref}.yaml"
+                if alt.is_file():
+                    return alt
+        raise FileNotFoundError(
+            f"Base methodology file not found for language layer {path}: {path.parent / ref}"
+        )
+
+    base_stem, sep, lang = path.stem.rpartition("-")
+    if sep and base_stem and lang in SUPPORTED_LANGUAGES and lang != "en":
+        for root in (path.parent, data_path("methodologies")):
+            candidate = root / f"{base_stem}.yaml"
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(
+            f"Base methodology file not found for language layer {path}: {path.parent / f'{base_stem}.yaml'}"
+        )
+
+    raise ValueError(
+        f"Language layer {path} must declare 'base' or follow '<base>-<lang>.yaml' naming"
+    )
+
+
+def _apply_text_path(root: dict[str, Any], dotted_path: str, value: str) -> bool:
+    """Overlay one path-keyed human text onto ``root`` in place."""
+    parts = dotted_path.split(".")
+    leaf = parts[-1]
+    if leaf not in _HUMAN_TEXT_FIELDS:
+        raise ValueError(
+            f"Language layer path '{dotted_path}' targets non-text field '{leaf}'"
+        )
+
+    current: Any = root
+    for segment in parts[:-1]:
+        if isinstance(current, dict):
+            if segment not in current:
+                return False
+            current = current[segment]
+        elif isinstance(current, list):
+            match = None
+            for item in current:
+                if isinstance(item, dict) and (
+                    item.get("name") == segment or item.get("id") == segment
+                ):
+                    match = item
+                    break
+            if match is None:
+                return False
+            current = match
+        else:
+            return False
+
+    if isinstance(current, dict):
+        current[leaf] = value
+        return True
+    return False
+
+
+@implements("COM-3042", "COM-3042.merge_language_layer")
+def merge_language_layer(
+    base_data: dict[str, Any], layer_data: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge path-keyed human texts from ``layer_data`` onto ``base_data``.
+
+    Returns a deep copy of ``base_data`` with every present text path
+    overridden by ``layer_data``. Any text omitted from ``layer_data`` retains
+    its English value from ``base_data``. Structural fields cannot be modified.
+    """
+    if not isinstance(base_data, dict):
+        raise ValueError("Base methodology data must be a mapping")
+    if not isinstance(layer_data, dict):
+        raise ValueError("Language layer data must be a mapping")
+
+    merged = copy.deepcopy(base_data)
+
+    raw_texts = layer_data.get("texts")
+    if raw_texts is not None:
+        if not isinstance(raw_texts, dict):
+            raise ValueError("Language layer 'texts' must be a mapping")
+        texts = raw_texts
+    else:
+        texts = {k: v for k, v in layer_data.items() if k not in ("base", "language")}
+
+    for path_key, text_val in texts.items():
+        if text_val is None:
+            continue
+        if not isinstance(path_key, str) or not path_key.strip():
+            raise ValueError(f"Invalid language layer path key: {path_key!r}")
+        if not isinstance(text_val, str):
+            raise ValueError(
+                f"Language layer text at '{path_key}' must be a string, got {type(text_val).__name__}"
+            )
+        _apply_text_path(merged, path_key, text_val)
+
+    language = layer_data.get("language")
+    if isinstance(language, str):
+        lang_code = language.strip().lower()
+        if lang_code and lang_code != "en":
+            tags = merged.get("tags")
+            if isinstance(tags, list):
+                if lang_code not in tags:
+                    tags.append(lang_code)
+            elif tags is None:
+                merged["tags"] = [lang_code]
+
+    return merged
+
+
+def _resolve_and_merge_layer(path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the base methodology file for a language layer and merge texts."""
+    from src.config.languages import SUPPORTED_LANGUAGES
+
+    base_path = _resolve_language_base_path(path, data)
+    with open(base_path, encoding="utf-8") as bf:
+        base_data = yaml.load(bf, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if not isinstance(base_data, dict):
+        raise ValueError(f"Base methodology file is empty or malformed: {base_path}")
+    if _is_language_layer(base_data):
+        raise ValueError(
+            f"Base methodology file cannot be a language layer: {base_path}"
+        )
+    effective_layer = data
+    if "language" not in data:
+        _, sep, lang = path.stem.rpartition("-")
+        if sep and lang in SUPPORTED_LANGUAGES and lang != "en":
+            effective_layer = {**data, "language": lang}
+    return merge_language_layer(base_data, effective_layer)
+
+
+def _record_key(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return None
+    for field in ("name", "id"):
+        val = item.get(field)
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
+def _extract_language_texts(
+    base: Any, translated: Any, path: str = ""
+) -> dict[str, str]:
+    """Extract path-keyed human texts from ``translated`` that differ from ``base``."""
+    texts: dict[str, str] = {}
+    if isinstance(base, dict) and isinstance(translated, dict):
+        for key, base_val in base.items():
+            if key not in translated:
+                continue
+            tr_val = translated[key]
+            full_path = f"{path}.{key}" if path else str(key)
+            if key in _HUMAN_TEXT_FIELDS:
+                if isinstance(tr_val, str) and tr_val != base_val:
+                    texts[full_path] = tr_val
+            else:
+                texts.update(_extract_language_texts(base_val, tr_val, full_path))
+    elif isinstance(base, list) and isinstance(translated, list):
+        if base and all(_record_key(item) is not None for item in base):
+            tr_by_key = {
+                k: item for item in translated if (k := _record_key(item)) is not None
+            }
+            for base_item in base:
+                item_key = _record_key(base_item)
+                if item_key is not None and item_key in tr_by_key:
+                    texts.update(
+                        _extract_language_texts(
+                            base_item,
+                            tr_by_key[item_key],
+                            f"{path}.{item_key}" if path else item_key,
+                        )
+                    )
+    return texts
+
+
+def _normalize_methodology_dump(obj: Any) -> Any:
+    """Normalize named record lists to mappings for order-independent comparison."""
+    if isinstance(obj, dict):
+        return {k: _normalize_methodology_dump(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        if obj and all(_record_key(item) is not None for item in obj):
+            return {
+                _record_key(item): _normalize_methodology_dump(item) for item in obj
+            }
+        return [_normalize_methodology_dump(item) for item in obj]
+    return obj
+
+
+@implements("COM-3043", "COM-3043.migrate_methodology_translations")
+def migrate_methodology_translations(methodologies_dir: Path) -> list[Path]:
+    """Convert the nine bundled waterfall translations into path-keyed text layers.
+
+    For each non-English language in ``SUPPORTED_LANGUAGES`` (named by
+    ``methodology_filename``), extracts all human text fields differing from
+    the English base file, writes a path-keyed language layer, and verifies
+    that ``load_methodology`` on the migrated file equals the pre-migration
+    methodology. Restores the original file and raises ``ValueError`` if
+    equivalence fails.
+    """
+    from src.config.languages import SUPPORTED_LANGUAGES, methodology_filename
+
+    base_name = methodology_filename("en")
+    base_path = methodologies_dir / base_name
+    if not base_path.is_file():
+        raise FileNotFoundError(f"Base methodology file not found: {base_path}")
+    with open(base_path, encoding="utf-8") as f:
+        base_raw = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if not isinstance(base_raw, dict) or _is_language_layer(base_raw):
+        raise ValueError(f"Base methodology file is malformed: {base_path}")
+
+    migrated: list[Path] = []
+    for lang in SUPPORTED_LANGUAGES:
+        if lang == "en":
+            continue
+        lang_path = methodologies_dir / methodology_filename(lang)
+        if not lang_path.is_file():
+            raise FileNotFoundError(
+                f"Translation methodology file not found: {lang_path}"
+            )
+        original_bytes = lang_path.read_bytes()
+        tr_raw = yaml.load(
+            original_bytes.decode("utf-8"),
+            Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader),
+        )
+        if not isinstance(tr_raw, dict):
+            raise ValueError(f"Translation file is empty or malformed: {lang_path}")
+        if _is_language_layer(tr_raw):
+            continue
+
+        before = load_methodology(lang_path)
+        texts = _extract_language_texts(base_raw, tr_raw)
+        layer: dict[str, Any] = {
+            "base": base_name,
+            "language": lang,
+            "texts": texts,
+        }
+        layer_yaml = yaml.safe_dump(
+            layer,
+            allow_unicode=True,
+            sort_keys=False,
+            width=120,
+        )
+        lang_path.write_text(layer_yaml, encoding="utf-8")
+        try:
+            after = load_methodology(lang_path)
+            if _normalize_methodology_dump(
+                before.model_dump()
+            ) != _normalize_methodology_dump(after.model_dump()):
+                raise ValueError(
+                    f"Migrated methodology {lang_path.name} does not match pre-migration load"
+                )
+        except Exception:
+            lang_path.write_bytes(original_bytes)
+            raise
+        migrated.append(lang_path)
+
+    return migrated
+
+
+@implements("COM-3005", "COM-3042")
 def load_methodology(path: Path) -> Methodology:
     """Load methodology from a YAML file.
 
@@ -815,6 +1160,9 @@ def load_methodology(path: Path) -> Methodology:
 
     if data is None:
         raise ValueError(f"Methodology file is empty: {path}")
+
+    if _is_language_layer(data):
+        data = _resolve_and_merge_layer(path, data)
 
     # Coerce version to string (YAML parses "1.0" as float, but model expects str)
     if "version" in data and not isinstance(data["version"], str):
@@ -849,6 +1197,8 @@ def load_methodology(path: Path) -> Methodology:
     # e.g. future partials) to avoid loading _kernel.yaml re-entrantly.
     if not is_kernel:
         add_missing_kernel_items(methodology, path)
+        declare_source_kind(methodology)
+        declare_milestone_type(methodology)
         if methodology.plan_lifecycle is not None:
             methodology.plan_lifecycle.validate_integrity()
         report_missing_kernel_item(methodology, path, check_kernel(methodology))
@@ -953,11 +1303,27 @@ def add_missing_kernel_items(
                         added.append(
                             (k_aspect.name, f"attribute:{et.name}.{attr.name}")
                         )
-                    elif (
-                        attr_by_name[attr.name].when_absent is None
-                        and attr.when_absent is not None
-                    ):
-                        attr_by_name[attr.name].when_absent = attr.when_absent
+                    else:
+                        existing_attr = attr_by_name[attr.name]
+                        if (
+                            existing_attr.when_absent is None
+                            and attr.when_absent is not None
+                        ):
+                            existing_attr.when_absent = attr.when_absent
+                        if attr.values:
+                            if not existing_attr.values:
+                                existing_attr.values = list(attr.values)
+                            else:
+                                missing_vals = [
+                                    v
+                                    for v in attr.values
+                                    if v not in existing_attr.values
+                                ]
+                                if missing_vals:
+                                    existing_attr.values = [
+                                        *existing_attr.values,
+                                        *missing_vals,
+                                    ]
         rts = {rt.name for rt in aspect.relationship_types}
         for rt in k_aspect.relationship_types:
             if rt.name not in rts:
@@ -992,10 +1358,22 @@ def add_missing_kernel_items(
 
 def _read_raw_methodology(path: Path) -> dict[str, Any]:
     with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+        data = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     if not isinstance(data, dict):
         raise ValueError(f"Methodology file is empty or malformed: {path}")
+    if _is_language_layer(data):
+        return _resolve_and_merge_layer(path, data)
     return data
+
+
+def _read_template_text(path: Path) -> str:
+    """Read a methodology template as full YAML text, materializing language layers."""
+    text = path.read_text(encoding="utf-8")
+    parsed = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if _is_language_layer(parsed):
+        merged = _resolve_and_merge_layer(path, parsed)
+        return yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
+    return text
 
 
 def _template_for(
@@ -1062,7 +1440,7 @@ def upgrade_project_methodology(
     target = project_path / "methodology.yaml"
     project_raw = _read_raw_methodology(target)
     template_path = _template_for(project_raw, templates_dir, language)
-    template_text = template_path.read_text(encoding="utf-8")
+    template_text = _read_template_text(template_path)
     project_text = target.read_bytes().decode("utf-8")
     template_root = yaml.compose(template_text)
     project_root = yaml.compose(project_text)
@@ -1272,7 +1650,7 @@ def missing_reengineer_types(
     project_root = yaml.compose(
         (project_path / "methodology.yaml").read_text(encoding="utf-8")
     )
-    template_root = yaml.compose(template.read_text(encoding="utf-8"))
+    template_root = yaml.compose(_read_template_text(template))
     return [
         (a_name or "", _scalar(_node_get(x, "name")) or "")
         for kind in ("element_types", "relationship_types")
@@ -1494,6 +1872,9 @@ def _kernel_host_attrs(kernel: Methodology) -> set[str]:
 @implements(
     "REQ-488",
     "REQ-511",
+    "COM-3039",
+    "COM-3046",
+    "COM-3046.declare_source_kind",
     note="a name the placement reads must be declared with a stated absent-case meaning",
 )
 def check_kernel(methodology: Methodology) -> list[str]:
@@ -1562,7 +1943,440 @@ def check_kernel(methodology: Methodology) -> list[str]:
                     "is missing"
                 )
 
+    source_et = get_element_type(methodology, SOURCE_ASPECT, SOURCE_ELEMENT_TYPE)
+    if source_et is not None:
+        s_attrs = {a.name: a for a in source_et.attributes}
+        s_kind_attr = s_attrs.get("kind")
+        if s_kind_attr is None:
+            missing.append(
+                f"aspect '{SOURCE_ASPECT}': element_type '{SOURCE_ELEMENT_TYPE}' attribute 'kind' is missing"
+            )
+        else:
+            declared_source_kinds = set(s_kind_attr.values or ())
+            missing_source_kinds = [
+                k for k in SOURCE_KINDS if k not in declared_source_kinds
+            ]
+            if missing_source_kinds:
+                missing.append(
+                    f"aspect '{SOURCE_ASPECT}': element_type '{SOURCE_ELEMENT_TYPE}' attribute 'kind' is missing values {missing_source_kinds}"
+                )
+
+    milestone_et = get_element_type(
+        methodology, MILESTONE_ASPECT, MILESTONE_ELEMENT_TYPE
+    )
+    if milestone_et is not None:
+        m_attrs = {a.name: a for a in milestone_et.attributes}
+        kind_attr = m_attrs.get("kind")
+        if kind_attr is None:
+            missing.append(
+                f"aspect '{MILESTONE_ASPECT}': element_type '{MILESTONE_ELEMENT_TYPE}' attribute 'kind' is missing"
+            )
+        else:
+            if not kind_attr.required:
+                missing.append(
+                    f"aspect '{MILESTONE_ASPECT}': element_type '{MILESTONE_ELEMENT_TYPE}' attribute 'kind' must be required"
+                )
+            declared_kinds = set(kind_attr.values or ())
+            missing_kinds = [k for k in MILESTONE_KINDS if k not in declared_kinds]
+            if missing_kinds:
+                missing.append(
+                    f"aspect '{MILESTONE_ASPECT}': element_type '{MILESTONE_ELEMENT_TYPE}' attribute 'kind' is missing values {missing_kinds}"
+                )
+        if "target" not in m_attrs:
+            missing.append(
+                f"aspect '{MILESTONE_ASPECT}': element_type '{MILESTONE_ELEMENT_TYPE}' attribute 'target' is missing"
+            )
+
     return missing
+
+
+SOURCE_ASPECT = "sources"
+SOURCE_ELEMENT_TYPE = "source"
+SOURCE_KINDS: tuple[str, ...] = ("feature", "bug", "technical", "check")
+
+
+@implements("COM-3046", "COM-3046.declare_source_kind")
+def declare_source_kind(methodology: Methodology) -> Methodology:
+    """Ensure `methodology` declares `kind` with allowed values on `sources.source`.
+
+    Idempotent: preserves existing declarations and completes any missing
+    allowed values (`feature`, `bug`, `technical`, `check`).
+    """
+    sources = get_aspect(methodology, SOURCE_ASPECT)
+    if sources is None:
+        sources = AspectDef(
+            name=SOURCE_ASPECT,
+            title="Source Requirements",
+            description="Original requirements and traceability anchors.",
+        )
+        methodology.aspects.append(sources)
+
+    existing_et = next(
+        (et for et in sources.element_types if et.name == SOURCE_ELEMENT_TYPE),
+        None,
+    )
+    kind_def = AttributeDef(
+        name="kind",
+        type="string",
+        values=list(SOURCE_KINDS),
+        title="Source kind: feature, bug, technical or check",
+    )
+    if existing_et is None:
+        sources.element_types.append(
+            ElementTypeDef(
+                name=SOURCE_ELEMENT_TYPE,
+                title="Source Requirement",
+                parent=None,
+                attributes=[kind_def],
+            )
+        )
+    else:
+        existing_kind = next(
+            (a for a in existing_et.attributes if a.name == "kind"),
+            None,
+        )
+        if existing_kind is None:
+            existing_et.attributes.append(kind_def)
+        elif not existing_kind.values:
+            existing_kind.values = list(SOURCE_KINDS)
+        else:
+            missing_vals = [k for k in SOURCE_KINDS if k not in existing_kind.values]
+            if missing_vals:
+                existing_kind.values = [*existing_kind.values, *missing_vals]
+
+    return methodology
+
+
+MILESTONE_ASPECT = "sources"
+MILESTONE_ELEMENT_TYPE = "milestone"
+MILESTONE_INCLUDES_REL = "includes"
+MILESTONE_KINDS: tuple[str, ...] = ("release", "beta", "demo", "checkpoint")
+MILESTONE_DEFAULT_TARGET_ASPECTS: tuple[str, ...] = (
+    "sources",
+    "modules",
+    "user_scenarios",
+    "user_interface",
+    "data_entities",
+    "non_functional",
+    "implementation",
+    "metrics",
+)
+RELEASE_2_0_MILESTONE_ID = "M-2.0"
+RELEASE_2_0_SCOPE: dict[str, tuple[str, ...]] = {
+    "full_test_suite": ("REQ-294",),
+    "screencasts_and_gallery": ("REQ-284", "REQ-285", "REQ-201", "REQ-286"),
+    "native_core_benchmark": ("COM-2000",),
+    "vscode_extension": ("COM-2021", "COM-2022", "COM-2024", "COM-2026"),
+    "final_checks": ("COM-2054", "COM-642", "COM-2025"),
+}
+
+
+@implements("COM-3039")
+class MilestoneGateResult(BaseModel):
+    """Outcome of evaluating a milestone's acceptance gate."""
+
+    milestone_id: str
+    passed: bool
+    included_total: int
+    confirmed_ids: list[str] = Field(default_factory=list)
+    unconfirmed_ids: list[str] = Field(default_factory=list)
+    missing_ids: list[str] = Field(default_factory=list)
+    own_checks_passed: bool = True
+    failed_checks: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+
+
+def _milestone_attributes() -> list[AttributeDef]:
+    return [
+        AttributeDef(
+            name="kind",
+            type="string",
+            required=True,
+            values=list(MILESTONE_KINDS),
+            title="Milestone kind: release, beta, demo or checkpoint",
+        ),
+        AttributeDef(
+            name="target",
+            type="string",
+            title="Target date or condition for the milestone",
+        ),
+        AttributeDef(
+            name="acceptance",
+            type="list",
+            title="Milestone acceptance checks that must pass for its gate",
+        ),
+    ]
+
+
+@implements("COM-3039", "COM-3039.declare_milestone_type")
+def declare_milestone_type(methodology: Methodology) -> Methodology:
+    """Ensure `methodology` declares the `milestone` type and `includes` link in `sources`.
+
+    Idempotent: preserves existing declarations and completes any missing
+    milestone attributes (`kind`, `target`, `acceptance`), the `includes`
+    relationship type, and `requirement_form.allowed_parents["sources.milestone"]`.
+    """
+    sources = get_aspect(methodology, MILESTONE_ASPECT)
+    if sources is None:
+        sources = AspectDef(
+            name=MILESTONE_ASPECT,
+            title="Source Requirements",
+            description="Original requirements and milestone scope anchors.",
+        )
+        methodology.aspects.append(sources)
+
+    existing_et = next(
+        (et for et in sources.element_types if et.name == MILESTONE_ELEMENT_TYPE),
+        None,
+    )
+    if existing_et is None:
+        sources.element_types.append(
+            ElementTypeDef(
+                name=MILESTONE_ELEMENT_TYPE,
+                title="Milestone",
+                parent=None,
+                attributes=_milestone_attributes(),
+            )
+        )
+    else:
+        existing_attrs = {a.name: a for a in existing_et.attributes}
+        for attr in _milestone_attributes():
+            if attr.name not in existing_attrs:
+                existing_et.attributes.append(attr)
+            elif attr.name == "kind":
+                existing_kind = existing_attrs["kind"]
+                existing_kind.required = True
+                if not existing_kind.values:
+                    existing_kind.values = list(MILESTONE_KINDS)
+
+    target_aspects = list(MILESTONE_DEFAULT_TARGET_ASPECTS)
+    for asp in methodology.aspects:
+        if asp.name not in target_aspects:
+            target_aspects.append(asp.name)
+
+    if not any(rt.name == MILESTONE_INCLUDES_REL for rt in sources.relationship_types):
+        sources.relationship_types.append(
+            RelationshipTypeDef(
+                name=MILESTONE_INCLUDES_REL,
+                title="Milestone includes an element required for its scope (COM-3039)",
+                source_aspects=[MILESTONE_ASPECT],
+                target_aspects=target_aspects,
+                cardinality="many-to-many",
+            )
+        )
+
+    if methodology.requirement_form is not None:
+        key = qualified_type(MILESTONE_ASPECT, MILESTONE_ELEMENT_TYPE)
+        if key not in methodology.requirement_form.allowed_parents:
+            methodology.requirement_form.allowed_parents[key] = []
+
+    return methodology
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _extract_milestone_includes(milestone: Any) -> list[str]:
+    rels = _field(milestone, "relationships") or {}
+    entries = rels.get(MILESTONE_INCLUDES_REL, []) if isinstance(rels, Mapping) else []
+    targets: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            target = entry
+        elif isinstance(entry, Mapping):
+            target = str(entry.get("target") or "")
+        else:
+            target = str(getattr(entry, "target", "") or "")
+        if target and target not in seen:
+            seen.add(target)
+            targets.append(target)
+    return targets
+
+
+def _build_element_lookup(
+    elements: Mapping[str, Any] | Iterable[Any] | Any,
+) -> tuple[Mapping[str, Any] | None, Any | None]:
+    if isinstance(elements, Mapping):
+        return elements, None
+    if hasattr(elements, "read_element") and callable(elements.read_element):
+        return None, elements
+    if isinstance(elements, Iterable):
+        lookup: dict[str, Any] = {}
+        for el in elements:
+            el_id = str(_field(el, "id", "") or "")
+            if el_id:
+                lookup[el_id] = el
+        return lookup, None
+    return {}, None
+
+
+def _element_status_value(element: Any) -> str:
+    raw = _field(element, "status", "")
+    if hasattr(raw, "value"):
+        return str(raw.value)
+    return str(raw)
+
+
+def _evaluate_own_checks(
+    milestone: Any,
+    own_checks_passed: bool | Mapping[str, bool] | None,
+) -> tuple[bool, list[str]]:
+    attrs = _field(milestone, "attributes") or {}
+    raw_criteria = attrs.get("acceptance") if isinstance(attrs, Mapping) else None
+    criteria = list(raw_criteria) if isinstance(raw_criteria, list) else []
+    declared_ids = [
+        str(c.get("id") or f"AC-{idx}") if isinstance(c, Mapping) else f"AC-{idx}"
+        for idx, c in enumerate(criteria, start=1)
+    ]
+
+    if isinstance(own_checks_passed, bool):
+        if own_checks_passed:
+            return True, []
+        return False, declared_ids or ["acceptance"]
+
+    if isinstance(own_checks_passed, Mapping):
+        failed: list[str] = []
+        for cid in declared_ids:
+            if not bool(own_checks_passed.get(cid, False)):
+                failed.append(cid)
+        for cid, ok in own_checks_passed.items():
+            key = str(cid)
+            if not bool(ok) and key not in failed:
+                failed.append(key)
+        return (len(failed) == 0), failed
+
+    if not criteria:
+        return True, []
+
+    failed = []
+    for cid, entry in zip(declared_ids, criteria):
+        if isinstance(entry, Mapping):
+            passed_flag = entry.get("passed")
+            status_val = str(entry.get("status") or "").lower()
+            if passed_flag is True or status_val == "passed":
+                continue
+        failed.append(cid)
+    return (len(failed) == 0), failed
+
+
+@implements("COM-3039", "COM-3039.evaluate_milestone_gate")
+def evaluate_milestone_gate(
+    milestone: Any,
+    elements: Mapping[str, Any] | Iterable[Any] | Any,
+    *,
+    own_checks_passed: bool | Mapping[str, bool] | None = None,
+) -> MilestoneGateResult:
+    """Evaluate a milestone's acceptance gate.
+
+    Passes only when `milestone` is a milestone element, every element linked
+    via `includes` exists and has status `confirmed`, and the milestone's own
+    acceptance checks have passed.
+    """
+    milestone_id = str(_field(milestone, "id", "") or "")
+    element_type = str(_field(milestone, "element_type", "") or "")
+    reasons: list[str] = []
+
+    if element_type != MILESTONE_ELEMENT_TYPE:
+        reasons.append(
+            f"element '{milestone_id}' has type '{element_type}', expected '{MILESTONE_ELEMENT_TYPE}'"
+        )
+
+    included_ids = _extract_milestone_includes(milestone)
+    lookup, storage = _build_element_lookup(elements)
+
+    confirmed_ids: list[str] = []
+    unconfirmed_ids: list[str] = []
+    missing_ids: list[str] = []
+
+    for target_id in included_ids:
+        if lookup is not None:
+            target = lookup.get(target_id)
+        elif storage is not None:
+            try:
+                target = storage.read_element(target_id)
+            except (KeyError, FileNotFoundError):
+                target = None
+        else:
+            target = None
+        if target is None:
+            missing_ids.append(target_id)
+            reasons.append(f"included element '{target_id}' is missing")
+            continue
+        status = _element_status_value(target)
+        if status == "confirmed":
+            confirmed_ids.append(target_id)
+        else:
+            unconfirmed_ids.append(target_id)
+            reasons.append(
+                f"included element '{target_id}' is '{status}', expected 'confirmed'"
+            )
+
+    own_ok, failed_checks = _evaluate_own_checks(milestone, own_checks_passed)
+    if not own_ok:
+        reasons.append(
+            f"milestone own acceptance checks failed: {', '.join(failed_checks)}"
+        )
+
+    return MilestoneGateResult(
+        milestone_id=milestone_id,
+        passed=len(reasons) == 0,
+        included_total=len(included_ids),
+        confirmed_ids=confirmed_ids,
+        unconfirmed_ids=unconfirmed_ids,
+        missing_ids=missing_ids,
+        own_checks_passed=own_ok,
+        failed_checks=failed_checks,
+        reasons=reasons,
+    )
+
+
+@implements("REQ-516")
+def build_release_2_0_milestone() -> Any:
+    """Build the canonical M-2.0 release milestone element holding release 2.0 scope."""
+    from src.storage.models import Element, ElementStatus, RelationshipEntry
+
+    included: list[RelationshipEntry] = [
+        RelationshipEntry(role=MILESTONE_INCLUDES_REL, target=eid)
+        for group_ids in RELEASE_2_0_SCOPE.values()
+        for eid in group_ids
+    ]
+    return Element(
+        id=RELEASE_2_0_MILESTONE_ID,
+        aspect=MILESTONE_ASPECT,
+        element_type=MILESTONE_ELEMENT_TYPE,
+        title="Release 2.0",
+        status=ElementStatus.REVIEWED,
+        attributes={
+            "kind": "release",
+            "target": "Release 2.0",
+        },
+        relationships={MILESTONE_INCLUDES_REL: included},
+        content=(
+            "Release 2.0 milestone scope covering the full test suite (REQ-294), "
+            "the two screencasts and the release gallery (REQ-284, REQ-285, REQ-201, REQ-286), "
+            "the native core benchmark (COM-2000), the VS Code extension "
+            "(COM-2021, COM-2022, COM-2024, COM-2026), and the final release checks "
+            "(COM-2054, COM-642, COM-2025)."
+        ),
+    )
+
+
+@implements("REQ-516")
+def ensure_release_2_0_milestone(storage: Any) -> Any:
+    """Return M-2.0 from `storage`, writing the canonical milestone if absent."""
+    try:
+        existing = storage.read_element(RELEASE_2_0_MILESTONE_ID)
+    except (KeyError, FileNotFoundError):
+        existing = None
+    if existing is not None:
+        return existing
+    milestone = build_release_2_0_milestone()
+    storage.write_element(milestone)
+    return milestone
 
 
 def load_kernel() -> Methodology | None:
@@ -1621,6 +2435,26 @@ def get_relationship_type(
             if rt.name == name:
                 return rt
     return None
+
+
+@implements("COM-3048", "COM-3048.declare_required_cross_aspect_links")
+def get_required_cross_aspect_relationships(
+    methodology: Methodology, aspect_name: str
+) -> list[RelationshipTypeDef]:
+    """Return required cross-aspect relationship types applicable to ``aspect_name``.
+
+    A relationship type applies when ``rt.required`` is True, ``aspect_name``
+    is in ``rt.source_aspects``, and ``rt.target_aspects`` includes at least
+    one aspect other than ``aspect_name``.
+    """
+    return [
+        rt
+        for aspect in methodology.aspects
+        for rt in aspect.relationship_types
+        if rt.required
+        and aspect_name in rt.source_aspects
+        and any(target != aspect_name for target in rt.target_aspects)
+    ]
 
 
 def get_root_types(methodology: Methodology) -> set[str]:

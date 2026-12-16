@@ -164,6 +164,9 @@ jobs:
     if: github.event.inputs.publish_vscode != 'false'
     runs-on: ubuntu-latest
     environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -179,7 +182,7 @@ jobs:
         run: |
           npm ci
           npm run build
-          npm install -g @vscode/vsce
+          npm install -g @vscode/vsce@latest
           vsce package --no-dependencies
       - name: Upload VSIX artifact
         uses: actions/upload-artifact@v4
@@ -192,11 +195,13 @@ jobs:
         env:
           VSCE_TOKEN: ${{ secrets.VSCE_TOKEN }}
         run: |
-          if [ -z "$VSCE_TOKEN" ]; then
-            echo "::warning::VSCE_TOKEN secret is not configured; skipping VSCode Marketplace publish"
-            exit 0
+          set -euo pipefail
+          VSIX="$(ls *.vsix | head -1)"
+          if [ -n "$VSCE_TOKEN" ]; then
+            vsce publish --packagePath "$VSIX" -p "$VSCE_TOKEN" --skip-duplicate
+          else
+            vsce publish --packagePath "$VSIX" --oidc --skip-duplicate
           fi
-          npx @vscode/vsce publish --packagePath $(ls *.vsix | head -1) -p "$VSCE_TOKEN"
 
   # ===========================================================================
   # DeepSeek Harness Plugin (npm: dsh-plugin-spec-editor)

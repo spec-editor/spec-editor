@@ -143,6 +143,9 @@ implements_module(
     "COM-978",
     "COM-1596",
     "COM-3006",
+    "COM-3033",
+    "COM-3076",
+    "COM-3078",
     note="COM-2198 COM-2199; ).; @implements COM-2206: SOUL version belongs in config/version.; ). This is what fills the ``verify`` group of; ). Exactly one pair per pause.; ). Exactly one pair per trip.; ) — and every other; ):; ): per prefix, dirs removed and bytes freed.; ). ``routing/updated`` is also",
 )
 
@@ -170,6 +173,7 @@ KNOWN_KINDS: frozenset[str] = frozenset(
         "duty/heartbeat",
         "duty/finding",
         "duty/fault-resolved",
+        "duty/limit-reset",
         "duty/action-proposed",
         "duty/action",
         "duty/action-skipped",
@@ -226,6 +230,7 @@ KNOWN_KINDS: frozenset[str] = frozenset(
         "mechanism/finding",
         "prompt/assembled",
         "methodology/changed",
+        "duplication/metrics",
         # A kernel-mandatory item was added to a project methodology that
         # lacked it: methodology, aspect, item (
         "methodology/kernel-item-added",
@@ -762,6 +767,14 @@ KNOWN_KINDS: frozenset[str] = frozenset(
         # element/changed records the element_versions fold counted as
         # metadata, once per writer: payload {writer, count} (
         "journal/foreign-write",
+        # Anonymized unhandled error signature (exception_type, module, line, version).
+        "error/signature",
+        # First-run funnel lifecycle steps (COM-3076).
+        "funnel/init-completed",
+        "funnel/mcp-connected",
+        "funnel/pool-accepted",
+        "funnel/pool-refused",
+        "funnel/ui-view-opened",
     }
 )
 # Event kinds owned by a plugin (see docs/PLUGINS.md) are registered

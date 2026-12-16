@@ -5,6 +5,7 @@ import contextvars
 import inspect
 import json
 import os
+import re
 import threading
 import weakref
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from typing import Any
 
 from src.agents.evidence.ignored_paths import guard_code_index_handler
 from src.config.methodology import (
+    SOURCE_KINDS,
     AttributeDef,
     Methodology,
     get_aspect,
@@ -1762,6 +1764,76 @@ def _live_child_refusal(
     }
 
 
+_CHECK_SOURCE_TITLE_RE = re.compile(
+    r"^Confirmed source\b.+\bhas open elements?\b", re.IGNORECASE
+)
+_BUG_DETECTED_BY = frozenset({"loki", "file", "acceptance_test", "ops"})
+_CHECK_DETECTED_BY = frozenset(
+    {"consistency", "consistency_check", "check", "health_check"}
+)
+_CHECK_ACTOR_TOKENS = ("validator", "consistency", "check", "sweep")
+
+
+@implements("COM-3046", "COM-3046.default_source_kind")
+def default_source_kind(
+    *,
+    element_id: str = "",
+    title: str = "",
+    tags: list[str] | tuple[str, ...] | None = None,
+    attributes: dict[str, Any] | None = None,
+    actor: str | None = None,
+    from_actor: str | None = None,
+) -> str:
+    """Resolve the default ``kind`` for a newly filed source element.
+
+    Preserves an explicit valid ``kind`` if present. Otherwise defaults bug
+    filings to ``bug``, check/consistency filings to ``check``, sources filed
+    by the operator or by the system/agent to ``technical``, and remaining
+    owner-facing filings to ``feature``.
+    """
+    attrs = attributes if isinstance(attributes, dict) else {}
+    raw_kind = attrs.get("kind")
+    if isinstance(raw_kind, str):
+        normalized = raw_kind.strip().lower()
+        if normalized in SOURCE_KINDS:
+            return normalized
+
+    upper_id = (element_id or "").strip().upper()
+    tag_set = {str(t).strip().lower() for t in (tags or ()) if t}
+    detected_by = str(attrs.get("detected_by") or "").strip().lower()
+
+    if (
+        upper_id.startswith(("SRC-BUG", "SRC-BP-", "BUG-"))
+        or "-BUG-" in upper_id
+        or "bug" in tag_set
+        or detected_by in _BUG_DETECTED_BY
+    ):
+        return "bug"
+
+    effective_actor = (from_actor or actor or "").strip().lower()
+    if (
+        "check" in tag_set
+        or "consistency" in tag_set
+        or detected_by in _CHECK_DETECTED_BY
+        or (title and _CHECK_SOURCE_TITLE_RE.search(title.strip()))
+        or (
+            effective_actor
+            and effective_actor != "human:owner"
+            and any(tok in effective_actor for tok in _CHECK_ACTOR_TOKENS)
+        )
+    ):
+        return "check"
+
+    if (
+        "technical" in tag_set
+        or effective_actor in ("human:operator", "operator", "system")
+        or effective_actor.startswith(("system:", "agent:"))
+    ):
+        return "technical"
+
+    return "feature"
+
+
 @implements(
     "DSC-015",
     "ENT-006",
@@ -1784,6 +1856,8 @@ def _live_child_refusal(
     "COM-2458",
     "COM-2654",
     "COM-2967",
+    "COM-3046",
+    "COM-3046.default_source_kind",
     note="id generated from the type prefix, aspect and; evidence-based confidence, not the 1.0 default; typed storage refusals keep their type name",
 )
 async def write_element_tool(
@@ -2217,22 +2291,6 @@ async def write_element_tool(
                 prov_kwargs["confidence"] = provenance_confidence
             prov = Provenance(**prov_kwargs)
 
-        element = Element(
-            aspect=aspect,
-            element_type=element_type,
-            id=id,
-            title=title,
-            content=content,
-            parent=parent,
-            children=children or [],
-            relationships=rel_entries,
-            tags=tags or [],
-            status=ElementStatus(status),
-            provenance=prov,
-            derived_from=derived_from or [],
-            attributes=coerced_attributes,
-        )
-
         write_prov = status_provenance()
         if status and from_actor:
             # Actor claims on a status transition are validated: only an
@@ -2252,6 +2310,37 @@ async def write_element_tool(
                     ),
                 }
             write_prov["actor"] = from_actor
+
+        if (
+            aspect == "sources"
+            and element_type == "source"
+            and not is_update
+            and not coerced_attributes.get("kind")
+        ):
+            coerced_attributes["kind"] = default_source_kind(
+                element_id=id,
+                title=title,
+                tags=tags,
+                attributes=coerced_attributes,
+                actor=write_prov["actor"] or get_tool_caller(),
+                from_actor=from_actor,
+            )
+
+        element = Element(
+            aspect=aspect,
+            element_type=element_type,
+            id=id,
+            title=title,
+            content=content,
+            parent=parent,
+            children=children or [],
+            relationships=rel_entries,
+            tags=tags or [],
+            status=ElementStatus(status),
+            provenance=prov,
+            derived_from=derived_from or [],
+            attributes=coerced_attributes,
+        )
         if _batch_write_preflight.get():
             if (
                 is_update

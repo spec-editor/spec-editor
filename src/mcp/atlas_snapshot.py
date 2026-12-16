@@ -208,10 +208,10 @@ def emit_capture_info(started: float, locations: list[dict]) -> dict:
 @implements("COM-1522.build_snapshot_content", "COM-1585", "REQ-233")
 def build_snapshot_content(storage: Any, methodology: Any, project_path: Path) -> dict:
     """Build the HostSnapshot v2 dict of one consistent storage revision."""
-    revision = storage.current_revision()
+    revision = storage.model_revision()
     summaries = storage.list_all()
-    if storage.current_revision() != revision:  # a write raced the read
-        revision = storage.current_revision()
+    if storage.model_revision() != revision:  # a write raced the read
+        revision = storage.model_revision()
         summaries = storage.list_all()
     ids = {s.id for s in summaries}
     # The held code index may be cold (a one-off scan); it is not part of the measured build.
@@ -335,7 +335,7 @@ def snapshot_bytes(
 ) -> tuple[str, bytes]:
     """``(revision, gzip body)``, rebuilt only when the storage revision changed."""
     key = str(project_path)
-    revision = storage.current_revision()
+    revision = storage.model_revision()
     cached = _CACHE.get(key)
     if cached is not None and cached[0] == revision:
         return cached

@@ -171,6 +171,34 @@ def test_methodology_parity_ignores_only_translated_text_and_language_tags(tmp_p
     ]
 
 
+@verifies(
+    "COM-3043", note="methodology_differences validates text-layer paths and fields."
+)
+def test_methodology_parity_validates_text_layer(tmp_path):
+    """"""
+    en = tmp_path / "waterfall.yaml"
+    other = tmp_path / "waterfall-de.yaml"
+    en.write_text(
+        "name: waterfall\ndescription: Example\naspects:\n  - name: sources\n    title: Sources\n",
+        encoding="utf-8",
+    )
+    other.write_text(
+        "base: waterfall.yaml\nlanguage: de\ntexts:\n  description: Beispiel\n  aspects.sources.title: Quellen\n",
+        encoding="utf-8",
+    )
+    assert methodology_differences(en, other) == []
+
+    other.write_text(
+        "base: wrong.yaml\nlanguage: de\ntexts:\n  aspects.missing.title: X\n  aspects.sources.name: bad\n",
+        encoding="utf-8",
+    )
+    assert methodology_differences(en, other) == [
+        "value differs at base: expected 'waterfall.yaml', got 'wrong.yaml'",
+        "extra aspects.missing.title",
+        "non-text field at aspects.sources.name",
+    ]
+
+
 @pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)
 @verifies("COM-2321", note="each language's prompt drift names the nested key.")
 def test_prompt_parity_reports_nested_paths(tmp_path, lang):

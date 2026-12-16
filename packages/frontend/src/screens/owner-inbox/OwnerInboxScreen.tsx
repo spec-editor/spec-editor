@@ -4,6 +4,7 @@
  * @implements screen-owner-inbox
  * @implements WID-044
  * @implements WID-079
+ * @implements WID-164
  * @implements REQ-055
  * @implements CON-148
  * @implements REQ-406 — details dock beside the list through RightDetailPanel.
@@ -138,14 +139,72 @@ function formatRowWait(iso?: string, status?: string): string {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
+const PHONE_INBOX_MEDIA_QUERY = "(max-width: 650px)";
+
+/** @implements WID-164 — matches phone-width viewports (<= 650px) for single-column Owner Inbox. */
+function useIsPhoneViewport(): boolean {
+  const [isPhone, setIsPhone] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(PHONE_INBOX_MEDIA_QUERY);
+    const sync = () => setIsPhone(mql.matches);
+    sync();
+    mql.addEventListener?.("change", sync);
+    return () => mql.removeEventListener?.("change", sync);
+  }, []);
+
+  return isPhone;
+}
+
+/**
+ * @implements WID-164 — single-column phone-width Owner Inbox surface: shows
+ * either the open questions list or the full details of the selected question
+ * with its evidence links and desktop answer choices, with no overlapping panels.
+ */
+function PhoneInboxSurface({
+  detail,
+  onClose,
+  children,
+}: {
+  detail: ReactNode | null;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="owner-inbox-phone" data-spec-id="WID-164" data-testid="phone-inbox">
+      {detail ? (
+        <div className="owner-inbox-phone-detail" data-testid="phone-inbox-detail">
+          <div className="owner-inbox-phone-bar">
+            <button
+              type="button"
+              className="owner-inbox-phone-back"
+              data-testid="phone-inbox-back"
+              onClick={onClose}
+            >
+              ← Back to Inbox
+            </button>
+          </div>
+          {detail}
+        </div>
+      ) : (
+        children
+      )}
+    </div>
+  );
+}
+
 /** @implements WID-047 — adds the element link, plan and failed criteria read from the item's text. */
 function withRowParts(item: OwnerInboxItem, openElement: (id: string) => void): OwnerInboxItem {
   const parts = inboxRowParts(item.title ?? item.kind, item.text);
+  const primaryElementId = parts.elementId ?? item.elementIds?.[0];
   return {
     ...item,
-    element: parts.elementId
-      ? { label: parts.elementId, onOpen: () => openElement(parts.elementId as string) }
-      : undefined,
+    element:
+      item.element ??
+      (primaryElementId
+        ? { label: primaryElementId, onOpen: () => openElement(primaryElementId) }
+        : undefined),
     planId: parts.planId,
     failedCriteria: parts.failedCriteria,
   };
@@ -181,9 +240,11 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
     () => (showTeam && teamItems ? [...ownerItems, ...teamItems] : ownerItems),
     [showTeam, ownerItems, teamItems],
   );
+  const isPhone = useIsPhoneViewport();
   const [highlightedId, setHighlightedId] = useState<string | null>(initialSelectedId ?? null);
   const [panelItemId, setPanelItemId] = useState<string | null>(initialSelectedId ?? null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const pendingListFocusRef = useRef(false);
   const openElement = (id: string) => onOpenElement?.(id);
   const rawPanelItem = items.find((item) => item.id === panelItemId) ?? null;
   const panelItem: OwnerInboxItem | null = rawPanelItem && withRowParts(rawPanelItem, openElement);
@@ -258,153 +319,206 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
     setPanelItemId(id);
   };
 
+  // @implements WID-164 — close detail panel; on phone single-column layout,
+  // return to the list view and restore focus once the list mounts.
   const closePanel = () => {
     setPanelItemId(null);
-    listRef.current?.focus();
+    if (listRef.current) {
+      listRef.current.focus();
+    } else {
+      pendingListFocusRef.current = true;
+    }
   };
+
+  useEffect(() => {
+    if (panelItemId === null && pendingListFocusRef.current && listRef.current) {
+      pendingListFocusRef.current = false;
+      listRef.current.focus();
+    }
+  }, [panelItemId, isPhone]);
+
+  // @implements WID-164 — when an answered question leaves the open list on
+  // phone width, return from the single-column detail view to the open list.
+  useEffect(() => {
+    if (!isPhone || panelItemId === null) return;
+    if (!visibleItems.some((item) => item.id === panelItemId)) {
+      setPanelItemId(null);
+    }
+  }, [isPhone, panelItemId, visibleItems]);
+
+  const filterBar = (
+    <InboxFilterBar
+      filters={filters}
+      onChange={setFilters}
+      availableSources={availableSources}
+      visibleCount={visibleItems.length}
+      totalCount={items.length}
+      ownerCount={ownerCount}
+      teamCount={teamCount}
+      showTeam={showTeam}
+      onShowTeamChange={setShowTeam}
+    />
+  );
+
+  const listView = (
+    <div
+      ref={listRef}
+      data-spec-id="WID-044"
+      className="owner-inbox-screen-list"
+      role="listbox"
+      aria-label="Owner Inbox"
+      tabIndex={0}
+      onKeyDown={onListKeyDown}
+    >
+      {visibleItems.length === 0 ? (
+        <div className="owner-inbox-screen-empty">{uiText("inboxEmpty")}</div>
+      ) : (
+        visibleItems.map((item) => {
+          const parts = inboxRowParts(item.title ?? item.kind, item.text);
+          const rowElementIds = resolveRowElementColumn(item.elementIds, parts.elementId);
+          return (
+          <div
+            key={item.id}
+            data-spec-id="CON-083"
+            data-question-id={item.filterKind === "question" || item.filterKind === "answered-closed" ? item.id : undefined}
+            role="option"
+            aria-selected={item.id === highlightedId}
+            data-type={item.filterKind}
+            data-source={item.sourceKind}
+            data-audience={item.audience ?? "owner"}
+            className={
+              item.id === highlightedId
+                ? "owner-inbox-screen-row owner-inbox-screen-row-selected"
+                : "owner-inbox-screen-row"
+            }
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest("a, button, input, textarea, select")) return;
+              selectRow(item.id);
+            }}
+          >
+            <div className="owner-inbox-screen-row-main">
+              <span
+                className={
+                  item.filterKind
+                    ? `owner-inbox-screen-row-kind owner-inbox-screen-row-kind-${item.filterKind}`
+                    : "owner-inbox-screen-row-kind"
+                }
+                data-testid="inbox-row-kind"
+              >
+                {item.kind}
+              </span>
+              <span className="owner-inbox-screen-row-source">{item.sourceLabel ?? ""}</span>
+              {/* @implements COM-2575 — ids from the question context; a dash only when it names none. */}
+              <span className="owner-inbox-screen-row-elements" data-testid="inbox-row-element">
+                {rowElementIds.length === 0
+                  ? "—"
+                  : rowElementIds.map((id) => (
+                      <a
+                        key={id}
+                        className="owner-inbox-screen-row-element"
+                        href="#"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openElement(id);
+                        }}
+                      >
+                        {id}
+                      </a>
+                    ))}
+              </span>
+              <span className="owner-inbox-screen-row-id">{item.id}</span>
+              {parts.routing.length > 0 && (
+                <span className="owner-inbox-screen-row-chip" data-spec-id="CON-084">
+                  {parts.routing.map((t) => t.replace(/[:=]/g, " · ")).join(" · ")}
+                </span>
+              )}
+              <span
+                className="owner-inbox-screen-row-title owner-inbox-screen-row-text"
+                data-testid="inbox-row-summary"
+                title={parts.title}
+                style={isPhone ? undefined : { flex: "1 1 0", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                {linkedSummary(parts.title, openElement)}
+              </span>
+              <span className="owner-inbox-screen-row-status">{item.status}</span>
+              <span className="owner-inbox-screen-row-time" data-testid="inbox-row-date" data-spec-id="CON-148">{formatRowDate(item.timestamp)}</span>
+              <span className="owner-inbox-screen-row-wait" data-testid="inbox-row-wait" data-spec-id="CON-148">{formatRowWait(item.timestamp, item.status)}</span>
+              <span className="owner-inbox-screen-row-cost" data-testid="inbox-row-cost" data-spec-id="CON-148">{item.cost ?? "—"}</span>
+              <span className="owner-inbox-screen-row-feature" data-testid="inbox-row-feature" data-spec-id="CON-148">{item.feature ?? "—"}</span>
+              {item.actions && item.actions.length > 0 && item.id !== panelItemId && (
+                <InboxRowActions
+                  actions={item.actions}
+                  containerClassName="owner-inbox-screen-row-actions"
+                  actionClassName="owner-inbox-screen-row-action"
+                  stopPropagation
+                />
+              )}
+            </div>
+            {item.proposal && (
+              <div className="owner-inbox-screen-row-proposal" data-spec-id="CON-083" data-testid="inbox-proposal">
+                <span data-testid="inbox-proposal-actor">{item.proposal.actor ?? "agent:operator-on-duty"}</span>
+                {" proposes "}
+                <strong data-testid="inbox-proposal-answer">{item.proposal.answer}</strong>
+                {` (${item.proposal.class})`}
+                {!!item.proposal.evidence?.length && <ul data-testid="inbox-proposal-evidence">
+                  {(item.proposal.evidence ?? []).map((e, i) => (
+                    <li key={i}>{Object.values(e).join(" · ")}</li>
+                  ))}
+                </ul>}
+              </div>
+            )}
+            {item.actionForm && item.id !== panelItemId && (
+              <div className="owner-inbox-screen-row-form" onClick={(e) => e.stopPropagation()}>
+                {item.actionForm}
+              </div>
+            )}
+            {item.actionError && item.id !== panelItemId && (
+              <div className="owner-inbox-screen-row-error" role="alert">
+                ⚠️ {item.actionError}
+              </div>
+            )}
+          </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const detailsPanel = panelItem ? (
+    <InboxDetailsPanel
+      item={panelItem}
+      onClose={closePanel}
+      resolveId={(id) => (items.some((i) => i.id === id) ? () => selectRow(id) : resolveId?.(id) ?? null)}
+    />
+  ) : null;
+
+  if (isPhone) {
+    return (
+      <div
+        className={
+          panelItem
+            ? "owner-inbox-screen owner-inbox-screen--phone owner-inbox-screen--phone-detail"
+            : "owner-inbox-screen owner-inbox-screen--phone"
+        }
+        data-spec-id="SCR-019"
+      >
+        <PhoneInboxSurface detail={detailsPanel} onClose={closePanel}>
+          {filterBar}
+          {listView}
+          <InboxDetailsPanel item={null} onClose={closePanel} />
+        </PhoneInboxSurface>
+      </div>
+    );
+  }
 
   return (
     <div className="owner-inbox-screen" data-spec-id="SCR-019">
-      <InboxFilterBar
-        filters={filters}
-        onChange={setFilters}
-        availableSources={availableSources}
-        visibleCount={visibleItems.length}
-        totalCount={items.length}
-        ownerCount={ownerCount}
-        teamCount={teamCount}
-        showTeam={showTeam}
-        onShowTeamChange={setShowTeam}
-      />
-      <div
-        ref={listRef}
-        data-spec-id="WID-044"
-        className="owner-inbox-screen-list"
-        role="listbox"
-        aria-label="Owner Inbox"
-        tabIndex={0}
-        onKeyDown={onListKeyDown}
-      >
-        {visibleItems.length === 0 ? (
-          <div className="owner-inbox-screen-empty">{uiText("inboxEmpty")}</div>
-        ) : (
-          visibleItems.map((item) => {
-            const parts = inboxRowParts(item.title ?? item.kind, item.text);
-            const rowElementIds = resolveRowElementColumn(item.elementIds, parts.elementId);
-            return (
-            <div
-              key={item.id}
-              data-spec-id="CON-083"
-              data-question-id={item.filterKind === "question" || item.filterKind === "answered-closed" ? item.id : undefined}
-              role="option"
-              aria-selected={item.id === highlightedId}
-              data-type={item.filterKind}
-              data-source={item.sourceKind}
-              data-audience={item.audience ?? "owner"}
-              className={
-                item.id === highlightedId
-                  ? "owner-inbox-screen-row owner-inbox-screen-row-selected"
-                  : "owner-inbox-screen-row"
-              }
-              onClick={(e) => {
-                if ((e.target as HTMLElement).closest("a, button, input, textarea, select")) return;
-                selectRow(item.id);
-              }}
-            >
-              <div className="owner-inbox-screen-row-main">
-                <span
-                  className={
-                    item.filterKind
-                      ? `owner-inbox-screen-row-kind owner-inbox-screen-row-kind-${item.filterKind}`
-                      : "owner-inbox-screen-row-kind"
-                  }
-                  data-testid="inbox-row-kind"
-                >
-                  {item.kind}
-                </span>
-                <span className="owner-inbox-screen-row-source">{item.sourceLabel ?? ""}</span>
-                {/* @implements COM-2575 — ids from the question context; a dash only when it names none. */}
-                <span className="owner-inbox-screen-row-elements" data-testid="inbox-row-element">
-                  {rowElementIds.length === 0
-                    ? "—"
-                    : rowElementIds.map((id) => (
-                        <a
-                          key={id}
-                          className="owner-inbox-screen-row-element"
-                          href="#"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            openElement(id);
-                          }}
-                        >
-                          {id}
-                        </a>
-                      ))}
-                </span>
-                <span className="owner-inbox-screen-row-id">{item.id}</span>
-                {parts.routing.length > 0 && (
-                  <span className="owner-inbox-screen-row-chip" data-spec-id="CON-084">
-                    {parts.routing.map((t) => t.replace(/[:=]/g, " · ")).join(" · ")}
-                  </span>
-                )}
-                <span
-                  className="owner-inbox-screen-row-title owner-inbox-screen-row-text"
-                  data-testid="inbox-row-summary"
-                  title={parts.title}
-                  style={{ flex: "1 1 0", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                >
-                  {linkedSummary(parts.title, openElement)}
-                </span>
-                <span className="owner-inbox-screen-row-status">{item.status}</span>
-                <span className="owner-inbox-screen-row-time" data-testid="inbox-row-date" data-spec-id="CON-148">{formatRowDate(item.timestamp)}</span>
-                <span className="owner-inbox-screen-row-wait" data-testid="inbox-row-wait" data-spec-id="CON-148">{formatRowWait(item.timestamp, item.status)}</span>
-                <span className="owner-inbox-screen-row-cost" data-testid="inbox-row-cost" data-spec-id="CON-148">{item.cost ?? "—"}</span>
-                <span className="owner-inbox-screen-row-feature" data-testid="inbox-row-feature" data-spec-id="CON-148">{item.feature ?? "—"}</span>
-                {item.actions && item.actions.length > 0 && item.id !== panelItemId && (
-                  <InboxRowActions
-                    actions={item.actions}
-                    containerClassName="owner-inbox-screen-row-actions"
-                    actionClassName="owner-inbox-screen-row-action"
-                    stopPropagation
-                  />
-                )}
-              </div>
-              {item.proposal && (
-                <div className="owner-inbox-screen-row-proposal" data-spec-id="CON-083" data-testid="inbox-proposal">
-                  <span data-testid="inbox-proposal-actor">{item.proposal.actor ?? "agent:operator-on-duty"}</span>
-                  {" proposes "}
-                  <strong data-testid="inbox-proposal-answer">{item.proposal.answer}</strong>
-                  {` (${item.proposal.class})`}
-                  {!!item.proposal.evidence?.length && <ul data-testid="inbox-proposal-evidence">
-                    {(item.proposal.evidence ?? []).map((e, i) => (
-                      <li key={i}>{Object.values(e).join(" · ")}</li>
-                    ))}
-                  </ul>}
-                </div>
-              )}
-              {item.actionForm && item.id !== panelItemId && (
-                <div className="owner-inbox-screen-row-form" onClick={(e) => e.stopPropagation()}>
-                  {item.actionForm}
-                </div>
-              )}
-              {item.actionError && item.id !== panelItemId && (
-                <div className="owner-inbox-screen-row-error" role="alert">
-                  ⚠️ {item.actionError}
-                </div>
-              )}
-            </div>
-            );
-          })
-        )}
-      </div>
+      {filterBar}
+      {listView}
 
-      {panelItem ? (
+      {detailsPanel ? (
         <RightDetailPanel minMainWidth={400}>
-          <InboxDetailsPanel
-            item={panelItem}
-            onClose={closePanel}
-            resolveId={(id) => (items.some((i) => i.id === id) ? () => selectRow(id) : resolveId?.(id) ?? null)}
-          />
+          {detailsPanel}
         </RightDetailPanel>
       ) : (
         <InboxDetailsPanel item={null} onClose={closePanel} />

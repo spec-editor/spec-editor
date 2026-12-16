@@ -339,18 +339,6 @@ def test_reengineer_refusal_exits_at_once(tmp_path):
     assert [c["command"] for c in calls] == ["worker_start"]  # nothing queued, no wait
 
 
-@verifies("COM-2287")
-def test_queue_url_warning_once(tmp_path, capsys, monkeypatch):
-    """"""
-    from src.agents import events
-
-    monkeypatch.delenv("SPEC_EDITOR_QUEUE_URL", raising=False)
-    events._warned_missing_queue_url.discard(str(tmp_path.resolve()))
-    for _ in range(3):
-        assert events.get_queue_url(tmp_path).startswith("file://")
-    assert capsys.readouterr().err.count("No queue_url in local.yaml") == 1
-
-
 @verifies("COM-2310")
 def test_reengineer_ok_partial_failed(tmp_path):
     """"""
@@ -3496,22 +3484,6 @@ def test_agents_start_dry_run_no_new_process(tmp_path, monkeypatch):
         assert snapshot(proj) == before_proj
 
 
-@verifies("COM-2287")
-def test_queue_url_warning_no_raw_markup(tmp_path, capsys, monkeypatch):
-    from src.agents import events
-
-    monkeypatch.delenv("SPEC_EDITOR_QUEUE_URL", raising=False)
-    events._warned_missing_queue_url.discard(str(tmp_path.resolve()))
-    for _ in range(2):
-        assert events.get_queue_url(tmp_path).startswith("file://")
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.count("No queue_url in local.yaml") == 1
-    assert "[yellow]" not in captured.err
-    assert "[/yellow]" not in captured.err
-    assert re.search(r"\[/?[a-z]+\]", captured.err) is None
-
-
 @pytest.mark.usefixtures("plugin_agent_commands")
 def test_cli_agents_start_waits_for_mcp_ready_and_starts_workers(bound_project):
     with (
@@ -4106,3 +4078,341 @@ def test_reengineer_excludes_spec_editor_files(tmp_path):
     help_text = " ".join(help_out.output.split())
     for folder in ("aspects", "journal", "runtime", ".spec-editor"):
         assert folder in help_text
+
+
+@verifies("COM-2936")
+def test_cli_status_no_bridge_warning_when_absent(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    proj = tmp_path / "proj"
+    init_res = CliRunner().invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
+    assert init_res.exit_code == 0, init_res.output
+
+    env = os.environ.copy()
+    env["SPEC_EDITOR_HOME"] = str(tmp_path / "spec_home")
+    env.pop("SPEC_EDITOR_PROJECT", None)
+    env.pop("SPEC_EDITOR_PROFILE", None)
+
+    script = (
+        "import sys; "
+        "sys.modules['spec_editor_core_bridge'] = None; "
+        "from src.cli.commands import cli; "
+        "cli.main(args=sys.argv[1:], prog_name='spec-editor', standalone_mode=False)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, "status", "-p", str(proj)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    for stream_name, text in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+        cleaned = text.replace(tmp_path.name, "<tmp>")
+        lowered = cleaned.lower()
+        assert "bridge capability missing" not in lowered, (
+            f"unexpected bridge warning on {stream_name}:\n{text}"
+        )
+        assert "spec_editor_core_bridge" not in cleaned, (
+            f"unexpected bridge reference on {stream_name}:\n{text}"
+        )
+        assert "bridge" not in lowered, (
+            f"unexpected bridge line on {stream_name}:\n{text}"
+        )
+
+
+@verifies("COM-2658", note="rule variants and automatic behaviours in a scenario")
+def test_reengineer_scenario_rule_variants(tmp_path):
+    """COM-2658 AC-2 (A1, E1): one screen whose test checks a main path and two
+    rule variants yields a scenario whose alternative flows name both variants
+    and whose automatic behaviours capture system-started actions."""
+    from src.cli.commands_agents import model_user_scenarios
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"expo": "51.0.0"}}), encoding="utf-8"
+    )
+    app_dir = tmp_path / "app"
+    server_dir = tmp_path / "server"
+    app_dir.mkdir()
+    server_dir.mkdir()
+    (server_dir / "index.js").write_text(
+        'app.post("/api/checkout", () => {});\n'
+        'app.get("/api/checkout/summary", () => {});\n',
+        encoding="utf-8",
+    )
+    (app_dir / "checkout.tsx").write_text(
+        "import { useEffect } from 'react';\n"
+        "export default function CheckoutScreen() {\n"
+        "  useEffect(() => { fetch('/api/checkout/summary'); }, []);\n"
+        "  const submit = (total: number) => {\n"
+        "    if (total <= 0) { setError('Cart total must be positive'); return; }\n"
+        "    return fetch('/api/checkout', { method: 'POST' });\n"
+        "  };\n"
+        "  return null;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "checkout.test.tsx").write_text(
+        "import CheckoutScreen from './checkout';\n"
+        "test('main path: submits checkout order', () => {\n"
+        "  expect(CheckoutScreen).toBeDefined();\n"
+        "});\n"
+        "test('rejects order when coupon is expired', () => {\n"
+        "  expect(CheckoutScreen).toBeDefined();\n"
+        "});\n"
+        "test('applies VIP discount over 100', () => {\n"
+        "  expect(CheckoutScreen).toBeDefined();\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    result = model_user_scenarios(tmp_path)
+    scenarios = {s["name"]: s for s in result["scenarios"]}
+    assert "Checkout" in scenarios
+    checkout = scenarios["Checkout"]
+    alt_names = [a["name"] for a in checkout["alternative_flows"]]
+    assert "rejects order when coupon is expired" in alt_names
+    assert "applies VIP discount over 100" in alt_names
+    assert "Cart total must be positive" in alt_names
+    assert any(b["trigger"] == "useEffect" for b in checkout["automatic_behaviours"])
+
+
+@verifies("COM-2658", note="dedicated scenarios for sign-up gate and each product mode")
+def test_reengineer_scenario_signup_gate_and_modes(tmp_path):
+    """COM-2658 AC-3 (A2, E2): a fixture app with a sign-up gate tested by its
+    own e2e spec and two product modes yields a scenario for the sign-up gate
+    and for each product mode."""
+    from src.cli.commands_agents import model_user_scenarios
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"expo": "51.0.0"}}), encoding="utf-8"
+    )
+    app_dir = tmp_path / "app"
+    server_dir = tmp_path / "server"
+    e2e_dir = tmp_path / "e2e"
+    app_dir.mkdir()
+    server_dir.mkdir()
+    e2e_dir.mkdir()
+    (server_dir / "index.js").write_text(
+        'app.post("/api/signup", () => {});\napp.get("/api/listings", () => {});\n',
+        encoding="utf-8",
+    )
+    (app_dir / "dashboard.tsx").write_text(
+        "type ProductMode = 'consumer' | 'agent';\n"
+        "export default function DashboardScreen({ productMode }: { productMode: ProductMode }) {\n"
+        "  if (productMode === 'consumer') {\n"
+        "    fetch('/api/listings');\n"
+        "  } else if (productMode === 'agent') {\n"
+        "    fetch('/api/listings');\n"
+        "  }\n"
+        "  return null;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (e2e_dir / "signup-gate.spec.ts").write_text(
+        "import { test } from '@playwright/test';\n"
+        "test('completes registration and licence verification gate', async ({ page }) => {\n"
+        "  await page.goto('/signup');\n"
+        "  await page.request.post('/api/signup');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    result = model_user_scenarios(tmp_path)
+    scenarios = {s["name"]: s for s in result["scenarios"]}
+    assert "Signup Gate" in scenarios
+    assert scenarios["Signup Gate"]["kind"] == "gate"
+    assert scenarios["Signup Gate"]["e2e_tests"] == ["e2e/signup-gate.spec.ts"]
+    assert "POST /api/signup" in scenarios["Signup Gate"]["operations"]
+    assert "Consumer Mode" in scenarios
+    assert scenarios["Consumer Mode"]["kind"] == "mode"
+    assert scenarios["Consumer Mode"]["mode"] == "consumer"
+    assert "Agent Mode" in scenarios
+    assert scenarios["Agent Mode"]["kind"] == "mode"
+    assert scenarios["Agent Mode"]["mode"] == "agent"
+
+
+@verifies("COM-2658", note="e2e tests used as evidence with covered share reported")
+def test_reengineer_scenario_e2e_evidence_share(tmp_path):
+    """COM-2658 AC-4 (E3): a fixture project with end-to-end tests uses them as
+    evidence on matching scenarios and reports the share of tests covered."""
+    from src.cli.commands_agents import model_user_scenarios
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"expo": "51.0.0"}}), encoding="utf-8"
+    )
+    app_dir = tmp_path / "app"
+    server_dir = tmp_path / "server"
+    e2e_dir = tmp_path / "e2e"
+    app_dir.mkdir()
+    server_dir.mkdir()
+    e2e_dir.mkdir()
+    (server_dir / "index.js").write_text(
+        'app.post("/api/login", () => {});\napp.get("/api/orders", () => {});\n',
+        encoding="utf-8",
+    )
+    (app_dir / "login.tsx").write_text(
+        "export default function LoginScreen() {\n"
+        "  fetch('/api/login', { method: 'POST' });\n"
+        "  return null;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (app_dir / "orders.tsx").write_text(
+        "export default function OrdersScreen() {\n"
+        "  fetch('/api/orders');\n"
+        "  return null;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (e2e_dir / "login.spec.ts").write_text(
+        "import { test } from '@playwright/test';\n"
+        "test('signs in with valid credentials', async ({ page }) => {\n"
+        "  await page.goto('/login');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (e2e_dir / "orders.spec.ts").write_text(
+        "import { test } from '@playwright/test';\n"
+        "test('lists customer orders', async ({ page }) => {\n"
+        "  await page.goto('/orders');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (e2e_dir / "legacy-export.spec.ts").write_text(
+        "import { test } from '@playwright/test';\n"
+        "test('downloads legacy export archive', async ({ page }) => {\n"
+        "  await page.goto('/legacy-export');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    result = model_user_scenarios(tmp_path)
+    scenarios = {s["name"]: s for s in result["scenarios"]}
+    assert scenarios["Login"]["e2e_tests"] == ["e2e/login.spec.ts"]
+    assert scenarios["Orders"]["e2e_tests"] == ["e2e/orders.spec.ts"]
+    e2e = result["e2e_tests"]
+    assert e2e["total"] == 3
+    assert e2e["covered"] == 2
+    assert e2e["share"] == pytest.approx(2 / 3, rel=1e-3)
+    assert e2e["covered_files"] == ["e2e/login.spec.ts", "e2e/orders.spec.ts"]
+    assert e2e["uncovered_files"] == ["e2e/legacy-export.spec.ts"]
+
+
+@verifies("COM-2729")
+def test_setup_account_config_dir_probe_uses_folder(tmp_path):
+    """Account setup writes credentials.config_dir and runs its probe with CLAUDE_CONFIG_DIR."""
+    import sys
+
+    import yaml
+
+    from src.providers.mcp_access import McpAccess
+
+    project = tmp_path / "proj"
+    cdir = tmp_path / "claude-x"
+    ambient = tmp_path / "ambient-other"
+    project.mkdir()
+    cdir.mkdir()
+    ambient.mkdir()
+    (cdir / ".credentials.json").write_text("{}", encoding="utf-8")
+    (cdir / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"emailAddress": "x@example.com"}}),
+        encoding="utf-8",
+    )
+
+    env_dump = tmp_path / "probe_env.json"
+    script = tmp_path / "mcp_probe.py"
+    script.write_text(
+        "import json, os, sys\n"
+        f"open({str(env_dump)!r}, 'w', encoding='utf-8').write(json.dumps(dict(os.environ)))\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    print(json.dumps({'id': req['id'], 'result': {}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    stdio_access = McpAccess(
+        transport="stdio",
+        config={
+            "mcpServers": {
+                "spec-editor": {"command": sys.executable, "args": [str(script)]}
+            }
+        },
+        allowed_tools=("get_methodology",),
+    )
+
+    with (
+        patch(
+            "src.providers.provider_setup.build_mcp_access",
+            return_value=stdio_access,
+        ),
+        patch(
+            "src.providers.provider_setup.accounts_path",
+            return_value=tmp_path / "accounts.yaml",
+        ),
+    ):
+        out = CliRunner().invoke(
+            cli,
+            [
+                "account",
+                "setup",
+                "x",
+                "--provider",
+                "claude-code",
+                "-p",
+                str(project),
+                "--login",
+                "x@example.com",
+                "--config-dir",
+                str(cdir),
+            ],
+            env={
+                "SPEC_EDITOR_QUIET": "1",
+                "CLAUDE_CONFIG_DIR": str(ambient),
+            },
+        )
+
+    assert out.exit_code == 0, out.output
+    payload = json.loads(out.output)
+    assert payload["mcp_probe"]["status"] == "passed", payload
+
+    models = yaml.safe_load((project / "local.yaml").read_text())["llm"]["models"]
+    expected_dir = str(cdir.resolve())
+    assert models[0]["credentials"]["config_dir"] == expected_dir
+
+    probe_env = json.loads(env_dump.read_text(encoding="utf-8"))
+    assert probe_env["CLAUDE_CONFIG_DIR"] == expected_dir
+
+
+@verifies("COM-2287")
+def test_queue_url_no_warning_default_run(tmp_path, capsys, monkeypatch):
+    import os
+
+    from src.agents import events
+
+    monkeypatch.delenv("SPEC_EDITOR_QUEUE_URL", raising=False)
+    for key in [k for k in os.environ if k.startswith("E2E_")]:
+        monkeypatch.delenv(key, raising=False)
+
+    assert not hasattr(events, "_warned_missing_queue_url")
+
+    # Project without local.yaml
+    bare_proj = tmp_path / "bare"
+    bare_proj.mkdir()
+    for _ in range(2):
+        assert events.get_queue_url(bare_proj) == f"file://{bare_proj / 'tasks'}"
+
+    # Default project whose local.yaml has no queue_url
+    default_proj = tmp_path / "default"
+    default_proj.mkdir()
+    (default_proj / "local.yaml").write_text("project_slug: demo\n", encoding="utf-8")
+    for _ in range(2):
+        assert events.get_queue_url(default_proj) == f"file://{default_proj / 'tasks'}"
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+    assert "queue_url" not in captured.err
+    assert "Redis" not in captured.err
+    assert re.search(r"\[/?[a-z]+\]", captured.out + captured.err) is None

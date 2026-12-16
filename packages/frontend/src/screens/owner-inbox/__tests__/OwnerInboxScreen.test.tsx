@@ -197,4 +197,130 @@ describe("OwnerInboxScreen", () => {
     expect(container.querySelector(".owner-inbox-screen-row-selected")).toBeNull();
     expect(container.querySelector(".inbox-details-panel")).toBeNull();
   });
+
+  /** @implements WID-164 */
+  describe("phone-width single-column layout (WID-164)", () => {
+    const originalMatchMedia = window.matchMedia;
+
+    function mockPhoneViewport(matches: boolean) {
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === "(max-width: 650px)" ? matches : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+    }
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    it("renders single-column list and detail with evidence links and desktop choices without RightDetailPanel", () => {
+      mockPhoneViewport(true);
+      const onRetry = vi.fn();
+      const onOpenElement = vi.fn();
+      const items: OwnerInboxItem[] = [
+        {
+          id: "Q-1",
+          kind: "Question",
+          filterKind: "question",
+          status: "open",
+          title: "Retry checkout on MOD-1",
+          text: "Should checkout in MOD-1 retry once on timeout (see SRC-1)?",
+          elementIds: ["MOD-1", "SRC-1"],
+          actions: [
+            { id: "discuss", label: "Discuss", onSelect: vi.fn() },
+            { id: "option:accept", label: "Accept as is", onSelect: vi.fn() },
+            { id: "option:retry", label: "Retry analysis", onSelect: onRetry },
+          ],
+        },
+        {
+          id: "Q-2",
+          kind: "Question",
+          filterKind: "question",
+          status: "open",
+          title: "Keep refund cap",
+          text: "Keep refund cap?",
+        },
+      ];
+      act(() => {
+        root.render(
+          <RightDetailPanelProvider>
+            <OwnerInboxScreen
+              items={items}
+              onOpenElement={onOpenElement}
+              resolveId={(id) => (id === "MOD-1" || id === "SRC-1" ? () => onOpenElement(id) : null)}
+            />
+          </RightDetailPanelProvider>,
+        );
+      });
+
+      expect(container.querySelector('[data-spec-id="WID-164"]')).not.toBeNull();
+      expect(container.querySelector(".owner-inbox-screen-list")).not.toBeNull();
+      expect(container.querySelector(".panel-right")).toBeNull();
+      expect(container.querySelector('[data-testid="phone-inbox-detail"]')).toBeNull();
+
+      // Open Q-1 into single-column detail view: list unmounts, no RightDetailPanel portal.
+      act(() => {
+        container.querySelector(".owner-inbox-screen-row")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+
+      expect(container.querySelector(".panel-right")).toBeNull();
+      expect(container.querySelector(".owner-inbox-screen-list")).toBeNull();
+      const detail = container.querySelector('[data-testid="phone-inbox-detail"]')!;
+      expect(detail).not.toBeNull();
+      expect(detail.textContent).toContain("Should checkout in MOD-1 retry once on timeout (see SRC-1)?");
+
+      // Evidence links (WID-110 ElementTicker + element link) and desktop choices are present.
+      const tickers = [...detail.querySelectorAll<HTMLElement>('[data-testid="element-link"]')];
+      expect(tickers.map((el) => el.textContent)).toEqual(["MOD-1", "SRC-1"]);
+      expect(detail.querySelector(".inbox-details-panel-element")?.textContent).toBe("MOD-1");
+
+      const actionLabels = [...detail.querySelectorAll<HTMLButtonElement>(".inbox-details-panel-action")].map(
+        (b) => b.textContent,
+      );
+      expect(actionLabels).toEqual(["Discuss", "Accept as is", "Retry analysis"]);
+
+      // Back button returns to the single-column list, keeping highlight and focus.
+      act(() => {
+        detail.querySelector<HTMLButtonElement>('[data-testid="phone-inbox-back"]')?.click();
+      });
+      expect(container.querySelector('[data-testid="phone-inbox-detail"]')).toBeNull();
+      expect(container.querySelector(".owner-inbox-screen-list")).not.toBeNull();
+      expect(container.querySelector(".owner-inbox-screen-row-selected")?.textContent).toContain("Q-1");
+      expect(document.activeElement).toBe(container.querySelector(".owner-inbox-screen-list"));
+
+      // Reopen Q-1, invoke answer choice, and transition Q-1 to answered-closed -> returns to open list.
+      act(() => {
+        container.querySelector(".owner-inbox-screen-row")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      act(() => {
+        const retryBtn = [...container.querySelectorAll<HTMLButtonElement>(".inbox-details-panel-action")].find(
+          (b) => b.textContent === "Retry analysis",
+        );
+        retryBtn?.click();
+      });
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      const updatedItems: OwnerInboxItem[] = [
+        { ...items[0], kind: "Answered/closed", filterKind: "answered-closed", status: "answered" },
+        items[1],
+      ];
+      act(() => {
+        root.render(
+          <RightDetailPanelProvider>
+            <OwnerInboxScreen items={updatedItems} />
+          </RightDetailPanelProvider>,
+        );
+      });
+      expect(container.querySelector('[data-testid="phone-inbox-detail"]')).toBeNull();
+      const remainingRows = [...container.querySelectorAll(".owner-inbox-screen-row")];
+      expect(remainingRows).toHaveLength(1);
+      expect(remainingRows[0].textContent).toContain("Q-2");
+    });
+  });
 });

@@ -211,11 +211,24 @@ class MethodologyEngine:
         promotion=None,
         observation=None,
         project_path=None,
+        elements=None,
     ):
         """Passing criteria is tested; only post-promotion live evidence confirms."""
+        from src.config.methodology import (
+            MILESTONE_ELEMENT_TYPE,
+            evaluate_milestone_gate,
+        )
         from src.journal import now_ts
         from src.storage.models import ElementStatus
         from src.tracing import check_observable, derive_live_evidence
+
+        if element.element_type == MILESTONE_ELEMENT_TYPE and elements is not None:
+            gate = evaluate_milestone_gate(
+                element, elements, own_checks_passed=criteria_passed
+            )
+            if gate.passed:
+                element.status = ElementStatus.CONFIRMED
+            return element.status
 
         if not criteria_passed or element.status in {
             ElementStatus.DRAFT,
@@ -265,6 +278,20 @@ class MethodologyEngine:
             ValidationReport with errors, warnings, and fix count.
         """
         return run_validate(storage, self._methodology, fix=fix)
+
+    def evaluate_milestone_gate(
+        self,
+        milestone,
+        elements,
+        *,
+        own_checks_passed=None,
+    ):
+        """Evaluate a milestone element's acceptance gate against the model."""
+        from src.config.methodology import evaluate_milestone_gate
+
+        return evaluate_milestone_gate(
+            milestone, elements, own_checks_passed=own_checks_passed
+        )
 
     # ── Metrics ──
 

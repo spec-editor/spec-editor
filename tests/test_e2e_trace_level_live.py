@@ -44,6 +44,19 @@ def _make_project(tmp_path: Path) -> Path:
     )
     # The server starts only for a project with a key (COM-1361).
     (project / "project.yaml").write_text("key: t\n", encoding="utf-8")
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    FilesystemStorage(project).write_element(
+        Element(
+            id=ELEMENT,
+            aspect="modules",
+            element_type="module",
+            title="Live E2E Module",
+            content="Live E2E test element",
+            status=ElementStatus.DRAFT,
+        )
+    )
     return project
 
 
@@ -168,3 +181,86 @@ class TestTraceLevelLiveE2E:
             port, "query_runtime", {"project_path": str(project), "element": ELEMENT}
         )
         assert any(e["event"] == "delivery/e2e-probe" for e in result["events"]), result
+
+
+@verifies("COM-857")
+def test_set_trace_warns_no_emitter_on_host(server):
+    from datetime import UTC, datetime, timedelta
+
+    project, port = server
+    now = datetime.now(UTC)
+    for host, delta in (
+        ("host-alpha", timedelta(hours=-1)),
+        ("host-beta", timedelta(hours=-2)),
+        ("host-stale", timedelta(hours=-30)),
+    ):
+        append_op_event(
+            project,
+            {
+                "ts": (now + delta).isoformat(),
+                "element_id": ELEMENT,
+                "operation": "e2e_probe",
+                "event": "e2e_probe/done",
+                "level": "info",
+                "message": f"event on {host}",
+                "host": host,
+            },
+        )
+
+    # Setting debug without ttl is rejected without saving or warning.
+    rejected = _call(
+        port,
+        "set_trace",
+        {
+            "project_path": str(project),
+            "element": ELEMENT,
+            "host": "host-missing",
+            "level": "debug",
+            "_caller": "owner",
+        },
+    )
+    assert "error" in rejected and "warning" not in rejected
+
+    # Setting on a host without a recent emitter saves and warns, naming only hosts from the last 24h.
+    warned = _call(
+        port,
+        "set_trace",
+        {
+            "project_path": str(project),
+            "element": ELEMENT,
+            "host": "host-missing",
+            "level": "debug",
+            "ttl": 60,
+            "_caller": "owner",
+        },
+    )
+    assert warned["level"] == "debug"
+    assert warned["host"] == "host-missing"
+    assert warned["recent_hosts"] == ["host-alpha", "host-beta"]
+    assert "warning" in warned
+    assert "host-missing" in warned["warning"]
+    assert "host-alpha" in warned["warning"] and "host-beta" in warned["warning"]
+    assert "host-stale" not in warned["warning"]
+
+    # Confirm the level was persisted and readable through live get_trace.
+    got = _call(
+        port,
+        "get_trace",
+        {"project_path": str(project), "element": ELEMENT, "host": "host-missing"},
+    )
+    assert got["level"] == "debug" and got["origin"] == "own"
+
+    # Setting on a host that emitted in the last 24h returns no warning.
+    clean = _call(
+        port,
+        "set_trace",
+        {
+            "project_path": str(project),
+            "element": ELEMENT,
+            "host": "host-alpha",
+            "level": "info",
+            "_caller": "owner",
+        },
+    )
+    assert clean["level"] == "info"
+    assert "warning" not in clean and "recent_hosts" not in clean

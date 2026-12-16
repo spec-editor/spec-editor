@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** @implements REQ-192, WID-116, CON-119, CON-162 */
+/** @implements REQ-192, WID-116, CON-119, CON-162, CON-215 */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -229,6 +229,74 @@ describe("Report reads and rendering", () => {
     await retry();
     expect(count.getAttribute("data-count")).toBe(filter === "Delivery" ? "1" : "2");
     expect(container.querySelectorAll('[data-testid="trace-report-row"]')).toHaveLength(filter === "Delivery" ? 1 : 2);
+  });
+
+  // @implements CON-215
+  it("duplication metrics and text report", async () => {
+    const withModules: ElementSummary[] = [
+      ...elements,
+      { id: "M2", aspect: "modules", element_type: "module", title: "Secondary", status: "confirmed", parent: null, children: [], relationships: {}, derived_from: [], tags: [] },
+    ];
+    mcp.callToolJson.mockImplementation(async (name: string) => {
+      if (name === "element_attributes") return { attributes: { ...attrs, M2: {} } };
+      if (name === "journal_query") return { events: [] };
+      if (name === "duplication_report") {
+        return {
+          project: { copy_share: 0.125, copied_lines: 25, total_lines: 200, multi_place_rule_count: 2, conflict_count: 1 },
+          modules: [
+            { module_id: "P", title: "Parent", copy_share: 0.2, copied_lines: 25, total_lines: 125, multi_place_rule_count: 2, conflict_count: 1 },
+            { module_id: "M2", title: "Secondary", copy_share: 0, copied_lines: 0, total_lines: 75, multi_place_rule_count: 0, conflict_count: 0 },
+          ],
+          groups: [
+            {
+              id: "DUP-1",
+              kind: "code_block",
+              title: "Copied discount calculation",
+              conflict: true,
+              conflict_status: "conflict",
+              elements: ["C", "D"],
+              code_places: [
+                { path: "src/billing/a.py", start_line: 10, end_line: 22 },
+                { path: "src/billing/b.py", start_line: 14, end_line: 26 },
+              ],
+            },
+            {
+              id: "DUP-2",
+              kind: "model_rule",
+              title: "Duplicate tax rounding rule",
+              conflict: false,
+              conflict_status: "consistent",
+              elements: ["C"],
+              code_places: [{ path: "src/billing/tax.py", start_line: 5, end_line: 15 }],
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected tool ${name}`);
+    });
+
+    await act(async () => root.render(<TraceReport elements={withModules} selectedId={null} onSelect={() => {}} />));
+
+    expect(mcp.callToolJson).toHaveBeenCalledWith("duplication_report", {});
+    const section = container.querySelector('[data-testid="duplication-metrics"]');
+    expect(section).not.toBeNull();
+    expect(section!.getAttribute("data-spec-id")).toBe("CON-215");
+
+    expect(container.querySelector('[data-testid="duplication-project-copy-share"]')!.textContent).toBe("12.5% copy share");
+    expect(container.querySelector('[data-testid="duplication-project-rules"]')!.textContent).toBe("2 multi-place rules");
+    expect(container.querySelector('[data-testid="duplication-project-conflicts"]')!.textContent).toBe("1 conflicts");
+
+    const modP = container.querySelector('[data-testid="duplication-module-row"][data-module-id="P"]')!;
+    expect([...modP.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["P · Parent", "20%", "2", "1"]);
+    const modM2 = container.querySelector('[data-testid="duplication-module-row"][data-module-id="M2"]')!;
+    expect([...modM2.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["M2 · Secondary", "0%", "0", "0"]);
+
+    const textReport = container.querySelector('[data-testid="duplication-text-report"]')!.textContent!;
+    expect(textReport).toContain("Project: 12.5% copy share (25/200 lines) · 2 multi-place rules · 1 conflicts");
+    expect(textReport).toContain("P (Parent): 20% copy share · 2 multi-place rules · 1 conflicts");
+    expect(textReport).toContain("M2 (Secondary): 0% copy share · 0 multi-place rules · 0 conflicts");
+    expect(textReport).toContain("[DUP-1] Copied discount calculation | kind: code_block | status: conflict | elements: C, D | places: src/billing/a.py:10-22, src/billing/b.py:14-26");
+    expect(textReport).toContain("[DUP-2] Duplicate tax rounding rule | kind: model_rule | status: consistent | elements: C | places: src/billing/tax.py:5-15");
   });
 });
 

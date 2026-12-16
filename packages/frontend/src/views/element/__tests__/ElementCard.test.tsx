@@ -9,6 +9,7 @@
  * @implements CON-096
  * @implements CON-209
  * @implements CON-214
+ * @implements COM-3047
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -670,5 +671,195 @@ describe("CON-209 tested element status icon and colour", () => {
     expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).toBe("var(--accent)");
     expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).not.toBe(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-draft"]);
     expect(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-tested"]).not.toBe(ATLAS_HOST_THEME_TOKENS["--se-atlas-status-confirmed"]);
+  });
+});
+
+describe("milestone readiness card", () => {
+  /** @implements COM-3040 */
+  it("renders readiness table (status, where now, blocker, next step) and N of M ready summary for a milestone element", async () => {
+    const milestoneCard = {
+      ...CARD,
+      title: "Release 2.0",
+      status: "reviewed",
+      aspect: "sources",
+      element_type: "milestone",
+      attributes: { kind: "release", target: "2026-12-31" },
+      relationships: { includes: [{ target: "REQ-DONE" }, { target: "REQ-5" }] },
+      milestone_readiness: {
+        ready: 1,
+        total: 2,
+        summary: "1 of 2 ready",
+        main_blocker: { element: "REQ-5", title: "Blocked item", reason: "open question Q-9" },
+        rows: [
+          {
+            element: "REQ-DONE",
+            title: "Confirmed item",
+            status: "confirmed",
+            ready: true,
+            where_now: { state: "confirmed" },
+            blocker: null,
+            next_step: null,
+          },
+          {
+            element: "REQ-5",
+            title: "Blocked item",
+            status: "draft",
+            ready: false,
+            where_now: { state: "question", question_id: "Q-9" },
+            blocker: "open question Q-9",
+            next_step: "answer_question",
+          },
+        ],
+      },
+    };
+    callToolJson.mockImplementation(async (tool: string) =>
+      tool === "load_card" ? milestoneCard : { bindings: [] },
+    );
+
+    const navigated: string[] = [];
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<ElementDesignText elementId="M-2.0" onNavigate={(id) => navigated.push(id)} />);
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-testid="milestone-readiness-card"]')!;
+    expect(card).not.toBeNull();
+    expect(card.querySelector('[data-testid="milestone-readiness-summary"]')?.textContent).toBe("1 of 2 ready");
+
+    const rows = Array.from(card.querySelectorAll<HTMLElement>('[data-testid="milestone-readiness-row"]'));
+    expect(rows).toHaveLength(2);
+
+    expect(rows[0].getAttribute("data-element-id")).toBe("REQ-DONE");
+    expect(rows[0].querySelector('[data-testid="milestone-readiness-status"]')?.textContent).toBe("confirmed");
+    expect(rows[0].querySelector('[data-testid="milestone-readiness-where"]')?.textContent).toBe("confirmed");
+    expect(rows[0].querySelector('[data-testid="milestone-readiness-blocker"]')?.textContent).toBe("—");
+    expect(rows[0].querySelector('[data-testid="milestone-readiness-next"]')?.textContent).toBe("—");
+
+    expect(rows[1].getAttribute("data-element-id")).toBe("REQ-5");
+    expect(rows[1].querySelector('[data-testid="milestone-readiness-status"]')?.textContent).toBe("draft");
+    expect(rows[1].querySelector('[data-testid="milestone-readiness-where"]')?.textContent).toBe("question");
+    expect(rows[1].querySelector('[data-testid="milestone-readiness-blocker"]')?.textContent).toBe("open question Q-9");
+    expect(rows[1].querySelector('[data-testid="milestone-readiness-next"]')?.textContent).toBe("answer_question");
+
+    // Clicking an included element chip navigates to it.
+    await act(async () => {
+      rows[1].querySelector<HTMLButtonElement>('[data-testid="milestone-readiness-chip"]')?.click();
+    });
+    expect(navigated).toEqual(["REQ-5"]);
+  });
+});
+
+describe("confirmed source open elements marker", () => {
+  /** @implements COM-3047 */
+  it("renders a deduplicated marker once per (element, source) pair on an open element card and navigates to the source", async () => {
+    const cardWithMarkers = {
+      ...CARD,
+      status: "tested",
+      titles: { ...CARD.titles, "SRC-1": "Owner review", "SRC-2": "Follow-up" },
+      confirmed_source_open_markers: [
+        {
+          marker: "confirmed_source_open_elements",
+          element_id: "HOST-1",
+          source_id: "SRC-1",
+          element_status: "tested",
+        },
+        // Duplicate pair must be deduplicated so only one marker renders per (element, source).
+        {
+          marker: "confirmed_source_open_elements",
+          element_id: "HOST-1",
+          source_id: "SRC-1",
+          element_status: "tested",
+        },
+        {
+          marker: "confirmed_source_open_elements",
+          element_id: "HOST-1",
+          source_id: "SRC-2",
+          element_status: "tested",
+        },
+      ],
+    };
+    callToolJson.mockImplementation(async (tool: string) =>
+      tool === "load_card" ? cardWithMarkers : { bindings: [] },
+    );
+
+    const navigated: string[] = [];
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<ElementDesignText elementId="HOST-1" onNavigate={(id) => navigated.push(id)} />);
+    });
+
+    const box = container.querySelector<HTMLElement>('[data-testid="confirmed-source-open-markers"]')!;
+    expect(box).not.toBeNull();
+
+    const markers = Array.from(box.querySelectorAll<HTMLElement>('[data-testid="confirmed-source-open-marker"]'));
+    expect(markers).toHaveLength(2);
+    expect(markers.map((m) => [m.getAttribute("data-element-id"), m.getAttribute("data-source-id")])).toEqual([
+      ["HOST-1", "SRC-1"],
+      ["HOST-1", "SRC-2"],
+    ]);
+    expect(markers[0].querySelector('[data-testid="confirmed-source-open-marker-status"]')?.textContent).toBe("(tested)");
+    expect(markers[0].textContent).toContain("SRC-1");
+
+    await act(async () => {
+      markers[0].querySelector<HTMLButtonElement>('[data-testid="confirmed-source-open-marker-target"]')?.click();
+    });
+    expect(navigated).toEqual(["SRC-1"]);
+    // Rendering the marker never calls any write tool to file a new source.
+    expect(callToolJson.mock.calls.map(([tool]) => tool)).not.toContain("write_element");
+  });
+
+  /** @implements COM-3047 */
+  it("renders deduplicated markers on a confirmed source card pointing to open elements and hides when empty", async () => {
+    const sourceCard = {
+      ...CARD,
+      title: "Confirmed Source",
+      status: "confirmed",
+      aspect: "sources",
+      element_type: "source",
+      titles: { "HOST-1": "Open Host" },
+      confirmed_source_open_markers: [
+        {
+          marker: "confirmed_source_open_elements",
+          element_id: "HOST-1",
+          source_id: "SRC-1",
+          element_status: "reviewed",
+        },
+        {
+          marker: "confirmed_source_open_elements",
+          element_id: "HOST-1",
+          source_id: "SRC-1",
+          element_status: "reviewed",
+        },
+      ],
+    };
+    callToolJson.mockImplementation(async (tool: string) =>
+      tool === "load_card" ? sourceCard : { bindings: [] },
+    );
+
+    const navigated: string[] = [];
+    await act(async () => {
+      root = createRoot(container);
+      root.render(<ElementDesignText elementId="SRC-1" onNavigate={(id) => navigated.push(id)} />);
+    });
+
+    const markers = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="confirmed-source-open-marker"]'));
+    expect(markers).toHaveLength(1);
+    expect(markers[0].getAttribute("data-element-id")).toBe("HOST-1");
+    expect(markers[0].getAttribute("data-source-id")).toBe("SRC-1");
+    expect(markers[0].textContent).toContain("HOST-1");
+    expect(markers[0].querySelector('[data-testid="confirmed-source-open-marker-status"]')?.textContent).toBe("(reviewed)");
+
+    await act(async () => {
+      markers[0].querySelector<HTMLButtonElement>('[data-testid="confirmed-source-open-marker-target"]')?.click();
+    });
+    expect(navigated).toEqual(["HOST-1"]);
+
+    // Unmount and render a card with no markers: container is absent.
+    act(() => root?.unmount());
+    callToolJson.mockImplementation(async (tool: string) =>
+      tool === "load_card" ? { ...CARD, confirmed_source_open_markers: [] } : { bindings: [] },
+    );
+    await mount();
+    expect(container.querySelector('[data-testid="confirmed-source-open-markers"]')).toBeNull();
   });
 });

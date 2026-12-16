@@ -28,7 +28,7 @@ and create specification elements documenting the existing implementation.
 
 ## PRINCIPLES
 
-<!-- @implements COM-2295, COM-2308, COM-2743, COM-2744, COM-2780 -->
+<!-- @implements COM-2295, COM-2308, COM-2658, COM-2743, COM-2744, COM-2780, COM-3066 -->
 - **Status is set by the system, never `confirmed`**: write elements with
   `provenance_source`; the run stores `{{REENGINEER_STATUS_TESTED}}` when you read the cited file
   and a test backs it, otherwise `{{REENGINEER_STATUS_REVIEWED}}`.
@@ -41,6 +41,11 @@ and create specification elements documenting the existing implementation.
   UPDATE existing elements (same id) rather than creating duplicates.
   Keep existing element types and ids. Never rename an existing element only
   to earn coverage credit; a rename needs a reason found in the code.
+  When the same business rule is implemented in multiple places in the code,
+  preserve accurate provenance for each place; at the end of the run, the
+  automatic post-reengineer duplication scan (`scan_duplications`) compares
+  copied code blocks and recovered model rules, flags conflicting copies,
+  upserts idempotent duplication findings, and records duplication metrics.
 - **Provenance**: Every element must have `provenance_source` — the
   file:line where the implementation lives.
 - **Be thorough**: Document ALL major components, not just a sample.
@@ -123,21 +128,41 @@ and create specification elements documenting the existing implementation.
   components under their parent screen.
 
 ### Phase 5: BEHAVIOUR (user_scenarios) — runs by default
-- Identify the user-facing flows from the screens and routes found in
-  phases 3 and 4 (sign-up, log in, checkout, create/edit/delete an item...).
+- Identify every key user task from the screens, routes and end-to-end tests
+  found in phases 3 and 4 (sign-up, log in, checkout, create/edit/delete an
+  item...):
+  - Give **registration and verification gates** (sign-up, licence/KYC checks,
+    onboarding, OTP/MFA) their own dedicated scenario.
+  - Give **each product mode** the code serves (e.g. consumer vs agent,
+    tenant vs landlord, phone vs tablet layouts/modes) its own scenario.
 - Create **one detailed_scenario** element (aspect=user_scenarios) per
-  user-facing flow. Never one scenario per handler, and never skip the phase.
-  - Title = the flow as the user names it; content = the goal and the outcome.
+  user-facing flow, gate or product mode. Never one scenario per handler, and
+  never skip the phase.
+  - Title = the flow as the user names it; content = the goal, outcome,
+    business rules, variants and automatic behaviours.
+- Model not only the main path, but also its **rules, variants and automatic
+  behaviours**:
+  - Alternative flows, validation/guard conditions, error and rejection
+    branches found in tests and screen code
+  - System-started / automatic actions (`useEffect` fetches/redirects, timers,
+    background syncs, scheduled jobs)
+- When the project has **end-to-end tests** (Playwright, Cypress, Detox,
+  Maestro, e2e specs), read them and use them as evidence for scenarios,
+  steps and rule variants; compute and report the share of e2e tests covered
+  by a scenario in the OUTPUT section.
 - Trace the flow through event handlers and state machines:
   - onClick, onSubmit, onChange handlers
   - Redux/Vuex/Pinia actions and mutations
   - useState/useReducer hooks
   - State machine definitions (XState, custom FSM)
 - Create **step** elements (aspect=user_scenarios) as children of their
-  scenario, in order:
+  scenario, in order (covering main path, rule variants and automatic actions):
   - Content = what triggers it, what it does, what state changes
   - Link each step to the screen it happens on (`interacts_with`) and to the
     operation / api_endpoint it calls (`interacts_with` or `implements`).
+- Link each **detailed_scenario** directly to the screens (`interacts_with`)
+  and API endpoints (`interacts_with` or `implements`) its steps use, in
+  addition to its steps' own links.
 - Link steps via `next_step`.
 - Every screen and route found must be reached by at least one scenario;
   list the screens and routes left out of every scenario in the OUTPUT section.
@@ -163,6 +188,8 @@ After ALL phases complete, report:
 - Total relationships created
 - api_endpoint elements left without a parent or a link (ids), or "none"
 - Screens and routes not covered by any user scenario (ids), or "none"
+- End-to-end tests covered by a user scenario (covered/total share and uncovered test paths), or "none"
+- Duplication findings from the automatic post-reengineer scan (copied code blocks, duplicate model rules, and conflicts), or "none"
 - Any files or patterns that need manual review
 
 ## LANGUAGE-SPECIFIC PATTERNS

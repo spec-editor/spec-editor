@@ -48,12 +48,14 @@ def resolve_role_tool_set(access: McpAccess) -> tuple[str, ...]:
     return tuple(access.allowed_tools)
 
 
+@implements("COM-2729")
 def probe_account_mcp(
     project_path: str | Path | None,
     role: str = "coding",
     *,
     access: McpAccess | None = None,
     call: Callable[[McpAccess, str], Any] | None = None,
+    config_dir: str | Path | None = None,
 ) -> dict[str, str]:
     """One read-only ``get_methodology`` call with the role allowlist.
 
@@ -68,22 +70,34 @@ def probe_account_mcp(
     if PROBE_TOOL not in resolve_role_tool_set(access):
         return {"status": "failed", "reason": f"{PROBE_TOOL} not in role allowlist"}
     try:
-        (call or _call_tool)(access, PROBE_TOOL)
+        if call is not None:
+            call(access, PROBE_TOOL)
+        else:
+            _call_tool(access, PROBE_TOOL, config_dir=config_dir)
     except Exception as exc:  # noqa: BLE001 - the reason is stored on the account
         return {"status": "failed", "reason": str(exc) or type(exc).__name__}
     return {"status": "passed", "reason": ""}
 
 
-def _call_tool(access: McpAccess, tool: str) -> None:
+@implements("COM-2729")
+def _call_tool(
+    access: McpAccess,
+    tool: str,
+    *,
+    config_dir: str | Path | None = None,
+) -> None:
     from src.providers.role_tools import McpRoleSession
 
     async def run() -> None:
-        async with McpRoleSession(Path.cwd(), "probe", access) as session:
+        async with McpRoleSession(
+            Path.cwd(), "probe", access, config_dir=config_dir
+        ) as session:
             await session.rpc("tools/call", {"name": tool, "arguments": {}})
 
     asyncio.run(run())
 
 
+@implements("COM-2729")
 def setup_provider_account(
     alias: str,
     provider: str,
@@ -91,6 +105,7 @@ def setup_provider_account(
     *,
     home: Path | None = None,
     probe: Callable[..., dict[str, str]] | None = None,
+    config_dir: str | Path | None = None,
     **fields: Any,
 ) -> dict[str, Any]:
     """Register a provider account with its MCP connection, then probe it.
@@ -107,11 +122,16 @@ def setup_provider_account(
     else:
         raise ValueError(f"unknown provider {provider!r}")
     record = {**fields, "provider": provider, "render_mode": mode}
-    record["mcp_probe"] = (
-        {"status": "failed", "reason": "provider is tool-less"}
-        if mode is None
-        else (probe or probe_account_mcp)(project_path)
-    )
+    if mode is None:
+        record["mcp_probe"] = {"status": "failed", "reason": "provider is tool-less"}
+    elif probe is not None:
+        record["mcp_probe"] = (
+            probe(project_path, config_dir=config_dir)
+            if config_dir is not None
+            else probe(project_path)
+        )
+    else:
+        record["mcp_probe"] = probe_account_mcp(project_path, config_dir=config_dir)
     path = accounts_path(home)
     raw = yaml.safe_load(path.read_text()) if path.exists() else {}
     raw = raw or {}

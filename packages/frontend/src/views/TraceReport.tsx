@@ -7,7 +7,7 @@
  * `?window=` observation window are highlighted, none are hidden. Colours come
  * from the theme variables, so it follows the light and dark themes.
  *
- * @implements WID-116, CON-119, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, REQ-192
+ * @implements WID-116, CON-119, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, CON-215, REQ-192
  * @implements COM-014 — shared report styles; only tree indentation is computed per row.
  */
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -15,11 +15,15 @@ import type { ElementSummary } from "@/graph/types";
 import { selectOpenDefects, openDefectsTooltip } from "@/graph/openDefects";
 import {
   buildTraceReport,
+  formatCopyShare,
   formatObservedShare,
   isReleased,
   OBSERVED_SHARE_KIND,
+  parseDuplicationReport,
   parseObservedShare,
   reportAge,
+  type DuplicationModuleSummary,
+  type DuplicationReportData,
   type ObservedShareSummary,
   type SortKey,
   type TraceFacts,
@@ -66,6 +70,7 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
   const mcp = useMcp();
   const [attributes, setAttributes] = useState<Remote<Record<string, Record<string, unknown>>>>({ state: "loading" });
   const [observedShare, setObservedShare] = useState<Remote<ObservedShareSummary | null>>({ state: "loading" });
+  const [duplication, setDuplication] = useState<Remote<DuplicationReportData | null>>({ state: "loading" });
   const idsKey = useMemo(() => elements.map((e) => e.id).sort().join("\n"), [elements]);
   useEffect(() => {
     let live = true;
@@ -98,6 +103,23 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
         if (live) setObservedShare({ state: "ok", data: parseObservedShare(r?.events) });
       })
       .catch((e) => live && setObservedShare({ state: "error", message: String(e?.message ?? e) }));
+    return () => { live = false; };
+  }, [mcp, reload]);
+
+  // @implements CON-215 — load project/module duplication metrics and text report once per load/retry.
+  useEffect(() => {
+    let live = true;
+    setDuplication({ state: "loading" });
+    readWithDeadline(
+      mcp.callToolJson<Record<string, unknown> & { error?: string }>("duplication_report", {}),
+      "Duplication metrics",
+      3000,
+    )
+      .then((r) => {
+        if (r?.error) throw new Error(r.error);
+        if (live) setDuplication({ state: "ok", data: parseDuplicationReport(r) });
+      })
+      .catch((e) => live && setDuplication({ state: "error", message: String(e?.message ?? e) }));
     return () => { live = false; };
   }, [mcp, reload]);
 
@@ -378,6 +400,79 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
         </thead>
         <tbody>{!filterIssue && tree.map((g) => renderNode(g, 0))}</tbody>
       </table>
+      {renderDuplicationMetrics(elements, duplication)}
     </div>
+  );
+}
+
+// @implements CON-215, CON-215.render_duplication_metrics, COM-014
+function renderDuplicationMetrics(
+  elements: ElementSummary[],
+  duplication: Remote<DuplicationReportData | null>,
+) {
+  if (duplication.state !== "ok" || !duplication.data) return null;
+  const dup = duplication.data;
+  const byModuleId = new Map<string, DuplicationModuleSummary>(
+    dup.modules.map((m) => [m.module_id, m]),
+  );
+  for (const el of elements) {
+    if (el.aspect === "modules" && el.element_type === "module" && el.status !== "deprecated" && !byModuleId.has(el.id)) {
+      byModuleId.set(el.id, {
+        module_id: el.id,
+        title: el.title,
+        copy_share: 0,
+        multi_place_rule_count: 0,
+        conflict_count: 0,
+      });
+    }
+  }
+  const modules = [...byModuleId.values()].sort((a, b) => a.module_id.localeCompare(b.module_id));
+
+  return (
+    <section className="trace-duplication-section" data-testid="duplication-metrics" data-spec-id="CON-215">
+      <h3 className="report-section-title" style={{ margin: "12px 8px 0" }}>Duplication</h3>
+      <div className="report-controls" data-testid="duplication-project-summary" style={{ padding: 8 }}>
+        <div className="report-summary">
+          <span className="report-count" data-testid="duplication-project-copy-share">
+            {formatCopyShare(dup.project.copy_share)} copy share
+          </span>
+          <span className="report-count" data-testid="duplication-project-rules">
+            {dup.project.multi_place_rule_count} multi-place rules
+          </span>
+          <span className="report-count" data-testid="duplication-project-conflicts">
+            {dup.project.conflict_count} conflicts
+          </span>
+        </div>
+      </div>
+      <table className="report-table" data-testid="duplication-modules-table">
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>Copy share</th>
+            <th>Multi-place rules</th>
+            <th>Conflicts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {modules.length === 0 ? (
+            <tr data-testid="duplication-module-empty">
+              <td colSpan={4}>No modules</td>
+            </tr>
+          ) : (
+            modules.map((m) => (
+              <tr key={m.module_id} data-testid="duplication-module-row" data-module-id={m.module_id}>
+                <td>{m.title ? `${m.module_id} · ${m.title}` : m.module_id}</td>
+                <td>{formatCopyShare(m.copy_share)}</td>
+                <td>{m.multi_place_rule_count}</td>
+                <td>{m.conflict_count}</td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+      <pre className="duplication-text-report" data-testid="duplication-text-report" style={{ margin: 8, whiteSpace: "pre-wrap" }}>
+        {dup.text_report}
+      </pre>
+    </section>
   );
 }

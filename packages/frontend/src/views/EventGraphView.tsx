@@ -156,6 +156,8 @@ export function EventGraphView({ selectedId, setViewMode, window: win, setWindow
                     data-testid="event-graph-bin"
                     data-bin-start={b.start}
                     onMouseEnter={() => setHover(idx)}
+                    onFocus={() => setHover(idx)}
+                    onBlur={() => setHover(null)}
                     onMouseDown={() => setDragFrom(idx)}
                     onMouseUp={() => finishDrag(idx)}
                     onClick={() => openAt(b)}

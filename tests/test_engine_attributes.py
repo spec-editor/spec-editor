@@ -96,7 +96,13 @@ _F3_RECORDS = {
 
 
 def _raw(name):
-    return yaml.safe_load((_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
+    from src.config.methodology import _is_language_layer, merge_language_layer
+
+    data = yaml.safe_load((_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
+    if _is_language_layer(data):
+        base = yaml.safe_load((_DIR / "waterfall.yaml").read_text(encoding="utf-8"))
+        return merge_language_layer(base, data)
+    return data
 
 
 def _declared(raw):

@@ -88,6 +88,7 @@ aspects:
     element_types:
       - name: source
         title: Source Requirement
+        parent: null
         attributes:
           - name: source_file
             type: string
@@ -160,9 +161,11 @@ aspects:
           - name: detected_by
             type: string
             title: "loki | file | health_check | acceptance_test | manual"
+          # @implements COM-3046 -- declare_source_kind: allowed source kind values.
           - name: kind
             type: string
-            title: "Source kind: unset for legacy bugs, 'breakpoint' for owner-captured UI breakpoints (SRC-BP-*)"
+            values: [feature, bug, technical, check]
+            title: "Source kind: feature, bug, technical or check"
           - name: screen
             type: string
             title: Screen route or title where the breakpoint was captured
@@ -208,6 +211,22 @@ aspects:
           - name: lifecycle_state
             type: string
             title: "Breakpoint lifecycle_state (FIE-022): active | obsolete | removed (required, default active on capture; `removed` is terminal and never listed on the board)"
+      # @implements COM-3039 -- declare_milestone_type: milestone element type in sources.
+      - name: milestone
+        title: Milestone
+        parent: null
+        attributes:
+          - name: kind
+            type: string
+            required: true
+            values: [release, beta, demo, checkpoint]
+            title: "Milestone kind: release, beta, demo or checkpoint"
+          - name: target
+            type: string
+            title: "Target date or condition for the milestone"
+          - name: acceptance
+            type: list
+            title: "Milestone acceptance checks that must pass for its gate"
     relationship_types:
       - name: violates
         title: Incident violates requirement
@@ -244,6 +263,21 @@ aspects:
           - user_interface
           - data_entities
           - non_functional
+        cardinality: many-to-many
+      # @implements COM-3039 -- declare_milestone_type: milestone scope links.
+      - name: includes
+        title: Milestone includes an element required for its scope (COM-3039)
+        source_aspects:
+          - sources
+        target_aspects:
+          - sources
+          - modules
+          - user_scenarios
+          - user_interface
+          - data_entities
+          - non_functional
+          - implementation
+          - metrics
         cardinality: many-to-many
   - name: implementation
     title: Implementation (Code)
@@ -658,6 +692,7 @@ aspects:
 # event, alert under dashboard; kpi is a root.
 requirement_form:
   allowed_parents:
+    sources.milestone: []
     implementation.policy: []
     metrics.gauge: []
     metrics.event: [metrics.gauge]

@@ -47,6 +47,9 @@ jobs:
         run: |
           pip install -e .
           python scripts/lint_plugin_references.py
+      # @implements COM-3019 — storage boundary gate enforces shrinking baseline.
+      - name: Storage boundary gate (COM-3019)
+        run: python tests/architecture/storage_boundary.py --baseline tests/architecture/storage_boundary_baseline.json
       # @implements COM-1372 — every delivery flag needs a reader and a toggle test.
       - name: Delivery flag readers (COM-1372)
         run: |

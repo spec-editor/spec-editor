@@ -668,6 +668,7 @@ def _print_init_dry_run_plan(plan: dict[str, Any]) -> None:
     "COM-2786",
     "COM-2785",
     "COM-859",
+    "COM-3076",
     note="defaults are written without asking when non-interactive.; offer the language versions; default from the locale.; a fresh project starts quiet: starting KPIs are; web interface line + Available paths (existing commands only).; offer `mcp install` for the detected agent environments.; the suggested command parses as written.; seed agents from the same roles as a fresh init.; a first init keeps an existing skills path as it is;; init over an earlier setup takes the shipped skills.; routes are reconciled only against a kept registry.; the summary must not allocate ports in a file",
 )
 def init(
@@ -932,7 +933,11 @@ def init(
             console.print(f"[red]Error loading methodology:[/red] {exc}")
             raise SystemExit(1)
         if write_methodology:
-            shutil.copy(method_path, methodology_path)
+            from src.config.methodology import _read_template_text
+
+            methodology_path.write_text(
+                _read_template_text(method_path), encoding="utf-8"
+            )
     init_method = method
     if not write_methodology and methodology_path.is_file():
         # The runtime loader journals kernel additions; init only reads this file.
@@ -1120,6 +1125,9 @@ def init(
             '  spec-editor element add --type module --title "Order Export"'
             ' --check "pytest tests -q"'
         )
+    from src.journal.first_run import record_first_run_step
+
+    record_first_run_step(project_path, "init_completed")
     return None
 
 

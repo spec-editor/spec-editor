@@ -14,10 +14,11 @@ All three are pure reads: they never write to storage or to the journal.
 from __future__ import annotations
 
 import json
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -1155,7 +1156,97 @@ def warm_card_methodology(project_path: str | Path) -> None:
         pass  # load_card falls back to the kernel the same way
 
 
-@implements("CON-094", "CON-095", "CON-145")
+_CONFIRMED_SOURCE_OPEN_MARKER_KIND = "delivery/confirmed-source-open-marker"
+_CONFIRMED_SOURCE_OPEN_MARKER_NAME = "confirmed_source_open_elements"
+_CLOSED_ELEMENT_STATUSES = frozenset(
+    {ElementStatus.CONFIRMED, ElementStatus.DEPRECATED}
+)
+
+
+@implements("COM-3047")
+def _confirmed_source_open_markers(
+    project_path: str | Path,
+    storage: Any,
+    element: Any,
+    related: dict[str, Any],
+    titles: dict[str, str],
+) -> list[dict[str, str]]:
+    """Deduplicated marker state per (element, confirmed source) pair without
+    filing new sources or scanning all elements.
+    """
+    pairs: dict[tuple[str, str], str] = {}
+    if element.aspect != "sources":
+        if element.status not in _CLOSED_ELEMENT_STATUSES:
+            status_val = (
+                element.status.value
+                if isinstance(element.status, ElementStatus)
+                else str(element.status)
+            )
+            for sid in element.derived_from or []:
+                src = related.get(sid)
+                if (
+                    src is not None
+                    and src.aspect == "sources"
+                    and src.status == ElementStatus.CONFIRMED
+                ):
+                    pairs[(element.id, sid)] = status_val
+    elif element.status == ElementStatus.CONFIRMED:
+        marker_events = journal_query(
+            project_path,
+            element=element.id,
+            kinds=[_CONFIRMED_SOURCE_OPEN_MARKER_KIND],
+            order="desc",
+            limit=_MAX_LIMIT,
+        ).get("events", [])
+        candidate_eids: set[str] = set()
+        for event in marker_events:
+            payload = event.get("payload") or {}
+            eid = payload.get("element_id")
+            sid = payload.get("source_id")
+            if isinstance(eid, str) and eid and sid == element.id:
+                candidate_eids.add(eid)
+        if candidate_eids:
+            missing = candidate_eids - related.keys()
+            looked_up = dict(related)
+            if missing:
+                if hasattr(storage, "get_summaries"):
+                    looked_up.update(storage.get_summaries(missing))
+                else:
+                    for eid in missing:
+                        try:
+                            looked_up[eid] = storage.read_element(eid)
+                        except Exception:
+                            continue
+            for eid in candidate_eids:
+                item = looked_up.get(eid)
+                if (
+                    item is None
+                    or item.aspect == "sources"
+                    or item.status in _CLOSED_ELEMENT_STATUSES
+                    or element.id not in (item.derived_from or [])
+                ):
+                    continue
+                status_val = (
+                    item.status.value
+                    if isinstance(item.status, ElementStatus)
+                    else str(item.status)
+                )
+                pairs[(eid, element.id)] = status_val
+                if eid not in titles and getattr(item, "title", None):
+                    titles[eid] = item.title
+
+    return [
+        {
+            "marker": _CONFIRMED_SOURCE_OPEN_MARKER_NAME,
+            "element_id": eid,
+            "source_id": sid,
+            "element_status": status_val,
+        }
+        for (eid, sid), status_val in sorted(pairs.items())
+    ]
+
+
+@implements("CON-094", "CON-095", "CON-145", "COM-3047")
 def _card_header_fields(
     project_path: str | Path,
     storage: Any,
@@ -1254,6 +1345,9 @@ def _card_header_fields(
                 "analyst": found.get("analyst"),
                 "ts": found.get("ts"),
             }
+    confirmed_source_open_markers = _confirmed_source_open_markers(
+        project_path, storage, element, related, titles
+    )
     return {
         "aspect": element.aspect,
         "tags": list(element.tags),
@@ -1289,6 +1383,7 @@ def _card_header_fields(
             if element.relationships
             else {}
         ),
+        "confirmed_source_open_markers": confirmed_source_open_markers,
     }
 
 
@@ -1826,10 +1921,255 @@ def summarize_card_live_evidence(
     }
 
 
+@implements("COM-3040", "COM-3041")
+def _milestone_included_ids(element: Any) -> list[str]:
+    """Return unique target IDs of ``element``'s ``includes`` relationships in order."""
+    rels = getattr(element, "relationships", None) or {}
+    entries = rels.get("includes") or []
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for entry in entries:
+        target: Any
+        if isinstance(entry, str):
+            target = entry
+        elif isinstance(entry, dict):
+            target = entry.get("target")
+        else:
+            target = getattr(entry, "target", None)
+        if target and str(target) not in seen:
+            seen.add(str(target))
+            ordered.append(str(target))
+    return ordered
+
+
+def _element_status_value(obj: Any) -> str | None:
+    status = getattr(obj, "status", None)
+    if status is None:
+        return None
+    return status.value if hasattr(status, "value") else str(status)
+
+
+def _row_blocker(
+    row: dict[str, Any],
+    el: dict[str, Any] | None,
+    plan: dict[str, Any] | None,
+) -> str | None:
+    where = row.get("where_now") or {}
+    state = where.get("state")
+    if state == "question":
+        qid = where.get("question_id") or row.get("question_id")
+        return f"open question {qid}" if qid else "open question"
+    if state == "gate":
+        gate = where.get("gate")
+        return f"pending gate {gate}" if gate else "pending gate"
+    if state == "held":
+        return str(where.get("marker") or where.get("reason") or "held")
+    if where.get("reason"):
+        return str(where["reason"])
+    if row.get("reason"):
+        return str(row["reason"])
+    waiting = row.get("waiting")
+    if isinstance(waiting, dict) and waiting.get("reason"):
+        w_reason = str(waiting["reason"])
+        w_blocker = str(waiting.get("blocker") or "")
+        if w_blocker and w_blocker != row.get("element"):
+            return f"{w_reason}: {w_blocker}"
+        return w_reason
+    if el and el.get("blocked_reason"):
+        return str(el["blocked_reason"])
+    if plan and plan.get("stall_reason"):
+        return str(plan["stall_reason"])
+    if plan and plan.get("status") in ("failed", "broken"):
+        return f"plan {plan['status']}"
+    return None
+
+
+@implements("COM-3040", "COM-3041")
+def _pick_main_blocker(
+    readiness_rows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    blocked = [r for r in readiness_rows if not r["ready"] and r.get("blocker")]
+    if not blocked:
+        return None
+    owner_states = {"question", "gate"}
+    chosen = next(
+        (r for r in blocked if (r.get("where_now") or {}).get("state") in owner_states),
+        blocked[0],
+    )
+    return {
+        "element": chosen["element"],
+        "title": chosen.get("title"),
+        "reason": chosen["blocker"],
+    }
+
+
+@implements("COM-3040", "COM-3041")
+def _compute_milestone_readiness(
+    project_path: str | Path,
+    storage: Any,
+    milestone_element: Any,
+    *,
+    elements: dict[str, dict[str, Any]] | None = None,
+    plans: dict[str, dict[str, Any]] | None = None,
+    question_by_element: dict[str, Any] | None = None,
+    board_rows: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute a milestone's readiness table and «N of M ready» summary on the fly."""
+    included_ids = _milestone_included_ids(milestone_element)
+    if elements is None or plans is None:
+        projected = projection_get(project_path, key="delivery_state")
+        state = (projected.get("state") or {}) if "error" not in projected else {}
+        elements = state.get("elements") or {}
+        plans = state.get("plans") or {}
+    if question_by_element is None:
+        from src.agents.questions import QuestionList
+
+        try:
+            open_questions = QuestionList(Path(project_path)).open_questions()
+        except Exception:
+            open_questions = []
+        question_by_element = {q.source: q for q in open_questions if q.source}
+
+    summaries: dict[str, Any] = {}
+    if included_ids and storage is not None:
+        if hasattr(storage, "get_summaries"):
+            try:
+                summaries = storage.get_summaries(set(included_ids)) or {}
+            except Exception:
+                summaries = {}
+        for eid in included_ids:
+            if eid in summaries:
+                continue
+            try:
+                summaries[eid] = storage.read_element(eid)
+            except Exception:
+                continue
+
+    readiness_rows: list[dict[str, Any]] = []
+    ready_count = 0
+    for eid in included_ids:
+        model_el = summaries.get(eid)
+        el = elements.get(eid) or {}
+        el_plan_id = el.get("plan_id")
+        plan = plans.get(el_plan_id) if el_plan_id else None
+        board_row = (board_rows or {}).get(eid)
+
+        title = (
+            getattr(model_el, "title", None)
+            or (board_row.get("title") if board_row else None)
+            or el.get("title")
+        )
+        status = (
+            _element_status_value(model_el)
+            or el.get("status")
+            or (board_row.get("status") if board_row else None)
+            or "draft"
+        )
+        is_ready = status == "confirmed"
+        if is_ready:
+            ready_count += 1
+            where_now: dict[str, Any] = {"state": "confirmed"}
+            blocker: str | None = None
+            next_step: str | None = None
+        elif board_row is not None:
+            where_now = dict(board_row.get("where_now") or {"state": "unknown"})
+            blocker = _row_blocker(board_row, el, plan)
+            next_step = board_row.get("next_step")
+        else:
+            question = question_by_element.get(eid)
+            pending_gate = next(
+                (
+                    name
+                    for name, gate in (el.get("gates") or {}).items()
+                    if gate.get("state") == "pending"
+                    and gate.get("expected_subject") == "owner"
+                ),
+                None,
+            )
+            if question is not None:
+                where_now = {"state": "question", "question_id": question.id}
+                blocker = f"open question {question.id}"
+                next_step = "answer_question"
+            elif pending_gate:
+                where_now = {"state": "gate", "gate": pending_gate}
+                blocker = f"pending gate {pending_gate}"
+                next_step = "decide_gate"
+            elif plan is not None and plan.get("stall_reason"):
+                where_now = {"state": "parked", "reason": plan["stall_reason"]}
+                blocker = str(plan["stall_reason"])
+                next_step = (
+                    "replan"
+                    if plan.get("status") in ("failed", "broken")
+                    else "unblock"
+                )
+            elif (
+                el.get("escalation") == "manager"
+                or el.get("phase") == "blocked"
+                or (plan is not None and plan.get("status") in ("failed", "broken"))
+            ):
+                reason = el.get("blocked_reason") or (
+                    f"plan {plan.get('status')}"
+                    if plan and plan.get("status") in ("failed", "broken")
+                    else "blocked"
+                )
+                where_now = {"state": "parked", "reason": reason}
+                blocker = str(reason)
+                next_step = "replan"
+            elif plan is not None and (
+                plan.get("status") in ("done", "superseded")
+                or plan.get("terminal")
+                or plan.get("superseded_by")
+            ):
+                where_now = {"state": "plan_closed", "plan_status": plan.get("status")}
+                blocker = None
+                next_step = "confirm"
+            elif plan is not None and plan.get("deploy"):
+                where_now = {
+                    "state": "deploy",
+                    "deploy_state": plan["deploy"].get("state"),
+                }
+                blocker = None
+                next_step = "deploy"
+            elif plan is not None:
+                where_now = {"state": "in_progress", "plan_id": el_plan_id}
+                blocker = None
+                next_step = "dispatch_next_task"
+            elif el.get("phase"):
+                where_now = {"state": "phase", "phase": el.get("phase")}
+                blocker = el.get("blocked_reason") or None
+                next_step = "plan" if el.get("phase") == "reviewed" else "analyse"
+            else:
+                where_now = {"state": "unstarted"}
+                blocker = None
+                next_step = "plan" if status == "reviewed" else "analyse"
+
+        readiness_rows.append(
+            {
+                "element": eid,
+                "title": title,
+                "status": status,
+                "ready": is_ready,
+                "where_now": where_now,
+                "blocker": blocker,
+                "next_step": next_step,
+            }
+        )
+
+    total_count = len(included_ids)
+    return {
+        "ready": ready_count,
+        "total": total_count,
+        "summary": f"{ready_count} of {total_count} ready",
+        "main_blocker": _pick_main_blocker(readiness_rows),
+        "rows": readiness_rows,
+    }
+
+
 @implements(
     "STE-060",
     "REQ-399",
     "REQ-400",
+    "COM-3040",
     note="distinguish a missing element from a failed source.",
 )
 def load_card(
@@ -1953,7 +2293,16 @@ def load_card(
         part_errors["live_evidence"] = str(exc)
         live_evidence = None
 
-    return {
+    milestone_readiness = None
+    if element.element_type == "milestone":
+        try:
+            milestone_readiness = _compute_milestone_readiness(
+                project_path, storage, element
+            )
+        except Exception as exc:
+            part_errors["milestone_readiness"] = str(exc)
+
+    card = {
         "element_id": element_id,
         "available": True,
         "window": window_used,
@@ -1980,6 +2329,9 @@ def load_card(
             "tokens": sum(tokens) if tokens else None,
         },
     }
+    if milestone_readiness is not None:
+        card["milestone_readiness"] = milestone_readiness
+    return card
 
 
 def load_card_schema() -> dict[str, Any]:
@@ -2008,6 +2360,7 @@ def load_card_schema() -> dict[str, Any]:
     "COM-516",
     "COM-209",
     "FIE-032",
+    "COM-3040",
     note="), and tasks without an entry follow, marked ``queued: False``.",
 )
 def element_view(
@@ -2087,7 +2440,7 @@ def element_view(
                 ).get("events", [])
             )
         )
-        return {
+        view = {
             **base,
             "available": True,
             "window": window_used,
@@ -2102,6 +2455,11 @@ def element_view(
             "parent": element.parent,
             "children": element.children,
         }
+        if element.element_type == "milestone":
+            view["milestone_readiness"] = _compute_milestone_readiness(
+                project_path, storage, element
+            )
+        return view
 
     # run-time
     since_ts, window_used = _resolve_window(window)
@@ -3124,6 +3482,402 @@ def _verified_plan_wait_target(
     return "promotion"
 
 
+_SOURCE_KINDS = frozenset({"feature", "bug", "technical", "check"})
+_CONFIRMED_SOURCE_OPEN_RE = re.compile(
+    r"^Confirmed source\b.+\bhas open elements?\b", re.IGNORECASE
+)
+
+
+@implements("CON-170")
+def _classify_source_kind(
+    source_id: str | None,
+    *,
+    title: str | None = None,
+    tags: list[str] | tuple[str, ...] | None = None,
+    attributes: dict[str, Any] | None = None,
+) -> str | None:
+    """Resolve the source kind (``feature``, ``bug``, ``technical``, ``check``)
+    from source element metadata."""
+    if not source_id:
+        return None
+    if isinstance(attributes, dict):
+        raw_kind = attributes.get("kind")
+        if isinstance(raw_kind, str):
+            normalized = raw_kind.strip().lower()
+            if normalized in _SOURCE_KINDS:
+                return normalized
+            if normalized == "breakpoint":
+                return "bug"
+    if title and _CONFIRMED_SOURCE_OPEN_RE.search(title.strip()):
+        return "check"
+    upper_id = source_id.upper()
+    tag_set = {str(t).strip().lower() for t in (tags or ()) if t}
+    if (
+        upper_id.startswith(("SRC-BUG", "SRC-BP-", "BUG-"))
+        or "-BUG-" in upper_id
+        or "bug" in tag_set
+    ):
+        return "bug"
+    if "check" in tag_set or "consistency" in tag_set:
+        return "check"
+    if "technical" in tag_set:
+        return "technical"
+    if isinstance(attributes, dict):
+        detected_by = str(attributes.get("detected_by") or "").strip().lower()
+        if detected_by in (
+            "consistency",
+            "consistency_check",
+            "check",
+            "health_check",
+        ):
+            return "check"
+        if detected_by in ("loki", "file", "acceptance_test", "ops"):
+            return "bug"
+    return "feature"
+
+
+_CONVERGENCE_UNITS = ("sources", "elements")
+_CLOSED_STATUSES = frozenset({"confirmed", "deprecated"})
+
+
+def _parse_event_utc_date(ts: str) -> date | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    else:
+        dt = dt.astimezone(UTC)
+    return dt.date()
+
+
+def _is_source_element(
+    element_id: str,
+    aspect: str | None,
+    element_type: str | None,
+    known_sources: set[str],
+    known_non_sources: set[str],
+) -> bool:
+    if aspect == "sources" or element_type == "source":
+        return True
+    if aspect or element_type:
+        return False
+    if element_id in known_sources:
+        return True
+    if element_id in known_non_sources:
+        return False
+    return element_id.startswith("SRC-")
+
+
+def _is_open_approved_non_backlog(
+    *,
+    status: str | None,
+    tags: list[str] | tuple[str, ...] | None,
+    owner_approved: Any,
+    approved_by: Any,
+    is_source: bool,
+) -> bool:
+    status_val = (status or "").strip().lower()
+    if status_val in _CLOSED_STATUSES:
+        return False
+    if "backlog" in (tags or ()):
+        return False
+    if owner_approved is False:
+        return False
+    if is_source:
+        return (
+            owner_approved is True
+            or bool(approved_by)
+            or status_val not in ("", "draft")
+        )
+    return True
+
+
+@implements("COM-3063")
+def compute_convergence_burndown(
+    project_path: str | Path,
+    *,
+    days: int = 14,
+    unit: str = "sources",
+) -> dict[str, Any]:
+    """Compute the project KPI Convergence and 14-day release burndown from the journal.
+
+    For each day in the last ``days`` UTC calendar days, counts items received
+    (``element/changed`` with ``action == 'created'``) and closed (transitioned
+    to ``confirmed`` or ``deprecated`` via ``status/transition`` or
+    ``element/changed``), computes daily ``convergence = closed - received``,
+    tracks open approved non-backlog scope and per-day remaining scope, computes
+    the 3-7-day convergence trend and average convergence, and projects remaining
+    scope from that average convergence.
+    """
+    if days < 1:
+        raise ValueError("days must be >= 1")
+    if unit not in _CONVERGENCE_UNITS:
+        raise ValueError(
+            f"unsupported unit: {unit!r}; expected one of {_CONVERGENCE_UNITS}"
+        )
+
+    project_dir = Path(project_path)
+    now = datetime.now(UTC)
+    end_date = now.date()
+    day_list = [end_date - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
+    day_set = set(day_list)
+
+    storage_summaries: list[Any] = []
+    if (project_dir / "methodology.yaml").is_file():
+        try:
+            from src.storage.filesystem import shared_storage
+
+            storage_summaries = list(shared_storage(project_dir).list_all())
+        except Exception:
+            storage_summaries = []
+
+    known_sources: set[str] = set()
+    known_non_sources: set[str] = set()
+    for summary in storage_summaries:
+        sid = str(getattr(summary, "id", "") or "")
+        if not sid:
+            continue
+        s_aspect = getattr(summary, "aspect", None)
+        s_type = getattr(summary, "element_type", None)
+        if s_aspect == "sources" or s_type == "source" or sid.startswith("SRC-"):
+            known_sources.add(sid)
+        else:
+            known_non_sources.add(sid)
+
+    received_by_day: dict[date, set[str]] = {d: set() for d in day_list}
+    closed_by_day: dict[date, dict[str, str]] = {d: {} for d in day_list}
+    last_status: dict[str, str] = {}
+    journal_meta: dict[str, dict[str, Any]] = {}
+
+    fetch_until = (end_date + timedelta(days=2)).isoformat()
+    reader = JournalReader(project_dir)
+    if storage_summaries:
+        fetch_since = f"{(day_list[0] - timedelta(days=1)).isoformat()}T00:00:00"
+        events = reader.iter_events(
+            kinds=("element/changed", "status/transition"),
+            since_ts=fetch_since,
+            until_ts=fetch_until,
+        )
+    else:
+        events = reader.iter_events(
+            kinds=("element/changed", "status/transition"),
+            min_seq=0,
+            until_ts=fetch_until,
+        )
+
+    for event in events:
+        ev_date = _parse_event_utc_date(event.ts)
+        if ev_date is None or ev_date > end_date:
+            continue
+        payload = event.payload or {}
+        raw_eid = payload.get("element_id") or (
+            event.elements[0] if event.elements else None
+        )
+        if not raw_eid:
+            continue
+        eid = str(raw_eid)
+        meta = journal_meta.setdefault(
+            eid,
+            {
+                "aspect": None,
+                "element_type": None,
+                "status": None,
+                "owner_approved": None,
+                "approved_by": None,
+                "tags": [],
+            },
+        )
+
+        if event.kind == "element/changed":
+            if payload.get("aspect"):
+                meta["aspect"] = str(payload["aspect"])
+            if payload.get("element_type"):
+                meta["element_type"] = str(payload["element_type"])
+            raw_attrs = payload.get("attributes")
+            attrs = raw_attrs if isinstance(raw_attrs, dict) else {}
+            if "owner_approved" in payload:
+                meta["owner_approved"] = payload["owner_approved"]
+            elif "owner_approved" in attrs:
+                meta["owner_approved"] = attrs["owner_approved"]
+            if "approved_by" in payload:
+                meta["approved_by"] = payload["approved_by"]
+            elif "approved_by" in attrs:
+                meta["approved_by"] = attrs["approved_by"]
+            if "tags" in payload and isinstance(payload["tags"], list):
+                meta["tags"] = list(payload["tags"])
+            elif "tags" in attrs and isinstance(attrs["tags"], list):
+                meta["tags"] = list(attrs["tags"])
+
+        is_src = _is_source_element(
+            eid,
+            meta["aspect"],
+            meta["element_type"],
+            known_sources,
+            known_non_sources,
+        )
+        matches_unit = True if unit == "elements" else is_src
+
+        if event.kind == "status/transition":
+            old_s = str(payload.get("old_status") or "").strip().lower()
+            new_s = str(payload.get("new_status") or "").strip().lower()
+            if (
+                ev_date in day_set
+                and matches_unit
+                and new_s in _CLOSED_STATUSES
+                and old_s not in _CLOSED_STATUSES
+            ):
+                closed_by_day[ev_date][eid] = new_s
+            if new_s:
+                last_status[eid] = new_s
+                meta["status"] = new_s
+        elif event.kind == "element/changed":
+            action = str(payload.get("action") or "").strip().lower()
+            new_s = str(payload.get("status") or "").strip().lower()
+            prev_s = last_status.get(eid)
+            if ev_date in day_set and matches_unit:
+                if action == "created":
+                    received_by_day[ev_date].add(eid)
+                elif new_s in _CLOSED_STATUSES and prev_s not in _CLOSED_STATUSES:
+                    closed_by_day[ev_date].setdefault(eid, new_s)
+            if new_s:
+                last_status[eid] = new_s
+                meta["status"] = new_s
+
+    open_scope = 0
+    if storage_summaries:
+        for summary in storage_summaries:
+            sid = str(getattr(summary, "id", "") or "")
+            if not sid:
+                continue
+            s_aspect = getattr(summary, "aspect", None)
+            s_type = getattr(summary, "element_type", None)
+            is_src = _is_source_element(
+                sid, s_aspect, s_type, known_sources, known_non_sources
+            )
+            if unit == "sources" and not is_src:
+                continue
+            status_obj = getattr(summary, "status", None)
+            status_str = getattr(status_obj, "value", None) or str(status_obj or "")
+            attrs = getattr(summary, "attributes", None) or {}
+            if _is_open_approved_non_backlog(
+                status=status_str,
+                tags=getattr(summary, "tags", None),
+                owner_approved=attrs.get("owner_approved"),
+                approved_by=attrs.get("approved_by"),
+                is_source=is_src,
+            ):
+                open_scope += 1
+    else:
+        for eid, meta in journal_meta.items():
+            is_src = _is_source_element(
+                eid,
+                meta["aspect"],
+                meta["element_type"],
+                known_sources,
+                known_non_sources,
+            )
+            if unit == "sources" and not is_src:
+                continue
+            if _is_open_approved_non_backlog(
+                status=meta["status"],
+                tags=meta["tags"],
+                owner_approved=meta["owner_approved"],
+                approved_by=meta["approved_by"],
+                is_source=is_src,
+            ):
+                open_scope += 1
+
+    series: list[dict[str, Any]] = []
+    for d in day_list:
+        received = len(received_by_day[d])
+        closed_map = closed_by_day[d]
+        confirmed = sum(1 for st in closed_map.values() if st == "confirmed")
+        deprecated = sum(1 for st in closed_map.values() if st == "deprecated")
+        closed = confirmed + deprecated
+        series.append(
+            {
+                "date": d.isoformat(),
+                "received": received,
+                "closed": closed,
+                "confirmed": confirmed,
+                "deprecated": deprecated,
+                "convergence": closed - received,
+                "remaining_scope": 0,
+            }
+        )
+
+    series[-1]["remaining_scope"] = open_scope
+    for idx in range(len(series) - 2, -1, -1):
+        series[idx]["remaining_scope"] = max(
+            0, series[idx + 1]["remaining_scope"] + series[idx + 1]["convergence"]
+        )
+
+    conv_values = [point["convergence"] for point in series]
+    short_n = min(3, len(conv_values))
+    long_n = min(7, len(conv_values))
+    avg_3d = sum(conv_values[-short_n:]) / short_n
+    avg_7d = sum(conv_values[-long_n:]) / long_n
+    delta = avg_3d - avg_7d
+    if delta > 0.25:
+        direction = "improving"
+    elif delta < -0.25:
+        direction = "worsening"
+    else:
+        direction = "stable"
+
+    if open_scope == 0:
+        converging = True
+        days_to_zero: int | None = 0
+        projected_zero_date: str | None = end_date.isoformat()
+        projection_points: list[dict[str, Any]] = []
+    elif avg_7d > 0:
+        converging = True
+        days_to_zero = math.ceil(open_scope / avg_7d)
+        projected_zero_date = (end_date + timedelta(days=days_to_zero)).isoformat()
+        horizon = min(days_to_zero, days)
+        projection_points = [
+            {
+                "date": (end_date + timedelta(days=step)).isoformat(),
+                "remaining_scope": round(max(0.0, open_scope - avg_7d * step), 2),
+            }
+            for step in range(1, horizon + 1)
+        ]
+    else:
+        converging = False
+        days_to_zero = None
+        projected_zero_date = None
+        projection_points = []
+
+    return {
+        "unit": unit,
+        "days": days,
+        "as_of": end_date.isoformat(),
+        "open_scope": open_scope,
+        "today": dict(series[-1]),
+        "avg_convergence": round(avg_7d, 2),
+        "trend": {
+            "window_days": long_n,
+            "short_window_days": short_n,
+            "avg_3d": round(avg_3d, 2),
+            "avg_7d": round(avg_7d, 2),
+            "delta": round(delta, 2),
+            "direction": direction,
+        },
+        "projection": {
+            "avg_convergence": round(avg_7d, 2),
+            "converging": converging,
+            "days_to_zero": days_to_zero,
+            "projected_zero_date": projected_zero_date,
+            "points": projection_points,
+        },
+        "series": series,
+    }
+
+
 @implements(
     "COM-516",
     "COM-896",
@@ -3133,6 +3887,7 @@ def _verified_plan_wait_target(
     "MOD-001",
     "WID-090",
     "CON-098",
+    "CON-170",
     "COM-2193",
     "COM-742",
     "COM-1504",
@@ -3141,13 +3896,16 @@ def _verified_plan_wait_target(
     "COM-2890",
     "COM-2922",
     "COM-2923",
-    note="the analysis team's lanes come from core data.; pushes a role pause holds, by element and plan.; the Manager lane lists live plans only.; a held push is the role's work, not the; nothing left to plan for this source.; only sources get an Analysis card.; the board carries the journalled sweep reason.; legacy elements leave the planned lanes.; parked elements leave every other lane.; every row carries the element title.; fix_rounds_per_plan narrows to the returned rows' plans.; tokens, equivalent cost and time per row and per",
+    "COM-3041",
+    "COM-3063",
+    note="the analysis team's lanes come from core data.; pushes a role pause holds, by element and plan.; the Manager lane lists live plans only.; a held push is the role's work, not the; nothing left to plan for this source.; only sources get an Analysis card.; the board carries the journalled sweep reason.; legacy elements leave the planned lanes.; parked elements leave every other lane.; every row carries the element title.; fix_rounds_per_plan narrows to the returned rows' plans.; tokens, equivalent cost and time per row and per; lane rows carry source_kind from source element metadata.",
 )
 def delivery_board(
     project_path: str | Path,
     *,
     window: str = _DEFAULT_WINDOW,
     element_id: str | None = None,
+    milestone_id: str | None = None,
     storage: Any = None,
     queue_entries: dict[str, list[dict[str, Any]]] | None = None,
     legacy_entries: list[dict[str, Any]] | None = None,
@@ -3248,6 +4006,23 @@ def delivery_board(
     base: dict[str, Any] = {"window": window_used, "lanes": []}
     scope = _subtree_ids(storage, element_id) if element_id and storage else None
     narrowed = bool(element_id)  # the row loops below rebind element_id
+    milestone_el = None
+    milestone_missing = False
+    if milestone_id:
+        if storage is not None:
+            try:
+                milestone_el = storage.read_element(milestone_id)
+            except Exception:
+                milestone_missing = True
+        else:
+            milestone_missing = True
+        milestone_scope = (
+            set(_milestone_included_ids(milestone_el))
+            if milestone_el is not None
+            else set()
+        )
+        scope = milestone_scope if scope is None else (scope & milestone_scope)
+        narrowed = True
 
     projected = projection_get(project_path, key="delivery_state")
     # Without the projection the board still lists the open questions (the
@@ -3300,6 +4075,11 @@ def delivery_board(
     summary_titles: dict[str, str] = {}
     summary_tags: dict[str, list[str]] = {}
     summary_releases: dict[str, str] = {}
+    summary_sources: set[str] = set()
+    summary_non_sources: set[str] = set()
+    summary_source_kinds: dict[str, str] = {}
+    summary_loaded = False
+    milestones: list[dict[str, Any]] = []
     if storage is not None and hasattr(storage, "list_all"):
         try:
             for s in storage.list_all():
@@ -3317,10 +4097,129 @@ def delivery_board(
                     rel = sattrs.get("release") or sattrs.get("milestone")
                     if isinstance(rel, str) and rel.strip():
                         summary_releases[sid] = rel.strip()
+                stype = getattr(s, "element_type", None)
+                stype_leaf = str(stype).rsplit(".", 1)[-1] if stype else ""
+                saspect = getattr(s, "aspect", None)
+                if stype_leaf == "milestone":
+                    summary_non_sources.add(sid)
+                    milestones.append(
+                        {
+                            "id": sid,
+                            "title": stitle or sid,
+                            "kind": sattrs.get("kind")
+                            if isinstance(sattrs, dict)
+                            else None,
+                            "target": sattrs.get("target")
+                            if isinstance(sattrs, dict)
+                            else None,
+                        }
+                    )
+                elif stype_leaf == "source" or (
+                    saspect == "sources" and not stype_leaf
+                ):
+                    summary_sources.add(sid)
+                    skind = _classify_source_kind(
+                        sid,
+                        title=stitle,
+                        tags=summary_tags.get(sid),
+                        attributes=sattrs if isinstance(sattrs, dict) else None,
+                    )
+                    if skind is not None:
+                        summary_source_kinds[sid] = skind
+                else:
+                    summary_non_sources.add(sid)
+            summary_loaded = True
         except Exception:
             summary_titles = {}
             summary_tags = {}
             summary_releases = {}
+            summary_sources = set()
+            summary_non_sources = set()
+            summary_source_kinds = {}
+            summary_loaded = False
+            milestones = []
+    milestones.sort(key=lambda m: m["id"])
+
+    def _is_source_element(eid: str | None) -> bool:
+        if not eid:
+            return False
+        if eid in summary_sources:
+            return True
+        if eid in summary_non_sources:
+            return False
+        if (elements.get(eid) or {}).get("kind") == "source":
+            return True
+        if (
+            not summary_loaded
+            and storage is not None
+            and hasattr(storage, "read_element")
+        ):
+            try:
+                if not hasattr(storage, "exists") or storage.exists(eid):
+                    el_obj = storage.read_element(eid)
+                    el_type = str(getattr(el_obj, "element_type", "") or "").rsplit(
+                        ".", 1
+                    )[-1]
+                    if el_type:
+                        return el_type == "source"
+                    return getattr(el_obj, "aspect", None) == "sources"
+            except Exception:
+                pass
+        return eid.upper().startswith("SRC-")
+
+    def _resolve_question_source(q_target: str | None) -> str | None:
+        if not q_target:
+            return None
+        if q_target in source_of:
+            return source_of[q_target]
+        if _is_source_element(q_target):
+            return q_target
+        return None
+
+    def _source_kind_of(
+        src_id: str | None, *, fallback_title: str | None = None
+    ) -> str | None:
+        if not src_id:
+            return None
+        cached = summary_source_kinds.get(src_id)
+        if cached is not None:
+            return cached
+        if src_id in summary_non_sources:
+            return None
+        if (
+            not summary_loaded
+            and storage is not None
+            and hasattr(storage, "read_element")
+        ):
+            try:
+                if not hasattr(storage, "exists") or storage.exists(src_id):
+                    el_obj = storage.read_element(src_id)
+                    el_type = str(getattr(el_obj, "element_type", "") or "").rsplit(
+                        ".", 1
+                    )[-1]
+                    if el_type and el_type != "source":
+                        return None
+                    return _classify_source_kind(
+                        src_id,
+                        title=getattr(el_obj, "title", None),
+                        tags=getattr(el_obj, "tags", None),
+                        attributes=getattr(el_obj, "attributes", None),
+                    )
+            except Exception:
+                pass
+        if not _is_source_element(src_id):
+            return None
+        src_title = (
+            summary_titles.get(src_id)
+            or (elements.get(src_id) or {}).get("title")
+            or fallback_title
+        )
+        return _classify_source_kind(
+            src_id,
+            title=src_title,
+            tags=summary_tags.get(src_id),
+            attributes=None,
+        )
 
     @implements("COM-516", note="the element's title for its row.")
     def title_of(row_element: str | None) -> str | None:
@@ -3576,7 +4475,7 @@ def delivery_board(
             {
                 "element": q.source or None,
                 "title": title_of(q.source),
-                "source": q.source or None,
+                "source": _resolve_question_source(q.source),
                 "plan": None,
                 "status": "draft",
                 "where_now": {"state": "question", "question_id": q.id},
@@ -3648,7 +4547,14 @@ def delivery_board(
                     if row_el and row_el in summary_titles
                     else _row_title(project_path, storage, row_el, elements)
                 )
-            src_key = row.get("source") or row_el
+            row_src = row.get("source")
+            row["source_kind"] = _source_kind_of(
+                row_src,
+                fallback_title=(
+                    row.get("title") if row_src and row_src == row_el else None
+                ),
+            )
+            src_key = row_src or row_el
             if src_key:
                 row_tags = summary_tags.get(src_key) or (
                     summary_tags.get(row_el) if row_el else None
@@ -3707,6 +4613,7 @@ def delivery_board(
     result = {
         **base,
         "lanes": lanes,
+        "milestones": milestones,
         "feature_usage": feature_usage,
         "last_seq": projected.get("last_seq", 0),
         "stand": _stand_state(project_path),
@@ -3726,12 +4633,73 @@ def delivery_board(
         ),
         "incident_banner": _journal_write_refused_banner(project_path),
         "project_mismatch_per_hour": _project_mismatch_per_hour(project_path),
+        "convergence_burndown": cached_by_seq(
+            project_path,
+            "delivery_board:convergence_burndown",
+            lambda: {
+                "sources": compute_convergence_burndown(
+                    project_path, days=14, unit="sources"
+                ),
+                "elements": compute_convergence_burndown(
+                    project_path, days=14, unit="elements"
+                ),
+            },
+            min_age_s=15.0,
+        ),
     }
+    if milestone_id:
+        if milestone_el is not None:
+            board_rows_by_el = {
+                row["element"]: row
+                for lane_out in lanes
+                for row in lane_out["rows"]
+                if row.get("element")
+            }
+            readiness = _compute_milestone_readiness(
+                project_path,
+                storage,
+                milestone_el,
+                elements=elements,
+                plans=plans,
+                question_by_element=question_by_element,
+                board_rows=board_rows_by_el,
+            )
+            result["milestone"] = {
+                "id": milestone_id,
+                "title": getattr(milestone_el, "title", None) or milestone_id,
+                "ready": readiness["ready"],
+                "total": readiness["total"],
+                "progress": readiness["summary"],
+                "summary": readiness["summary"],
+                "main_blocker": readiness["main_blocker"],
+                "rows": readiness["rows"],
+            }
+        else:
+            result["milestone"] = {
+                "id": milestone_id,
+                "title": milestone_id,
+                "ready": 0,
+                "total": 0,
+                "progress": "0 of 0 ready",
+                "summary": "0 of 0 ready",
+                "main_blocker": None,
+                "rows": [],
+            }
     if not rows:
+        empty_reason = (
+            f"milestone {milestone_id!r} not found"
+            if milestone_missing
+            else unavailable
+            or (
+                f"no element in flight for milestone {milestone_id} in window {window_used}"
+                if milestone_id
+                else f"no element in flight in window {window_used}"
+            )
+        )
         return {
             **result,
             "available": False,
-            "reason": unavailable or f"no element in flight in window {window_used}",
+            "reason": empty_reason,
         }
     if unavailable:
         result["reason"] = unavailable
@@ -4065,6 +5033,10 @@ def delivery_board_schema() -> dict[str, Any]:
                 "element_id": {
                     "type": "string",
                     "description": "Only rows of this element and its model-tree descendants.",
+                },
+                "milestone_id": {
+                    "type": "string",
+                    "description": "Only rows of elements included by this milestone, with progress and main blocker summary.",
                 },
             },
             "required": ["project_path"],

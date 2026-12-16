@@ -11,15 +11,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
 from rich.table import Table
 
+from src.cli.options import json_output_option
+from src.journal.funnel import format_funnel_summary, funnel_summary
 from src.journal.tool_usage import tool_usage
 from src.tracing import implements, implements_module
 
-implements_module("COM-1049", "COM-1048", "COM-1052")
+implements_module("COM-1049", "COM-1048", "COM-1052", "COM-3077")
 
 
 console = Console()
@@ -64,3 +67,16 @@ def stats_tools(since: str, until: str | None, path: str, as_json: bool) -> None
             "-" if row["cost_usd"] is None else f"{row['cost_usd']:.2f}",
         )
     console.print(table)
+
+
+@stats_group.command(name="funnel")
+@click.option(
+    "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
+)
+@json_output_option
+@implements("COM-3077", "COM-600")
+def stats_funnel(path: str) -> dict[str, Any]:
+    """Anonymized first-run funnel and pipeline health summary from the journal."""
+    summary = funnel_summary(Path(path).resolve())
+    click.echo(format_funnel_summary(summary))
+    return summary

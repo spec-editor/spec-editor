@@ -342,3 +342,122 @@ def test_control_only_install_cli_process_stays_python(tmp_path, monkeypatch):
     _fake_control(tmp_path, monkeypatch, lambda *a, **kw: pytest.fail("CLI installed"))
     assert resolve_native_core(tmp_path, env={}, control=False) == frozenset()
     assert not store.load_events(tmp_path, kinds=OUTCOMES)
+
+
+@verifies("COM-3070")
+def test_dual_backend_parity_and_cutover():
+    from src.native_parity import (
+        CONTRACT_CATEGORIES,
+        DEFAULT_CONTRACT_SUITE,
+        evaluate_phase_cutover,
+        resolve_contract_targets,
+        run_dual_backend_parity,
+    )
+
+    # E4: black-box HTTP, JSON-RPC, storage, journal, and queue contracts exist first.
+    assert set(CONTRACT_CATEGORIES) == {
+        "http",
+        "json_rpc",
+        "storage",
+        "journal",
+        "queue",
+    }
+    resolved = resolve_contract_targets(
+        DEFAULT_CONTRACT_SUITE, root=ROOT, require_existing=True
+    )
+    assert resolved
+    incomplete = {k: v for k, v in DEFAULT_CONTRACT_SUITE.items() if k != "queue"}
+    with pytest.raises(ValueError, match="queue"):
+        run_dual_backend_parity("rust", contract_tests=incomplete)
+    with pytest.raises(FileNotFoundError, match="missing_contract.py"):
+        run_dual_backend_parity(
+            "rust",
+            contract_tests={
+                **DEFAULT_CONTRACT_SUITE,
+                "queue": ("tests/missing_contract.py",),
+            },
+            root=ROOT,
+            require_existing=True,
+        )
+
+    # E5: exact same contract suite runs against --backend=python and --backend=rust.
+    invocations: list[tuple[list[str], str]] = []
+
+    def fake_runner(cmd: list[str], env: dict[str, str]) -> int:
+        invocations.append((cmd, env["SPEC_EDITOR_PARITY_BACKEND"]))
+        return 0 if env["SPEC_EDITOR_PARITY_BACKEND"] == "python" else 1
+
+    py_rc = run_dual_backend_parity("python", runner=fake_runner, root=ROOT)
+    rs_rc = run_dual_backend_parity("--backend=rust", runner=fake_runner, root=ROOT)
+    assert py_rc == 0
+    assert rs_rc == 1
+    assert len(invocations) == 2
+    (py_cmd, py_env), (rs_cmd, rs_env) = invocations
+    assert py_env == "python" and rs_env == "rust"
+    assert "--backend=python" in py_cmd
+    assert "--backend=rust" in rs_cmd
+    assert [a for a in py_cmd if not a.startswith("--backend=")] == [
+        a for a in rs_cmd if not a.startswith("--backend=")
+    ]
+    assert py_cmd[-len(resolved) :] == resolved
+    with pytest.raises(ValueError, match="unsupported backend"):
+        run_dual_backend_parity("native", runner=fake_runner)
+
+    # E6: phase cutover requires 100% parity + RSS, p90 latency, and 24-32 core concurrency.
+    passing_server = {
+        "phase": "se-server",
+        "rss_mb": 210.0,
+        "baseline_rss_mb": 6120.0,
+        "p90_latency_ms": 18.5,
+        "baseline_p90_latency_ms": 20.0,
+        "concurrency_cores": 24,
+        "concurrency_passed": True,
+        "real_data": True,
+        "parity_pass_rate": 1.0,
+        "failed_requests": 0,
+    }
+    assert evaluate_phase_cutover(True, passing_server) is True
+    assert evaluate_phase_cutover(False, passing_server) is False
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "parity_pass_rate": 0.99})
+        is False
+    )
+    assert evaluate_phase_cutover(True, {**passing_server, "rss_mb": 300.0}) is False
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "p90_latency_ms": 120.0})
+        is False
+    )
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "p90_latency_ms": 22.0})
+        is False
+    )
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "concurrency_cores": 16})
+        is False
+    )
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "concurrency_cores": 32})
+        is True
+    )
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "concurrency_passed": False})
+        is False
+    )
+    assert evaluate_phase_cutover(True, {**passing_server, "real_data": False}) is False
+    assert (
+        evaluate_phase_cutover(True, {**passing_server, "failed_requests": 1}) is False
+    )
+    assert evaluate_phase_cutover(True, {}) is False
+
+    passing_loop = {
+        "phase": "se-loop",
+        "rss_mb": 110.0,
+        "p90_latency_ms": 15.0,
+        "concurrency_cores": 32,
+        "concurrency_passed": True,
+        "cpu_pct": 3.2,
+        "real_data": True,
+    }
+    assert evaluate_phase_cutover(True, passing_loop) is True
+    assert evaluate_phase_cutover(True, {**passing_loop, "rss_mb": 155.0}) is False
+    assert evaluate_phase_cutover(True, {**passing_loop, "cpu_pct": 5.5}) is False

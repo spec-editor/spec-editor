@@ -415,8 +415,9 @@ def test_runtime_access_methods() -> None:
     assert callable(trace_config.set_trace) and callable(trace_config.get_trace)
 
 
+@verifies("COM-857")
 def test_get_trace_reports_inherited_from_ancestor(tmp_path: Path) -> None:
-    """COM-857: get_trace names the ancestor a level is inherited from."""
+    """get_trace names the ancestor a level is inherited from."""
     from types import SimpleNamespace
 
     els = {
@@ -445,6 +446,165 @@ def test_get_trace_reports_inherited_from_ancestor(tmp_path: Path) -> None:
         rt.get_trace(tmp_path, storage, element="COM-1", host="other")["origin"]
         == "default"
     )
+
+
+@verifies("COM-857")
+def test_get_trace_ancestor_inheritance_via_mcp_dispatcher(project: Path) -> None:
+    """set_trace and get_trace (including ancestor inheritance and no-emitter warning)
+    work through the MCP server dispatcher."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from src.agents.tools import set_tool_caller
+    from src.mcp.server import MCPHandler
+    from src.storage.models import Element, ElementStatus
+    from tests.test_mcp_server import _make_storage
+
+    storage = _make_storage(project)
+    storage.write_element(
+        Element(
+            id="MOD-901",
+            aspect="modules",
+            element_type="module",
+            title="Parent Module",
+            content="Parent content",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    storage.write_element(
+        Element(
+            id="MOD-902",
+            aspect="modules",
+            element_type="module",
+            title="Child Module",
+            content="Child content",
+            status=ElementStatus.DRAFT,
+            parent="MOD-901",
+        )
+    )
+
+    now = datetime.now(UTC)
+    append_op_event(
+        project,
+        {
+            "ts": now.isoformat(),
+            "element_id": "MOD-901",
+            "operation": "sync",
+            "event": "sync/done",
+            "level": "info",
+            "message": "recent event on h-live",
+            "host": "h-live",
+        },
+    )
+    append_op_event(
+        project,
+        {
+            "ts": (now - timedelta(hours=30)).isoformat(),
+            "element_id": "MOD-901",
+            "operation": "sync",
+            "event": "sync/done",
+            "level": "info",
+            "message": "stale event on h-old",
+            "host": "h-old",
+        },
+    )
+
+    handler = MCPHandler(project_path=project, writable=True)
+    try:
+        # Reject debug without ttl through dispatcher.
+        rejected = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "set_trace",
+                    "arguments": {
+                        "element": "MOD-901",
+                        "host": "h-other",
+                        "level": "debug",
+                        "_caller": "owner",
+                    },
+                },
+            )["content"][0]["text"]
+        )
+        assert "error" in rejected and "warning" not in rejected
+
+        # Setting on a host with no emitter warns and lists only hosts from the last 24h.
+        warned = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "set_trace",
+                    "arguments": {
+                        "element": "MOD-901",
+                        "host": "h-other",
+                        "level": "info",
+                        "_caller": "owner",
+                    },
+                },
+            )["content"][0]["text"]
+        )
+        assert warned["level"] == "info"
+        assert warned["recent_hosts"] == ["h-live"]
+        assert "h-other" in warned["warning"] and "h-live" in warned["warning"]
+        assert "h-old" not in warned["warning"]
+
+        # Setting on a host that emitted recently returns no warning.
+        clean = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "set_trace",
+                    "arguments": {
+                        "element": "MOD-901",
+                        "host": "h-live",
+                        "level": "info",
+                        "_caller": "owner",
+                    },
+                },
+            )["content"][0]["text"]
+        )
+        assert clean["level"] == "info"
+        assert "warning" not in clean and "recent_hosts" not in clean
+
+        # get_trace via MCP dispatcher reports inherited, own, and default origins.
+        inherited = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "get_trace",
+                    "arguments": {"element": "MOD-902", "host": "h-live"},
+                },
+            )["content"][0]["text"]
+        )
+        assert (inherited["origin"], inherited["from_element"], inherited["level"]) == (
+            "inherited",
+            "MOD-901",
+            "info",
+        )
+
+        own = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "get_trace",
+                    "arguments": {"element": "MOD-901", "host": "h-live"},
+                },
+            )["content"][0]["text"]
+        )
+        assert own["origin"] == "own" and own["level"] == "info"
+
+        defaulted = json.loads(
+            handler.handle_request(
+                "tools/call",
+                {
+                    "name": "get_trace",
+                    "arguments": {"element": "MOD-902", "host": "h-none"},
+                },
+            )["content"][0]["text"]
+        )
+        assert defaulted["origin"] == "default"
+    finally:
+        set_tool_caller("", None)
 
 
 def test_set_trace_rights(tmp_path: Path) -> None:
@@ -732,3 +892,248 @@ def test_query_runtime_latency_budget(tmp_path: Path) -> None:
         assert result["count"] == 200 and result["next_cursor"] is not None
         assert {e["element_id"] for e in result["events"]} == set(owners[:3])
     assert all(t < 0.2 for t in elapsed), elapsed
+
+
+@verifies("COM-3056")
+def test_diagnostic_slowest_and_overlap(project: Path) -> None:
+    """COM-3056: query_slowest_operations and query_overlap return slowest
+    operations by total/max duration, overlapping operations, tool calls with
+    caller metadata (role, run, process, connection), and threads, and are
+    registered as read-only MCP tools."""
+    import json
+
+    from src.journal.models import JournalEvent
+    from src.journal.store import append_event
+    from src.mcp import server_constants
+    from src.mcp.server import MCPHandler
+    from tests.test_mcp_server import _make_storage
+
+    # Missing stores return empty results without creating database files.
+    empty_slow = rt.query_slowest_operations(project)
+    assert empty_slow["operations"] == [] and empty_slow["by_max_duration"] == []
+    assert not (project / "runtime" / "op_events.db").exists()
+    assert not (project / "runtime" / "events.db").exists()
+
+    empty_overlap = rt.query_overlap(
+        project,
+        since="2026-01-01T00:00:10+00:00",
+        until="2026-01-01T00:00:15+00:00",
+    )
+    assert empty_overlap["operations"] == []
+    assert empty_overlap["tool_calls"] == []
+    assert empty_overlap["threads"] == []
+
+    # 1) Slow operation spanning [00:00:10, 00:00:15] (5000 ms).
+    _ev(
+        project,
+        "MOD-004",
+        "slow_op",
+        "RUN-100",
+        15,
+        span_id="span-slow",
+        duration_ms=5000.0,
+        payload={"thread": "worker-1"},
+    )
+    # 2) Frequent medium operation: 4 x 1500 ms = 6000 ms total (> 5000 ms),
+    #    1500 ms max (< 5000 ms), outside the [10, 15] overlap window.
+    for idx, sec in enumerate((2, 4, 6, 8)):
+        _ev(
+            project,
+            "MOD-004",
+            "burst_op",
+            "RUN-100",
+            sec,
+            span_id=f"span-burst-{idx}",
+            duration_ms=1500.0,
+            payload={"thread": "worker-burst"},
+        )
+    # 3) Non-overlapping fast operation after the window.
+    _ev(
+        project,
+        "MOD-001",
+        "outside_op",
+        "RUN-100",
+        30,
+        span_id="span-out",
+        duration_ms=100.0,
+        payload={"thread": "worker-outside"},
+    )
+    # 4) Overlapping peer operation inside [00:00:10, 00:00:15].
+    _ev(
+        project,
+        "COM-842",
+        "peer_op",
+        "RUN-100",
+        13,
+        span_id="span-peer",
+        duration_ms=800.0,
+        payload={"thread": "worker-2"},
+    )
+    # 5) Overlapping MCP tool call #1 recorded in op_events.db.
+    append_op_event(
+        project,
+        {
+            "ts": "2026-01-01T00:00:12+00:00",
+            "element_id": "COM-1047",
+            "operation": "record_tool_call",
+            "event": "mcp/tool_called",
+            "level": "info",
+            "message": "mcp/tool_called",
+            "run_id": "RUN-101",
+            "span_id": "span-tc-1",
+            "outcome": "ok",
+            "duration_ms": 250.0,
+            "payload": {
+                "tool": "read_element",
+                "role": "analyst",
+                "run_id": "RUN-101",
+                "process": 4242,
+                "thread": "http-1",
+                "caller": {
+                    "kind": "agent",
+                    "role": "analyst",
+                    "run_id": "RUN-101",
+                    "process": 4242,
+                    "connection": "127.0.0.1:51001",
+                },
+                "duration_ms": 250.0,
+                "ok": True,
+            },
+        },
+    )
+    # 6) Overlapping MCP tool call #2 recorded in events.db (journal store).
+    append_event(
+        project,
+        JournalEvent(
+            seq=1,
+            ts="2026-01-01T00:00:14+00:00",
+            kind="mcp/tool_called",
+            agent="reviewer",
+            run_id="RUN-202",
+            elements=["COM-1047"],
+            payload={
+                "tool": "list_all_elements",
+                "role": "reviewer",
+                "run_id": "RUN-202",
+                "pid": 5353,
+                "thread_name": "http-2",
+                "caller": {
+                    "kind": "agent",
+                    "role": "reviewer",
+                    "run_id": "RUN-202",
+                    "connection": "conn-ui-7",
+                },
+                "duration_ms": 400.0,
+                "ok": True,
+            },
+        ),
+    )
+
+    # query_slowest_operations: total vs max ordering and caller metadata.
+    slowest = rt.query_slowest_operations(
+        project,
+        since="2026-01-01T00:00:00+00:00",
+        until="2026-01-01T00:00:20+00:00",
+    )
+    assert [op["operation"] for op in slowest["operations"][:2]] == [
+        "burst_op",
+        "slow_op",
+    ]
+    assert slowest["operations"][0]["total_duration_ms"] == 6000.0
+    assert slowest["operations"][1]["total_duration_ms"] == 5000.0
+    assert [op["operation"] for op in slowest["by_max_duration"][:2]] == [
+        "slow_op",
+        "burst_op",
+    ]
+    assert slowest["by_max_duration"][0]["max_duration_ms"] == 5000.0
+    assert slowest["by_max_duration"][0]["slowest_span_id"] == "span-slow"
+
+    tool_entry = next(
+        op for op in slowest["operations"] if op["operation"] == "read_element"
+    )
+    assert tool_entry["caller"] == {
+        "role": "analyst",
+        "run": "RUN-101",
+        "process": 4242,
+        "connection": "127.0.0.1:51001",
+    }
+
+    # query_overlap by span_id: overlapping peer op, both tool calls, callers, threads.
+    overlap = rt.query_overlap(project, span_id="span-slow")
+    assert overlap["target"]["span_id"] == "span-slow"
+    assert [op["operation"] for op in overlap["operations"]] == ["peer_op"]
+
+    calls_by_tool = {tc["tool"]: tc for tc in overlap["tool_calls"]}
+    assert set(calls_by_tool) == {"read_element", "list_all_elements"}
+    assert calls_by_tool["read_element"]["caller"] == {
+        "role": "analyst",
+        "run": "RUN-101",
+        "process": 4242,
+        "connection": "127.0.0.1:51001",
+    }
+    assert calls_by_tool["read_element"]["thread"] == "http-1"
+    assert calls_by_tool["list_all_elements"]["caller"] == {
+        "role": "reviewer",
+        "run": "RUN-202",
+        "process": 5353,
+        "connection": "conn-ui-7",
+    }
+    assert calls_by_tool["list_all_elements"]["thread"] == "http-2"
+
+    thread_names = {t["thread"] for t in overlap["threads"]}
+    assert thread_names == {"worker-2", "http-1", "http-2"}
+
+    # query_overlap by explicit time window includes slow_op itself too.
+    by_window = rt.query_overlap(
+        project,
+        since="2026-01-01T00:00:10+00:00",
+        until="2026-01-01T00:00:15+00:00",
+    )
+    assert {op["operation"] for op in by_window["operations"]} == {
+        "slow_op",
+        "peer_op",
+    }
+    assert {tc["tool"] for tc in by_window["tool_calls"]} == {
+        "read_element",
+        "list_all_elements",
+    }
+    assert {t["thread"] for t in by_window["threads"]} == {
+        "worker-1",
+        "worker-2",
+        "http-1",
+        "http-2",
+    }
+
+    # Read-only MCP tool registration and dispatch.
+    for tool_name in ("query_slowest_operations", "query_overlap"):
+        assert tool_name in server_constants._READ_TOOLS
+        assert tool_name in server_constants._READ_ONLY_TOOLS
+
+    _make_storage(project)
+    handler = MCPHandler(project_path=project, writable=False)
+    listed = {t["name"]: t for t in handler.handle_request("tools/list", {})["tools"]}
+    for tool_name in ("query_slowest_operations", "query_overlap"):
+        assert tool_name in listed
+        assert listed[tool_name]["annotations"]["readOnlyHint"] is True
+
+    mcp_slow = handler.handle_request(
+        "tools/call",
+        {
+            "name": "query_slowest_operations",
+            "arguments": {"since": "2026-01-01T00:00:00+00:00"},
+        },
+    )
+    assert not mcp_slow.get("isError")
+    parsed_slow = json.loads(mcp_slow["content"][0]["text"])
+    assert parsed_slow["by_max_duration"][0]["operation"] == "slow_op"
+
+    mcp_overlap = handler.handle_request(
+        "tools/call",
+        {"name": "query_overlap", "arguments": {"span_id": "span-slow"}},
+    )
+    assert not mcp_overlap.get("isError")
+    parsed_overlap = json.loads(mcp_overlap["content"][0]["text"])
+    assert {tc["tool"] for tc in parsed_overlap["tool_calls"]} == {
+        "read_element",
+        "list_all_elements",
+    }

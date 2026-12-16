@@ -8,6 +8,7 @@
  * @implements CON-170
  * @implements CON-172
  * @implements CON-173
+ * @implements CON-173.filter_delivery_sources
  * @implements CON-174
  * @implements CON-204 — the priority notice names only the moved item, its new position and followers.
  * @implements WID-143 — drag or row menu (To top, Raise, Lower, Pause), Undo notice, Priority log.
@@ -15,7 +16,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
 import { LoadingState, ErrorBanner } from "@/components/ui";
-import { nextStepLabel } from "./DeliveryBoard";
+import { nextStepLabel, type MilestoneOption, type MilestoneSummary } from "./DeliveryBoard";
 import { moveRanks, writeOwnerAttrs, type RankAction, type RankChange } from "./ownerRank";
 import { fmtCost, fmtTime, type Usage } from "./usage";
 import {
@@ -96,13 +97,36 @@ interface Payload {
   lanes: Array<{ lane: string; rows: FeatureSourceRow[] }>;
   /** COM-2340: equivalent cost and time per source, summed by the server. */
   feature_usage?: Record<string, Usage>;
+  /** COM-3041 / CON-173: available milestones and active milestone summary. */
+  milestones?: MilestoneOption[];
+  milestone?: MilestoneSummary | null;
 }
 
-export function DeliveryFeatures({ window, onOpenPath, onReorder }: { window: string; onOpenPath?: (id: string) => void; onReorder?: (movedId: string) => void }) {
+// @implements CON-173
+// @implements CON-173.filter_delivery_sources
+export function DeliveryFeatures({
+  window,
+  sourceKind,
+  onSourceKindChange,
+  milestoneId: controlledMilestoneId,
+  onMilestoneChange,
+  onOpenPath,
+  onReorder,
+}: {
+  window: string;
+  sourceKind?: FeatureFilters["type"];
+  onSourceKindChange?: (kind: FeatureFilters["type"]) => void;
+  milestoneId?: string;
+  onMilestoneChange?: (id: string) => void;
+  onOpenPath?: (id: string) => void;
+  onReorder?: (movedId: string) => void;
+}) {
   const mcp = useMcp();
   const [payload, setPayload] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filters, setFilters] = useState<FeatureFilters>(DEFAULT_FILTERS);
+  const [internalMilestoneId, setInternalMilestoneId] = useState<string>("");
+  const activeMilestoneId = controlledMilestoneId ?? internalMilestoneId;
   const [groupBy, setGroupBy] = useState<GroupByMode>(loadGroupByMode);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState<string | null>(null);
@@ -113,14 +137,29 @@ export function DeliveryFeatures({ window, onOpenPath, onReorder }: { window: st
   const [dragId, setDragId] = useState<string | null>(null);
   const [why, setWhy] = useState<string | null>(null);
 
+  const changeMilestone = useCallback(
+    (next: string) => {
+      setInternalMilestoneId(next);
+      onMilestoneChange?.(next);
+    },
+    [onMilestoneChange],
+  );
+
   const load = useCallback(() => {
     setError(null);
-    mcp.callToolJson<Payload>("delivery_board", { window }).then(setPayload).catch((e: unknown) => setError(e instanceof Error ? e.message : "delivery_board failed"));
-  }, [mcp, window]);
+    const args: Record<string, string> = { window };
+    if (activeMilestoneId) args.milestone_id = activeMilestoneId;
+    mcp.callToolJson<Payload>("delivery_board", args).then(setPayload).catch((e: unknown) => setError(e instanceof Error ? e.message : "delivery_board failed"));
+  }, [mcp, window, activeMilestoneId]);
   useEffect(load, [load]);
 
+  const effectiveType = sourceKind ?? filters.type;
+  const effectiveFilters = useMemo<FeatureFilters>(
+    () => ({ ...filters, type: effectiveType, milestone: activeMilestoneId || undefined }),
+    [filters, effectiveType, activeMilestoneId],
+  );
   const rows = useMemo(() => (payload ? buildFeatureRows(payload.lanes, new Date(), payload.feature_usage) : []), [payload]);
-  const { table, doneToday, backlog } = useMemo(() => splitFeatures(rows, filters), [rows, filters]);
+  const { table, doneToday, backlog } = useMemo(() => splitFeatures(rows, effectiveFilters), [rows, effectiveFilters]);
   const releaseGroups = useMemo(() => (groupBy === "release" ? groupFeaturesByRelease(table) : []), [groupBy, table]);
   const rankById = useMemo(() => new Map(table.map((r, i) => [r.id, i + 1])), [table]);
   const [showDoneToday, setShowDoneToday] = useState(false);
@@ -249,12 +288,45 @@ export function DeliveryFeatures({ window, onOpenPath, onReorder }: { window: st
         <select aria-label="Show" data-testid="features-show" value={filters.show} onChange={(e) => setFilters({ ...filters, show: e.target.value as FeatureFilters["show"] })}>
           <option value="open">Open</option><option value="done">Done</option><option value="all">All</option>
         </select>
-        <select aria-label="Type" data-testid="features-type" value={filters.type} onChange={(e) => setFilters({ ...filters, type: e.target.value as FeatureFilters["type"] })}>
-          <option value="all">Features and bugs</option><option value="feature">Features</option><option value="bug">Bugs</option>
+        <select
+          aria-label="Type"
+          data-testid="features-type"
+          value={effectiveType}
+          onChange={(e) => {
+            const nextType = e.target.value as FeatureFilters["type"];
+            setFilters({ ...filters, type: nextType });
+            onSourceKindChange?.(nextType);
+          }}
+        >
+          <option value="feature">Features</option>
+          <option value="bug">Bugs</option>
+          <option value="technical">Technical</option>
+          <option value="check">Checks</option>
+          <option value="all">All</option>
         </select>
         <select aria-label="Stage" data-testid="features-stage-filter" value={filters.stage} onChange={(e) => setFilters({ ...filters, stage: e.target.value as FeatureFilters["stage"] })}>
           <option value="all">All stages</option>
           {STAGES.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select
+          aria-label="Milestone"
+          data-testid="delivery-milestone-filter"
+          value={activeMilestoneId}
+          onChange={(e) => changeMilestone(e.target.value)}
+        >
+          <option value="">All milestones</option>
+          {(payload.milestones ?? []).map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.title && m.title !== m.id ? `${m.id} — ${m.title}` : m.id}
+            </option>
+          ))}
+          {activeMilestoneId && !(payload.milestones ?? []).some((m) => m.id === activeMilestoneId) && (
+            <option value={activeMilestoneId}>
+              {payload.milestone?.title && payload.milestone.title !== activeMilestoneId
+                ? `${activeMilestoneId} — ${payload.milestone.title}`
+                : activeMilestoneId}
+            </option>
+          )}
         </select>
         <select aria-label="Group by" data-testid="features-group-by" value={groupBy} onChange={(e) => changeGroupBy(e.target.value as GroupByMode)}>
           <option value="none">No grouping</option>
@@ -262,6 +334,25 @@ export function DeliveryFeatures({ window, onOpenPath, onReorder }: { window: st
         </select>
         <input type="search" aria-label="Search" placeholder="ID or title" data-testid="features-search" value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} />
       </div>
+      {activeMilestoneId && payload.milestone && (
+        <div
+          className="delivery-milestone-summary"
+          data-testid="delivery-milestone-summary"
+        >
+          <span data-testid="delivery-milestone-progress">
+            {payload.milestone.title && payload.milestone.title !== payload.milestone.id
+              ? `${payload.milestone.id} (${payload.milestone.title})`
+              : payload.milestone.id}
+            : {payload.milestone.progress || payload.milestone.summary || `${payload.milestone.ready} of ${payload.milestone.total} ready`}
+          </span>
+          {" · "}
+          <span data-testid="delivery-milestone-blocker">
+            {payload.milestone.main_blocker
+              ? `Main blocker: ${payload.milestone.main_blocker.element} — ${payload.milestone.main_blocker.reason}`
+              : "Main blocker: none"}
+          </span>
+        </div>
+      )}
       {notice && (
         <div role="status" data-spec-id="CON-204" data-testid="features-priority-notice" style={{ whiteSpace: "nowrap", overflowX: "auto" }}>
           {notice.text} ·{" "}

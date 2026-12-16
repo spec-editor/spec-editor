@@ -575,3 +575,254 @@ test("Delivery board shows open element stage and time in stage on row interacti
 
   expect(consoleErrors, "no console errors").toEqual([]);
 });
+
+/**
+ * S41 — Design × Dynamic × Delivery «Burndown» tab: keeps Design × Dynamic at
+ * its three-view matrix limit (Interaction, Agents, Delivery) without adding a
+ * fourth view (E3), places Burndown immediately next to Board inside Delivery,
+ * renders the 14-day release burndown chart (remaining open scope line,
+ * under-axis received bars, projection line from 3–7-day average convergence)
+ * and Convergence KPI with the Sources / Elements unit switch (E4, E5, E7),
+ * and compares the tab with a reference screenshot.
+ *
+ * @implements WID-165
+ * @implements WID-165.render_delivery_burndown
+ */
+test("Delivery Burndown tab renders 14-day release burndown, Convergence KPI and unit switch @delivery-burndown", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const ports = readPorts();
+  if (ports.mcpPort > 0) {
+    const liveBoard = await mcpJson<{
+      convergence_burndown?: {
+        sources?: { series?: unknown[] };
+        elements?: { series?: unknown[] };
+      };
+    }>(ports.mcpPort, "delivery_board", { window: "24h" });
+    expect(liveBoard.convergence_burndown?.sources?.series).toHaveLength(14);
+    expect(liveBoard.convergence_burndown?.elements?.series).toHaveLength(14);
+  }
+
+  const sourceSeries = [
+    { date: "2026-10-09", received: 18, closed: 20, confirmed: 20, deprecated: 0, convergence: 2, remaining_scope: 98 },
+    { date: "2026-10-10", received: 22, closed: 24, confirmed: 24, deprecated: 0, convergence: 2, remaining_scope: 96 },
+    { date: "2026-10-11", received: 16, closed: 19, confirmed: 19, deprecated: 0, convergence: 3, remaining_scope: 93 },
+    { date: "2026-10-12", received: 20, closed: 22, confirmed: 22, deprecated: 0, convergence: 2, remaining_scope: 91 },
+    { date: "2026-10-13", received: 25, closed: 28, confirmed: 28, deprecated: 0, convergence: 3, remaining_scope: 88 },
+    { date: "2026-10-14", received: 19, closed: 21, confirmed: 21, deprecated: 0, convergence: 2, remaining_scope: 86 },
+    { date: "2026-10-15", received: 21, closed: 24, confirmed: 24, deprecated: 0, convergence: 3, remaining_scope: 83 },
+    { date: "2026-10-16", received: 20, closed: 23, confirmed: 23, deprecated: 0, convergence: 3, remaining_scope: 80 },
+    { date: "2026-10-17", received: 18, closed: 22, confirmed: 22, deprecated: 0, convergence: 4, remaining_scope: 76 },
+    { date: "2026-10-18", received: 16, closed: 18, confirmed: 18, deprecated: 0, convergence: 2, remaining_scope: 74 },
+    { date: "2026-10-19", received: 24, closed: 23, confirmed: 23, deprecated: 0, convergence: -1, remaining_scope: 75 },
+    { date: "2026-10-20", received: 28, closed: 32, confirmed: 32, deprecated: 0, convergence: 4, remaining_scope: 71 },
+    { date: "2026-10-21", received: 40, closed: 42, confirmed: 42, deprecated: 0, convergence: 2, remaining_scope: 69 },
+    { date: "2026-10-22", received: 75, closed: 86, confirmed: 80, deprecated: 6, convergence: 11, remaining_scope: 58 },
+  ];
+  const elementSeries = sourceSeries.map((p, idx) => ({
+    date: p.date,
+    received: p.received * 2,
+    closed: p.closed * 2 + 2,
+    confirmed: p.closed * 2,
+    deprecated: 2,
+    convergence: p.closed * 2 + 2 - p.received * 2,
+    remaining_scope: Math.max(0, 220 - idx * 7),
+  }));
+
+  const boardPayload = {
+    available: true,
+    window: "24h",
+    lanes: [
+      {
+        lane: "coding",
+        count: 1,
+        rows: [
+          {
+            element: "MOD-1",
+            title: "Core specification module",
+            source: "SRC-BUG-1",
+            plan: "PLAN-MOD-1",
+            where_now: { state: "running" },
+            last_plan_event: "task/started",
+            next_step: "deploy",
+            question_id: null,
+          },
+        ],
+      },
+    ],
+    convergence_burndown: {
+      sources: {
+        unit: "sources",
+        days: 14,
+        as_of: "2026-10-22",
+        open_scope: 58,
+        today: sourceSeries[sourceSeries.length - 1],
+        avg_convergence: 3.57,
+        trend: {
+          window_days: 7,
+          short_window_days: 3,
+          avg_3d: 5.67,
+          avg_7d: 3.57,
+          delta: 2.1,
+          direction: "improving",
+        },
+        projection: {
+          avg_convergence: 3.57,
+          converging: true,
+          days_to_zero: 17,
+          projected_zero_date: "2026-11-08",
+          points: Array.from({ length: 7 }, (_, i) => ({
+            date: `2026-10-${23 + i}`,
+            remaining_scope: Number(Math.max(0, 58 - 3.57 * (i + 1)).toFixed(2)),
+          })),
+        },
+        series: sourceSeries,
+      },
+      elements: {
+        unit: "elements",
+        days: 14,
+        as_of: "2026-10-22",
+        open_scope: 129,
+        today: elementSeries[elementSeries.length - 1],
+        avg_convergence: 9.14,
+        trend: {
+          window_days: 7,
+          short_window_days: 3,
+          avg_3d: 13.33,
+          avg_7d: 9.14,
+          delta: 4.19,
+          direction: "improving",
+        },
+        projection: {
+          avg_convergence: 9.14,
+          converging: true,
+          days_to_zero: 15,
+          projected_zero_date: "2026-11-06",
+          points: Array.from({ length: 7 }, (_, i) => ({
+            date: `2026-10-${23 + i}`,
+            remaining_scope: Number(Math.max(0, 129 - 9.14 * (i + 1)).toFixed(2)),
+          })),
+        },
+        series: elementSeries,
+      },
+    },
+  };
+
+  await page.route("**/mcp", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as {
+      id?: unknown;
+      params?: { name?: string };
+    };
+    if (body.params?.name !== "delivery_board") return route.continue();
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { content: [{ type: "text", text: JSON.stringify(boardPayload) }] },
+      }),
+    });
+  });
+
+  const tab = await openDeliveryTab(page);
+
+  // E3: Design × Dynamic keeps its three-view limit (Interaction, Agents, Delivery) with no fourth view.
+  const viewTabs = page.getByTestId("axis-switcher-view").getByRole("tab");
+  await expect(viewTabs).toHaveCount(3);
+  await expect(viewTabs).toHaveText(["Interaction", "Agents", "Delivery"]);
+  await expect(page.getByTestId("axis-switcher-view")).not.toContainText("Burndown");
+
+  // Burndown tab sits immediately next to Board inside Delivery.
+  const deliveryTabs = tab.getByTestId("delivery-tabs").getByRole("tab");
+  const deliveryTabIds = await deliveryTabs.evaluateAll((els) =>
+    els.map((el) => el.getAttribute("data-testid")),
+  );
+  const boardIdx = deliveryTabIds.indexOf("delivery-tab-board");
+  const burndownIdx = deliveryTabIds.indexOf("delivery-tab-burndown");
+  expect(boardIdx).toBeGreaterThanOrEqual(0);
+  expect(burndownIdx).toBe(boardIdx + 1);
+
+  await tab.getByTestId("delivery-tab-burndown").click();
+  await expect(tab.getByTestId("delivery-tab-burndown")).toHaveAttribute("aria-selected", "true");
+
+  const burndown = tab.locator('[data-spec-id="WID-165"][data-testid="delivery-burndown"]');
+  await expect(burndown).toBeVisible();
+
+  // E5, E7: 14-day release burndown chart with remaining scope line, under-axis received bars, and projection line.
+  const chart = burndown.getByTestId("burndown-chart");
+  await expect(chart).toBeVisible();
+  await expect(chart).toHaveAttribute("data-unit", "sources");
+
+  const dayPoints = chart.getByTestId("burndown-day-point");
+  await expect(dayPoints).toHaveCount(14);
+  await expect(dayPoints.nth(12)).toHaveAttribute("data-date", "2026-10-21");
+  await expect(dayPoints.nth(12)).toHaveAttribute("data-received", "40");
+  await expect(dayPoints.nth(12)).toHaveAttribute("data-closed", "42");
+  await expect(dayPoints.nth(13)).toHaveAttribute("data-date", "2026-10-22");
+  await expect(dayPoints.nth(13)).toHaveAttribute("data-received", "75");
+  await expect(dayPoints.nth(13)).toHaveAttribute("data-closed", "86");
+  await expect(dayPoints.nth(13)).toHaveAttribute("data-open-scope", "58");
+
+  const remainingLine = chart.getByTestId("burndown-remaining-line");
+  await expect(remainingLine).toBeVisible();
+  expect(((await remainingLine.getAttribute("points")) ?? "").trim().split(/\s+/)).toHaveLength(14);
+
+  const zeroY = Number(await chart.getAttribute("data-zero-y"));
+  const zeroAxis = chart.getByTestId("burndown-zero-axis");
+  await expect(zeroAxis).toHaveCount(1);
+  await expect(zeroAxis).toHaveAttribute("y1", String(zeroY));
+  await expect(zeroAxis).toHaveAttribute("y2", String(zeroY));
+  const receivedBars = chart.getByTestId("burndown-received-bar");
+  await expect(receivedBars).toHaveCount(14);
+  const barCoords = await receivedBars.evaluateAll((bars) =>
+    bars.map((b) => ({
+      y: Number(b.getAttribute("y")),
+      height: Number(b.getAttribute("height")),
+    })),
+  );
+  for (const bar of barCoords) {
+    expect(bar.y).toBeGreaterThanOrEqual(zeroY);
+    expect(bar.height).toBeGreaterThan(0);
+  }
+
+  const projectionLine = chart.getByTestId("burndown-projection-line");
+  await expect(projectionLine).toBeVisible();
+  expect(((await projectionLine.getAttribute("points")) ?? "").trim().split(/\s+/).length).toBeGreaterThanOrEqual(2);
+  await expect(chart.getByTestId("burndown-projection-end")).toBeVisible();
+
+  // E4: Convergence KPI summary with 3–7-day trend.
+  const kpi = burndown.getByTestId("convergence-kpi");
+  await expect(kpi.getByTestId("kpi-convergence")).toContainText("+11 sources/day");
+  await expect(kpi.getByTestId("kpi-convergence")).toContainText("Closed 86 − Received 75");
+  await expect(kpi.getByTestId("kpi-open-scope")).toContainText("58 sources");
+  await expect(kpi.getByTestId("kpi-convergence-trend")).toContainText("+3.6 sources/day");
+  await expect(kpi.getByTestId("kpi-convergence-trend")).toContainText("Converging");
+  await expect(kpi.getByTestId("kpi-projection")).toContainText("~17 days to 0");
+
+  // E4: Switch between sources and elements as a second unit.
+  const sourcesBtn = burndown.getByTestId("burndown-unit-sources");
+  const elementsBtn = burndown.getByTestId("burndown-unit-elements");
+  await expect(sourcesBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(elementsBtn).toHaveAttribute("aria-pressed", "false");
+
+  await elementsBtn.click();
+  await expect(elementsBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(sourcesBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(chart).toHaveAttribute("data-unit", "elements");
+  await expect(kpi.getByTestId("kpi-convergence")).toContainText("+24 elements/day");
+  await expect(kpi.getByTestId("kpi-open-scope")).toContainText("129 elements");
+  await expect(kpi.getByTestId("kpi-convergence-trend")).toContainText("+9.1 elements/day");
+  await expect(kpi.getByTestId("kpi-projection")).toContainText("~15 days to 0");
+
+  // Return to Sources for the canonical release burndown screenshot (E2, E7).
+  await sourcesBtn.click();
+  await expect(sourcesBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(chart).toHaveAttribute("data-unit", "sources");
+  await expect(page.locator('.error-state, .toast-error, [data-testid="error-toast"]')).toHaveCount(0);
+
+  await step(page, null, "delivery-burndown", {
+    description: "Design × Dynamic × Delivery — Burndown tab (14-day release burndown and Convergence KPI)",
+  });
+  await expect(tab).toHaveScreenshot("delivery-burndown.png", {
+    maxDiffPixelRatio: 0.05,
+  });
+});

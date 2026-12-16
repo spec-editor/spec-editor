@@ -1304,6 +1304,11 @@ html, body, #__next {
 }
 
 /* @implements CON-107 — right panel bounds also apply before layout effects. */
+.view-card-slot {
+    flex: none;
+    width: 320px;
+    overflow: auto;
+}
 .panel-right {
     width: 320px;
     min-width: 280px;
@@ -6760,6 +6765,10 @@ html, body, #__next {
 .element-design-text-status[data-status="draft"] .element-design-text-icon { color: var(--status-warn); }
 .element-design-text-status[data-status="deprecated"] { border-color: var(--status-fail); }
 .element-design-text-status[data-status="deprecated"] .element-design-text-icon { color: var(--status-fail); }
+/* @implements COM-3047 */
+.element-design-text-markers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.element-design-text-marker { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--status-warn); border-radius: 6px; background: var(--bg-input); color: var(--text); font-size: 12px; }
+.element-design-text-marker-status { color: var(--text-muted); font-size: 11px; }
 .element-design-text-updated { margin: 0; font-size: 12px; color: var(--text-muted); }
 .element-design-text-meta { color: var(--text-muted); font-size: 12px; }
 .element-design-text-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
@@ -6927,6 +6936,201 @@ html, body, #__next {
 .timeline-run-details [role="tablist"] { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
 .timeline-run-details [role="tab"][aria-selected="true"] { font-weight: 600; border-bottom: 2px solid var(--accent); }
 
+/* @implements REQ-517 — tablet-width non-overlap and touch usability across every screen
+   (768px–1279px): wrap toolbar titles and view tools, keep side panels bounded, and let
+   narrow Workspace panels stack cleanly without clipping or panel overlap. */
+@media (max-width: 1279px) {
+    .slim-toolbar > .slim-toolbar-title { flex: 1 1 200px; min-width: 0; max-width: 100%; white-space: normal; }
+    .slim-toolbar:has(#atlas-toolbar-host) > .slim-toolbar-title { flex: 0 1 auto; }
+    .slim-toolbar-view-tools { flex-wrap: wrap; min-width: 0; }
+    #atlas-toolbar-host { flex-wrap: nowrap; }
+    .view-question-line { overflow-wrap: anywhere; }
+    .view-card-slot { width: min(320px, 42%); }
+    .workspace-panel { container-type: inline-size; overflow: auto; }
+    .stand-panel-selector,
+    .agents-log-filters,
+    .agents-log-filter { flex-wrap: wrap; }
+    .stand-panel-selector select,
+    .agents-log-filter select { min-width: 0; max-width: 100%; }
+    .stand-panel-empty,
+    .remote-control-panel { overflow: auto; overflow-wrap: anywhere; }
+    .files-panel-node { overflow-wrap: anywhere; }
+    @container (max-width: 560px) {
+        .files-panel { flex-direction: column; }
+        .files-panel-tree { width: 100%; min-height: 0; flex: 0 1 45%; border-right: 0; border-bottom: 1px solid var(--border); }
+    }
+}
+@media (pointer: coarse) {
+    .slim-toolbar-more-toggle,
+    .panel-close,
+    .inbox-details-panel-close { min-width: 36px; min-height: 36px; }
+}
+
+/* @implements WID-164 — phone-width single-column Owner Inbox list and detail layout (<= 650px):
+   no overlapping side panel, wrapped single-column rows, full-width question details with evidence
+   links and touch-sized desktop answer choices. */
+@media (max-width: 650px) {
+    .owner-inbox-view:has(.owner-inbox-screen--phone-detail) > .owner-inbox-header {
+        display: none;
+    }
+    .owner-inbox-header {
+        max-height: 33%;
+    }
+    .duty-summary-panel {
+        margin: 6px 0;
+    }
+    .duty-summary-controls {
+        gap: 6px;
+    }
+    .duty-summary-controls label {
+        flex-wrap: wrap;
+        max-width: 100%;
+    }
+    .duty-summary-controls input {
+        min-width: 0;
+        max-width: 100%;
+    }
+    .owner-inbox-screen--phone {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+    }
+    .owner-inbox-phone {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+    }
+    .owner-inbox-phone > .inbox-filter-bar {
+        flex: 0 0 auto;
+        gap: 4px 8px;
+        padding: 6px 8px;
+        font-size: 11px;
+    }
+    .owner-inbox-phone .inbox-filter-bar-group {
+        gap: 4px 8px;
+        padding: 2px 6px;
+    }
+    .owner-inbox-phone .inbox-filter-bar-search {
+        flex: 1 1 140px;
+        min-width: 0;
+        max-width: 100%;
+    }
+    .owner-inbox-phone > .owner-inbox-screen-list {
+        flex: 1 1 0;
+        min-height: 0;
+        min-width: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+    .owner-inbox-phone > .inbox-details-hint {
+        flex: 0 0 auto;
+        padding: 6px 8px;
+        font-size: 11px;
+        color: var(--text-muted);
+        border-top: 1px solid var(--border);
+    }
+    .owner-inbox-phone .owner-inbox-screen-row {
+        padding: 10px 8px;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-main {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-main > * {
+        grid-area: auto;
+        max-width: 100%;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-title,
+    .owner-inbox-phone .owner-inbox-screen-row-text {
+        flex: 1 0 100%;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: anywhere;
+        font-weight: 500;
+        line-height: 1.35;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-chip,
+    .owner-inbox-phone .owner-inbox-screen-row-actions {
+        flex: 1 0 100%;
+        white-space: normal;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-elements {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-cost,
+    .owner-inbox-phone .owner-inbox-screen-row-feature,
+    .owner-inbox-phone .owner-inbox-screen-row-wait {
+        font-size: 11px;
+        color: var(--text-dim);
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-action,
+    .owner-inbox-phone .inbox-details-panel-action {
+        min-height: 36px;
+        padding: 6px 12px;
+        font-size: 12px;
+    }
+    .owner-inbox-phone-detail {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+    }
+    .owner-inbox-phone-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-panel);
+        flex: 0 0 auto;
+    }
+    .owner-inbox-phone-back {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 36px;
+        padding: 6px 12px;
+        background: var(--bg-input);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+    }
+    .owner-inbox-phone-detail > .inbox-details-panel {
+        flex: 1 1 0;
+        min-height: 0;
+        min-width: 0;
+        width: 100%;
+        box-sizing: border-box;
+        border-left: 0;
+        padding: 10px 8px;
+    }
+    .owner-inbox-phone .owner-inbox-screen-row-answer-input {
+        min-height: 36px;
+        font-size: 13px;
+        padding: 6px 8px;
+    }
+    .owner-inbox-phone .inbox-details-panel-close {
+        min-width: 36px;
+        min-height: 36px;
+    }
+}
+
 /* @implements REQ-403 — desktop labels remain readable in resizable columns.
    Let rows grow with their text and keep narrow Workspace panels scrollable. */
 @media (min-width: 1280px) {
@@ -6981,3 +7185,29 @@ html, body, #__next {
 .features-release-group-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 4px; flex-wrap: wrap; }
 .features-release-group-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
 .features-release-group-count { font-size: 12px; color: var(--text-muted); font-weight: 400; }
+
+/* WID-165: Delivery Burndown tab — 14-day release burndown & Convergence KPI */
+.delivery-burndown { display: flex; flex-direction: column; gap: 12px; }
+.delivery-burndown-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.delivery-burndown-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.delivery-burndown-subtitle { font-size: 12px; color: var(--text-muted); }
+.delivery-burndown-controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.delivery-burndown-unit-switch { display: inline-flex; gap: 4px; }
+.delivery-burndown-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.delivery-burndown-kpi-card { background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.delivery-burndown-kpi-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.delivery-burndown-kpi-value { font-size: 18px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.delivery-burndown-kpi-value[data-trend="positive"],
+.delivery-burndown-kpi-value[data-direction="converging"] { color: var(--success); }
+.delivery-burndown-kpi-value[data-trend="negative"],
+.delivery-burndown-kpi-value[data-direction="diverging"] { color: var(--error); }
+.delivery-burndown-kpi-detail { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.delivery-burndown-chart-wrap { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.delivery-burndown-svg { display: block; width: 100%; max-height: 360px; height: auto; }
+.delivery-burndown-legend { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); }
+.delivery-burndown-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.delivery-burndown-swatch { display: inline-block; width: 14px; height: 3px; border-radius: 2px; }
+.delivery-burndown-swatch-scope { background: var(--accent); }
+.delivery-burndown-swatch-received { height: 10px; width: 10px; background: var(--warning); opacity: 0.8; }
+.delivery-burndown-swatch-projection { border-top: 2px dashed var(--success); height: 0; }
+.delivery-burndown-empty { padding: 16px; color: var(--text-muted); background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius); margin: 0; }

@@ -1625,7 +1625,7 @@ def _check_traceability(
                     )
         has_link = any((element.relationships or {}).values())
         if (
-            element.element_type != "host"
+            element.element_type not in {"host", "kpi"}
             and not has_link
             and not element.derived_from
             and element.id not in incoming

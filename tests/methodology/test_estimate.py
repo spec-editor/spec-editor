@@ -31,6 +31,7 @@ from src.methodology.estimate import (
 )
 from src.methodology.module_linkage import module_links
 from src.tracing import verifies
+from tests.needs_plugin import plugin_or_skip
 
 _METHODOLOGY_YAML = """
 name: test
@@ -50,6 +51,16 @@ aspects:
           - name: acceptance
             type: list
             title: Acceptance criteria
+    relationship_types:
+      - name: implemented_by
+        title: Implemented by
+        source_aspects: [data_entities]
+        target_aspects: [modules]
+  - name: sources
+    title: Sources
+    element_types:
+      - name: source
+        title: Source
 """
 
 
@@ -658,41 +669,190 @@ class TestApplyChecksTheModules:
         )
         assert result["status"] == "ok"
 
+    @verifies("REQ-015")
     async def test_estimate_modules_unknown_or_new_module(self, tmp_path: Path):
-        """REQ-015 AC-5/COM-512/AC-2: a module the AnalysisDoc creates earlier
-        in the same run is a valid ``estimate.modules`` target as soon as it
-        is stored — an id that is neither the project's nor the document's is
-        still rejected.
+        """REQ-015 AC-5 / COM-512 AC-3: applying an AnalysisDoc that creates a
+        module in the same document accepts that new module in
+        ``estimate.modules``, whereas an identifier that exists neither in the
+        project nor in the document is rejected naming both the requirement and
+        the unknown module identifier.
         """
+        apply_analysis = plugin_or_skip("analysis.apply", "apply_analysis")
+        AnalysisDoc = plugin_or_skip("analysis.skill", "AnalysisDoc")
+
         storage, methodology = _make_project(tmp_path)
-        await _make_module(storage, methodology, "MOD-010")
-        result = await write_element_tool(
+        (tmp_path / "tests").mkdir(exist_ok=True)
+        (tmp_path / "tests" / "test_order.py").write_text(
+            "def test_order():\n    assert True\n", encoding="utf-8"
+        )
+        await _make_module(storage, methodology, "MOD-009")
+        seed = await write_element_tool(
             storage,
             methodology,
             intent="create",
             aspect="data_entities",
             element_type="entity",
-            id="ENT-115",
-            title="Order",
-            derived_from=["SRC-001"],
-            relationships=_implemented_by("MOD-010"),
-            attributes={ESTIMATE_KEY: _block(modules=["MOD-010"])},
+            id="ENT-114",
+            title="Customer",
+            derived_from=["SRC-000"],
+            relationships=_implemented_by("MOD-009"),
+            attributes={ESTIMATE_KEY: _block(modules=["MOD-009"])},
         )
-        assert result["status"] == "ok"
+        assert seed["status"] == "ok"
+        for src_id in ("SRC-001", "SRC-002", "SRC-003"):
+            src_res = await write_element_tool(
+                storage,
+                methodology,
+                intent="create",
+                aspect="sources",
+                element_type="source",
+                id=src_id,
+                title=f"Source {src_id}",
+                content="Order management and invoice entities.",
+            )
+            assert src_res["status"] == "ok"
 
-        rejected = await write_element_tool(
+        assert not storage.exists("MOD-010")
+        assert not storage.exists("ENT-115")
+
+        def _analysis_doc(*changes: dict) -> object:
+            return AnalysisDoc.model_validate(
+                {
+                    "cause": "Order entities and owning module need specification.",
+                    "approach": "Add or update the module and entity requirements.",
+                    "code_change_required": True,
+                    "work_item": "requirements",
+                    "requirement_changes": list(changes),
+                    "operation_addresses": {
+                        str(i): [f"{ch.get('id') or '@' + str(i)}.manage_orders"]
+                        for i, ch in enumerate(changes)
+                    },
+                    "acceptance": [
+                        {
+                            "kind": "deterministic",
+                            "command": "pytest -q tests/test_order.py -k test_order",
+                            "expected": f"{ch.get('id') or '@' + str(i)}.manage_orders passes.",
+                            "for": str(i),
+                        }
+                        for i, ch in enumerate(changes)
+                    ],
+                    "violates": [],
+                    "confidence": 0.9,
+                    "source_coverage": [],
+                }
+            )
+
+        # 1. Module created in the SAME AnalysisDoc (index "0" -> issued MOD-010) is accepted.
+        same_doc = _analysis_doc(
+            {
+                "id": None,
+                "aspect": "modules",
+                "element_type": "module",
+                "title": "Order management",
+                "content": "Operation manage_orders persists and queries orders.",
+                "parent": None,
+                "reason": "Create module for order management.",
+                "relationships": [],
+                "estimate": None,
+            },
+            {
+                "id": None,
+                "aspect": "data_entities",
+                "element_type": "entity",
+                "title": "Order",
+                "content": "Operation manage_orders validates and stores Order entities.",
+                "parent": None,
+                "reason": "Define Order entity bound to the new module.",
+                "relationships": [
+                    {
+                        "type": "implemented_by",
+                        "target": "0",
+                        "role": "implemented_by",
+                    }
+                ],
+                "estimate": _block(novelty="new", modules=["0"]),
+            },
+        )
+        applied = await apply_analysis(
+            storage, tmp_path, "SRC-001", same_doc, analyst="analyst"
+        )
+        assert applied.requirement_ids == ["MOD-010", "ENT-115"]
+        assert storage.exists("MOD-010")
+        assert storage.exists("ENT-115")
+        stored_ent115 = storage.read_element("ENT-115")
+        assert read_estimate(stored_ent115.attributes).modules == ("MOD-010",)
+        assert [
+            r.target
+            for r in (stored_ent115.relationships or {}).get("implemented_by", [])
+        ] == ["MOD-010"]
+
+        # 2. Creating a new requirement referencing unknown MOD-999 (neither in project nor in doc)
+        #    is rejected before writing, naming both the requirement and MOD-999.
+        unknown_create_doc = _analysis_doc(
+            {
+                "id": None,
+                "aspect": "data_entities",
+                "element_type": "entity",
+                "title": "Order invoice",
+                "content": "Operation manage_orders records invoice totals.",
+                "parent": None,
+                "reason": "Define invoice entity.",
+                "relationships": [],
+                "estimate": _block(novelty="new", modules=["MOD-999"]),
+            }
+        )
+        with pytest.raises(ValueError) as exc_create:
+            await apply_analysis(
+                storage, tmp_path, "SRC-002", unknown_create_doc, analyst="analyst"
+            )
+        create_err = str(exc_create.value)
+        assert "Order invoice" in create_err
+        assert "MOD-999" in create_err
+        assert not storage.exists("ENT-116")
+
+        # 3. Editing existing requirement ENT-116 with unknown MOD-999 is also rejected whole,
+        #    naming both ENT-116 and MOD-999 and leaving ENT-116 unchanged.
+        created_116 = await write_element_tool(
             storage,
             methodology,
             intent="create",
             aspect="data_entities",
             element_type="entity",
             id="ENT-116",
-            title="Order",
-            derived_from=["SRC-001"],
-            relationships=_implemented_by("MOD-999"),
-            attributes={ESTIMATE_KEY: _block(modules=["MOD-999"])},
+            title="Order invoice",
+            content="Initial invoice definition.",
+            derived_from=["SRC-002"],
+            relationships=_implemented_by("MOD-010"),
+            attributes={ESTIMATE_KEY: _block(modules=["MOD-010"])},
         )
-        assert rejected["status"] == "error"
-        assert rejected["field"] == "modules"
-        assert "do not exist" in rejected["message"]
-        assert not storage.exists("ENT-116")
+        assert created_116["status"] == "ok"
+
+        unknown_edit_doc = _analysis_doc(
+            {
+                "id": "ENT-116",
+                "aspect": "data_entities",
+                "element_type": "entity",
+                "title": "Order invoice",
+                "content": "Updated invoice definition referencing unknown module.",
+                "parent": None,
+                "reason": "Update ENT-116.",
+                "relationships": [],
+                "estimate": _block(novelty="edit", modules=["MOD-999"]),
+            }
+        )
+        with pytest.raises(ValueError) as exc_edit:
+            await apply_analysis(
+                storage,
+                tmp_path,
+                "SRC-003",
+                unknown_edit_doc,
+                analyst="analyst",
+                effects_confirmed=True,
+            )
+        edit_err = str(exc_edit.value)
+        assert "ENT-116" in edit_err
+        assert "MOD-999" in edit_err
+        assert storage.read_element("ENT-116").content == "Initial invoice definition."
+        assert read_estimate(storage.read_element("ENT-116").attributes).modules == (
+            "MOD-010",
+        )

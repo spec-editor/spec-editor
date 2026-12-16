@@ -60,6 +60,7 @@ implements_module(
     "COM-1749",
     "COM-2451",
     "COM-2985",
+    "COM-2993",
 )
 
 
@@ -332,17 +333,26 @@ def _reengineer_in_process(
         ci_threshold is not None
     )
     extra_quality: dict[str, Any] | None = None
+    extra_quality_diff: dict[str, Any] | None = None
     if status in ("ok", "partial") and (as_json or not closes):
         from src.agents.reengineer_coverage import (
             compute_reengineer_quality,
             journal_reengineer_quality,
+            record_and_diff_reengineer_quality,
         )
         from src.storage.queries import load_all_elements
 
         extra_quality = compute_reengineer_quality(code_dir, load_all_elements(storage))
         journal_reengineer_quality(path, extra_quality)
+        extra_quality_diff = record_and_diff_reengineer_quality(path, extra_quality)[
+            "diff"
+        ]
         if as_json:
-            result = {**result, "quality": extra_quality}
+            result = {
+                **result,
+                "quality": extra_quality,
+                "quality_diff": extra_quality_diff,
+            }
     if as_json:
         click.echo(json.dumps(result, ensure_ascii=False))
     else:
@@ -363,7 +373,9 @@ def _reengineer_in_process(
         if extra_quality is not None:
             from src.agents.reengineer_coverage import format_reengineer_quality_lines
 
-            for line in format_reengineer_quality_lines(extra_quality, indent=""):
+            for line in format_reengineer_quality_lines(
+                extra_quality, indent="", diff=extra_quality_diff
+            ):
                 click.echo(line)
         if status == "partial":
             click.echo(f"next: {result['next']}")
@@ -1119,16 +1131,18 @@ def resolve_connectivity_threshold(ci: float | None, path: str) -> float:
     return float(load_settings(Path(path).resolve()).get("reengineer_ci_threshold"))
 
 
-@implements("COM-2821.print_reengineer_closing", "COM-2992")
+@implements("COM-2821.print_reengineer_closing", "COM-2992", "COM-2993")
 def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None:
     """End a run: model measures against ``threshold``, repeated-run offer, commercial coding.
 
     A run started in the project folder to model it gets short closing hints and continue command.
     """
     from src.agents.reengineer_coverage import (
+        _fmt_int_delta,
         compute_reengineer_quality,
         format_reengineer_quality_lines,
         journal_reengineer_quality,
+        record_and_diff_reengineer_quality,
     )
     from src.mcp.metrics import compute_metrics
     from src.storage.filesystem import shared_storage
@@ -1139,6 +1153,7 @@ def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None
     elements = load_all_elements(storage)
     quality = compute_reengineer_quality(code_dir, elements)
     journal_reengineer_quality(path, quality)
+    quality_diff = record_and_diff_reengineer_quality(path, quality)["diff"]
     sfn = quality["source_files_named"]
     in_folder = _in_project_folder(code_dir, path)
     target = f"{shlex.quote(code_dir)} -p {shlex.quote(path)}"
@@ -1187,7 +1202,14 @@ def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None
         if extra > 0:
             shown.append(f"+{extra} more")
         unnamed_lines.append(f"  largest unnamed source files: {', '.join(shown)}")
-    quality_lines = format_reengineer_quality_lines(quality, include_orphans=False)
+    quality_lines = format_reengineer_quality_lines(
+        quality, include_orphans=False, diff=quality_diff
+    )
+    orphans_delta = (
+        f" ({_fmt_int_delta(quality_diff['elements_without_any_link'])})"
+        if quality_diff is not None
+        else ""
+    )
     state = "reached" if reached else "not reached"
     for line in (
         "model measures:",
@@ -1196,7 +1218,7 @@ def print_reengineer_closing(code_dir: str, path: str, threshold: float) -> None
         f"  links to other aspects: {report.cross_aspect_relationships}",
         f"  connectivity index: {report.connectivity_index:.2f} "
         f"(threshold {threshold:g}, {state})",
-        f"  elements without any link: {orphans}",
+        f"  elements without any link: {orphans}{orphans_delta}",
         *quality_lines,
         *unnamed_lines,
         "A repeated run can improve these measures; it adds to the model:",
@@ -1240,6 +1262,7 @@ def _finish_reengineer(
         from src.agents.reengineer_coverage import (
             compute_reengineer_quality,
             journal_reengineer_quality,
+            record_and_diff_reengineer_quality,
         )
         from src.storage.filesystem import shared_storage
         from src.storage.queries import load_all_elements
@@ -1247,9 +1270,11 @@ def _finish_reengineer(
         storage = shared_storage(Path(path).resolve())
         quality = compute_reengineer_quality(code_dir, load_all_elements(storage))
         journal_reengineer_quality(path, quality)
+        quality_diff = record_and_diff_reengineer_quality(path, quality)["diff"]
         summary_task["quality"] = quality
+        summary_task["quality_diff"] = quality_diff
         if as_json:
-            result = {**result, "quality": quality}
+            result = {**result, "quality": quality, "quality_diff": quality_diff}
     if not as_json and status == "partial":
         console.print(f"[yellow]{result.get('message')}[/yellow]")
         for line in _summary_lines(path, summary_task):
@@ -1580,7 +1605,7 @@ def _cost_text(task: dict[str, Any], path: str | None = None) -> str:
     return _format_usd(float(direct_cost)) if direct_cost is not None else "0"
 
 
-@implements("COM-2654", "COM-591", "COM-2992")
+@implements("COM-2654", "COM-591", "COM-2992", "COM-2993")
 def _summary_lines(path: str, task: dict[str, Any]) -> list[str]:
     """Elements written per aspect, coverage, cost, quality metrics and the project UI address."""
     written = _written_per_aspect(path, task)
@@ -1603,7 +1628,11 @@ def _summary_lines(path: str, task: dict[str, Any]) -> list[str]:
     if isinstance(quality, dict):
         from src.agents.reengineer_coverage import format_reengineer_quality_lines
 
-        lines.extend(format_reengineer_quality_lines(quality, indent=""))
+        raw_diff = task.get("quality_diff") if isinstance(task, dict) else None
+        quality_diff = raw_diff if isinstance(raw_diff, dict) else None
+        lines.extend(
+            format_reengineer_quality_lines(quality, indent="", diff=quality_diff)
+        )
     port = _ui_port(path)
     lines.append(
         f"project UI: http://127.0.0.1:{port}"
@@ -1623,12 +1652,167 @@ _FLOW_SKIP_DIRS = {
     "venv",
 }
 _FLOW_CODE_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+_E2E_DIRS = {
+    "e2e",
+    "e2e-tests",
+    "playwright",
+    "cypress",
+    "detox",
+    "maestro",
+    "integration",
+    "acceptance",
+    "specs",
+}
 _SERVER_ROUTE = re.compile(
     r"(?<![@\w.])(?:app|router|server)\.(get|post|put|delete|patch)\(\s*['\"`](/[^'\"`]*)"
 )
 _CLIENT_CALL = re.compile(
     r"\b(?:fetch|axios(?:\.\w+)?|api\.\w+|client\.\w+)\(\s*['\"`]((?:https?://[^/'\"`]+)?/[^'\"`]*)"
 )
+_E2E_CONTENT_RE = re.compile(
+    r"\b(?:page\.goto|cy\.visit|@playwright/test|browser\.newPage|element\(by\.|by\.id\(|playwright)\b"
+)
+_JS_TEST_CASE_RE = re.compile(
+    r"\b(?:test|it)(?:\.(?:only|skip))?\(\s*['\"`]([^'\"`]+)['\"`]"
+)
+_PY_TEST_CASE_RE = re.compile(
+    r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE
+)
+_E2E_NAV_RE = re.compile(
+    r"(?:page\.goto|cy\.visit|navigate|router\.(?:push|replace))\(\s*['\"`]((?:https?://[^/'\"`]+)?/[^'\"`]*)"
+)
+_API_PATH_LITERAL_RE = re.compile(r"['\"`](/api/[A-Za-z0-9_/:${}\[\]-]+)['\"`]")
+_TEST_IMPORT_RE = re.compile(
+    r"(?:import\s+.*?\s+from|require\()\s*['\"`]([^'\"`]+)['\"`]"
+)
+_SMOKE_TEST_NAMES = {
+    "renders",
+    "mounts",
+    "loads",
+    "smoke",
+    "works",
+    "renders correctly",
+    "renders without crashing",
+}
+_RULE_VARIANT_RE = re.compile(
+    r"\b(?:when|if|unless|without|invalid|error|fail|fails|failed|block|blocks|blocked|"
+    r"reject|rejects|rejected|deny|denies|denied|forbid|forbidden|unauthorized|expired|"
+    r"missing|empty|exceed|exceeds|limit|over|under|above|below|discount|coupon|vip|"
+    r"guest|admin|fallback|retry|duplicate|conflict|cancel|refund|warning|disclos\w*|"
+    r"variant|rule|alternative|edge|locked|unverified|pending|auto\w*|redirect\w*)\b",
+    re.IGNORECASE,
+)
+_MAIN_PATH_RE = re.compile(
+    r"\b(?:main path|happy path|default flow|basic flow|standard flow)\b",
+    re.IGNORECASE,
+)
+_AUTO_EFFECT_RE = re.compile(r"\buseEffect\s*\(")
+_AUTO_TIMER_RE = re.compile(
+    r"\b(?:setInterval|setTimeout|cron\.schedule|scheduleJob)\s*\("
+)
+_AUTO_REDIRECT_RE = re.compile(
+    r"\b(?:router\.(?:replace|push)|navigate|redirect)\s*\(\s*['\"`]([^'\"`]+)['\"`]"
+)
+_CODE_ERROR_MSG_RE = re.compile(
+    r"\b(?:setError|toast\.error|alert|Alert\.alert|throw\s+new\s+Error)\s*\(\s*['\"`]([^'\"`]{3,120})['\"`]"
+)
+_GATE_TOKENS = {
+    "signup",
+    "sign-up",
+    "sign_up",
+    "register",
+    "registration",
+    "verify",
+    "verification",
+    "licence",
+    "license",
+    "onboarding",
+    "activate",
+    "activation",
+    "kyc",
+    "otp",
+    "mfa",
+}
+_MODE_DECL_UNION_RE = re.compile(r"\btype\s+\w*Mode\w*\s*=\s*([^\n;]+)")
+_MODE_DECL_ARRAY_RE = re.compile(
+    r"\b(?:PRODUCT_MODES|APP_MODES|USER_MODES|MODES)\s*=\s*\[([^\]]+)\]"
+)
+_MODE_CHECK_RE = re.compile(
+    r"\b(?:productMode|appMode|userMode|viewMode|workspaceMode|accountMode|mode)\s*===?\s*['\"]([a-zA-Z][a-zA-Z0-9_-]{1,30})['\"]"
+)
+_MODE_SWITCH_RE = re.compile(
+    r"switch\s*\([^)]*\b(?:productMode|appMode|userMode|viewMode|mode)\b[^)]*\)\s*\{([^}]+)\}",
+    re.DOTALL,
+)
+_CASE_LITERAL_RE = re.compile(r"\bcase\s+['\"]([a-zA-Z][a-zA-Z0-9_-]{1,30})['\"]\s*:")
+_QUOTED_MODE_RE = re.compile(r"['\"]([a-zA-Z][a-zA-Z0-9_-]{1,30})['\"]")
+_IGNORED_MODE_VALUES = {
+    "dark",
+    "light",
+    "system",
+    "auto",
+    "development",
+    "production",
+    "test",
+    "staging",
+    "dev",
+    "prod",
+    "cors",
+    "no-cors",
+    "same-origin",
+    "navigate",
+    "edit",
+    "view",
+    "read",
+    "write",
+    "create",
+    "update",
+    "default",
+    "normal",
+    "strict",
+    "loose",
+    "history",
+    "hash",
+    "memory",
+    "on",
+    "off",
+    "true",
+    "false",
+    "null",
+    "none",
+    "all",
+    "tabs",
+    "auth",
+    "app",
+    "main",
+}
+_TOKEN_STOPWORDS = {
+    "test",
+    "tests",
+    "spec",
+    "specs",
+    "e2e",
+    "screen",
+    "page",
+    "index",
+    "app",
+    "tsx",
+    "ts",
+    "js",
+    "jsx",
+    "py",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "user",
+    "flow",
+    "mode",
+    "gate",
+}
 
 
 def _flow_path(path: str) -> str:
@@ -1637,12 +1821,218 @@ def _flow_path(path: str) -> str:
     return re.sub(r"\$\{[^}]*\}|:\w+|\[[^\]]+\]", "*", path)
 
 
-def _flow_name(rel: Path, screen_root: tuple[str, ...]) -> str:
-    """The user-facing flow a screen belongs to: its first route segment."""
-    inner = [p for p in rel.parts[len(screen_root) : -1] if not p.startswith("(")]
+def _normalize_tokens(text: str) -> set[str]:
+    """Lowercase alphanumeric tokens for matching tests and flows."""
+    lowered = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text).lower()
+    raw = [t for t in re.split(r"[^a-z0-9]+", lowered) if len(t) >= 2]
+    tokens = {t for t in raw if t not in _TOKEN_STOPWORDS}
+    if re.search(r"sign[\s_-]*up", lowered):
+        tokens.add("signup")
+    return tokens
+
+
+def _is_gate_text(text: str) -> bool:
+    """Whether a file name, route or test title represents a registration/verification gate."""
+    lowered = text.lower()
+    if re.search(r"sign[\s_-]*up", lowered):
+        return True
+    parts = set(re.split(r"[^a-z0-9]+", lowered))
+    return bool(parts & _GATE_TOKENS)
+
+
+def _is_test_file(rel: Path) -> bool:
+    """Whether a path is a unit, component or end-to-end test file."""
+    name_l = rel.name.lower()
+    parts_l = {p.lower() for p in rel.parts[:-1]}
+    return (
+        ".test." in name_l
+        or ".spec." in name_l
+        or ".e2e." in name_l
+        or ".cy." in name_l
+        or name_l.startswith("test_")
+        or name_l.endswith("_test.py")
+        or "__tests__" in rel.parts
+        or bool(parts_l & _E2E_DIRS)
+    )
+
+
+def _is_e2e_test_file(rel: Path, text: str) -> bool:
+    """Whether a test file is an end-to-end test rather than a unit/component test."""
+    name_l = rel.name.lower()
+    parts_l = {p.lower() for p in rel.parts[:-1]}
+    if ".e2e." in name_l or ".cy." in name_l:
+        return True
+    if parts_l & _E2E_DIRS:
+        if rel.suffix in {".yaml", ".yml"} and "maestro" in parts_l:
+            return True
+        if rel.suffix in _FLOW_CODE_SUFFIXES | {".py"}:
+            return (
+                ".spec." in name_l
+                or ".test." in name_l
+                or name_l.startswith("test_")
+                or name_l.endswith("_test.py")
+                or bool(_JS_TEST_CASE_RE.search(text))
+                or bool(_PY_TEST_CASE_RE.search(text))
+            )
+    if (".spec." in name_l or name_l.startswith("test_")) and _E2E_CONTENT_RE.search(
+        text
+    ):
+        return True
+    return False
+
+
+def _extract_test_cases(rel: Path, text: str) -> list[str]:
+    """Named test cases in a JS/TS or Python test file, deduplicated in order."""
+    if rel.suffix == ".py":
+        raw = [
+            name.removeprefix("test_").replace("_", " ").strip()
+            for name in _PY_TEST_CASE_RE.findall(text)
+        ]
+    else:
+        raw = [title.strip() for title in _JS_TEST_CASE_RE.findall(text)]
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        if item and item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def _extract_variant_flows(rel: Path, cases: list[str]) -> list[dict[str, Any]]:
+    """Extract rule variants / alternative flows from a test file's case titles."""
+    non_smoke = [c for c in cases if c.strip().lower() not in _SMOKE_TEST_NAMES]
+    if not non_smoke:
+        return []
+    if len(non_smoke) == 1:
+        only = non_smoke[0]
+        if _RULE_VARIANT_RE.search(only) and not _MAIN_PATH_RE.search(only):
+            return [{"name": only, "kind": "rule_variant", "source": str(rel)}]
+        return []
+    variants: list[str] = []
+    for idx, title in enumerate(non_smoke):
+        if _MAIN_PATH_RE.search(title):
+            continue
+        if _RULE_VARIANT_RE.search(title) or idx > 0:
+            variants.append(title)
+    return [
+        {"name": title, "kind": "rule_variant", "source": str(rel)}
+        for title in variants
+    ]
+
+
+def _extract_automatic_behaviours(
+    rel: Path, text: str, client_calls: list[str]
+) -> list[dict[str, Any]]:
+    """System-started actions (useEffect loads/redirects, timers) found in screen code."""
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(action: str, trigger: str) -> None:
+        key = (action, trigger)
+        if key not in seen:
+            seen.add(key)
+            found.append({"action": action, "trigger": trigger, "source": str(rel)})
+
+    if _AUTO_EFFECT_RE.search(text):
+        for target in _AUTO_REDIRECT_RE.findall(text):
+            _add(f"auto-redirect to {target}", "useEffect")
+        if client_calls:
+            _add(f"auto-load {client_calls[0]}", "useEffect")
+        elif not found:
+            _add("automatic side effect on mount", "useEffect")
+    if _AUTO_TIMER_RE.search(text):
+        _add("scheduled/timed background action", "timer")
+    return found
+
+
+def _extract_code_rules(rel: Path, text: str) -> list[dict[str, Any]]:
+    """Validation and guard error messages embedded in screen code."""
+    seen: set[str] = set()
+    rules: list[dict[str, Any]] = []
+    for msg in _CODE_ERROR_MSG_RE.findall(text):
+        cleaned = msg.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            rules.append({"name": cleaned, "kind": "code_rule", "source": str(rel)})
+    return rules
+
+
+def _extract_product_modes(text: str) -> list[str]:
+    """Product modes declared or branched on in application code."""
+    candidates: list[str] = []
+    for match in _MODE_DECL_UNION_RE.findall(text):
+        candidates.extend(_QUOTED_MODE_RE.findall(match))
+    for match in _MODE_DECL_ARRAY_RE.findall(text):
+        candidates.extend(_QUOTED_MODE_RE.findall(match))
+    candidates.extend(_MODE_CHECK_RE.findall(text))
+    for body in _MODE_SWITCH_RE.findall(text):
+        candidates.extend(_CASE_LITERAL_RE.findall(body))
+    seen: set[str] = set()
+    modes: list[str] = []
+    for mode in candidates:
+        low = mode.lower()
+        if low in _IGNORED_MODE_VALUES or low in seen:
+            continue
+        seen.add(low)
+        modes.append(mode)
+    return modes
+
+
+def _route_group(rel: Path, screen_root: tuple[str, ...]) -> str | None:
+    """First Expo/Next route group name ``(group)`` under the screen root, if any."""
+    for part in rel.parts[len(screen_root) : -1]:
+        if part.startswith("(") and part.endswith(")") and len(part) > 2:
+            group = part[1:-1]
+            if group.lower() not in _IGNORED_MODE_VALUES:
+                return group
+    return None
+
+
+def _flow_name(
+    rel: Path,
+    screen_root: tuple[str, ...],
+    *,
+    mode_groups: set[str] | None = None,
+) -> str:
+    """The user-facing flow a screen belongs to: its first route segment or gate/mode."""
     stem = re.sub(r"Screen$", "", rel.stem)
+    if _is_gate_text(stem):
+        return stem.replace("-", " ").replace("_", " ").title()
+    group = _route_group(rel, screen_root)
+    inner = [p for p in rel.parts[len(screen_root) : -1] if not p.startswith("(")]
     name = inner[0] if inner else ("home" if stem == "index" else stem)
+    if group and mode_groups and group in mode_groups:
+        base = group.replace("-", " ").replace("_", " ").title()
+        if name == "home" or name.lower() == group.lower():
+            return f"{base} Mode"
+        return f"{base} {name.replace('-', ' ').replace('_', ' ').title()}"
     return name.replace("-", " ").replace("_", " ").title()
+
+
+def _clean_e2e_scenario_name(rel: Path) -> str:
+    """Human-readable scenario title from an e2e spec filename."""
+    stem = rel.name
+    for suffix in (
+        ".spec.tsx",
+        ".spec.ts",
+        ".spec.jsx",
+        ".spec.js",
+        ".e2e.ts",
+        ".e2e.js",
+        ".cy.ts",
+        ".cy.js",
+        ".test.ts",
+        ".test.js",
+        ".py",
+        ".yaml",
+        ".yml",
+    ):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    stem = re.sub(r"^test_", "", stem)
+    return stem.replace("-", " ").replace("_", " ").title()
 
 
 @implements(
@@ -1651,12 +2041,16 @@ def _flow_name(rel: Path, screen_root: tuple[str, ...]) -> str:
     note="screens are the files the reengineer coverage counts as",
 )
 def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
-    """User scenarios of an app, one per user-facing flow, with steps, screens and operations.
+    """User scenarios of an app, one per user-facing flow, gate and product mode.
 
     A flow is the first route segment of its screens (expo-router ``app/``,
     ``screens/``, ``pages/``); each screen is a step that calls the server
-    routes its fetch/axios calls reach. ``found`` counts the screens and server
-    routes of the code, ``modelled`` the ones a scenario uses.
+    routes its fetch/axios calls reach. Extracts rule variants and automatic
+    behaviours from tests and screen code, creates dedicated scenarios for
+    registration/verification gates and each product mode, and uses end-to-end
+    tests as evidence while reporting the covered share. ``found`` counts the
+    screens and server routes of the code, ``modelled`` the ones a scenario
+    uses.
 
     screens (``is_screen_file``), so both give the same number on one code tree.
     """
@@ -1665,15 +2059,30 @@ def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
     screens: list[tuple[Path, tuple[str, ...]]] = []
     routes: dict[str, list[str]] = {}
     calls: dict[Path, list[str]] = {}
+    screen_texts: dict[Path, str] = {}
+    unit_tests: list[tuple[Path, str]] = []
+    e2e_files: list[tuple[Path, str]] = []
+    code_modes: dict[str, list[Path]] = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d for d in dirnames if d not in _FLOW_SKIP_DIRS and not d.startswith(".")
         ]
         for name in filenames:
             rel = Path(dirpath, name).relative_to(root)
-            if ".test." in name or ".spec." in name or "__tests__" in rel.parts:
+            if _is_test_file(rel):
+                if rel.suffix not in _FLOW_CODE_SUFFIXES | {".py", ".yaml", ".yml"}:
+                    continue
+                try:
+                    text = (root / rel).read_text(errors="ignore")
+                except OSError:
+                    continue
+                if _is_e2e_test_file(rel, text):
+                    e2e_files.append((rel, text))
+                else:
+                    unit_tests.append((rel, text))
                 continue
-            if is_screen_file(rel, is_expo):
+            is_screen = is_screen_file(rel, is_expo)
+            if is_screen:
                 marker = next(
                     (m for m in ("app", *SCREEN_DIRS) if m in rel.parts[:-1]), None
                 )
@@ -1689,26 +2098,234 @@ def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
                 text = (root / rel).read_text(errors="ignore")
             except OSError:
                 continue
+            if is_screen:
+                screen_texts[rel] = text
             for verb, path in _SERVER_ROUTE.findall(text):
                 routes.setdefault(_flow_path(path), []).append(f"{verb.upper()} {path}")
             calls[rel] = [_flow_path(p) for p in _CLIENT_CALL.findall(text)]
+            for mode in _extract_product_modes(text):
+                code_modes.setdefault(mode, [])
+                if is_screen and rel not in code_modes[mode]:
+                    code_modes[mode].append(rel)
+
+    screen_groups = {
+        g
+        for rel, screen_root in screens
+        if (g := _route_group(rel, screen_root)) is not None
+    }
+    mode_groups = screen_groups if len(screen_groups) >= 2 else set()
+
     flows: dict[str, dict[str, Any]] = {}
+    screen_to_flow: dict[Path, str] = {}
     for rel, screen_root in sorted(screens):
-        flow = flows.setdefault(
-            _flow_name(rel, screen_root), {"steps": [], "screens": [], "operations": []}
+        fname = _flow_name(rel, screen_root, mode_groups=mode_groups)
+        group = _route_group(rel, screen_root)
+        kind = (
+            "gate"
+            if _is_gate_text(rel.stem)
+            else ("mode" if group and group in mode_groups else "flow")
         )
+        flow = flows.setdefault(
+            fname,
+            {
+                "steps": [],
+                "screens": [],
+                "operations": [],
+                "alternative_flows": [],
+                "automatic_behaviours": [],
+                "e2e_tests": [],
+                "kind": kind,
+            },
+        )
+        if kind == "mode" and group:
+            flow["mode"] = group
         used = [op for path in calls.get(rel, []) for op in routes.get(path, [])]
         flow["steps"].append({"screen": str(rel), "operations": used})
         flow["screens"].append(str(rel))
         flow["operations"] += [op for op in used if op not in flow["operations"]]
+        text = screen_texts.get(rel, "")
+        for rule in _extract_code_rules(rel, text):
+            if rule not in flow["alternative_flows"]:
+                flow["alternative_flows"].append(rule)
+        for auto in _extract_automatic_behaviours(rel, text, calls.get(rel, [])):
+            if auto not in flow["automatic_behaviours"]:
+                flow["automatic_behaviours"].append(auto)
+        screen_to_flow[rel] = fname
+
+    if len(code_modes) >= 2:
+        for mode, mode_screens in code_modes.items():
+            mode_tokens = _normalize_tokens(mode)
+            already = any(
+                mode_tokens and mode_tokens <= _normalize_tokens(name) for name in flows
+            )
+            if already:
+                continue
+            mname = f"{mode.replace('-', ' ').replace('_', ' ').title()} Mode"
+            steps = []
+            ops: list[str] = []
+            for srel in sorted(mode_screens):
+                used = [
+                    op for path in calls.get(srel, []) for op in routes.get(path, [])
+                ]
+                steps.append({"screen": str(srel), "operations": used, "mode": mode})
+                ops += [op for op in used if op not in ops]
+            flows[mname] = {
+                "steps": steps,
+                "screens": [str(srel) for srel in sorted(mode_screens)],
+                "operations": ops,
+                "alternative_flows": [],
+                "automatic_behaviours": [],
+                "e2e_tests": [],
+                "kind": "mode",
+                "mode": mode,
+            }
+
+    def _add_variants(flow: dict[str, Any], variants: list[dict[str, Any]]) -> None:
+        existing = {a["name"] for a in flow["alternative_flows"]}
+        for variant in variants:
+            if variant["name"] not in existing:
+                existing.add(variant["name"])
+                flow["alternative_flows"].append(variant)
+
+    def _match_flows(
+        rel: Path,
+        text: str,
+        nav_paths: list[str],
+        api_paths: list[str],
+        extra_hint: str = "",
+    ) -> list[str]:
+        matched: list[str] = []
+        # 1. Relative import resolution to a known screen
+        for imp in _TEST_IMPORT_RE.findall(text):
+            if not imp.startswith("."):
+                continue
+            target = (rel.parent / imp).as_posix()
+            target_norm = os.path.normpath(target)
+            for srel, fname in screen_to_flow.items():
+                s_no_ext = srel.with_suffix("").as_posix()
+                if s_no_ext == target_norm or s_no_ext == f"{target_norm}/index":
+                    if fname not in matched:
+                        matched.append(fname)
+        # 2. Navigated paths or API routes
+        for fname, flow in flows.items():
+            flow_op_paths = {
+                _flow_path(op.split(" ", 1)[1])
+                for op in flow["operations"]
+                if " " in op
+            }
+            if any(p in flow_op_paths for p in api_paths):
+                if fname not in matched:
+                    matched.append(fname)
+                continue
+            flow_tokens = _normalize_tokens(fname)
+            for s in flow["screens"]:
+                flow_tokens |= _normalize_tokens(Path(s).stem)
+            for nav in nav_paths:
+                nav_tokens = _normalize_tokens(nav)
+                if nav_tokens and (nav_tokens & flow_tokens):
+                    if fname not in matched:
+                        matched.append(fname)
+                    break
+        if matched:
+            return matched
+        # 3. Filename stem / title token match
+        hint_tokens = _normalize_tokens(f"{_clean_e2e_scenario_name(rel)} {extra_hint}")
+        if not hint_tokens:
+            return []
+        for fname, flow in flows.items():
+            flow_tokens = _normalize_tokens(fname)
+            for s in flow["screens"]:
+                flow_tokens |= _normalize_tokens(Path(s).stem)
+            if hint_tokens & flow_tokens:
+                matched.append(fname)
+        return matched
+
+    for rel, text in sorted(unit_tests):
+        cases = _extract_test_cases(rel, text)
+        variants = _extract_variant_flows(rel, cases)
+        if not variants:
+            continue
+        api_paths = [_flow_path(p) for p in _API_PATH_LITERAL_RE.findall(text)]
+        for fname in _match_flows(rel, text, [], api_paths):
+            _add_variants(flows[fname], variants)
+
+    e2e_total = 0
+    e2e_covered = 0
+    e2e_covered_files: list[str] = []
+    e2e_uncovered_files: list[str] = []
+
+    for rel, text in sorted(e2e_files):
+        cases = _extract_test_cases(rel, text)
+        case_count = len(cases) if cases else 1
+        e2e_total += case_count
+        nav_paths = [_flow_path(p) for p in _E2E_NAV_RE.findall(text)]
+        api_paths = [_flow_path(p) for p in _CLIENT_CALL.findall(text)] + [
+            _flow_path(p) for p in _API_PATH_LITERAL_RE.findall(text)
+        ]
+        matched = _match_flows(
+            rel, text, nav_paths, api_paths, extra_hint=" ".join(cases)
+        )
+        if matched:
+            variants = _extract_variant_flows(rel, cases)
+            for fname in matched:
+                if str(rel) not in flows[fname]["e2e_tests"]:
+                    flows[fname]["e2e_tests"].append(str(rel))
+                _add_variants(flows[fname], variants)
+            e2e_covered += case_count
+            e2e_covered_files.append(str(rel))
+            continue
+
+        is_gate = (
+            _is_gate_text(rel.stem)
+            or any(_is_gate_text(c) for c in cases)
+            or any(_is_gate_text(p) for p in nav_paths + api_paths)
+        )
+        is_mode_spec = "mode" in rel.stem.lower()
+        if is_gate or is_mode_spec:
+            sname = _clean_e2e_scenario_name(rel)
+            matched_ops: list[str] = []
+            for p in api_paths:
+                for op in routes.get(p, []):
+                    if op not in matched_ops:
+                        matched_ops.append(op)
+            if not matched_ops and is_gate:
+                for rpath, rops in routes.items():
+                    if _is_gate_text(rpath):
+                        for op in rops:
+                            if op not in matched_ops:
+                                matched_ops.append(op)
+            flows[sname] = {
+                "steps": [
+                    {"action": c, "operations": matched_ops, "source": str(rel)}
+                    for c in (cases or [sname])
+                ],
+                "screens": [],
+                "operations": matched_ops,
+                "alternative_flows": _extract_variant_flows(rel, cases),
+                "automatic_behaviours": [],
+                "e2e_tests": [str(rel)],
+                "kind": "gate" if is_gate else "mode",
+            }
+            e2e_covered += case_count
+            e2e_covered_files.append(str(rel))
+        else:
+            e2e_uncovered_files.append(str(rel))
+
     scenarios = [{"name": name, **flow} for name, flow in flows.items()]
     all_routes = {op for ops in routes.values() for op in ops}
     return {
         "scenarios": scenarios,
         "found": {"screens": len(screens), "routes": len(all_routes)},
         "modelled": {
-            "screens": sum(len(s["screens"]) for s in scenarios),
+            "screens": len({s for sc in scenarios for s in sc["screens"]}),
             "routes": len({op for s in scenarios for op in s["operations"]}),
+        },
+        "e2e_tests": {
+            "total": e2e_total,
+            "covered": e2e_covered,
+            "share": round(e2e_covered / e2e_total, 4) if e2e_total else 0.0,
+            "covered_files": e2e_covered_files,
+            "uncovered_files": e2e_uncovered_files,
         },
     }
 

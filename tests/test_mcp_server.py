@@ -3585,6 +3585,7 @@ def _twice_slower(ratios: dict, recorded: dict) -> dict:
     }
 
 
+@pytest.mark.perf
 @verifies(
     "COM-1842", note="a hot MCP call is not twice slower than its recorded baseline."
 )

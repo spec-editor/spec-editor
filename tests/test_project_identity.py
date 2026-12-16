@@ -641,7 +641,9 @@ def test_init_preserves_existing_settings_and_model(tmp_path, monkeypatch, inter
         assert f"Name clash: {project / '.env'}" in result.output
     # Re-init may supply a missing catalog, but it must not seed or migrate the model.
     added = {path.relative_to(project) for path in project.rglob("*")} - before
-    assert all(path.parts[0] == "skills" for path in added), sorted(map(str, added))
+    assert all(path.parts[0] in {"skills", "runtime"} for path in added), sorted(
+        map(str, added)
+    )
 
 
 def _init_in(project, monkeypatch):
@@ -1686,7 +1688,7 @@ def test_init_default_login_pool_record(tmp_path, monkeypatch):
     monkeypatch.setattr("click.confirm", confirm)
 
     def login_defaults():
-        return [d for text, d in questions if "Claude Code login" in text]
+        return [d for text, d in questions if "Claude login" in text]
 
     project = tmp_path / "proj"
     args = ["init", str(project)]
@@ -1694,7 +1696,7 @@ def test_init_default_login_pool_record(tmp_path, monkeypatch):
     real_prompt = click.prompt
 
     def prompt(text, *a, **kwargs):
-        if text == "Claude Code login (e-mail)":
+        if text == "Claude login (e-mail)":
             return "x@example.com"
         return real_prompt(text, *a, **kwargs)
 

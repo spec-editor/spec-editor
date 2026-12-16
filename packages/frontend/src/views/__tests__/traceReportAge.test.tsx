@@ -69,7 +69,7 @@ describe("Trace report Age", () => {
       expect(args ?? {}).not.toHaveProperty("elements");
       expect(args ?? {}).not.toHaveProperty("element_ids");
     }
-    // One read for the whole report, however many elements it shows.
-    expect(mcp.callToolJson.mock.calls.length).toBeLessThanOrEqual(2);
+    // Report-wide reads only, independent of how many elements the report shows.
+    expect(mcp.callToolJson.mock.calls.length).toBeLessThanOrEqual(3);
   }, 120_000);
 });

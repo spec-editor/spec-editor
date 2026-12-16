@@ -57,6 +57,43 @@ export interface AtlasChromeOptions {
   onViewChange?:(state:AtlasViewState)=>void;
   onDiagnostics?:(stats:AtlasDiagnostics)=>void;
 }
+export interface DuplicationPlace {
+  path:string;
+  start_line?:number;
+  end_line?:number;
+  startLine?:number;
+  endLine?:number;
+  symbol?:string;
+  element_id?:string;
+}
+export interface DuplicationGroup {
+  id:string;
+  kind:string;
+  title?:string;
+  rule?:string;
+  conflict:boolean;
+  conflict_status?:string;
+  conflict_reason?:string;
+  elements:string[];
+  code_places?:DuplicationPlace[];
+  places?:DuplicationPlace[];
+}
+export interface DuplicationMetricsSummary {
+  module_id?:string;
+  title?:string;
+  copy_share:number;
+  copied_lines?:number;
+  total_lines?:number;
+  multi_place_rule_count:number;
+  conflict_count:number;
+}
+export interface DuplicationReport {
+  project?:DuplicationMetricsSummary;
+  modules?:DuplicationMetricsSummary[];
+  groups:DuplicationGroup[];
+  text_report?:string;
+}
+// @implements WID-166
 export interface AtlasHostApi extends AtlasChromeOptions {
   loadCoverage?:import('./coverage').LoadCoverage;
   overlays?:readonly import('./overlays').DiagramOverlay[];
@@ -70,5 +107,7 @@ export interface AtlasHostApi extends AtlasChromeOptions {
   loadPrepared?(signal?:AbortSignal):Promise<PreparedCatalog>;
   /** Last verify result per requirement and code or test element (`'*'` = the whole requirement); Traces matrix cells stay empty without it. */
   loadVerifyResults?(signal?:AbortSignal):Promise<Record<string,Record<string,{result:string;at?:string}>>>;
+  /** Duplication groups and metrics for Traces duplication mode (WID-166). */
+  loadDuplicationReport?(signal?:AbortSignal):Promise<DuplicationReport>;
   subscribe?(listener:(update:HostSnapshot|WriteAcknowledgement)=>void):()=>void;
 }

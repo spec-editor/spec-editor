@@ -555,28 +555,56 @@ def test_telemetry_event_spilled_and_drained(tmp_path):
     assert [e.payload["n"] for e in store.load_events(tmp_path)] == [0, 1, 2]
 
 
-@verifies("COM-1047", note="an error result is logged at error level, ok false.")
+@verifies(
+    "COM-1047",
+    note="a failing tool call logs tool name, role, run id and failure reason at error level and emits ok false with error outcome and reason.",
+)
 def test_record_tool_call_error_logged(monkeypatch):
     """"""
     import time
     from unittest.mock import MagicMock
 
-    from src.mcp.server import MCPHandler
+    from src.mcp.server import MCPHandler, _session_header
 
     log = MagicMock()
     monkeypatch.setattr("src.mcp.server.logger", log)
     events = []
     monkeypatch.setattr(
         "src.tracing.emit_op_event",
-        lambda event, level, message, payload=None, **kw: events.append((payload, kw)),
+        lambda event, level, message, payload=None, **kw: events.append(
+            (event, payload, kw)
+        ),
     )
     handler = MCPHandler.__new__(MCPHandler)
     handler._project_path = None
     result = {"content": [{"type": "text", "text": "boom"}], "isError": True}
-    handler._record_tool_call({"name": "read_element"}, result, time.perf_counter())
+    token = _session_header.set(
+        {"role": "analyst", "run_id": "run-42", "task_id": "task-7"}
+    )
+    try:
+        handler._record_tool_call({"name": "read_element"}, result, time.perf_counter())
+    finally:
+        _session_header.reset(token)
+
     log.error.assert_called_once()
-    assert "read_element" in log.error.call_args.args
-    assert events[0][0]["ok"] is False and events[0][1]["outcome"] == "error"
+    fmt, *log_args = log.error.call_args.args
+    logged = fmt % tuple(log_args)
+    assert "tool=read_element" in logged
+    assert "role=analyst" in logged
+    assert "run_id=run-42" in logged
+    assert "error=boom" in logged
+
+    assert len(events) == 1
+    event_name, payload, kw = events[0]
+    assert event_name == "mcp/tool_called"
+    assert payload["tool"] == "read_element"
+    assert payload["role"] == "analyst"
+    assert payload["run_id"] == "run-42"
+    assert payload["error"] == "boom"
+    assert payload["ok"] is False
+    assert kw["outcome"] == "error"
+    assert kw["agent"] == "analyst"
+    assert kw["run_id"] == "run-42"
 
 
 @verifies(

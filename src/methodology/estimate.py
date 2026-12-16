@@ -290,15 +290,20 @@ def _parse_modules(
         # a requirement's minimal links are its decomposition and cross-aspect
         # links; module links may appear later, especially for a new system.
         return ids
-    malformed = sorted(i for i in ids if not MODULE_ID_RE.match(i))
+    known = set(known_ids) if known_ids is not None else None
+    malformed = sorted(
+        i
+        for i in ids
+        if not MODULE_ID_RE.match(i)
+        and not (known is not None and i.isdigit() and i in known)
+    )
     if malformed:
         raise EstimateError(
             "modules",
             f"estimate.modules: {malformed} are not Modules-aspect ids "
             f"(expected MOD-* or COM-*)",
         )
-    if known_ids is not None:
-        known = set(known_ids)
+    if known is not None:
         unknown = sorted(i for i in ids if i not in known)
         if unknown:
             raise EstimateError(

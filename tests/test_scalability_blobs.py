@@ -56,6 +56,7 @@ def _write_n_elements(project: Path, n: int) -> float:
 
 
 class TestBlobOverhead:
+    @pytest.mark.perf
     def test_1000_writes_with_blobs_not_much_slower_than_disabled(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

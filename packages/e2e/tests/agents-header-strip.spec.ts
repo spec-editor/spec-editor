@@ -29,7 +29,11 @@ const POOL = [
 ];
 const STAND = { serving: "blue", revision: "rev-abc123", deployed_at: "2026-10-01T10:00:00Z", stale: false };
 
-async function mockPipeline(page: Page, failing: string[] = []): Promise<void> {
+async function mockPipeline(
+  page: Page,
+  failing: string[] = [],
+  overrides: Record<string, Json> = {},
+): Promise<void> {
   const answers: Record<string, Json> = {
     registry_get: { agents: AGENTS, memory_backend: "local" },
     pool_records_get: { records: POOL },
@@ -41,6 +45,7 @@ async function mockPipeline(page: Page, failing: string[] = []): Promise<void> {
       roles_without_account: [],
       stand_stale: false,
     },
+    ...overrides,
   };
   await page.route("**/mcp", async (route: Route) => {
     let body: { id?: number; params?: { name?: string } } | undefined;
@@ -189,5 +194,127 @@ test("the opened pool and stand panel leaves role rows with role and slots and n
   await fs.promises.mkdir(info.outputDir, { recursive: true });
   await page.screenshot({ path: file });
   await info.attach("agents-header-no-model-1440x900", { path: file, contentType: "image/png" });
+  expect(consoleErrors, "no console error").toEqual([]);
+});
+
+const TEAM_AGENTS = [
+  { key: "coder", role: "coder", team: "project", busy: 1, total: 2, model: "claude-sonnet-5-5", account_id: "acc-a", composed: false, source_role: null },
+  { key: "product-mgr", role: "product-mgr", team: "product", busy: 0, total: 1, model: "claude-sonnet-5-5", account_id: "acc-a", composed: false, source_role: null },
+  { key: "devops", role: "devops", team: "project", busy: 0, total: 1, model: "claude-haiku-4-5", account_id: "acc-b", composed: false, source_role: null },
+  { key: "analyst", role: "analyst", team: "product", busy: 1, total: 1, model: "claude-haiku-4-5", account_id: "acc-b", composed: false, source_role: null },
+  { key: "devops-1", role: "devops", team: "", busy: 0, total: 1, model: "claude-sonnet-5-5", account_id: "acc-a", composed: true, source_role: "devops" },
+];
+
+function timelineRunEvents(agents: readonly string[]) {
+  const base = Date.now() - 3600_000;
+  return agents.flatMap((agent, idx) => {
+    const start = new Date(base + idx * 300_000).toISOString();
+    const end = new Date(base + idx * 300_000 + 180_000).toISOString();
+    const runId = `team-run-${idx + 1}`;
+    return [
+      { seq: idx * 2 + 1, ts: start, kind: "run/start", agent, run_id: runId, payload: { label: `${agent} task` } },
+      { seq: idx * 2 + 2, ts: end, kind: "run/end", agent, run_id: runId, payload: { outcome: "ok" } },
+    ];
+  });
+}
+
+// @implements WID-112
+test("Agents timeline header shows Product team and Project team groups with separator and matching lane order @agents-header-teams", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockPipeline(page, [], {
+    registry_get: { agents: TEAM_AGENTS, memory_backend: "local" },
+  });
+  // Runs arrive with Project team before Product team to verify lanes follow the header's team order.
+  const runEvents = timelineRunEvents(["coder", "devops", "devops-1", "product-mgr", "analyst"]);
+  await page.route("**/mcp", async (route: Route) => {
+    let body: { id?: number; params?: { name?: string; arguments?: { kinds?: unknown } } } | undefined;
+    try {
+      body = route.request().postDataJSON();
+    } catch {
+      body = undefined;
+    }
+    const kinds = body?.params?.arguments?.kinds;
+    if (body?.params?.name !== "journal_query" || !Array.isArray(kinds) || !kinds.includes("run/start")) {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { content: [{ type: "text", text: JSON.stringify({ events: runEvents, truncated: false }) }] },
+      }),
+    });
+  });
+
+  const ports = readPorts();
+  await page.addInitScript(`window.__SPEC_EDITOR_MCP_PORT__=${ports.mcpPort};`);
+  await page.goto(`${ports.baseUrl}?time=design&media=dynamic&view=timeline`, { waitUntil: "load", timeout: 90_000 });
+
+  await expect(strip(page)).toBeVisible();
+  const groups = strip(page).locator('[data-spec-id="WID-112"]');
+  await expect(groups).toHaveCount(2);
+  await expect(side(page)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Show pool & stand", exact: true }).click();
+  await expect(side(page)).toBeVisible();
+  await expect(side(page).getByTestId("pipeline-pool-row")).toHaveCount(POOL.length);
+  await expect(side(page).getByTestId("pipeline-stand")).toContainText(String(STAND.revision));
+
+  await expect(groups.nth(0)).toHaveAttribute("data-team", "product");
+  await expect(groups.nth(1)).toHaveAttribute("data-team", "project");
+  await expect(strip(page).locator('[data-testid="pipeline-team-group"][data-team="other"]')).toHaveCount(0);
+  await expect(strip(page).getByTestId("pipeline-team-label")).toHaveText(["Product team", "Project team"]);
+
+  const separatorStyle = await groups.nth(1).evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { borderTopWidth: s.borderTopWidth, borderTopStyle: s.borderTopStyle };
+  });
+  expect(separatorStyle).toEqual({ borderTopWidth: "1px", borderTopStyle: "solid" });
+
+  await expect(groups.nth(0).getByTestId("pipeline-role-row")).toHaveText([
+    "product-mgr: 0/1 slots",
+    "analyst: 1/1 slots",
+  ]);
+  await expect(groups.nth(1).getByTestId("pipeline-role-row")).toHaveText([
+    "coder: 1/2 slots",
+    "devops: 0/1 slots",
+    "devops-1 (composed from devops): 0/1 slots",
+  ]);
+  const composedRow = groups.nth(1).locator('[data-testid="pipeline-role-row"][data-composed="true"]');
+  await expect(composedRow).toHaveCount(1);
+  await expect(composedRow).toHaveAttribute("data-agent", "devops-1");
+  await expect(composedRow).toHaveAttribute("data-source-role", "devops");
+
+  const expectedOrder = ["product-mgr", "analyst", "coder", "devops", "devops-1"];
+  const headerAgents = await strip(page)
+    .getByTestId("pipeline-role-row")
+    .evaluateAll((els) => els.map((e) => e.getAttribute("data-agent") ?? ""));
+  expect(headerAgents).toEqual(expectedOrder);
+
+  const agentLanes = page.locator('.timeline-lane-row[data-lane-kind="agent-session"]');
+  await expect(agentLanes).toHaveCount(expectedOrder.length);
+  const laneKeys = await agentLanes.evaluateAll((els) => els.map((e) => e.getAttribute("data-lane-key") ?? ""));
+  expect(laneKeys).toEqual(headerAgents);
+
+  await expect(
+    page.locator('.error-state, [role="alert"]:not(#__next-route-announcer__), .toast-error, [data-testid="error-toast"]'),
+  ).toHaveCount(0);
+
+  await expect(strip(page).locator('[data-spec-id="WID-161"]')).toHaveScreenshot("agents-header-teams.png");
+
+  const info = test.info();
+  const file = path.join(info.outputDir, "agents-header-teams-1440x900.png");
+  await fs.promises.mkdir(info.outputDir, { recursive: true });
+  await page.screenshot({ path: file });
+  await info.attach("agents-header-teams-1440x900", { path: file, contentType: "image/png" });
   expect(consoleErrors, "no console error").toEqual([]);
 });

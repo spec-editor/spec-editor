@@ -36,7 +36,8 @@
 # ============================================================================
 
 version: 1
-policy_version: 11  # 2026-12-05: added gemini-carbon (Gemini 4 Carbon) as top escalation rung on gemini-subscription coding/tester/duty-high-risk ladders to collect real head-to-head stats against gemini-neon; was 10
+policy_version: 18  # 2026-12-14: paused gemini-coding-tier1-qwen per owner until router.sobs.ru Connection error is fixed (was 17)
+# was 11: added gemini-coding-tier1-qwen (qwen4-35b-a3b @ router.sobs.ru) for low-risk attempt-1 contract-pinned vertical-slice tasks with escalation to gemini-neon/gemini-carbon; was 11
 # was 9: operator 15.11 23:56 MSK: Codex window for first coding attempts ended (ran 20:20-23:56; 24 Codex coder runs, 6 ok; failures were the task-done evidence gate no_edits/already_implemented on re-dispatched work, the same for Claude); rule coding-codex-window removed, behaviour as policy 6; was 8
 # was: owner 22.10 08:09 MSK: effort ladder Sonnet medium -> Opus high -> Opus xhigh (Codex xhigh on retry); was 5; rollback backups/routing.yaml.before_effort_1022_0809
 # Operator 2026-10-17: autonomous ladders use Claude Code; the account is
@@ -176,6 +177,22 @@ rules:
       - {model: gemini-neon, effort: high}
       - {model: gemini-carbon, effort: high}
     budget_usd: 4.50
+
+  # Paused 2026-12-14 per owner until router.sobs.ru Connection error is fixed.
+  # - id: gemini-coding-tier1-qwen
+  #   when:
+  #     provider: gemini-subscription
+  #     role: coding
+  #     risk: [low, unknown]
+  #     attempt: 1
+  #     contract_pinned: true
+  #     max_plan_tasks: 2
+  #     max_dag_depth: 1
+  #   ladder:
+  #     - {model: qwen4-35b-a3b, effort: medium}
+  #     - {model: gemini-neon, effort: high}
+  #     - {model: gemini-carbon, effort: high}
+  #   budget_usd: 4.50
 
   - id: gemini-coding-default
     when:

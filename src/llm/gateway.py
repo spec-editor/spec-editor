@@ -879,6 +879,25 @@ def routed_role_provider(project_path: str | Path, role: str) -> Any:
     return build_provider_for_role(project_path, role)
 
 
+@implements("COM-133", "COM-2989")
+def contribution_runner_provider(
+    provider_name: str,
+    *,
+    checkout_dir: str | Path,
+    isolated_env: Mapping[str, str],
+    **options: Any,
+) -> Any:
+    """Resolve an isolated headless contribution provider on the gateway side."""
+    from src.providers.clients import build_contribution_runner_provider
+
+    return build_contribution_runner_provider(
+        provider_name,
+        checkout_dir=checkout_dir,
+        isolated_env=isolated_env,
+        **options,
+    )
+
+
 @implements("COM-133")
 async def gateway_complete(
     role: str,

@@ -11,6 +11,7 @@ implements_module(
     "COM-1681",
     "COM-1283",
     "COM-1761",
+    "COM-3033",
     note="duty/escalated without question text folds, so the projection loads.; initial() carries state version 1 (open_proposals included).",
 )
 
@@ -42,6 +43,7 @@ class DutyProjection:
             "element_limit_hit": {},
         }
 
+    @implements("COM-3033")
     def fold(self, state: dict[str, Any], event: JournalEvent) -> dict[str, Any]:
         # The cache watermark advances on every event, or a journal without
         # duty events is refolded from scratch on each read (REQ-216).
@@ -99,6 +101,49 @@ class DutyProjection:
                 ek = f"{p.get('class', '')}|{p['subject']}"
                 state["element_limit_hit"].pop(ek, None)
             state["faults"].pop(f"{p['check']}:{p['subject']}", None)
+        elif event.kind == "duty/limit-reset":
+            elem = str(p.get("element_id") or "").strip()
+            cls = str(p.get("class") or p.get("remedy") or "").strip()
+            subject = str(p.get("subject") or p.get("plan_id") or "").strip()
+            if elem:
+                if cls:
+                    ek = f"{cls}|{elem}"
+                    state["element_applied_counts"].pop(ek, None)
+                    state["element_limit_hit"].pop(ek, None)
+                    state["no_effect"].pop(ek, None)
+                else:
+                    suffix = f"|{elem}"
+                    for k in [
+                        k for k in state["element_applied_counts"] if k.endswith(suffix)
+                    ]:
+                        state["element_applied_counts"].pop(k, None)
+                    for k in [
+                        k for k in state["element_limit_hit"] if k.endswith(suffix)
+                    ]:
+                        state["element_limit_hit"].pop(k, None)
+                    for k in [k for k in state["no_effect"] if k.endswith(suffix)]:
+                        state["no_effect"].pop(k, None)
+            if subject and cls:
+                state["no_effect"].pop(f"{cls}|{subject}", None)
+            if cls:
+                state["ceiling_hit"].pop(cls, None)
+                state["applied_at"].pop(cls, None)
+            elif not elem:
+                state["ceiling_hit"].clear()
+                state["applied_at"].clear()
+                state["element_applied_counts"].clear()
+                state["element_limit_hit"].clear()
+            else:
+                state["ceiling_hit"].clear()
+                state["applied_at"].clear()
+            qid = p.get("question_id")
+            if qid:
+                for q_text in [
+                    t
+                    for t, existing_id in state["escalated_questions"].items()
+                    if existing_id == qid
+                ]:
+                    state["escalated_questions"].pop(q_text, None)
         elif event.kind == "duty/proposal-cleared":
             state["open_proposals"].pop(p["key"], None)
         elif event.kind in {

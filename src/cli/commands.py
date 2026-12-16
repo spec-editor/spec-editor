@@ -222,12 +222,28 @@ class _PluginCommandsGroup(click.Group):
     #: The project of the subcommand that ran; empty until one is dispatched.
     _ran_in: tuple[Path | None, ...] = ()
 
-    @implements("COM-2875")
+    @implements("COM-2875", "COM-3078")
     def invoke(self, ctx):
         try:
             return super().invoke(ctx)
         except Exception as exc:
             report_provider_unavailable(exc, self)
+            if not isinstance(
+                exc, (click.ClickException, click.Abort, click.exceptions.Exit)
+            ) and not ctx.meta.get("dry_run"):
+                project = (
+                    ctx.meta.get("explicit_project")
+                    or (
+                        ctx.obj.get("project_path")
+                        if isinstance(ctx.obj, dict)
+                        else None
+                    )
+                    or (self._ran_in[0] if self._ran_in else None)
+                )
+                if project is not None and Path(project).is_dir():
+                    from src.journal.error_signature import capture_error_signature
+
+                    capture_error_signature(project, exc)
             raise
 
     @implements("COM-2852", "COM-2926")

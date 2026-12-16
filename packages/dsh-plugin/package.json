@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-spec-editor",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Spec Editor MCP bridge and methodology skills bundle for DeepSeek Harness (dsh).",
   "type": "module",
   "main": "index.js",

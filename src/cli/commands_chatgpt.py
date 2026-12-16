@@ -272,7 +272,9 @@ def setup_account_command(
         login_record = setup_result.get("pool_record")
         extra = {k: v for k, v in setup_result.items() if k != "pool_record"}
     try:
-        record = setup_provider_account(alias, provider, project_path)
+        record = setup_provider_account(
+            alias, provider, project_path, config_dir=config_dir or None
+        )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from None
     click.echo(

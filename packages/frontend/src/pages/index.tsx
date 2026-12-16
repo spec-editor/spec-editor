@@ -112,6 +112,7 @@ function saveStoredDiagramAspect(aspect: string | null): void {
   }
 }
 
+// @implements REQ-517
 export default function Home() {
   const mcp = useMcp();
   const [ticker, setTicker] = useState<{ name: string; logo?: string } | null>(null);
@@ -156,13 +157,23 @@ export default function Home() {
     requestAnimationFrame(() => sidebarToggleRef.current?.focus());
   }, []);
   // CON-133: the drawer backdrop exists only while the sidebar is a drawer (<= 900px).
+  // @implements REQ-517 — track tablet/compact width (<= 1199px) so side panels never
+  // stack and crush or overlap the main view across every web UI screen.
   const [drawerMode, setDrawerMode] = useState(false);
+  const [compactLayout, setCompactLayout] = useState(false);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 900px)");
+    const compactMq = window.matchMedia("(max-width: 1199px)");
     const sync = () => setDrawerMode(mq.matches);
+    const syncCompact = () => setCompactLayout(compactMq.matches);
     sync();
+    syncCompact();
     mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
+    compactMq.addEventListener("change", syncCompact);
+    return () => {
+      mq.removeEventListener("change", sync);
+      compactMq.removeEventListener("change", syncCompact);
+    };
   }, []);
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -279,11 +290,13 @@ export default function Home() {
   // `.panel-left` (the sidebar) and `.panel-right` (Element Detail) each
   // get their own drag handle + persisted width; `.panel-center` keeps
   // `min-width: 0` in `globals.css` so it's the one that actually shrinks.
+  // @implements REQ-517 — at tablet widths (<= 1199px) cap the permanent sidebar so
+  // a wide persisted desktop width cannot squeeze or overlap the main column.
   const panelLeft = useResizable({
     storageKey: "specEditor.panelLeftWidth",
     defaultWidth: 320,
     min: 180,
-    max: 560,
+    max: () => (typeof window !== "undefined" && window.innerWidth <= 1199 ? Math.min(360, Math.floor(window.innerWidth * 0.35)) : 560),
     grow: "right",
   });
 
@@ -948,6 +961,18 @@ export default function Home() {
   }
 
   const drawerOpen = drawerMode && sidebarVisible;
+  const showRightDetail = Boolean(
+    showDetail &&
+    selectedElementId &&
+    !viewHasOwnInspector(viewMode) &&
+    !(
+      viewMode !== "workspace" &&
+      viewMode !== "report" &&
+      !inboxRequested &&
+      axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
+      axisOfView(allAxisViews(), viewMode).mediaAxis === "text"
+    ),
+  );
   const sidebarToggle = (
     <SidebarDrawerToggle
       ref={sidebarToggleRef}
@@ -1243,8 +1268,10 @@ export default function Home() {
           {/* @implements CON-054 — under media=dynamic (design and run) the right column is the lineage panel or a scenario's steps. */}
           {/* @implements WID-084 — the Delivery board keeps its full width; its element opens in the
               Delivery inspector (the right panel, WID-115), so selection reserves no card column. */}
-          {selectedElementId && viewMode !== "report" && viewMode !== "atlas" && !viewHasOwnInspector(viewMode) && viewMode !== "overview" && viewMode !== "timeline" && viewMode !== "delivery" && !inboxRequested && (
-            <div data-spec-id="WID-156" className="view-card-slot" style={{ flex: "none", width: 320, overflow: "auto" }}>
+          {/* @implements REQ-517 — at tablet width (<= 1199px), never stack both view-card-slot
+              and RightDetailPanel side by side; RightDetailPanel takes precedence while open. */}
+          {selectedElementId && !(compactLayout && showRightDetail) && viewMode !== "report" && viewMode !== "atlas" && !viewHasOwnInspector(viewMode) && viewMode !== "overview" && viewMode !== "timeline" && viewMode !== "delivery" && !inboxRequested && (
+            <div data-spec-id="WID-156" className="view-card-slot">
               {viewMode !== "workspace" &&
                 !inboxRequested &&
                 axisOfView(allAxisViews(), viewMode).mediaAxis === "dynamic" && (
@@ -1299,15 +1326,8 @@ export default function Home() {
           {/* @implements CON-131 — one card per address: the right panel is not mounted
               while the centre already is that element's design × text card. */}
           {/* @implements WID-116, CON-157 — Report opens the selected element's card and source checklist on the right. */}
-          {showDetail && selectedElementId && !viewHasOwnInspector(viewMode) &&
-            !(
-              viewMode !== "workspace" &&
-              viewMode !== "report" &&
-              !inboxRequested &&
-              axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
-              axisOfView(allAxisViews(), viewMode).mediaAxis === "text"
-            ) && (
-            <RightDetailPanel>
+          {showRightDetail && selectedElementId && (
+            <RightDetailPanel minMainWidth={compactLayout ? 340 : 0}>
               <div className="panel-header">
                 <span className="panel-header-title">Element Detail</span>
                 <button

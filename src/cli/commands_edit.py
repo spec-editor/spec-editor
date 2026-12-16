@@ -456,8 +456,7 @@ def add_cmd(
 
     new_id = result["element_id"]
     storage = shared_storage(project_path)
-    rel_path = storage.get_element_path(new_id) or ""
-    file_path = str(project_path / "aspects" / rel_path) if rel_path else ""
+    file_path = storage.element_location(new_id) or ""
     if json_output:
         click.echo(json.dumps({"id": new_id, "path": file_path}))
     else:

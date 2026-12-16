@@ -375,3 +375,109 @@ def test_failing_tool_call_records_reason(tmp_path: Path, monkeypatch, caplog):
     assert ok_payload["ok"] is True
     assert "error" not in ok_payload
     assert ok_fields["outcome"] == "ok"
+
+
+@verifies("COM-3057", "COM-3057.record_mcp_tool_runtime_event")
+def test_mcp_tool_runtime_recorded_under_tool_name(tmp_path: Path, loopback_listener):
+    """An MCP read_element call is recorded in op_events.db under read_element
+    with its caller metadata, and never under COM-1306.check_live_children."""
+    import os
+    import sqlite3
+
+    from src import tracing
+    from src.journal.store import op_db_path
+    from src.mcp.runtime_tools import query_runtime, query_slowest_operations
+
+    storage = _make_storage(tmp_path)
+    storage.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Test Module",
+            content="Test content",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    tracing.drain_op_events(timeout=5)
+
+    handler = MCPHandler(project_path=tmp_path, writable=False)
+    server, thread, port = _start_http_server(handler)
+    try:
+        _wait_until_ready(port)
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/mcp",
+            body=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "read_element",
+                        "arguments": {"element_id": "MOD-001"},
+                    },
+                }
+            ),
+            headers={
+                "Content-Type": "application/json",
+                "X-Agent-Role": "analyst",
+                "X-Run-Id": "RUN-3057",
+                "X-Task-Id": "TASK-3057",
+                "X-Connection-Id": "conn-3057",
+            },
+        )
+        resp = conn.getresponse()
+        body = json.loads(resp.read().decode())
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert resp.status == 200 and "isError" not in body["result"]
+    tracing.drain_op_events(timeout=5)
+
+    op_db = op_db_path(tmp_path)
+    assert op_db.is_file()
+
+    result = query_runtime(tmp_path, operation="read_element", level="debug")
+    assert result["count"] >= 1
+    ev = result["events"][-1]
+    assert ev["operation"] == "read_element"
+    assert ev["outcome"] == "ok"
+    assert isinstance(ev["duration_ms"], (int, float)) and ev["duration_ms"] >= 0
+    assert ev["run_id"] == "RUN-3057"
+    payload = ev["payload"]
+    assert payload["tool"] == "read_element"
+    caller = payload["caller"]
+    assert caller["role"] == "analyst"
+    assert caller["run"] == "RUN-3057"
+    assert caller["process"] == os.getpid()
+    assert caller["connection"] == "conn-3057"
+
+    # No op_events row may name COM-1306 or check_live_children for read_element.
+    db_conn = sqlite3.connect(f"file:{op_db}?mode=ro", uri=True)
+    try:
+        bad_rows = db_conn.execute(
+            "SELECT element_id, operation, event FROM op_events "
+            "WHERE element_id = 'COM-1306' OR operation = 'check_live_children'"
+        ).fetchall()
+    finally:
+        db_conn.close()
+    assert bad_rows == []
+
+    # query_slowest_operations exposes read_element as a tool call with caller metadata.
+    slowest = query_slowest_operations(tmp_path)
+    by_op = {row["operation"]: row for row in slowest["operations"]}
+    assert "read_element" in by_op
+    assert "check_live_children" not in by_op
+    read_row = by_op["read_element"]
+    assert read_row["tool"] == "read_element"
+    assert read_row["caller"] == {
+        "role": "analyst",
+        "run": "RUN-3057",
+        "process": os.getpid(),
+        "connection": "conn-3057",
+    }

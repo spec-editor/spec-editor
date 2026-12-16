@@ -24,6 +24,8 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `coverage_divergence` — [Spec] Model/code divergence sections of the coverage report.
 - `delete_element` — Delete an element by ID. force=true requires human confirmation to delete protected sources.
 - `delivery_board` — [Journal] Run-time delivery lanes in one call (analysis, manager, coding, testing, devops, owner, closed_unconfirmed): one row per element in flight with an event inside the window, from the delive...
+- `duplication_report` — [Code] Read-only report of project and per-module duplication metrics, groups, conflict status, and text summary.
+- `duplication_scan` — [Code] Scan code and model elements for duplication groups, upsert findings, and record duplication metrics snapshot.
 - `duty_summary_get` — [Duty] The duty summary of an arbitrary interval [since, until), assembled from the journal alone (COM-353): failures, done/verified/released, account limits and interventions, each row with a ref...
 - `element_at` — [Diff] Get one stored version of an element by its blob hash: the parsed element plus its raw markdown text
 - `element_attributes` — [Spec] Attributes of specific elements — the part list_all_elements deliberately leaves out
@@ -43,6 +45,7 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `git_branches` — [Export] List git branches
 - `git_diff` — [Export] Get current unstaged git diff for a spec element file
 - `git_history` — [Export] Get git commit history for a spec element file
+- `impact_report` — [Code] Report model elements and impacted downstream targets affected by changed files since a git ref.
 - `inbox` — [Journal] What is waiting for an addressee: open questions for for_role (or every open question for '', 'operator', 'human').
 - `is_run_active` — [Project] Check if an agent run is currently executing in the project
 - `journal_query` — [Journal] Query the append-only run/agent/tool journal
@@ -61,8 +64,11 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `profile_capture` — Capture a CPU/GIL profile of a process target.
 - `profile_get` — Read a captured profile artifact.
 - `profile_list` — List persisted runtime profiles, newest first, optionally for one host and/or revision.
+- `profile_summary` — Summarize a captured speedscope profile grouped by thread and by function.
 - `projection_get` — [Journal] Get a read-model projection folded from the journal event stream
+- `query_overlap` — [Runtime] Operations, MCP tool calls (with caller metadata: role, run, process, connection) and threads that overlapped a slow operation (by span_id) or a since/until time window. Read-only.
 - `query_runtime` — [Runtime] Operation events of an element and all its descendants (the whole project without element), oldest to newest, in pages: pass next_cursor back as cursor for the next older page
+- `query_slowest_operations` — [Runtime] Slowest operations in the operation-event store for a time window, ordered by total duration and maximum duration. Tool calls include caller metadata (role, run, process, connection). Read-only.
 - `read_element` — [Spec] Read an element by ID. Use deep=true to also get children, parent, and relationship targets in one call
 - `read_operator_kpis` — [Stats] Cost per confirmed source and median lead time per stage from recorded per-source cost and stage minutes. Read-only
 - `read_source_document` — [Export] Read RAW input documents from source/ folder (chats, PDFs, text files)

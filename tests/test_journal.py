@@ -1218,6 +1218,7 @@ def test_episodic_rebuild_newest_first_no_trim(bound_project) -> None:
     assert len(inserted) >= len(seqs)
 
 
+@pytest.mark.perf
 @verifies(
     "COM-2172", note="#AC-3 — index step estimate within a factor of two of real time"
 )

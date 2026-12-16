@@ -1,1356 +1,280 @@
-# Migration 1.3 -> 1.4: next_step cardinality changed from 1-to-many to many-to-many (steps may merge as well as branch;
-# the branch label is the relationship role). Existing models stay valid: every 1-to-many chain is a many-to-many chain.
-# Waterfall methodology — translation of waterfall.yaml (zh). Structure is identical; only titles and descriptions are translated.
-name: waterfall
-version: '1.4'
-description: 经典瀑布式需求开发方法论。包含五个方面：模块、场景、界面、数据和非功能需求。两种结构关系：consists_of（ER 组合）和 refines（细化/详述）。
-domain: software
-tags:
-- software
-- requirements
-- waterfall
-- generic
-- zh
-common_attributes:
-- name: operations
-  type: list
-  title: 该元素的操作 — 每项：name（动词）、inputs、outputs、errors、pre、post、trace
-- name: operations_reason
-  type: string
-  title: '含代码的元素显式声明空 operations: [] 的原因 (COM-540)'
-- name: trace
-  type: string
-  title: 该元素的默认 trace 级别 (COM-537)；主机配置记录 (COM-569) 会覆盖它 — 参见 MOD-005.get_trace
-  values:
-  - error
-  - warn
-  - info
-  - debug
-  - trace
-- name: risk_level
-  type: string
-  title: 该需求的风险级别（可选）：low、medium、high、critical
-  values:
-  - low
-  - medium
-  - high
-  - critical
-- name: verification_method
-  type: string
-  title: 该需求的验证方式（可选）：analysis、inspection、demonstration、test
-  values:
-  - analysis
-  - inspection
-  - demonstration
-  - test
-aspects:
-- name: sources
-  title: 来源需求
-  description: 从外部来源（文档、聊天、PDF）提取的原始需求。来源元素是可追溯性的锚点：每个规格元素都通过 derived_from 引用其来源。来源不可变 — 不能删除，只能弃用。来源不参与结构关系。
-  element_types:
-  - name: source
-    title: 来源需求
-    attributes:
-    # @implements COM-2331
-    - name: owner_rank
-      type: number
-      title: "功能的所有者优先级：数值越高越先派发，未设置 = 未排序"
-    - name: owner_paused
-      type: boolean
-      title: "所有者已暂停该功能；其任务保留在队列中，但任何队列都不会领取"
-    - name: analysis
-      type: object
-      title: "引擎写入的分析记录：analyst, ts, source_points, superseded (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "延期工作记录：by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: source_file
-      type: string
-      title: 原始来源文件名
-    - name: priority
-      type: string
-      title: 优先级（high、medium、low）
-    - name: environment
-      type: string
-      title: 观察到该事件的环境元素 id
-    - name: signature
-      type: string
-      title: (模块, 级别, 规范化消息) 的去重签名
-    - name: occurrences
-      type: number
-      title: 该事件发生的次数
-    - name: window
-      type: object
-      title: '{first_seen, last_seen}'
-    - name: trace_ids
-      type: list
-      title: 与该事件关联的 trace ID
-    - name: detected_by
-      type: string
-      title: loki | file | health_check | acceptance_test | manual
-    - name: kind
-      type: string
-      title: 来源类型：旧版 bug 不设置，所有者捕获的 UI 断点为 'breakpoint' (SRC-BP-*)
-    - name: screen
-      type: string
-      title: 捕获断点时的屏幕路由或标题
-    - name: widget
-      type: string
-      title: 被捕获元素的 spec-id (data-spec-id)，当产品对其做了标记时
-    - name: element_path
-      type: string
-      title: 到被捕获元素的 DOM / 无障碍路径
-    - name: data_snapshot
-      type: string
-      title: 已存储状态快照 blob 的 sha256 (journal/blobs)
-    - name: screenshot
-      type: string
-      title: 已存储截图资源的 sha256 (journal/assets)，截图被禁用时为空
-    - name: reporter
-      type: string
-      title: 捕获该断点的所有者姓名（由 hook 令牌解析）
-    - name: captured_at
-      type: string
-      title: 捕获的 ISO-8601 时间戳，由 SDK 发送
-    - name: app
-      type: string
-      title: 被捕获的产品/应用标识符
-    - name: app_version
-      type: string
-      title: 被捕获的应用版本
-    - name: note
-      type: string
-      title: 报告者在捕获时输入的可选单行备注
-    - name: session_id
-      type: string
-      title: 在收件箱中将同一浏览会话的捕获分组
-    - name: dialogue_status
-      type: string
-      title: 'dialogue_status: captured | described | formulated | closed'
-    - name: captures
-      type: list
-      title: 按签名合并到该断点的各次捕获的历史
-    - name: binding_status
-      type: string
-      title: about-binding 状态 (8.2)：exact | confirmed | pending
-    - name: lifecycle_state
-      type: string
-      title: 断点 lifecycle_state (FIE-022)：active | obsolete | removed（必填，捕获时默认 active；`removed` 是终态，永不在看板上列出）
-    - name: lifecycle
-      type: string
-      title: lifecycle_state 的旧名称 — 只读，在下一次状态转换时清除
-  relationship_types:
-  - name: violates
-    title: 事件违反需求
-    source_aspects:
-    - sources
-    target_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    cardinality: many-to-many
-  - name: about
-    title: 断点涉及某个 UI 元素或数据实体
-    source_aspects:
-    - sources
-    target_aspects:
-    - user_interface
-    - data_entities
-    cardinality: many-to-many
-  - name: depends_on
-    title: 来源或元素依赖其他来源或元素 (COM-845, REQ-423, declare_source_dependency)
-    source_aspects:
-    - sources
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    target_aspects:
-    - sources
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    cardinality: many-to-many
-- name: modules
-  title: 软件系统模块
-  description: 将系统按架构分解为模块和组件。模块由组件组成 (consists_of)。模块之间可以相互依赖 (depends_on)。
-  element_types:
-  - name: module
-    title: 软件模块
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: responsibility
-      type: string
-      title: 模块职责范围
-    - name: technology
-      type: string
-      title: 技术栈
-  - name: component
-    title: 模块组件
-    attributes:
-    - name: analysis
-      type: object
-      title: "引擎写入的分析记录：analyst, ts, source_points, superseded (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "延期工作记录：by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: interface
-      type: string
-      title: 组件的公共接口
-    - name: kind
-      type: string
-      title: "架构规则类型（标签 architecture-rule）: access_layer, no_duplication, config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)"
-    - name: protects
-      type: list
-      title: "架构规则所保护的组件，例如 COM-133, COM-194 (COM-2004)"
-    - name: check
-      type: string
-      title: "来自 code_reviewer.CHECKS 的架构规则机械检查，没有则为空 (COM-2004)"
-  relationship_types:
-  - name: consists_of
-    title: 模块由组件组成
-    source_aspects:
-    - modules
-    target_aspects:
-    - modules
-    cardinality: 1-to-many
-  - name: depends_on
-    title: 模块之间的依赖
-    source_aspects:
-    - modules
-    target_aspects:
-    - modules
-    - implementation
-    cardinality: many-to-many
-  - name: operates_on
-    title: 模块操作数据实体 (COM-2318)
-    source_aspects:
-    - modules
-    target_aspects:
-    - data_entities
-    cardinality: many-to-many
-  - name: builds
-    title: 模块构建制品
-    source_aspects:
-    - modules
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-- name: user_scenarios
-  visual:
-    graph:
-      nodes:
-      - step
-      flow: next_step
-      lanes: interacts_with
-      layout: flow
-  title: 用户场景
-  description: 场景层级：顶层是用户目标/意图，底层是带有具体步骤（点击、数据输入）的详细场景。细化链：high_level_scenario → refines → detailed_scenario
+base: waterfall.yaml
+language: zh
+texts:
+  description: 经典瀑布式需求开发方法论。包含五个方面：模块、场景、界面、数据和非功能需求。两种结构关系：consists_of（ER 组合）和 refines（细化/详述）。
+  common_attributes.operations.title: 该元素的操作 — 每项：name（动词）、inputs、outputs、errors、pre、post、trace
+  common_attributes.operations_reason.title: '含代码的元素显式声明空 operations: [] 的原因 (COM-540)'
+  common_attributes.trace.title: 该元素的默认 trace 级别 (COM-537)；主机配置记录 (COM-569) 会覆盖它 — 参见 MOD-005.get_trace
+  common_attributes.risk_level.title: 该需求的风险级别（可选）：low、medium、high、critical
+  common_attributes.verification_method.title: 该需求的验证方式（可选）：analysis、inspection、demonstration、test
+  aspects.sources.title: 来源需求
+  aspects.sources.description: 从外部来源（文档、聊天、PDF）提取的原始需求。来源元素是可追溯性的锚点：每个规格元素都通过 derived_from 引用其来源。来源不可变 — 不能删除，只能弃用。来源不参与结构关系。
+  aspects.sources.element_types.source.title: 来源需求
+  aspects.sources.element_types.source.attributes.analysis.title: 引擎写入的分析记录：analyst, ts, source_points, superseded (COM-2095)
+  aspects.sources.element_types.source.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)
+  aspects.sources.element_types.source.attributes.parked.title: 延期工作记录：by, reason, until, release, plan_id (COM-2095)
+  aspects.sources.element_types.source.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.sources.element_types.source.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint (COM-2095)
+  aspects.sources.element_types.source.attributes.source_file.title: 原始来源文件名
+  aspects.sources.element_types.source.attributes.owner_rank.title: 功能的所有者优先级：数值越高越先派发，未设置 = 未排序
+  aspects.sources.element_types.source.attributes.owner_paused.title: 所有者已暂停该功能；其任务保留在队列中，但任何队列都不会领取
+  aspects.sources.element_types.source.attributes.priority.title: 优先级（high、medium、low）
+  aspects.sources.element_types.source.attributes.environment.title: 观察到该事件的环境元素 id
+  aspects.sources.element_types.source.attributes.signature.title: (模块, 级别, 规范化消息) 的去重签名
+  aspects.sources.element_types.source.attributes.occurrences.title: 该事件发生的次数
+  aspects.sources.element_types.source.attributes.trace_ids.title: 与该事件关联的 trace ID
+  aspects.sources.element_types.source.attributes.kind.title: 来源类型：旧版 bug 不设置，所有者捕获的 UI 断点为 'breakpoint' (SRC-BP-*)
+  aspects.sources.element_types.source.attributes.screen.title: 捕获断点时的屏幕路由或标题
+  aspects.sources.element_types.source.attributes.widget.title: 被捕获元素的 spec-id (data-spec-id)，当产品对其做了标记时
+  aspects.sources.element_types.source.attributes.element_path.title: 到被捕获元素的 DOM / 无障碍路径
+  aspects.sources.element_types.source.attributes.data_snapshot.title: 已存储状态快照 blob 的 sha256 (journal/blobs)
+  aspects.sources.element_types.source.attributes.screenshot.title: 已存储截图资源的 sha256 (journal/assets)，截图被禁用时为空
+  aspects.sources.element_types.source.attributes.reporter.title: 捕获该断点的所有者姓名（由 hook 令牌解析）
+  aspects.sources.element_types.source.attributes.captured_at.title: 捕获的 ISO-8601 时间戳，由 SDK 发送
+  aspects.sources.element_types.source.attributes.app.title: 被捕获的产品/应用标识符
+  aspects.sources.element_types.source.attributes.app_version.title: 被捕获的应用版本
+  aspects.sources.element_types.source.attributes.note.title: 报告者在捕获时输入的可选单行备注
+  aspects.sources.element_types.source.attributes.session_id.title: 在收件箱中将同一浏览会话的捕获分组
+  aspects.sources.element_types.source.attributes.captures.title: 按签名合并到该断点的各次捕获的历史
+  aspects.sources.element_types.source.attributes.binding_status.title: about-binding 状态 (8.2)：exact | confirmed | pending
+  aspects.sources.element_types.source.attributes.lifecycle_state.title: 断点 lifecycle_state (FIE-022)：active | obsolete |
+    removed（必填，捕获时默认 active；`removed` 是终态，永不在看板上列出）
+  aspects.sources.element_types.source.attributes.lifecycle.title: lifecycle_state 的旧名称 — 只读，在下一次状态转换时清除
+  aspects.sources.element_types.milestone.title: 里程碑
+  aspects.sources.element_types.milestone.attributes.kind.title: '里程碑类型: release、beta、demo 或 checkpoint'
+  aspects.sources.element_types.milestone.attributes.target.title: 里程碑目标日期或条件
+  aspects.sources.element_types.milestone.attributes.acceptance.title: 里程碑门禁所需的验收检查
+  aspects.sources.relationship_types.violates.title: 事件违反需求
+  aspects.sources.relationship_types.about.title: 断点涉及某个 UI 元素或数据实体
+  aspects.sources.relationship_types.depends_on.title: 来源或元素依赖其他来源或元素 (COM-845, REQ-423, declare_source_dependency)
+  aspects.sources.relationship_types.includes.title: 里程碑包含其范围所需的元素 (COM-3039)
+  aspects.modules.title: 软件系统模块
+  aspects.modules.description: 将系统按架构分解为模块和组件。模块由组件组成 (consists_of)。模块之间可以相互依赖 (depends_on)。
+  aspects.modules.element_types.module.title: 软件模块
+  aspects.modules.element_types.module.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.modules.element_types.module.attributes.responsibility.title: 模块职责范围
+  aspects.modules.element_types.module.attributes.technology.title: 技术栈
+  aspects.modules.element_types.component.title: 模块组件
+  aspects.modules.element_types.component.attributes.analysis.title: 引擎写入的分析记录：analyst, ts, source_points, superseded (COM-2095)
+  aspects.modules.element_types.component.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.modules.element_types.component.attributes.parked.title: 延期工作记录：by, reason, until, release, plan_id (COM-2095)
+  aspects.modules.element_types.component.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.modules.element_types.component.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint
+    (COM-2095)
+  aspects.modules.element_types.component.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.modules.element_types.component.attributes.interface.title: 组件的公共接口
+  aspects.modules.element_types.component.attributes.kind.title: '架构规则类型（标签 architecture-rule）: access_layer, no_duplication,
+    config_in_yml, no_gateway_bypass, no_dead_code (COM-2004)'
+  aspects.modules.element_types.component.attributes.protects.title: 架构规则所保护的组件，例如 COM-133, COM-194 (COM-2004)
+  aspects.modules.element_types.component.attributes.check.title: 来自 code_reviewer.CHECKS 的架构规则机械检查，没有则为空 (COM-2004)
+  aspects.modules.relationship_types.consists_of.title: 模块由组件组成
+  aspects.modules.relationship_types.depends_on.title: 模块之间的依赖
+  aspects.modules.relationship_types.operates_on.title: 模块操作数据实体 (COM-2318)
+  aspects.modules.relationship_types.builds.title: 模块构建制品
+  aspects.user_scenarios.title: 用户场景
+  aspects.user_scenarios.description: 场景层级：顶层是用户目标/意图，底层是带有具体步骤（点击、数据输入）的详细场景。细化链：high_level_scenario → refines → detailed_scenario
     → refines → step。步骤按顺序 (next_step) 并与 UI 元素 (interacts_with) 相连。
-  element_types:
-  - name: high_level_scenario
-    title: 高层场景（用户目标）
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: actor
-      type: string
-      title: 用户角色
-    - name: goal
-      type: string
-      title: 场景目标
-    - name: preconditions
-      type: string
-      title: 前置条件
-    - name: postconditions
-      type: string
-      title: 后置条件
-  - name: detailed_scenario
-    title: 详细场景
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "延期工作记录：by, reason, until, release, plan_id (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: actor
-      type: string
-      title: 用户角色
-    - name: media
-      type: object
-      title: 录制的演示（视频、海报、章节）
-  - name: step
-    title: 场景步骤
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: action
-      type: string
-      title: 用户操作
-    - name: expected_result
-      type: string
-      title: 预期结果
-    - name: ui_action
-      type: string
-      title: 用于演示录制的 UI 操作
-    - name: read_only
-      type: boolean
-      title: 不更改任何数据（可在生产环境运行）
-  relationship_types:
-  - name: refines
-    title: 场景细化（目标 → 详细 → 步骤）
-    source_aspects:
-    - user_scenarios
-    target_aspects:
-    - user_scenarios
-    cardinality: 1-to-many
-  - name: next_step
-    title: 下一步
-    source_aspects:
-    - user_scenarios
-    target_aspects:
-    - user_scenarios
-    cardinality: many-to-many
-  - name: interacts_with
-    title: 与 UI 元素交互
-    source_aspects:
-    - user_scenarios
-    - user_interface
-    target_aspects:
-    - user_interface
-    - implementation
-    cardinality: many-to-many
-- name: user_interface
-  title: 用户界面
-  description: 界面组成：区块由屏幕组成，屏幕由控件组件 (widget) 组成，widget 由控制项组成 (consists_of)。屏幕在导航时可以相互引用 (navigates_to)。
-  element_types:
-  - name: section
-    title: 界面区块
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: access_roles
-      type: string
-      title: 可访问该区块的角色
-  - name: screen
-    title: 屏幕
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: route
-      type: string
-      title: 屏幕的 URL/路径
-  - name: widget
-    title: Widget 组件
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: data_source
-      type: string
-      title: Widget 的数据源
-  - name: control
-    title: 控制项
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "延期工作记录：by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: control_type
-      type: string
-      title: 控制项类型（按钮、输入框、下拉框，...）
-    - name: label
-      type: string
-      title: 元素文本/标签
-    - name: validation
-      type: string
-      title: 校验规则
-  relationship_types:
-  - name: consists_of
-    title: 界面组成（区块 → 屏幕 → widget → 控制项）
-    source_aspects:
-    - user_interface
-    target_aspects:
-    - user_interface
-    cardinality: 1-to-many
-  - name: navigates_to
-    title: 屏幕之间的导航
-    source_aspects:
-    - user_interface
-    target_aspects:
-    - user_interface
-    cardinality: many-to-many
-- name: data_entities
-  visual:
-    graph:
-      nodes:
-      - entity
-      embed:
-        child: field
-        rows:
-        - data_type
-        - required
-        - unique
-      edges:
-      - rel: references
-        label: cardinality
-      layout: er
-  title: 数据实体
-  description: 领域模型：实体由字段组成 (consists_of)。实体之间可以相互引用 (references)。
-  element_types:
-  - name: entity
-    title: 数据实体
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: table_name
-      type: string
-      title: 数据库表名
-  - name: field
-    title: 实体字段
-    attributes:
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: data_type
-      type: string
-      title: 字段数据类型
-    - name: required
-      type: boolean
-      title: 必填字段
-    - name: unique
-      type: boolean
-      title: 唯一值
-  relationship_types:
-  - name: consists_of
-    title: 实体由字段组成
-    source_aspects:
-    - data_entities
-    target_aspects:
-    - data_entities
-    cardinality: 1-to-many
-  - name: references
-    title: 对另一个实体的引用
-    source_aspects:
-    - data_entities
-    target_aspects:
-    - data_entities
-    cardinality: many-to-many
-- name: non_functional
-  title: 非功能需求
-  description: 通过 applies_to 关系应用于模块和界面元素的非功能需求（性能、安全、可扩展性）。
-  element_types:
-  - name: requirement
-    title: 非功能需求
-    attributes:
-    - name: draft_analysis
-      type: object
-      title: "分析草稿答复：answer, fingerprint, settled, source_id (COM-2095)"
-    - name: parked
-      type: object
-      title: "延期工作记录：by, reason, until, release, plan_id (COM-2095)"
-    - name: conflict_decisions
-      type: list
-      title: "分析冲突决定：question_id, decided_by (COM-2095)"
-    - name: analysis_finished_by
-      type: object
-      title: "分析完成记录：author, source_id, at, fingerprint (COM-2095)"
-    - name: observation
-      type: object
-      title: "应用分析时记录的观察：text, source, added_at (COM-2095)"
-    - name: category
-      type: string
-      title: 类别（性能、安全、可扩展性，...）
-    - name: metric
-      type: string
-      title: 可度量的指标
-    - name: target_value
-      type: string
-      title: 目标值
-  relationship_types:
-  - name: applies_to
-    title: 适用于
-    source_aspects:
-    - non_functional
-    target_aspects:
-    - modules
-    - user_interface
-    cardinality: many-to-many
-- name: implementation
-  title: 实现（代码）
-  description: 从需求到代码的可追溯性：代码制品、API 端点、测试。代码实现需求 (implements)。测试验证需求 (tested_by)。
-  element_types:
-  - name: code_artifact
-    title: 代码制品（类、函数、模块）
-    parent: null
-    attributes:
-    - name: file_path
-      type: string
-      title: 文件路径
-    - name: language
-      type: string
-      title: 编程语言
-    - name: change_request
-      type: object
-      title: origin, hypothesis, violated, blast_radius, risk_class, acceptance, plan
-  - name: api_endpoint
-    title: API 端点
-    parent: null
-    attributes:
-    - name: method
-      type: string
-      title: HTTP 方法（GET、POST，...）
-    - name: route
-      type: string
-      title: 路由（/api/sites）
-  - name: test_case
-    title: 测试用例
-    parent: null
-    attributes:
-    - name: test_type
-      type: string
-      title: 测试类型（unit、integration、e2e）
-    - name: framework
-      type: string
-      title: 框架（pytest、jest，...）
-    - name: kind
-      type: string
-      title: 'kind: deterministic | judge'
-    - name: command
-      type: string
-      title: 必须以 0 退出的 shell 命令（pytest -k ...、npm test -- ...）
-    - name: judge_prompt
-      type: string
-      title: 当 kind=judge 时给 LLM 评判者的指令
-    - name: expected
-      type: string
-      title: 预期的可观察结果
-  - name: build_artifact
-    title: 构建制品
-    parent: null
-    attributes:
-    - name: build_command
-      type: string
-      title: 如何构建（例如 make build-core、npm run package）
-    - name: output
-      type: string
-      title: 产出的制品（例如 *.whl、*.vsix、Docker 镜像）
-    - name: tool
-      type: string
-      title: 构建工具（docker、twine、vsce、npm、pip）
-    - name: inputs
-      type: string
-      title: 输入文件/目录（例如 src/、packages/vscode-extension/）
-  - name: host
-    title: 主机（dev / test / prod 环境）
-    parent: null
-    attributes:
-    - name: kind
-      type: string
-      required: true
-      values:
-      - dev
-      - test
-      - prod
-      title: 类型：dev、test、prod
-    - name: commit
-      type: string
-      title: 主机上当前部署的提交
-    - name: deployed_at
-      type: string
-      title: 上次部署的 ISO 时间戳
-    - name: plan_id
-      type: string
-      title: 主机所服务的交付计划
-    - name: log_config
-      type: string
-      title: 该主机上节点的日志设置
-    - name: log_channel
-      type: string
-      title: local.yaml 中观察该主机的日志通道名称
-    - name: base_url
-      type: string
-      title: 基础 URL
-    - name: deploy_command
-      type: string
-      title: devops 部署到该主机时运行的可选 shell 命令
-    - name: ui_port
-      type: number
-      title: 环境的 UI 端口
-    - name: mcp_port
-      type: number
-      title: 环境的 MCP 端口
-    - name: mcp_url
-      type: string
-      title: 环境的 MCP URL
-    - name: build_root
-      type: string
-      title: 构建该环境的目录
-    - name: revisions_root
-      type: string
-      title: 保存该环境保留修订版本的目录
-    - name: keep_revisions
-      type: number
-      title: 保留多少个修订版本
-    - name: current_revision
-      type: string
-      title: 环境当前所服务的修订版本
-    - name: last_build_inputs
-      type: string
-      title: 上次构建的输入哈希
-    - name: owner_role
-      type: string
-      title: 可以绑定该环境端口的角色
-    - name: transport
-      type: string
-      values: [ssh, github-actions, gitlab-ci]
-      title: "到主机的传输方式：ssh（默认）、github-actions 或 gitlab-ci"
-      when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
-    - name: repository
-      type: string
-      title: "github-actions 传输所用的 GitHub 仓库"
-    - name: runner_labels
-      type: list
-      title: "自托管 runner 的标签"
-    - name: workflow
-      type: string
-      title: "github-actions 传输所用的 workflow 文件"
-    - name: routing_default
-      type: boolean
-      title: "在记录到真实运行后，默认将 devops 和 tester 任务路由到此主机"
-    - name: onboarding
-      type: string
-      title: "runner 主机的接入结果（action=conclusion，逗号分隔）"
-    - name: onboarding_queued_for
-      type: string
-      title: "入驻门禁动作入队时的指纹（仓库|标签）"
-    - name: onboarded_for
-      type: string
-      title: "主机完成入驻时的指纹"
-    - name: onboarding_round
-      type: number
-      title: "Onboarding round (queue identity of the gate actions)"
-    - name: onboarding_error
-      type: string
-      title: "失败的入驻步骤的错误（步骤：结果）"
-    - name: onboarding_run
-      type: string
-      title: "Successful run to resume from (action:run_id:conclusion)"
-    - name: address
-      type: string
-      title: "远程环境地址（ssh user@host 或 docker 上下文）"
-      when_absent: "This machine (local host); no remote SSH address is needed"
-    - name: sync
-      type: string
-      values: [rsync, git]
-      title: "目录树到达远程环境的方式：rsync 或 git"
-    - name: runner_roles
-      type: list
-      title: "可在此主机上执行的角色（devops、tester；绝不包括 coding）"
-    - name: programs
-      type: list
-      title: "主机上可用的程序，由验收标准预检读取（COM-2336、COM-2359）"
-    - name: stands
-      type: boolean
-      title: "Whether release stands are allowed on this host; set false to explicitly refuse stands (only narrows, never required as a permission, REQ-488, REQ-511)"
-      when_absent: "Derived from host facts: this machine can run release stands; a remote host can when it has address and checkout_path (never leaves a host out)"
-    - name: local_stand
-      type: boolean
-      title: "The host runs the local stand of a task that needs it (read by the placement, REQ-488)"
-      when_absent: "Derived from host facts: true for this machine (no remote address and not a CI transport), false for a remote host; absent local_stand never leaves a host out"
-    - name: os
-      type: string
-      title: "Operating system of the host, matched against the operating system a task needs (REQ-488)"
-      when_absent: "Derived from host facts: this machine's OS for a local host, or unnarrowed when unknown on a remote host; absent os never leaves a host out"
-    - name: browsers
-      type: list
-      title: "Browsers installed on the host, matched against the browser a task needs (REQ-488)"
-      when_absent: "Derived from host facts: unnarrowed when not stated on the host element; absent browsers never leaves a host out"
-    - name: slots
-      type: number
-      title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
-      when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
-    - name: secret_ref
-      type: string
-      title: "local.yaml 或钥匙串中 ssh 密钥或令牌条目的名称"
-    - name: checkout_path
-      type: string
-      title: "项目在远程环境上的检出路径"
-      when_absent: "Current workspace checkout on this machine; a remote host with address needs checkout_path to start a stand"
-    - name: capacity
-      type: string
-      title: "容量提示（cpu/内存）"
-  relationship_types:
-  - name: implements
-    title: 实现需求
-    source_aspects:
-    - implementation
-    - modules
-    target_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - implementation
-    cardinality: many-to-many
-  - name: tested_by
-    title: 由测试验证
-    source_aspects:
-    - modules
-    - user_scenarios
-    - user_interface
-    - data_entities
-    - non_functional
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-  - name: deployed_to
-    title: 部署到环境
-    source_aspects:
-    - implementation
-    target_aspects:
-    - implementation
-    cardinality: many-to-many
-  - name: resolves
-    title: 变更解决 bug (IMP → SRC-BUG)
-    source_aspects:
-    - implementation
-    target_aspects:
-    - sources
-    cardinality: many-to-many
-- name: metrics
-  title: 业务指标与事件
-  description: 业务指标（计数器、直方图）、结构化事件、Grafana 仪表盘和告警规则。Gauge 通过 measures 引用需求和实体。仪表盘包含 gauge (contains)。告警基于
+  aspects.user_scenarios.element_types.high_level_scenario.title: 高层场景（用户目标）
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.observation.title: 应用分析时记录的观察：text, source, added_at
+    (COM-2095)
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.actor.title: 用户角色
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.goal.title: 场景目标
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.preconditions.title: 前置条件
+  aspects.user_scenarios.element_types.high_level_scenario.attributes.postconditions.title: 后置条件
+  aspects.user_scenarios.element_types.detailed_scenario.title: 详细场景
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled,
+    source_id (COM-2095)
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.parked.title: 延期工作记录：by, reason, until, release, plan_id
+    (COM-2095)
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.actor.title: 用户角色
+  aspects.user_scenarios.element_types.detailed_scenario.attributes.media.title: 录制的演示（视频、海报、章节）
+  aspects.user_scenarios.element_types.step.title: 场景步骤
+  aspects.user_scenarios.element_types.step.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_scenarios.element_types.step.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.user_scenarios.element_types.step.attributes.action.title: 用户操作
+  aspects.user_scenarios.element_types.step.attributes.expected_result.title: 预期结果
+  aspects.user_scenarios.element_types.step.attributes.ui_action.title: 用于演示录制的 UI 操作
+  aspects.user_scenarios.element_types.step.attributes.read_only.title: 不更改任何数据（可在生产环境运行）
+  aspects.user_scenarios.relationship_types.refines.title: 场景细化（目标 → 详细 → 步骤）
+  aspects.user_scenarios.relationship_types.next_step.title: 下一步
+  aspects.user_scenarios.relationship_types.interacts_with.title: 与 UI 元素交互
+  aspects.user_interface.title: 用户界面
+  aspects.user_interface.description: 界面组成：区块由屏幕组成，屏幕由控件组件 (widget) 组成，widget 由控制项组成 (consists_of)。屏幕在导航时可以相互引用 (navigates_to)。
+  aspects.user_interface.element_types.section.title: 界面区块
+  aspects.user_interface.element_types.section.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_interface.element_types.section.attributes.access_roles.title: 可访问该区块的角色
+  aspects.user_interface.element_types.screen.title: 屏幕
+  aspects.user_interface.element_types.screen.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.user_interface.element_types.screen.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.user_interface.element_types.screen.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint
+    (COM-2095)
+  aspects.user_interface.element_types.screen.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_interface.element_types.screen.attributes.route.title: 屏幕的 URL/路径
+  aspects.user_interface.element_types.widget.title: Widget 组件
+  aspects.user_interface.element_types.widget.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.user_interface.element_types.widget.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.user_interface.element_types.widget.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint
+    (COM-2095)
+  aspects.user_interface.element_types.widget.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_interface.element_types.widget.attributes.data_source.title: Widget 的数据源
+  aspects.user_interface.element_types.control.title: 控制项
+  aspects.user_interface.element_types.control.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.user_interface.element_types.control.attributes.parked.title: 延期工作记录：by, reason, until, release, plan_id (COM-2095)
+  aspects.user_interface.element_types.control.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.user_interface.element_types.control.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint
+    (COM-2095)
+  aspects.user_interface.element_types.control.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.user_interface.element_types.control.attributes.control_type.title: 控制项类型（按钮、输入框、下拉框，...）
+  aspects.user_interface.element_types.control.attributes.label.title: 元素文本/标签
+  aspects.user_interface.element_types.control.attributes.validation.title: 校验规则
+  aspects.user_interface.relationship_types.consists_of.title: 界面组成（区块 → 屏幕 → widget → 控制项）
+  aspects.user_interface.relationship_types.navigates_to.title: 屏幕之间的导航
+  aspects.data_entities.title: 数据实体
+  aspects.data_entities.description: 领域模型：实体由字段组成 (consists_of)。实体之间可以相互引用 (references)。
+  aspects.data_entities.element_types.entity.title: 数据实体
+  aspects.data_entities.element_types.entity.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.data_entities.element_types.entity.attributes.table_name.title: 数据库表名
+  aspects.data_entities.element_types.field.title: 实体字段
+  aspects.data_entities.element_types.field.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.data_entities.element_types.field.attributes.data_type.title: 字段数据类型
+  aspects.data_entities.element_types.field.attributes.required.title: 必填字段
+  aspects.data_entities.element_types.field.attributes.unique.title: 唯一值
+  aspects.data_entities.relationship_types.consists_of.title: 实体由字段组成
+  aspects.data_entities.relationship_types.references.title: 对另一个实体的引用
+  aspects.non_functional.title: 非功能需求
+  aspects.non_functional.description: 通过 applies_to 关系应用于模块和界面元素的非功能需求（性能、安全、可扩展性）。
+  aspects.non_functional.element_types.requirement.title: 非功能需求
+  aspects.non_functional.element_types.requirement.attributes.draft_analysis.title: 分析草稿答复：answer, fingerprint, settled, source_id
+    (COM-2095)
+  aspects.non_functional.element_types.requirement.attributes.parked.title: 延期工作记录：by, reason, until, release, plan_id (COM-2095)
+  aspects.non_functional.element_types.requirement.attributes.conflict_decisions.title: 分析冲突决定：question_id, decided_by (COM-2095)
+  aspects.non_functional.element_types.requirement.attributes.analysis_finished_by.title: 分析完成记录：author, source_id, at, fingerprint
+    (COM-2095)
+  aspects.non_functional.element_types.requirement.attributes.observation.title: 应用分析时记录的观察：text, source, added_at (COM-2095)
+  aspects.non_functional.element_types.requirement.attributes.category.title: 类别（性能、安全、可扩展性，...）
+  aspects.non_functional.element_types.requirement.attributes.metric.title: 可度量的指标
+  aspects.non_functional.element_types.requirement.attributes.target_value.title: 目标值
+  aspects.non_functional.relationship_types.applies_to.title: 适用于
+  aspects.implementation.title: 实现（代码）
+  aspects.implementation.description: 从需求到代码的可追溯性：代码制品、API 端点、测试。代码实现需求 (implements)。测试验证需求 (tested_by)。
+  aspects.implementation.element_types.code_artifact.title: 代码制品（类、函数、模块）
+  aspects.implementation.element_types.code_artifact.attributes.file_path.title: 文件路径
+  aspects.implementation.element_types.code_artifact.attributes.language.title: 编程语言
+  aspects.implementation.element_types.api_endpoint.title: API 端点
+  aspects.implementation.element_types.api_endpoint.attributes.method.title: HTTP 方法（GET、POST，...）
+  aspects.implementation.element_types.api_endpoint.attributes.route.title: 路由（/api/sites）
+  aspects.implementation.element_types.test_case.title: 测试用例
+  aspects.implementation.element_types.test_case.attributes.test_type.title: 测试类型（unit、integration、e2e）
+  aspects.implementation.element_types.test_case.attributes.framework.title: 框架（pytest、jest，...）
+  aspects.implementation.element_types.test_case.attributes.command.title: 必须以 0 退出的 shell 命令（pytest -k ...、npm test -- ...）
+  aspects.implementation.element_types.test_case.attributes.judge_prompt.title: 当 kind=judge 时给 LLM 评判者的指令
+  aspects.implementation.element_types.test_case.attributes.expected.title: 预期的可观察结果
+  aspects.implementation.element_types.build_artifact.title: 构建制品
+  aspects.implementation.element_types.build_artifact.attributes.build_command.title: 如何构建（例如 make build-core、npm run package）
+  aspects.implementation.element_types.build_artifact.attributes.output.title: 产出的制品（例如 *.whl、*.vsix、Docker 镜像）
+  aspects.implementation.element_types.build_artifact.attributes.tool.title: 构建工具（docker、twine、vsce、npm、pip）
+  aspects.implementation.element_types.build_artifact.attributes.inputs.title: 输入文件/目录（例如 src/、packages/vscode-extension/）
+  aspects.implementation.element_types.host.title: 主机（dev / test / prod 环境）
+  aspects.implementation.element_types.host.attributes.kind.title: 类型：dev、test、prod
+  aspects.implementation.element_types.host.attributes.commit.title: 主机上当前部署的提交
+  aspects.implementation.element_types.host.attributes.deployed_at.title: 上次部署的 ISO 时间戳
+  aspects.implementation.element_types.host.attributes.plan_id.title: 主机所服务的交付计划
+  aspects.implementation.element_types.host.attributes.log_config.title: 该主机上节点的日志设置
+  aspects.implementation.element_types.host.attributes.log_channel.title: local.yaml 中观察该主机的日志通道名称
+  aspects.implementation.element_types.host.attributes.base_url.title: 基础 URL
+  aspects.implementation.element_types.host.attributes.deploy_command.title: devops 部署到该主机时运行的可选 shell 命令
+  aspects.implementation.element_types.host.attributes.ui_port.title: 环境的 UI 端口
+  aspects.implementation.element_types.host.attributes.mcp_port.title: 环境的 MCP 端口
+  aspects.implementation.element_types.host.attributes.mcp_url.title: 环境的 MCP URL
+  aspects.implementation.element_types.host.attributes.build_root.title: 构建该环境的目录
+  aspects.implementation.element_types.host.attributes.revisions_root.title: 保存该环境保留修订版本的目录
+  aspects.implementation.element_types.host.attributes.keep_revisions.title: 保留多少个修订版本
+  aspects.implementation.element_types.host.attributes.current_revision.title: 环境当前所服务的修订版本
+  aspects.implementation.element_types.host.attributes.last_build_inputs.title: 上次构建的输入哈希
+  aspects.implementation.element_types.host.attributes.owner_role.title: 可以绑定该环境端口的角色
+  aspects.implementation.element_types.host.attributes.transport.title: 到主机的传输方式：ssh（默认）、github-actions 或 gitlab-ci
+  aspects.implementation.element_types.host.attributes.repository.title: github-actions 传输所用的 GitHub 仓库
+  aspects.implementation.element_types.host.attributes.runner_labels.title: 自托管 runner 的标签
+  aspects.implementation.element_types.host.attributes.workflow.title: github-actions 传输所用的 workflow 文件
+  aspects.implementation.element_types.host.attributes.routing_default.title: 在记录到真实运行后，默认将 devops 和 tester 任务路由到此主机
+  aspects.implementation.element_types.host.attributes.onboarding.title: runner 主机的接入结果（action=conclusion，逗号分隔）
+  aspects.implementation.element_types.host.attributes.onboarding_queued_for.title: 入驻门禁动作入队时的指纹（仓库|标签）
+  aspects.implementation.element_types.host.attributes.onboarded_for.title: 主机完成入驻时的指纹
+  aspects.implementation.element_types.host.attributes.onboarding_error.title: 失败的入驻步骤的错误（步骤：结果）
+  aspects.implementation.element_types.host.attributes.address.title: 远程环境地址（ssh user@host 或 docker 上下文）
+  aspects.implementation.element_types.host.attributes.sync.title: 目录树到达远程环境的方式：rsync 或 git
+  aspects.implementation.element_types.host.attributes.runner_roles.title: 可在此主机上执行的角色（devops、tester；绝不包括 coding）
+  aspects.implementation.element_types.host.attributes.programs.title: 主机上可用的程序，由验收标准预检读取（COM-2336、COM-2359）
+  aspects.implementation.element_types.host.attributes.secret_ref.title: local.yaml 或钥匙串中 ssh 密钥或令牌条目的名称
+  aspects.implementation.element_types.host.attributes.checkout_path.title: 项目在远程环境上的检出路径
+  aspects.implementation.element_types.host.attributes.capacity.title: 容量提示（cpu/内存）
+  aspects.implementation.relationship_types.implements.title: 实现需求
+  aspects.implementation.relationship_types.tested_by.title: 由测试验证
+  aspects.implementation.relationship_types.deployed_to.title: 部署到环境
+  aspects.implementation.relationship_types.resolves.title: 变更解决 bug (IMP → SRC-BUG)
+  aspects.metrics.title: 业务指标与事件
+  aspects.metrics.description: 业务指标（计数器、直方图）、结构化事件、Grafana 仪表盘和告警规则。Gauge 通过 measures 引用需求和实体。仪表盘包含 gauge (contains)。告警基于
     gauge 触发 (triggers_on)。
-  element_types:
-  - name: gauge
-    title: Gauge（Prometheus 指标）
-    parent: null
-    attributes:
-    - name: metric_type
-      type: string
-      title: 类型：counter、gauge、histogram、summary
-    - name: metric_name
-      type: string
-      title: 指标名称 (genpanel_*)
-    - name: help
-      type: string
-      title: 指标描述
-    - name: labels
-      type: string
-      title: 标签（逗号分隔）
-    - name: buckets
-      type: string
-      title: 直方图的桶（逗号分隔）
-    - name: target
-      type: string
-      title: 目标值（例如来自导入的 SLO）
-  - name: event
-    title: 业务事件
-    parent: gauge
-    attributes:
-    - name: fields
-      type: string
-      title: 事件字段（逗号分隔）
-    - name: level
-      type: string
-      title: 级别：info、warn、error
-  - name: dashboard
-    title: Grafana 仪表盘
-    parent: event
-    attributes:
-    - name: grafana_uid
-      type: string
-      title: Grafana 中的仪表盘 UID
-    - name: refresh
-      type: string
-      title: 刷新间隔（30s、1m、5m）
-  - name: alert
-    title: 告警规则
-    parent: dashboard
-    attributes:
-    - name: severity
-      type: string
-      title: 严重程度：critical、warning、info
-    - name: condition
-      type: string
-      title: PromQL 条件
-    - name: for_duration
-      type: string
-      title: 触发持续时间（5m、15m）
-    - name: channel
-      type: string
-      title: 通道：slack、jira、email
-  - name: kpi
-    title: KPI（关键绩效指标）
-    parent: null
-    attributes:
-    - name: formula
-      type: string
-      title: 基于 journal 度量 cost_usd(role?, kind?)、stage_minutes(stage)、count(kind, filter)、ratio(a, b)、median(measure)、p90(measure)
-        的表达式，带窗口后缀
-    - name: window
-      type: string
-      values:
-      - 1h
-      - 24h
-      - 7d
-      title: 窗口：1h、24h、7d
-    - name: unit
-      type: string
-      title: 值的单位
-    - name: target
-      type: number
-      title: 目标值
-    - name: direction
-      type: string
-      values:
-      - min
-      - max
-      - range
-      title: 方向：min、max、range
-    - name: tolerance
-      type: number
-      title: 容差，百分比
-    - name: owner_role
-      type: string
-      title: 拥有该 KPI 的角色
-    - name: active_when
-      type: string
-      title: Optional formula enabling breach checks while work is active
-    - name: review_every
-      type: string
-      title: 评审周期
-    - name: template
-      type: string
-      title: 该 KPI 所基于的提议模板（来源），所有者自行编写的 KPI 为空
-  relationship_types:
-  - name: derived_from
-    title: 由 gauge 或事件派生的 KPI
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: many-to-many
-  - name: measures
-    title: 度量（gauge/事件 → 需求/实体/模块）
-    source_aspects:
-    - metrics
-    target_aspects:
-    - modules
-    - data_entities
-    - non_functional
-    - user_scenarios
-    cardinality: many-to-many
-  - name: contains
-    title: 仪表盘包含 gauge
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: 1-to-many
-  - name: triggers_on
-    title: 告警基于 gauge 触发
-    source_aspects:
-    - metrics
-    target_aspects:
-    - metrics
-    cardinality: many-to-many
-skills:
-- system_analyst
-roles:
-- name: analyst
-  title: 分析师
-  description: 通用需求工程师 — 在所有方面创建元素。
-  skills:
-  - system_analyst
-  aspects:
-  - sources
-  - modules
-  - user_interface
-  - data_entities
-  - non_functional
-  analysis: true
-- name: scenario_designer
-  title: 场景设计师
-  description: 将高层场景分解为步骤并将其关联起来。
-  skills:
-  - scenario_decomposer
-  aspects:
-  - user_scenarios
-  analysis: true
-- name: ui_designer
-  title: UI 设计师
-  description: 为 UI 屏幕之间的导航建模。
-  skills:
-  - ui_navigator
-  aspects:
-  - user_interface
-- name: metrics_engineer
-  title: 指标工程师
-  description: 将指标关联到实体/模块，将仪表盘关联到指标，将告警关联到指标。
-  skills:
-  - metrics_linker
-  aspects:
-  - metrics
-- name: traceability_auditor
-  title: 可追溯性审计员
-  description: 确保每个元素都有 derived_from，且不留孤立元素。
-  skills:
-  - traceability_checker
-  aspects:
-  - sources
-  - modules
-  - user_scenarios
-  - user_interface
-  - data_entities
-  - non_functional
-  - implementation
-  - metrics
-- name: project_manager
-  title: 项目经理
-  description: 协调反馈循环 — 收集、分析、摄取、更新、编码。
-  skills:
-  - project_manager
-  - delegate
-  aspects:
-  - sources
-  - modules
-  - user_scenarios
-  - user_interface
-  - data_entities
-  - non_functional
-  - implementation
-  - metrics
-- name: developer
-  title: 开发人员
-  description: 实现需求并修复代码中的 bug。
-  skills:
-  - coding_agent
-  aspects:
-  - implementation
-- name: tester
-  title: 测试人员
-  description: 依据需求测试实现。
-  aspects:
-  - implementation
-  - user_scenarios
-- name: devops
-  title: DevOps
-  description: 构建并部署制品；诊断构建错误。
-  skills:
-  - devops
-  aspects:
-  - implementation
-  - non_functional
-- name: sre
-  title: SRE
-  description: 值班；使用只读工具对事件批次进行分诊。
-  aspects:
-  - non_functional
-- name: reengineer
-  title: 逆向工程师
-  description: 将现有代码库逆向工程为规格元素。
-  skills:
-  - reengineer
-  aspects:
-  - modules
-  - implementation
-requirement_form:
-  thresholds:
-    max_acceptance_criteria: 6
-    max_content_length: 1200
-  levels:
-    acceptance_expected_empty: error
-    parent_type_not_allowed: error
-    requirement_without_acceptance: warning
-    acceptance_count_over_threshold: warning
-    content_length_over_threshold: warning
-    legacy_test_case_element: warning
-    missing_code_reference: warning
-    operation_reference_unresolved: error
-    operation_naming: warning
-    operation_coverage_missing: warning
-    operation_entry_form: warning
-    implements_coverage_mismatch: warning
-    planned_operation_without_plan: warning
-    derivation_ring: error
-  requirement_element_types:
-  - modules.module
-  - modules.component
-  - user_scenarios.high_level_scenario
-  - user_scenarios.detailed_scenario
-  - user_interface.section
-  - user_interface.screen
-  - user_interface.widget
-  - user_interface.control
-  - data_entities.entity
-  - data_entities.field
-  - non_functional.requirement
-  - metrics.gauge
-  - metrics.event
-  - metrics.dashboard
-  - metrics.alert
-  - metrics.kpi
-  allowed_parents:
-    sources.source: []
-    modules.module:
-    - modules.module
-    modules.component:
-    - modules.module
-    user_scenarios.high_level_scenario: []
-    user_scenarios.detailed_scenario:
-    - user_scenarios.high_level_scenario
-    user_scenarios.step:
-    - user_scenarios.detailed_scenario
-    user_interface.section: []
-    user_interface.screen:
-    - user_interface.section
-    user_interface.widget:
-    - user_interface.screen
-    user_interface.control:
-    - user_interface.widget
-    data_entities.entity: []
-    data_entities.field:
-    - data_entities.entity
-    non_functional.requirement:
-    - non_functional.requirement
-    metrics.gauge: []
-    metrics.event:
-    - metrics.gauge
-    metrics.dashboard:
-    - metrics.event
-    metrics.alert:
-    - metrics.dashboard
-    metrics.kpi: []
-    implementation.code_artifact:
-    - modules.module
-    - modules.component
-    implementation.api_endpoint:
-    - implementation.code_artifact
-    implementation.test_case:
-    - implementation.code_artifact
-    - implementation.api_endpoint
-    implementation.build_artifact: []
-    implementation.host: []
-kpi_templates:
-- id: sources-open-bugs
-  aspect: sources
-  title: 未关闭的事件来源
-  formula: count(source, open) over 7d
-  window: 7d
-  unit: sources
-  target: 0
-  direction: max
-  tolerance: 10
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: implementation-cost
-  aspect: implementation
-  title: 每日编码成本
-  formula: cost_usd(coder) over 24h
-  window: 24h
-  unit: USD
-  target: 20
-  direction: max
-  tolerance: 20
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: modules-stage-time
-  aspect: modules
-  title: 阶段耗时中位数
-  formula: median(stage_minutes(coding)) over 7d
-  window: 7d
-  unit: min
-  target: 30
-  direction: max
-  tolerance: 25
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: non-functional-validation-errors
-  aspect: non_functional
-  title: 校验错误率
-  formula: ratio(count(validation, error), count(validation, all)) over 24h
-  window: 24h
-  unit: ratio
-  target: 0.05
-  direction: max
-  tolerance: 20
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: start-deploy-success-ratio
-  aspect: metrics
-  title: Deploy success ratio
-  formula: ratio(count(deploy, pass), count(deploy, all)) over 1h
-  window: 1h
-  unit: ratio
-  target: 0.9
-  direction: max
-  tolerance: 10
-  owner_role: devops
-  review_every: 7d
-- id: start-deploy-consecutive-failures
-  aspect: metrics
-  title: Consecutive deploy failures
-  formula: streak(deploy_failures) over 1h
-  window: 1h
-  unit: deploys
-  target: 2
-  direction: min
-  tolerance: 0
-  owner_role: devops
-  review_every: 7d
-- id: start-verify-pass-ratio
-  aspect: metrics
-  title: Verify pass ratio
-  formula: ratio(count(fix_stats, verify/pass), count(fix_stats, verify)) over 24h
-  window: 24h
-  unit: ratio
-  target: 0.8
-  direction: max
-  tolerance: 10
-  owner_role: tester
-  review_every: 7d
-- id: start-verify-unverifiable-share
-  aspect: metrics
-  title: Unverifiable share
-  formula: ratio(count(fix_stats, verify/unverifiable), count(fix_stats, verify)) over 24h
-  window: 24h
-  unit: ratio
-  target: 0.1
-  direction: min
-  tolerance: 20
-  owner_role: tester
-  review_every: 7d
-- id: start-verify-duplicates
-  aspect: metrics
-  title: Duplicate verifies
-  formula: count(verify_duplicates) over 24h
-  window: 24h
-  unit: verifies
-  target: 0
-  direction: min
-  tolerance: 0
-  owner_role: tester
-  review_every: 7d
-- id: start-verify-queue-age
-  aspect: metrics
-  title: Verify queue age
-  formula: median(stage_minutes(verify_queue_age)) over 1h
-  window: 1h
-  unit: min
-  target: 30
-  direction: min
-  tolerance: 25
-  owner_role: tester
-  review_every: 7d
-- id: start-delivery-confirmations-per-hour
-  aspect: metrics
-  title: Confirmations per hour in flight
-  formula: count(task, confirmed) over 1h
-  active_when: count(work, in_flight) over 1h
-  window: 1h
-  unit: tasks
-  target: 1
-  direction: max
-  tolerance: 50
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: start-delivery-plans-without-next-step
-  aspect: metrics
-  title: Plans without a next step over 30 min
-  formula: count(plan, no_next_step_30m) over 1h
-  window: 1h
-  unit: plans
-  target: 0
-  direction: min
-  tolerance: 0
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: start-delivery-parked-without-reason
-  aspect: metrics
-  title: Parked without reason
-  formula: count(plan, parked_no_reason) over 24h
-  window: 24h
-  unit: plans
-  target: 0
-  direction: min
-  tolerance: 0
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: start-delivery-cost-per-confirmed-source
-  aspect: metrics
-  title: $ per confirmed source
-  formula: ratio(cost_usd(), count(source, confirmed)) over 7d
-  window: 7d
-  unit: USD
-  target: 5
-  direction: min
-  tolerance: 25
-  owner_role: delivery-coordinator
-  review_every: 7d
-- id: start-analysis-validator-passes-per-source
-  aspect: metrics
-  title: Validator passes per source
-  formula: ratio(count(validation_rounds, round), count(validation_rounds, source)) over 7d
-  window: 7d
-  unit: passes
-  target: 2
-  direction: min
-  tolerance: 25
-  owner_role: analysis-coordinator
-  review_every: 7d
-- id: start-analysis-revise-share
-  aspect: metrics
-  title: Revise share
-  formula: ratio(count(validation_rounds, round/revise), count(validation_rounds, round)) over 7d
-  window: 7d
-  unit: ratio
-  target: 0.3
-  direction: min
-  tolerance: 20
-  owner_role: analysis-coordinator
-  review_every: 7d
-- id: start-analysis-fast-lane-share
-  aspect: metrics
-  title: Fast-lane share
-  formula: ratio(count(analysis, fast_lane), count(analysis, all)) over 7d
-  window: 7d
-  unit: ratio
-  target: 0.3
-  direction: max
-  tolerance: 20
-  owner_role: analysis-coordinator
-  review_every: 7d
-- id: start-analysis-cost-per-source
-  aspect: metrics
-  title: Analysis cost per source
-  formula: ratio(cost_usd(analyst), count(source, analyzed)) over 7d
-  window: 7d
-  unit: USD
-  target: 2
-  direction: min
-  tolerance: 25
-  owner_role: analysis-coordinator
-  review_every: 7d
-- id: start-duty-sweep-age
-  aspect: metrics
-  title: Sweep age
-  formula: median(stage_minutes(sweep_age)) over 1h
-  window: 1h
-  unit: min
-  target: 30
-  direction: min
-  tolerance: 25
-  owner_role: duty-coordinator
-  review_every: 7d
-- id: start-duty-loop-heartbeat-age
-  aspect: metrics
-  title: Loop heartbeat age
-  formula: median(stage_minutes(heartbeat_age)) over 1h
-  window: 1h
-  unit: min
-  target: 5
-  direction: min
-  tolerance: 20
-  owner_role: duty-coordinator
-  review_every: 7d
-- id: start-duty-role-liveness
-  aspect: metrics
-  title: In-server role liveness
-  formula: ratio(count(role, alive), count(role, all)) over 1h
-  window: 1h
-  unit: ratio
-  target: 1
-  direction: max
-  tolerance: 0
-  owner_role: duty-coordinator
-  review_every: 7d
-- id: start-duty-fault-to-detection
-  aspect: metrics
-  title: Fault-to-detection time
-  formula: median(stage_minutes(fault_to_detection)) over 24h
-  window: 24h
-  unit: min
-  target: 10
-  direction: min
-  tolerance: 50
-  owner_role: duty-coordinator
-  review_every: 7d
-- id: start-duty-repeated-proposals
-  aspect: metrics
-  title: Repeated identical proposals
-  formula: count(duty, repeated_proposal) over 24h
-  window: 24h
-  unit: proposals
-  target: 0
-  direction: min
-  tolerance: 0
-  owner_role: duty-coordinator
-  review_every: 7d
+  aspects.metrics.element_types.gauge.title: Gauge（Prometheus 指标）
+  aspects.metrics.element_types.gauge.attributes.metric_type.title: 类型：counter、gauge、histogram、summary
+  aspects.metrics.element_types.gauge.attributes.metric_name.title: 指标名称 (genpanel_*)
+  aspects.metrics.element_types.gauge.attributes.help.title: 指标描述
+  aspects.metrics.element_types.gauge.attributes.labels.title: 标签（逗号分隔）
+  aspects.metrics.element_types.gauge.attributes.buckets.title: 直方图的桶（逗号分隔）
+  aspects.metrics.element_types.gauge.attributes.target.title: 目标值（例如来自导入的 SLO）
+  aspects.metrics.element_types.event.title: 业务事件
+  aspects.metrics.element_types.event.attributes.fields.title: 事件字段（逗号分隔）
+  aspects.metrics.element_types.event.attributes.level.title: 级别：info、warn、error
+  aspects.metrics.element_types.dashboard.title: Grafana 仪表盘
+  aspects.metrics.element_types.dashboard.attributes.grafana_uid.title: Grafana 中的仪表盘 UID
+  aspects.metrics.element_types.dashboard.attributes.refresh.title: 刷新间隔（30s、1m、5m）
+  aspects.metrics.element_types.alert.title: 告警规则
+  aspects.metrics.element_types.alert.attributes.severity.title: 严重程度：critical、warning、info
+  aspects.metrics.element_types.alert.attributes.condition.title: PromQL 条件
+  aspects.metrics.element_types.alert.attributes.for_duration.title: 触发持续时间（5m、15m）
+  aspects.metrics.element_types.alert.attributes.channel.title: 通道：slack、jira、email
+  aspects.metrics.element_types.kpi.title: KPI（关键绩效指标）
+  aspects.metrics.element_types.kpi.attributes.formula.title: 基于 journal 度量 cost_usd(role?, kind?)、stage_minutes(stage)、count(kind,
+    filter)、ratio(a, b)、median(measure)、p90(measure) 的表达式，带窗口后缀
+  aspects.metrics.element_types.kpi.attributes.window.title: 窗口：1h、24h、7d
+  aspects.metrics.element_types.kpi.attributes.unit.title: 值的单位
+  aspects.metrics.element_types.kpi.attributes.target.title: 目标值
+  aspects.metrics.element_types.kpi.attributes.direction.title: 方向：min、max、range
+  aspects.metrics.element_types.kpi.attributes.tolerance.title: 容差，百分比
+  aspects.metrics.element_types.kpi.attributes.owner_role.title: 拥有该 KPI 的角色
+  aspects.metrics.element_types.kpi.attributes.review_every.title: 评审周期
+  aspects.metrics.element_types.kpi.attributes.template.title: 该 KPI 所基于的提议模板（来源），所有者自行编写的 KPI 为空
+  aspects.metrics.relationship_types.derived_from.title: 由 gauge 或事件派生的 KPI
+  aspects.metrics.relationship_types.measures.title: 度量（gauge/事件 → 需求/实体/模块）
+  aspects.metrics.relationship_types.contains.title: 仪表盘包含 gauge
+  aspects.metrics.relationship_types.triggers_on.title: 告警基于 gauge 触发
+  roles.analyst.title: 分析师
+  roles.analyst.description: 通用需求工程师 — 在所有方面创建元素。
+  roles.scenario_designer.title: 场景设计师
+  roles.scenario_designer.description: 将高层场景分解为步骤并将其关联起来。
+  roles.ui_designer.title: UI 设计师
+  roles.ui_designer.description: 为 UI 屏幕之间的导航建模。
+  roles.metrics_engineer.title: 指标工程师
+  roles.metrics_engineer.description: 将指标关联到实体/模块，将仪表盘关联到指标，将告警关联到指标。
+  roles.traceability_auditor.title: 可追溯性审计员
+  roles.traceability_auditor.description: 确保每个元素都有 derived_from，且不留孤立元素。
+  roles.project_manager.title: 项目经理
+  roles.project_manager.description: 协调反馈循环 — 收集、分析、摄取、更新、编码。
+  roles.developer.title: 开发人员
+  roles.developer.description: 实现需求并修复代码中的 bug。
+  roles.tester.title: 测试人员
+  roles.tester.description: 依据需求测试实现。
+  roles.devops.description: 构建并部署制品；诊断构建错误。
+  roles.sre.description: 值班；使用只读工具对事件批次进行分诊。
+  roles.reengineer.title: 逆向工程师
+  roles.reengineer.description: 将现有代码库逆向工程为规格元素。
+  kpi_templates.sources-open-bugs.title: 未关闭的事件来源
+  kpi_templates.implementation-cost.title: 每日编码成本
+  kpi_templates.modules-stage-time.title: 阶段耗时中位数
+  kpi_templates.non-functional-validation-errors.title: 校验错误率

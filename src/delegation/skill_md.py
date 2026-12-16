@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.tracing import implements, implements_module
 
-implements_module("COM-051")
+implements_module("COM-051", "COM-3025")
 
 
 __all__ = [
@@ -68,13 +68,37 @@ def _resolve_skill_text(name: str, text: str) -> str:
 
 
 PARENT_TYPES_PLACEHOLDER = "{{REENGINEER_PARENT_TYPES}}"
+STARTING_RULES_PLACEHOLDER = "{{REENGINEER_STARTING_RULES}}"
 _WRITTEN_ASPECT = re.compile(r"aspect=(\w+)")
 
 
-@implements("COM-2746", note="list, per element type the run writes, the")
+def _starting_rules_instruction(methodology: Any) -> str:
+    source_aspect = "sources"
+    source_type = "source"
+    if methodology is not None:
+        for aspect in getattr(methodology, "aspects", ()):
+            if aspect.name == "sources" and getattr(aspect, "element_types", None):
+                type_names = [et.name for et in aspect.element_types]
+                source_type = "source" if "source" in type_names else type_names[0]
+                break
+    return (
+        "Starting architecture rule proposals (awaiting owner approval):\n"
+        "- From the discovered project structure (layers, one data-access layer, "
+        "one gateway to the LLM), emit draft starting architecture rule proposals "
+        f"as {source_aspect}.{source_type} elements tagged `architecture-rule` and "
+        "`rule-proposal`.\n"
+        "- Set `status=draft` and `owner_approved=false` on every proposed rule; "
+        "never auto-approve starting rules.\n"
+        "- Keep every proposed rule valid under the project methodology (declared "
+        "element type and declared attributes only)."
+    )
+
+
+@implements("COM-2746", "COM-3025", note="list, per element type the run writes, the")
 def build_reengineer_skill_text(text: str, methodology: Any) -> str:
     """
-    parent types the project methodology allows.
+    parent types the project methodology allows, and instruct emitting
+    unapproved starting architecture rule proposals from discovered structure.
 
     The run writes into the aspects the skill text names (``aspect=…``). Every
     element type ``methodology`` declares in them is listed, screen types
@@ -102,7 +126,13 @@ def build_reengineer_skill_text(text: str, methodology: Any) -> str:
         "Allowed parent types (from the project methodology; any other parent "
         "fails strict validation):\n" + "\n".join(lines)
     )
-    return text.replace(PARENT_TYPES_PLACEHOLDER, listing)
+    rendered = text.replace(PARENT_TYPES_PLACEHOLDER, listing)
+    starting_rules = _starting_rules_instruction(methodology)
+    if STARTING_RULES_PLACEHOLDER in rendered:
+        rendered = rendered.replace(STARTING_RULES_PLACEHOLDER, starting_rules)
+    elif starting_rules not in rendered:
+        rendered = f"{rendered.rstrip()}\n\n{starting_rules}"
+    return rendered
 
 
 @implements("MOD-013", "MOD-015")

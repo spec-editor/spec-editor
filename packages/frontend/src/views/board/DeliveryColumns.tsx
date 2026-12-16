@@ -166,6 +166,17 @@ export function CardColumns({
               {c.waiting && (
                 <span className="element-archived-badge" data-testid="delivery-waiting-badge">{c.waiting}</span>
               )}
+              {/* @implements REQ-517 — keep the question link directly touch-reachable on the card without hover. */}
+              {c.questionId && (
+                <a
+                  className="link-btn"
+                  href={`?view=inbox&element=${encodeURIComponent(c.questionId)}`}
+                  data-testid="delivery-question-link"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {c.questionId}
+                </a>
+              )}
               {(c.lastEvent || c.actions) && (
                 <footer className="card-foot">
                   {c.lastEvent ? (
@@ -193,16 +204,6 @@ export function CardColumns({
                   style={{ position: "fixed", left: hover.left, top: hover.top, zIndex: 20, maxWidth: 320, padding: "4px 8px", background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 4 }}
                 >
                   <div title={c.whereNowTitle} data-testid="delivery-where-now">{c.whereNow}</div>
-                  {c.questionId && (
-                    <a
-                      className="link-btn"
-                      href={`?view=inbox&element=${encodeURIComponent(c.questionId)}`}
-                      data-testid="delivery-question-link"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {c.questionId}
-                    </a>
-                  )}
                   {c.nextStep && (
                     <div title={c.nextStepTitle} data-testid="delivery-next-step">{c.nextStep}</div>
                   )}

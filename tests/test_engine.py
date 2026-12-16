@@ -585,6 +585,9 @@ def test_traceability_findings(tmp_path, fields, kind, link, required):
     }
     values.update(fields)
     source = Element(**values)
+    for aspect in methodology.aspects:
+        for rt in aspect.relationship_types:
+            rt.required = False
     methodology.aspects[-1].relationship_types.append(
         RelationshipTypeDef(
             name="depends_on" if link == "relationships" else link,

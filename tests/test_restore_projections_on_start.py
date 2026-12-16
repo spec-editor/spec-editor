@@ -12,6 +12,8 @@ import time
 from http.client import HTTPConnection
 from pathlib import Path
 
+import pytest
+
 from src.journal import store
 from src.journal.models import JournalEvent, now_ts
 from src.journal.projections import (
@@ -129,6 +131,7 @@ def _free_port() -> int:
     return allocate_worker_port()
 
 
+@pytest.mark.perf
 def test_restore_projections_on_start_startup_budget_1gb(tmp_path, loopback_listener):
     project = tmp_path / "proj"
     (project / "aspects").mkdir(parents=True)

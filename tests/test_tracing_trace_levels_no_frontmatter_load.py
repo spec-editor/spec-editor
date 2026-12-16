@@ -27,9 +27,9 @@ def test_trace_level_without_frontmatter_load(tmp_path, monkeypatch):
     assert tracing.resolve_trace_level("NOPE-1") is None
 
 
-def test_trace_level_works_with_remote_storage(tmp_path, monkeypatch):
-    from src.storage import filesystem, remote
-
+def test_trace_level_works_with_remote_storage_without_resolve_path(
+    tmp_path, monkeypatch
+):
     aspects = tmp_path / "aspects" / "modules"
     aspects.mkdir(parents=True)
     mod_file = aspects / "MOD-901.md"
@@ -37,21 +37,17 @@ def test_trace_level_works_with_remote_storage(tmp_path, monkeypatch):
         "---\nid: MOD-901\naspect: modules\ntitle: P\nelement_type: module\ntrace: debug\n---\n",
         encoding="utf-8",
     )
-    remote.ensure_token(tmp_path)
-    client = remote.RemoteStorage(tmp_path, port=8088, retry_s=0.1)
 
-    def _call(op: str, **args):
-        if op == "exists":
-            return args["element_id"] == "MOD-901"
-        if op == "get_element_path":
-            return "modules/MOD-901.md" if args["element_id"] == "MOD-901" else None
-        raise AssertionError(f"Unexpected op: {op}")
+    class _AdapterOnly:
+        def element_location(self, element_id: str) -> str | None:
+            return str(mod_file) if element_id == "MOD-901" else None
 
-    monkeypatch.setattr(client, "_call", _call)
+    from src.storage import filesystem
+
     monkeypatch.setattr(
         filesystem,
         "shared_storage_if_ready",
-        lambda project_path, refresh=False: client,
+        lambda project_path, refresh=False: _AdapterOnly(),
     )
     assert tracing.read_trace_levels_from_index(tmp_path / "aspects", "MOD-901") == {
         "parent": None,
@@ -61,18 +57,16 @@ def test_trace_level_works_with_remote_storage(tmp_path, monkeypatch):
 
 
 def test_trace_level_ignores_remote_storage_error(tmp_path, monkeypatch):
-    from src.storage import filesystem, remote
+    from src.storage import filesystem
+    from src.storage.remote import RemoteStorageError
 
-    remote.ensure_token(tmp_path)
-    client = remote.RemoteStorage(tmp_path, port=8088, retry_s=0.1)
+    class _FailingAdapter:
+        def element_location(self, element_id: str) -> str | None:
+            raise RemoteStorageError("server unreachable")
 
-    def _fail(op: str, **args):
-        raise remote.RemoteStorageError("server unreachable")
-
-    monkeypatch.setattr(client, "_call", _fail)
     monkeypatch.setattr(
         filesystem,
         "shared_storage_if_ready",
-        lambda project_path, refresh=False: client,
+        lambda project_path, refresh=False: _FailingAdapter(),
     )
     assert tracing.read_trace_levels_from_index(tmp_path / "aspects", "MOD-901") is None

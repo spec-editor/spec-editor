@@ -138,6 +138,7 @@ paid-methodologies/
 cloud-proxy/
 plugins/*
 !plugins/atlas/
+!plugins/bonus/
 # GumRoad API integration (paid)
 src/licensing/gumroad.py
 

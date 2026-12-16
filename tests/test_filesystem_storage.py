@@ -3853,6 +3853,7 @@ def _concurrent_writes(
     return times
 
 
+@pytest.mark.perf
 @verifies("COM-1296", note="3 000-element model, 50 writes from 4 threads,")
 def test_write_element_p90_3000_elements(
     bound_project, tmp_path: Path, monkeypatch
@@ -4320,6 +4321,7 @@ def test_write_element_ci_strict_product_mark(tmp_path, monkeypatch, caplog):
     """
     product's key, with CI set and a model lacking COM-511, write_element
     succeeds and both event stores hold its events (SRC-BUG-1167)."""
+    import re
     import sqlite3
 
     from src import tracing
@@ -4328,19 +4330,17 @@ def test_write_element_ci_strict_product_mark(tmp_path, monkeypatch, caplog):
     product = tmp_path / "product"
     (product / "aspects" / "modules").mkdir(parents=True)
     (product / "project.yaml").write_text("key: product-model\n", encoding="utf-8")
-    # The product's own model holds its marks: storage events (COM-511),
-    # the graph index (MOD-004), and storage/journal helpers called by write_element.
-    for element_id in (
-        "COM-511",
-        "MOD-004",
-        "COM-2765",
-        "COM-1715",
-        "COM-1842",
-        "COM-1999",
-        "COM-2040",
-        "COM-2857",
-        "MOD-005",
-    ):
+    # The product's own model holds its marks: any @implements ID under src/
+    # that write_element or its transitive helpers check in strict CI mode.
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    element_ids = {"COM-511", "MOD-004", "MOD-005"}
+    for py in src_root.rglob("*.py"):
+        txt = py.read_text(encoding="utf-8", errors="ignore")
+        for match in re.finditer(r"(?:implements|implements_module)\(([^)]*)\)", txt):
+            element_ids.update(
+                re.findall(r"""["']([A-Z]+-\d+)(?:\.[^"']*)?["']""", match.group(1))
+            )
+    for element_id in sorted(element_ids):
         (product / "aspects" / "modules" / f"{element_id}.md").write_text(
             f"---\nid: {element_id}\n---\n", encoding="utf-8"
         )
@@ -5239,3 +5239,119 @@ def test_remove_self_violates_links(tmp_path, monkeypatch):
 
     # Idempotent once cleared.
     assert remove_self_violates(store) == []
+
+
+@verifies(
+    "COM-3020",
+    "COM-3020.shared_storage",
+    "COM-3020.refresh_if_changed",
+    "COM-3020.refresh_in_background",
+)
+def test_hundred_shared_storage_calls_in_sweep_no_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from src.storage import filesystem as fs
+
+    monkeypatch.setenv("SPEC_EDITOR_FINGERPRINT_REUSE_MS", "60000")
+    monkeypatch.setattr(fs, "_STORAGE_OWNER", set())
+    monkeypatch.setattr(fs, "_shared_storage_cache", {})
+
+    # Seed one element on disk before opening the server-owned shared storage.
+    seed = FilesystemStorage(tmp_path)
+    seed.write_element(_com519_el("MOD-001", "Initial"), intent="create")
+
+    fs.mark_storage_owner(tmp_path)
+    store = fs.shared_storage(tmp_path)
+    assert isinstance(store, FilesystemStorage)
+
+    main_tid = threading.get_ident()
+    walk_threads: list[tuple[int, str]] = []
+    real_walk = store._fingerprint_aspects
+
+    def spy_walk(*args, **kwargs):
+        walk_threads.append((threading.get_ident(), threading.current_thread().name))
+        return real_walk(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_fingerprint_aspects", spy_walk)
+
+    # 1. 100 calls to shared_storage and refresh_if_changed inside a sweep on an
+    # unchanged model within the reuse interval perform zero walks.
+    for _ in range(100):
+        assert fs.shared_storage(tmp_path) is store
+        assert store.refresh_if_changed() is False
+    assert walk_threads == []
+
+    # 2. Once the reuse interval expires, foreign-change detection runs only on
+    # a background thread; 100 foreground calls return immediately without
+    # waiting for the blocked background walk and without walking synchronously.
+    walking = threading.Event()
+    release = threading.Event()
+    bg_done = threading.Event()
+
+    def blocked_walk(*args, **kwargs):
+        walk_threads.append((threading.get_ident(), threading.current_thread().name))
+        walking.set()
+        assert release.wait(10)
+        try:
+            return real_walk(*args, **kwargs)
+        finally:
+            bg_done.set()
+
+    monkeypatch.setattr(store, "_fingerprint_aspects", blocked_walk)
+    store._last_walk = (
+        time.monotonic_ns() - 120_000 * 1_000_000,
+        store._last_fingerprint,
+        {},
+    )
+
+    try:
+        for _ in range(100):
+            assert fs.shared_storage(tmp_path) is store
+            assert store.refresh_if_changed() is False
+        assert walking.wait(5)
+        assert not release.is_set()
+        assert len(walk_threads) == 1
+        assert walk_threads[0][0] != main_tid
+        assert walk_threads[0][1] == "model-refresh"
+    finally:
+        release.set()
+
+    assert bg_done.wait(5)
+    # Wait for the background thread to release _background_refresh.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if store._background_refresh.acquire(blocking=False):
+            store._background_refresh.release()
+            break
+        time.sleep(0.01)
+
+    # 3. Further refresh_in_background calls within the reuse interval do not walk again.
+    monkeypatch.setattr(store, "_fingerprint_aspects", spy_walk)
+    for _ in range(10):
+        store.refresh_in_background()
+    assert len(walk_threads) == 1
+
+    # 4. After the reuse interval expires, refresh_in_background picks up a foreign
+    # file on disk in one background walk; still zero synchronous walks.
+    foreign = tmp_path / "aspects" / "modules" / "MOD-002.md"
+    foreign.write_text(
+        "---\nid: MOD-002\naspect: modules\nelement_type: module\n"
+        "title: Foreign\nstatus: draft\n---\nBody\n",
+        encoding="utf-8",
+    )
+    store._last_walk = (
+        time.monotonic_ns() - 120_000 * 1_000_000,
+        store._last_fingerprint,
+        {},
+    )
+    store.refresh_in_background()
+
+    deadline = time.monotonic() + 5
+    while not store.exists("MOD-002") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert store.exists("MOD-002")
+    assert store.read_element("MOD-002").title == "Foreign"
+    assert len(walk_threads) == 2
+    assert all(tid != main_tid for tid, _ in walk_threads)

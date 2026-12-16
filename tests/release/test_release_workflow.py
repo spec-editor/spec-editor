@@ -129,8 +129,11 @@ def test_release_workflow_publishes_all_plugins_and_extensions():
     }
     assert expected_publishers.issubset(jobs)
 
-    vscode_steps = jobs["publish-vscode"]["steps"]
+    vscode_job = jobs["publish-vscode"]
+    assert vscode_job.get("permissions", {}).get("id-token") == "write"
+    vscode_steps = vscode_job["steps"]
     assert any("vsce package" in s.get("run", "") for s in vscode_steps)
+    assert any("--oidc" in s.get("run", "") for s in vscode_steps)
     assert any(
         s.get("uses") == "actions/upload-artifact@v4"
         and s.get("with", {}).get("name") == "vscode-vsix"

@@ -919,7 +919,18 @@ def mcp(
 
         # COM-1735: the blue server's supervisor also keeps the live UI on the project's UI port running
         # against blue MCP; a green stand's server has its own UI and never starts it.
-        blue = transport == "http" and os.environ.get("SPEC_EDITOR_COPY") != "green"
+        # COM-773: when launched by full-system start (SPEC_EDITOR_NO_LIVE_UI),
+        # start_web_interface owns the single UI process instead.
+        no_live_ui = os.environ.get("SPEC_EDITOR_NO_LIVE_UI", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        blue = (
+            transport == "http"
+            and os.environ.get("SPEC_EDITOR_COPY") != "green"
+            and not no_live_ui
+        )
         result = run_supervisor(
             list(sys.argv),
             orig_argv=list(getattr(sys, "orig_argv", ())) or None,

@@ -334,6 +334,8 @@
     "cardOpenInVsCode": "Open in VS Code",
     "cardUpdated": "Updated",
     "cardUpdatedBy": "by {who}",
+    "cardConfirmedSourceOpenElement": "Open element of confirmed source",
+    "cardConfirmedSourceOpenSource": "Confirmed source has open element",
     "cardUnknownActor": "unknown",
     "cardCopyId": "Copy element id",
     "cardBreadcrumb": "Breadcrumb",

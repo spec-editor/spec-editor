@@ -68,6 +68,35 @@ BOUNDS = {
         "minor_only": True,
         "at_round_limit": True,
     },
+    "acknowledge_notice": {
+        "status": "open",
+        "category": "technical",
+        "audience": "team",
+        "decision": "acknowledge",
+    },
+    "acceptance_failure": {
+        "status": "open",
+        "category": "technical",
+        "audience": "team",
+        "decision": "retry",
+    },
+    "failed_plan_no_remedy": {
+        "status": "open",
+        "category": "technical",
+        "audience": "team",
+        "decision": "replan",
+        "prior_replans": 0,
+    },
+    "promotion_remedy": {
+        "status": "open",
+        "audience": "team",
+        "decision": "apply remedy",
+    },
+    "idle_plan_resumed": {
+        "status": "open",
+        "audience": "team",
+        "decision": "replan",
+    },
     "replan-superseded-element": {
         "element_id": "COM-101",
         "superseded_plan": True,

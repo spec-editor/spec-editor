@@ -94,7 +94,7 @@ SUSPICIOUS_TOP_DIRS = (
     "plugins/atlas/",
 )
 # Plugin trees shipped in the public repository (nested, with PROVENANCE.md).
-PUBLIC_PLUGIN_PREFIXES = ("plugins/atlas/",)
+PUBLIC_PLUGIN_PREFIXES = ("plugins/atlas/", "plugins/bonus/")
 # Directory names that are generated wherever they appear.
 SUSPICIOUS_ANY_DIRS = ("node_modules/", ".next/", "__pycache__/", ".pytest_cache/")
 SECRET_PATTERNS = re.compile(
@@ -122,6 +122,7 @@ CYRILLIC_SCAN_DIRS = (
     "scripts",
     "packages",
     "plugins/atlas",
+    "plugins/bonus",
     "crates",
     "docs",
     "data",

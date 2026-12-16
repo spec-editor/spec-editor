@@ -20,10 +20,11 @@ Every builder imports its client lazily: a process that only ever talks to
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.tracing import implements_module
+from src.tracing import implements, implements_module
 
 implements_module("COM-133")
 
@@ -33,6 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 __all__ = [
     "build_chatgpt_provider",
+    "build_contribution_runner_provider",
     "build_fake_provider",
     "build_gemini_subscription_provider",
     "build_litellm_provider",
@@ -148,3 +150,134 @@ def build_ollama_provider(model: str = "") -> LLMProvider:
     from src.providers.ollama_provider import OllamaProvider
 
     return OllamaProvider(model=model) if model else OllamaProvider()
+
+
+@implements("COM-2989")
+def build_contribution_runner_provider(
+    provider_name: str,
+    *,
+    checkout_dir: str | Path,
+    isolated_env: Mapping[str, str],
+    model: str = "",
+    allowed_tools: tuple[str, ...] = (),
+    disallowed_tools: tuple[str, ...] = (),
+    account_id: str = "",
+    claude_binary: str = "claude",
+    claude_config_dir: str | Path | None = None,
+    claude_oauth_token: str = "",
+    claude_home: str | Path | None = None,
+    timeout_s: int | None = None,
+    effort: str = "",
+    chatgpt_token_source: Any = None,
+    chatgpt_transport: Any = None,
+) -> LLMProvider:
+    """Build an isolated headless provider for an open-core contribution checkout.
+
+    Supports ``claude-code`` (:class:`ClaudeCodeProvider`) and
+    ``chatgpt-subscription`` (:class:`ChatGPTSubscriptionProvider`), reading no
+    member project, setting, or ambient credential.
+    """
+    from src.providers.coder_tool_policy import (
+        NON_INTERACTIVE_UNSAFE_TOOLS,
+        assert_coder_toolset_safe,
+    )
+
+    assert_coder_toolset_safe(allowed_tools, context="contribution_runner")
+    effective_disallowed = tuple(disallowed_tools or NON_INTERACTIVE_UNSAFE_TOOLS)
+    resolved_checkout = Path(checkout_dir).resolve()
+    key = provider_name.strip().lower().replace("_", "-")
+
+    if key in {"claude-code", "claudecode", "claude"}:
+        from src.providers.account import AccountIsolation, build_child_env
+        from src.providers.claude_code_provider import ClaudeCodeProvider
+        from src.providers.mcp_access import McpAccess
+        from src.providers.role_timeout import RoleTimeoutConfig
+
+        class _IsolatedCheckoutClaudeCodeProvider(ClaudeCodeProvider):
+            def __init__(
+                self, *args: Any, base_env: Mapping[str, str], **kwargs: Any
+            ) -> None:
+                super().__init__(*args, **kwargs)
+                self._isolated_base_env = dict(base_env)
+                self._session_dir = str(resolved_checkout)
+
+            def open_session(self) -> bool:
+                self._session_dir = str(resolved_checkout)
+                return True
+
+            def close_session(self) -> None:
+                # Never delete the contribution checkout directory when closing session state.
+                self._session_id = ""
+                self._session_system_text = ""
+                self._resumed_session_id = ""
+
+            def call_env(self) -> dict[str, str]:
+                env = build_child_env(self._account, base=self._isolated_base_env)
+                for blocked in tuple(env):
+                    if (
+                        blocked.startswith("SPEC_EDITOR_")
+                        and blocked != "SPEC_EDITOR_PLUGINS_PATH"
+                    ):
+                        env.pop(blocked, None)
+                if "HOME" in self._isolated_base_env and (
+                    self._account is None or self._account.home is None
+                ):
+                    env["HOME"] = self._isolated_base_env["HOME"]
+                return env
+
+        account: AccountIsolation | None = None
+        if claude_config_dir is not None or claude_oauth_token:
+            account = AccountIsolation(
+                account_id=account_id or "member-isolated",
+                config_dir=Path(claude_config_dir).resolve()
+                if claude_config_dir is not None
+                else None,
+                home=Path(claude_home).resolve() if claude_home is not None else None,
+                token=claude_oauth_token,
+            )
+
+        extra_args: list[str] = []
+        if allowed_tools:
+            extra_args.extend(["--allowed-tools", ",".join(allowed_tools)])
+        if effective_disallowed:
+            extra_args.extend(["--disallowed-tools", ",".join(effective_disallowed)])
+
+        mcp_access = McpAccess(
+            transport="none",
+            config=None,
+            allowed_tools=(),
+            extra_allowed_tools=tuple(allowed_tools),
+            warning="isolated_contribution_runner",
+        )
+        return _IsolatedCheckoutClaudeCodeProvider(
+            model or "sonnet",
+            binary=claude_binary,
+            timeout_s=timeout_s,
+            timeout_config=RoleTimeoutConfig(),
+            extra_args=extra_args,
+            role="coder",
+            project_path=resolved_checkout,
+            mcp_access=mcp_access,
+            account=account,
+            effort=effort,
+            base_env=isolated_env,
+        )
+
+    if key in {"chatgpt-subscription", "chatgpt"}:
+        from src.providers.chatgpt_subscription_provider import (
+            ChatGPTSubscriptionProvider,
+        )
+
+        return ChatGPTSubscriptionProvider(
+            model or "gpt-6.1-sol",
+            account_id=account_id or "default",
+            effort=effort,
+            project_path=resolved_checkout,
+            token_source=chatgpt_token_source,
+            transport=chatgpt_transport,
+        )
+
+    raise ValueError(
+        f"Unsupported open-core contribution provider {provider_name!r}; "
+        f"expected 'claude-code' or 'chatgpt-subscription'."
+    )

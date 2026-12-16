@@ -54,6 +54,7 @@ TOP_LEVEL_COMMANDS = {
     "validate",
     "view",
     "vscode",
+    "widget",
 }
 
 GROUP_VERBS = {
@@ -83,7 +84,7 @@ GROUP_VERBS = {
         "sync",
         "unarchive",
     },
-    "stats": {"tools"},
+    "stats": {"funnel", "tools"},
     "trace": {"get", "list", "set"},
     "vscode": {"install", "status"},
 }

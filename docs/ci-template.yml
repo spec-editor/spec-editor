@@ -34,6 +34,10 @@ jobs:
       - name: Check metrics
         run: spec-editor status -p . || true
 
+      # @implements COM-3019 — storage boundary gate enforces shrinking baseline.
+      - name: Storage boundary gate
+        run: python tests/architecture/storage_boundary.py --baseline tests/architecture/storage_boundary_baseline.json
+
   traceability:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'

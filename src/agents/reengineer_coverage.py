@@ -7,15 +7,20 @@ in the public core; the core-only run reports them (COM-2815, COM-384).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
 import subprocess
 from collections import deque
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from src.tracing import implements, implements_module
+
+if TYPE_CHECKING:
+    from src.storage.models import Element
 
 implements_module(
     "COM-1702",
@@ -34,7 +39,9 @@ implements_module(
     "COM-2903",
     "COM-2985",
     "COM-2992",
+    "COM-2993",
     "COM-2994",
+    "COM-3025",
     "COM-384.classify_module_ownership",
     "COM-2815.run_reengineer_in_process",
     "COM-2780.keep_element_titles",
@@ -499,6 +506,7 @@ def unnamed_source_files(
 
 
 REENGINEER_QUALITY_KIND = "reengineer/quality"
+REENGINEER_QUALITY_HISTORY_REL = Path(".spec-editor") / "reengineer_quality.json"
 _CODE_REF_LINE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?(?::\d+)?$")
 
 
@@ -828,68 +836,297 @@ def _fmt_ratio(count: int, total: int, share: float) -> str:
     return f"{count} of {total} ({share * 100:.0f}%)"
 
 
-@implements("COM-2992")
+def _fmt_int_delta(delta: int) -> str:
+    return f"{delta:+d}" if delta else "0"
+
+
+def _fmt_share_delta(delta: float) -> str:
+    pct = round(delta * 100)
+    return f"{pct:+d}%" if pct else "0%"
+
+
+def _fmt_ratio_delta(count_delta: int, share_delta: float) -> str:
+    return f" ({_fmt_int_delta(count_delta)}, {_fmt_share_delta(share_delta)})"
+
+
+def _quality_snapshot(quality: dict[str, Any]) -> dict[str, Any]:
+    """Serializable E1 quality metrics snapshot shared by journal and history storage."""
+    sfn = quality["source_files_named"]
+    return {
+        "total_elements": int(quality["total_elements"]),
+        "elements_without_any_link": int(quality["elements_without_any_link"]),
+        "graph_components": int(quality["graph_components"]),
+        "largest_component_size": int(quality["largest_component_size"]),
+        "largest_component_share": float(quality["largest_component_share"]),
+        "non_field_cross_aspect": dict(quality["non_field_cross_aspect"]),
+        "steps_to_screen_or_endpoint": dict(quality["steps_to_screen_or_endpoint"]),
+        "screens_to_endpoint": dict(quality["screens_to_endpoint"]),
+        "endpoints_to_module": dict(quality["endpoints_to_module"]),
+        "endpoints_to_entity": dict(quality["endpoints_to_entity"]),
+        "modules_to_entity": dict(quality["modules_to_entity"]),
+        "valid_code_refs": dict(quality["valid_code_refs"]),
+        "source_files_named": {
+            "named": int(sfn["named"]),
+            "total": int(sfn["total"]),
+            "unnamed": int(sfn["unnamed"]),
+            "share": float(sfn["share"]),
+        },
+        "recent_commits_named": dict(quality["recent_commits_named"]),
+    }
+
+
+def _diff_ratio(
+    previous: dict[str, Any],
+    current: dict[str, Any],
+    count_key: str,
+) -> dict[str, Any]:
+    return {
+        count_key: int(current[count_key]) - int(previous[count_key]),
+        "total": int(current["total"]) - int(previous["total"]),
+        "share": float(current["share"]) - float(previous["share"]),
+    }
+
+
+def _diff_reengineer_quality(
+    previous: dict[str, Any],
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute per-metric differences (current minus previous) for all E1 metrics."""
+    prev_sfn = previous["source_files_named"]
+    curr_sfn = current["source_files_named"]
+    return {
+        "total_elements": int(current["total_elements"])
+        - int(previous["total_elements"]),
+        "elements_without_any_link": int(current["elements_without_any_link"])
+        - int(previous["elements_without_any_link"]),
+        "graph_components": int(current["graph_components"])
+        - int(previous["graph_components"]),
+        "largest_component_size": int(current["largest_component_size"])
+        - int(previous["largest_component_size"]),
+        "largest_component_share": float(current["largest_component_share"])
+        - float(previous["largest_component_share"]),
+        "non_field_cross_aspect": _diff_ratio(
+            previous["non_field_cross_aspect"],
+            current["non_field_cross_aspect"],
+            "linked",
+        ),
+        "steps_to_screen_or_endpoint": _diff_ratio(
+            previous["steps_to_screen_or_endpoint"],
+            current["steps_to_screen_or_endpoint"],
+            "linked",
+        ),
+        "screens_to_endpoint": _diff_ratio(
+            previous["screens_to_endpoint"],
+            current["screens_to_endpoint"],
+            "linked",
+        ),
+        "endpoints_to_module": _diff_ratio(
+            previous["endpoints_to_module"],
+            current["endpoints_to_module"],
+            "linked",
+        ),
+        "endpoints_to_entity": _diff_ratio(
+            previous["endpoints_to_entity"],
+            current["endpoints_to_entity"],
+            "linked",
+        ),
+        "modules_to_entity": _diff_ratio(
+            previous["modules_to_entity"],
+            current["modules_to_entity"],
+            "linked",
+        ),
+        "valid_code_refs": _diff_ratio(
+            previous["valid_code_refs"],
+            current["valid_code_refs"],
+            "valid",
+        ),
+        "source_files_named": {
+            "named": int(curr_sfn["named"]) - int(prev_sfn["named"]),
+            "total": int(curr_sfn["total"]) - int(prev_sfn["total"]),
+            "unnamed": int(curr_sfn["unnamed"]) - int(prev_sfn["unnamed"]),
+            "share": float(curr_sfn["share"]) - float(prev_sfn["share"]),
+        },
+        "recent_commits_named": _diff_ratio(
+            previous["recent_commits_named"],
+            current["recent_commits_named"],
+            "named",
+        ),
+    }
+
+
+@implements("COM-2993.record_and_diff_reengineer_quality", "COM-2993")
+def record_and_diff_reengineer_quality(
+    project_path: str | Path,
+    quality: dict[str, Any],
+) -> dict[str, Any]:
+    """Store E1 quality metrics with the project and compute differences against the previous run.
+
+    Persists snapshots to ``<project>/.spec-editor/reengineer_quality.json``.
+    On the first run, ``previous`` and ``diff`` are ``None``. On subsequent runs,
+    ``diff`` maps every E1 metric to its difference (current minus previous).
+    """
+    root = Path(project_path).resolve()
+    history_path = root / REENGINEER_QUALITY_HISTORY_REL
+    current = _quality_snapshot(quality)
+
+    previous: dict[str, Any] | None = None
+    runs: list[dict[str, Any]] = []
+    if history_path.is_file():
+        try:
+            raw = json.loads(history_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                prev_candidate = raw.get("latest")
+                if isinstance(prev_candidate, dict):
+                    previous = prev_candidate
+                raw_runs = raw.get("runs")
+                if isinstance(raw_runs, list):
+                    runs = [item for item in raw_runs if isinstance(item, dict)]
+        except (OSError, ValueError, TypeError):
+            previous = None
+            runs = []
+
+    diff: dict[str, Any] | None = None
+    if previous is not None:
+        try:
+            diff = _diff_reengineer_quality(previous, current)
+        except (KeyError, TypeError, ValueError):
+            previous = None
+            diff = None
+
+    recorded_at = datetime.now(UTC).isoformat()
+    runs.append({"recorded_at": recorded_at, "metrics": current})
+    stored = {
+        "latest": current,
+        "recorded_at": recorded_at,
+        "runs": runs,
+    }
+    if root.is_dir():
+        try:
+            history_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = history_path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(stored, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, history_path)
+        except OSError:
+            pass
+
+    return {
+        "path": str(history_path),
+        "current": current,
+        "previous": previous,
+        "diff": diff,
+    }
+
+
+@implements("COM-2992", "COM-2993")
 def format_reengineer_quality_lines(
     quality: dict[str, Any],
     *,
     include_orphans: bool = True,
     indent: str = "  ",
+    diff: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Render all E1 quality metrics as human-readable summary lines."""
+    """Render all E1 quality metrics as human-readable summary lines, with optional diffs."""
     lines: list[str] = []
     if include_orphans:
+        orphan_delta = (
+            f" ({_fmt_int_delta(diff['elements_without_any_link'])})"
+            if diff is not None
+            else ""
+        )
         lines.append(
-            f"{indent}elements without any link: {quality['elements_without_any_link']}"
+            f"{indent}elements without any link: "
+            f"{quality['elements_without_any_link']}{orphan_delta}"
+        )
+    comp_delta = ""
+    if diff is not None:
+        comp_delta = (
+            f" ({_fmt_int_delta(diff['graph_components'])}, "
+            f"largest {_fmt_share_delta(diff['largest_component_share'])})"
         )
     lines.append(
         f"{indent}graph components: {quality['graph_components']} "
         f"(largest: {quality['largest_component_share'] * 100:.0f}%, "
         f"{quality['largest_component_size']} of {quality['total_elements']})"
+        f"{comp_delta}"
     )
-    nf = quality["non_field_cross_aspect"]
+
+    def _ratio_line(label: str, key: str, count_key: str) -> str:
+        item = quality[key]
+        suffix = (
+            _fmt_ratio_delta(diff[key][count_key], diff[key]["share"])
+            if diff is not None
+            else ""
+        )
+        return (
+            f"{indent}{label}: "
+            f"{_fmt_ratio(item[count_key], item['total'], item['share'])}{suffix}"
+        )
+
     lines.append(
-        f"{indent}non-field elements linked to another aspect: "
-        f"{_fmt_ratio(nf['linked'], nf['total'], nf['share'])}"
+        _ratio_line(
+            "non-field elements linked to another aspect",
+            "non_field_cross_aspect",
+            "linked",
+        )
     )
-    steps = quality["steps_to_screen_or_endpoint"]
     lines.append(
-        f"{indent}steps linked to screen or endpoint: "
-        f"{_fmt_ratio(steps['linked'], steps['total'], steps['share'])}"
+        _ratio_line(
+            "steps linked to screen or endpoint",
+            "steps_to_screen_or_endpoint",
+            "linked",
+        )
     )
-    screens = quality["screens_to_endpoint"]
     lines.append(
-        f"{indent}screens linked to endpoint: "
-        f"{_fmt_ratio(screens['linked'], screens['total'], screens['share'])}"
+        _ratio_line(
+            "screens linked to endpoint",
+            "screens_to_endpoint",
+            "linked",
+        )
     )
-    ep_mod = quality["endpoints_to_module"]
     lines.append(
-        f"{indent}endpoints linked to module: "
-        f"{_fmt_ratio(ep_mod['linked'], ep_mod['total'], ep_mod['share'])}"
+        _ratio_line(
+            "endpoints linked to module",
+            "endpoints_to_module",
+            "linked",
+        )
     )
-    ep_ent = quality["endpoints_to_entity"]
     lines.append(
-        f"{indent}endpoints linked to entity: "
-        f"{_fmt_ratio(ep_ent['linked'], ep_ent['total'], ep_ent['share'])}"
+        _ratio_line(
+            "endpoints linked to entity",
+            "endpoints_to_entity",
+            "linked",
+        )
     )
-    mod_ent = quality["modules_to_entity"]
     lines.append(
-        f"{indent}modules linked to entity: "
-        f"{_fmt_ratio(mod_ent['linked'], mod_ent['total'], mod_ent['share'])}"
+        _ratio_line(
+            "modules linked to entity",
+            "modules_to_entity",
+            "linked",
+        )
     )
-    refs = quality["valid_code_refs"]
     lines.append(
-        f"{indent}valid code references: "
-        f"{_fmt_ratio(refs['valid'], refs['total'], refs['share'])}"
+        _ratio_line(
+            "valid code references",
+            "valid_code_refs",
+            "valid",
+        )
     )
-    files = quality["source_files_named"]
     lines.append(
-        f"{indent}source files named by model: "
-        f"{_fmt_ratio(files['named'], files['total'], files['share'])}"
+        _ratio_line(
+            "source files named by model",
+            "source_files_named",
+            "named",
+        )
     )
-    commits = quality["recent_commits_named"]
     lines.append(
-        f"{indent}recent code commits named by model: "
-        f"{_fmt_ratio(commits['named'], commits['total'], commits['share'])}"
+        _ratio_line(
+            "recent code commits named by model",
+            "recent_commits_named",
+            "named",
+        )
     )
     return lines
 
@@ -902,28 +1139,7 @@ def journal_reengineer_quality(
     """Record one ``reengineer/quality`` journal event containing all E1 metrics."""
     from src.journal.writer import JournalWriter
 
-    sfn = quality["source_files_named"]
-    payload = {
-        "total_elements": quality["total_elements"],
-        "elements_without_any_link": quality["elements_without_any_link"],
-        "graph_components": quality["graph_components"],
-        "largest_component_size": quality["largest_component_size"],
-        "largest_component_share": quality["largest_component_share"],
-        "non_field_cross_aspect": dict(quality["non_field_cross_aspect"]),
-        "steps_to_screen_or_endpoint": dict(quality["steps_to_screen_or_endpoint"]),
-        "screens_to_endpoint": dict(quality["screens_to_endpoint"]),
-        "endpoints_to_module": dict(quality["endpoints_to_module"]),
-        "endpoints_to_entity": dict(quality["endpoints_to_entity"]),
-        "modules_to_entity": dict(quality["modules_to_entity"]),
-        "valid_code_refs": dict(quality["valid_code_refs"]),
-        "source_files_named": {
-            "named": sfn["named"],
-            "total": sfn["total"],
-            "unnamed": sfn["unnamed"],
-            "share": sfn["share"],
-        },
-        "recent_commits_named": dict(quality["recent_commits_named"]),
-    }
+    payload = _quality_snapshot(quality)
     root = Path(project_path).resolve()
     if root.is_dir():
         try:
@@ -1244,59 +1460,12 @@ def _recent_commits_named_share(
     recorded_abs: list[str],
     limit: int = 20,
 ) -> float | None:
-    if not code_root.is_dir():
-        return None
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(code_root),
-                "log",
-                "--max-count=100",
-                "--name-only",
-                "--pretty=format:COMMIT:%H",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-    commits: list[list[str]] = []
-    current: list[str] | None = None
-    for raw_line in proc.stdout.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("COMMIT:"):
-            if current:
-                commits.append(current)
-                if len(commits) >= limit:
-                    break
-            current = []
-            continue
-        if current is None:
-            continue
-        rel = Path(line)
-        if rel.suffix in _SOURCE_SUFFIXES and not _is_test_source(rel):
-            current.append(rel.as_posix())
-    if current and len(commits) < limit:
-        commits.append(current)
-    if not commits:
-        return None
-    named = sum(
-        1
-        for files in commits
-        if any(
-            path in recorded_set or any(r.endswith("/" + path) for r in recorded_abs)
-            for path in files
-        )
+    result = _recent_code_commits_named(
+        code_root, recorded_set, recorded_abs, limit=limit
     )
-    return named / len(commits)
+    if result["total"] <= 0:
+        return None
+    return float(result["share"])
 
 
 @implements("COM-2994", read_only=True)
@@ -2172,14 +2341,289 @@ def ensure_reengineer_source(
     return res.element_id
 
 
-@implements("COM-2747", note="strict validation of the elements the run wrote.")
+_LAYER_DIR_ROLES: dict[str, str] = {
+    "ui": "presentation",
+    "web": "presentation",
+    "frontend": "presentation",
+    "views": "presentation",
+    "pages": "presentation",
+    "screens": "presentation",
+    "components": "presentation",
+    "api": "interface",
+    "routes": "interface",
+    "routers": "interface",
+    "controllers": "interface",
+    "handlers": "interface",
+    "endpoints": "interface",
+    "http": "interface",
+    "mcp": "interface",
+    "cli": "interface",
+    "service": "application",
+    "services": "application",
+    "domain": "application",
+    "core": "application",
+    "usecases": "application",
+    "use_cases": "application",
+    "application": "application",
+    "agents": "application",
+    "workflows": "application",
+    "business": "application",
+    "storage": "data",
+    "db": "data",
+    "database": "data",
+    "data": "data",
+    "data_access": "data",
+    "persistence": "data",
+    "repositories": "data",
+    "repository": "data",
+    "repo": "data",
+    "dao": "data",
+    "store": "data",
+    "llm": "gateway",
+    "ai": "gateway",
+    "gateway": "gateway",
+    "gateways": "gateway",
+    "providers": "gateway",
+    "integrations": "gateway",
+}
+_DATA_ACCESS_DIRS = frozenset(
+    name for name, role in _LAYER_DIR_ROLES.items() if role == "data"
+)
+_DATA_ACCESS_STEMS = frozenset(
+    {
+        "storage",
+        "db",
+        "database",
+        "data_access",
+        "repository",
+        "store",
+        "persistence",
+        "dao",
+    }
+)
+_DATA_ACCESS_STEM_SUFFIXES = ("_storage", "_repository", "_repo", "_dao", "_store")
+_LLM_GATEWAY_DIRS = frozenset({"llm", "ai"})
+_LLM_CONTENT_RE = re.compile(
+    r"\b(?:openai|anthropic|litellm|google\.genai|genai|provider\.complete|llm_gateway|complete\s*\()",
+    re.IGNORECASE,
+)
+_RULE_PROPOSAL_TAGS = ("architecture-rule", "rule-proposal")
+_METHODOLOGY_ATTR_WARNING_PREFIXES = (
+    "attribute_undeclared:",
+    "attribute_type:",
+    "attribute_value:",
+)
+
+
+def _discover_starting_rule_structure(root: Path) -> dict[str, Any]:
+    """Scan ``root`` for architectural layers, data-access layer, and LLM gateway."""
+    from src.cli.reengineer_scope import SPEC_EDITOR_SKIPPED_DIRS, is_spec_editor_path
+
+    layers: dict[str, set[str]] = {}
+    data_access_paths: set[str] = set()
+    llm_gateway_paths: set[str] = set()
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        is_root = not rel_dir.parts
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _SKIP_DIRS
+            and d not in _TEST_DIRS
+            and not d.startswith(".")
+            and not (is_root and d in SPEC_EDITOR_SKIPPED_DIRS)
+        ]
+        code_files = []
+        for name in filenames:
+            rel_file = rel_dir / name
+            if is_spec_editor_path(rel_file):
+                continue
+            lower_name = name.lower()
+            if (
+                ".test." in lower_name
+                or ".spec." in lower_name
+                or lower_name.startswith("test_")
+                or lower_name.endswith("_test.py")
+            ):
+                continue
+            if Path(name).suffix in _SOURCE_SUFFIXES:
+                code_files.append((name, rel_file))
+        if not code_files:
+            continue
+
+        rel_parts_lower = [part.lower() for part in rel_dir.parts]
+        for idx, part in enumerate(rel_parts_lower):
+            role = _LAYER_DIR_ROLES.get(part)
+            if role:
+                layer_path = Path(*rel_dir.parts[: idx + 1]).as_posix()
+                layers.setdefault(role, set()).add(layer_path)
+                if part in _DATA_ACCESS_DIRS:
+                    data_access_paths.add(layer_path)
+                if part in _LLM_GATEWAY_DIRS:
+                    llm_gateway_paths.add(layer_path)
+
+        for name, rel_file in code_files:
+            stem = Path(name).stem.lower()
+            rel_posix = rel_file.as_posix()
+            if stem in _DATA_ACCESS_STEMS or stem.endswith(_DATA_ACCESS_STEM_SUFFIXES):
+                data_access_paths.add(rel_posix)
+            is_llm_named = "llm" in stem or any(
+                p in _LLM_GATEWAY_DIRS for p in rel_parts_lower
+            )
+            is_gateway_named = "gateway" in stem or "gateway" in rel_parts_lower
+            if is_llm_named:
+                llm_gateway_paths.add(rel_posix)
+            elif is_gateway_named:
+                try:
+                    text = (Path(dirpath) / name).read_text(errors="ignore")
+                except OSError:
+                    text = ""
+                if _LLM_CONTENT_RE.search(text):
+                    llm_gateway_paths.add(rel_posix)
+
+    return {
+        "layers": {role: sorted(paths) for role, paths in sorted(layers.items())},
+        "data_access": sorted(data_access_paths),
+        "llm_gateway": sorted(llm_gateway_paths),
+    }
+
+
+@implements("COM-3025")
+def propose_starting_rules(
+    code_dir: str | Path, *, storage: Any = None
+) -> list[Element]:
+    """Propose draft starting architecture rules from the structure discovered in ``code_dir``.
+
+    Inspects the repository for architectural layers, a single data-access layer,
+    and a single LLM gateway, returning draft ``sources.source`` proposals with
+    ``owner_approved`` set to ``False`` for owner approval. When ``storage`` is
+    provided, each proposal is persisted via ``storage.write_element``.
+    """
+    from src.agents.open_core_analysis import auto_start_suppressed
+    from src.storage.models import Element, ElementStatus
+
+    root = Path(code_dir)
+    if not root.is_dir():
+        return []
+
+    structure = _discover_starting_rule_structure(root)
+    drafts: list[Element] = []
+
+    layers: dict[str, list[str]] = structure["layers"]
+    if len(layers) >= 2:
+        layer_files = sorted({p for paths in layers.values() for p in paths})
+        layer_summary = "; ".join(
+            f"{role} ({', '.join(paths)})" for role, paths in layers.items()
+        )
+        drafts.append(
+            Element(
+                id="",
+                aspect="sources",
+                element_type="source",
+                title="Starting architecture rule: preserve layer boundaries",
+                status=ElementStatus.DRAFT,
+                tags=list(_RULE_PROPOSAL_TAGS),
+                attributes={
+                    "owner_approved": False,
+                    "kind": "technical",
+                    "files": layer_files,
+                    "detected_by": "reengineer",
+                    "author_kind": "agent",
+                },
+                content=(
+                    "Proposed starting architecture rule (draft, awaiting owner approval).\n\n"
+                    f"Discovered layers: {layer_summary}.\n"
+                    "Dependencies should flow along the discovered layer boundaries without "
+                    "upward cycles or cross-layer shortcuts."
+                ),
+            )
+        )
+
+    data_access: list[str] = structure["data_access"]
+    if data_access:
+        drafts.append(
+            Element(
+                id="",
+                aspect="sources",
+                element_type="source",
+                title="Starting architecture rule: one data-access layer",
+                status=ElementStatus.DRAFT,
+                tags=list(_RULE_PROPOSAL_TAGS),
+                attributes={
+                    "owner_approved": False,
+                    "kind": "technical",
+                    "files": data_access,
+                    "detected_by": "reengineer",
+                    "author_kind": "agent",
+                },
+                content=(
+                    "Proposed starting architecture rule (draft, awaiting owner approval).\n\n"
+                    f"Discovered data-access layer: {', '.join(data_access)}.\n"
+                    "All persistent state reads and writes must go through this single "
+                    "data-access layer rather than accessing storage directly from other layers."
+                ),
+            )
+        )
+
+    llm_gateway: list[str] = structure["llm_gateway"]
+    if llm_gateway:
+        drafts.append(
+            Element(
+                id="",
+                aspect="sources",
+                element_type="source",
+                title="Starting architecture rule: one gateway to the LLM",
+                status=ElementStatus.DRAFT,
+                tags=list(_RULE_PROPOSAL_TAGS),
+                attributes={
+                    "owner_approved": False,
+                    "kind": "technical",
+                    "files": llm_gateway,
+                    "detected_by": "reengineer",
+                    "author_kind": "agent",
+                },
+                content=(
+                    "Proposed starting architecture rule (draft, awaiting owner approval).\n\n"
+                    f"Discovered LLM gateway: {', '.join(llm_gateway)}.\n"
+                    "All LLM provider calls and model selection must go through this single "
+                    "gateway rather than calling provider SDKs directly."
+                ),
+            )
+        )
+
+    if storage is None:
+        return [
+            draft.model_copy(update={"id": f"SRC-RULE-{idx}"})
+            for idx, draft in enumerate(drafts, start=1)
+        ]
+
+    persisted: list[Element] = []
+    with auto_start_suppressed():
+        for draft in drafts:
+            res = storage.write_element(
+                draft,
+                id_prefix="SRC",
+                intent="create",
+                dedupe_by_title=True,
+            )
+            persisted.append(storage.read_element(res.element_id))
+    return persisted
+
+
+@implements(
+    "COM-2747",
+    "COM-3025",
+    note="strict validation of the elements the run wrote, including proposed rules.",
+)
 def validate_reengineer_pass(
     storage: Any, methodology: Any, written_ids: Any
 ) -> list[str]:
     """
 
     Returns one message per error of the project's validation on a written
-    element; warnings do not block completion. The caller passes the errors to
+    element; warnings do not block completion except methodology attribute
+    violations on proposed architecture rules. The caller passes the errors to
     the next pass as its task and does not report complete while any remain.
     """
     from src.mcp.validator import validate
@@ -2188,11 +2632,39 @@ def validate_reengineer_pass(
     if not written:
         return []
     report = validate(storage, methodology, fix=False)
-    return [
+    errors = [
         f"{finding.element_id}: {finding.message}"
         for finding in report.errors
         if finding.element_id in written
     ]
+
+    proposed_rule_ids: set[str] = set()
+    for eid in sorted(written):
+        try:
+            el = storage.read_element(eid)
+        except Exception:
+            continue
+        tags = set(getattr(el, "tags", None) or ())
+        is_proposed_rule = "rule-proposal" in tags or (
+            getattr(el, "aspect", "") == "sources" and "architecture-rule" in tags
+        )
+        if not is_proposed_rule:
+            continue
+        proposed_rule_ids.add(eid)
+        attrs = getattr(el, "attributes", None) or {}
+        if attrs.get("owner_approved") is not False:
+            errors.append(
+                f"{eid}: proposed architecture rule must set owner_approved to false"
+            )
+
+    if proposed_rule_ids:
+        for finding in report.warnings:
+            if finding.element_id in proposed_rule_ids and finding.message.startswith(
+                _METHODOLOGY_ATTR_WARNING_PREFIXES
+            ):
+                errors.append(f"{finding.element_id}: {finding.message}")
+
+    return errors
 
 
 @implements("COM-2294", note="uncovered counted items and a valid CLI next command.")

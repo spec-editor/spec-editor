@@ -241,9 +241,9 @@ def _git_history_sync(
     adapter, storage, project_path: str, file_path: str, element_id: str, max_count: int
 ) -> dict:
     if not file_path and element_id and storage:
-        elem_path = storage.get_element_path(element_id)
+        elem_path = storage.element_location(element_id)
         if elem_path:
-            file_path = str(Path(project_path) / elem_path)
+            file_path = elem_path
     if not file_path:
         return {"error": "file_path or element_id required"}
     result = _asyncio.run(_git_history_async(adapter, file_path, max_count))
@@ -256,9 +256,9 @@ def _git_diff_sync(
     adapter, storage, project_path: str, file_path: str, element_id: str
 ) -> dict:
     if not file_path and element_id and storage:
-        elem_path = storage.get_element_path(element_id)
+        elem_path = storage.element_location(element_id)
         if elem_path:
-            file_path = str(Path(project_path) / elem_path)
+            file_path = elem_path
     if not file_path:
         return {"error": "file_path or element_id required"}
     result = _asyncio.run(_git_diff_async(adapter, file_path))
@@ -364,6 +364,18 @@ def _summarize_runtime_sync(project_path: str, **kwargs: Any) -> dict:
     from src.mcp.runtime_tools import summarize_runtime
 
     return summarize_runtime(project_path, **kwargs)
+
+
+def _query_slowest_operations_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.runtime_tools import query_slowest_operations
+
+    return query_slowest_operations(project_path, **kwargs)
+
+
+def _query_overlap_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.runtime_tools import query_overlap
+
+    return query_overlap(project_path, **kwargs)
 
 
 def _run_transcript_get_sync(project_path: str, **kwargs: Any) -> dict:

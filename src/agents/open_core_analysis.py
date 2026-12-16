@@ -598,9 +598,235 @@ REENGINEER_PHASES: dict[str, str] = {
     "api": "one api_endpoint per API route group, linked to its module.",
     "ui": "one screen per page or route under its section, linked to the "
     "endpoints and entities it uses.",
-    "behaviour": "one detailed scenario per user-facing flow under a high level "
-    "scenario, with its steps in order, linked to screens and endpoints.",
+    "behaviour": (
+        "one detailed_scenario per user-facing flow, registration/verification "
+        "gate, and product mode under a high_level_scenario, modelling not only "
+        "the main path but also rules, variants, and automatic behaviours using "
+        "end-to-end tests as evidence, with its steps in order linked to screens "
+        "and endpoints, and each detailed_scenario linked directly to the screens "
+        "and endpoints its steps use."
+    ),
 }
+
+
+def _rel_allows(
+    methodology: Any, source_aspect: str, rel_type: str, target_aspect: str
+) -> bool:
+    if methodology is None:
+        return False
+    from src.config.methodology import get_aspect, get_relationship_type
+
+    aspect_def = get_aspect(methodology, source_aspect)
+    rt_def = (
+        next(
+            (rt for rt in aspect_def.relationship_types if rt.name == rel_type),
+            None,
+        )
+        if aspect_def
+        else None
+    )
+    if rt_def is None:
+        rt_def = get_relationship_type(methodology, rel_type)
+    if rt_def is None:
+        return False
+    if rt_def.source_aspects and source_aspect not in rt_def.source_aspects:
+        return False
+    if rt_def.target_aspects and target_aspect not in rt_def.target_aspects:
+        return False
+    return True
+
+
+def _format_behaviour_evidence(scenario_evidence: dict[str, Any]) -> list[str]:
+    """Format model_user_scenarios output as prompt guidance for the behaviour phase."""
+    lines: list[str] = []
+    scenarios = scenario_evidence.get("scenarios") or []
+    if scenarios:
+        lines.append(
+            "User-facing flows, gates, modes and rules found in code and tests:"
+        )
+        for sc in scenarios:
+            name = sc.get("name") or ""
+            kind = sc.get("kind") or "flow"
+            parts = [f"- {name} ({kind})"]
+            screens = sc.get("screens") or []
+            if screens:
+                parts.append(f"screens: {', '.join(screens)}")
+            ops = sc.get("operations") or []
+            if ops:
+                parts.append(f"endpoints: {', '.join(ops)}")
+            variants = [
+                v.get("name", "")
+                for v in (sc.get("alternative_flows") or [])
+                if isinstance(v, dict) and v.get("name")
+            ]
+            if variants:
+                parts.append(f"rules/variants: {'; '.join(variants)}")
+            autos = [
+                a.get("action", "")
+                for a in (sc.get("automatic_behaviours") or [])
+                if isinstance(a, dict) and a.get("action")
+            ]
+            if autos:
+                parts.append(f"automatic: {'; '.join(autos)}")
+            e2e_refs = sc.get("e2e_tests") or []
+            if e2e_refs:
+                parts.append(f"e2e evidence: {', '.join(e2e_refs)}")
+            lines.append(" | ".join(parts))
+    e2e = scenario_evidence.get("e2e_tests") or {}
+    total = int(e2e.get("total") or 0)
+    covered = int(e2e.get("covered") or 0)
+    share = float(e2e.get("share") or 0.0)
+    if total > 0:
+        lines.append(
+            f"End-to-end test evidence: {covered}/{total} ({share:.0%}) covered by discovered scenarios."
+        )
+        covered_files = e2e.get("covered_files") or []
+        if covered_files:
+            lines.append(f"Covered e2e test files: {', '.join(covered_files)}")
+        uncovered_files = e2e.get("uncovered_files") or []
+        if uncovered_files:
+            lines.append(f"Uncovered e2e test files: {', '.join(uncovered_files)}")
+    lines.append(
+        "Link each detailed_scenario directly to the screens (interacts_with) "
+        "and API endpoints (implements from api_endpoint to detailed_scenario) "
+        "its steps use, in addition to step links."
+    )
+    return lines
+
+
+@implements("COM-3064", "COM-3064.link_detailed_scenario_targets")
+def link_detailed_scenario_targets(
+    storage: Any,
+    methodology: Any = None,
+) -> dict[str, Any]:
+    """Link each detailed_scenario directly to the screens and endpoints its steps use.
+
+    Preserves existing step links and adds any missing direct relationships
+    between a detailed_scenario and the screen / api_endpoint elements linked
+    to its child steps.
+    """
+    from src.storage.models import RelationshipEntry
+
+    all_elements = [storage.read_element(s.id) for s in storage.list_all()]
+    by_id = {el.id: el for el in all_elements}
+    screen_ids = {el.id for el in all_elements if el.element_type == "screen"}
+    endpoint_ids = {el.id for el in all_elements if el.element_type == "api_endpoint"}
+    step_ids = {el.id for el in all_elements if el.element_type == "step"}
+
+    adj: dict[str, set[str]] = {el.id: set() for el in all_elements}
+    for el in all_elements:
+        for entries in (el.relationships or {}).values():
+            for entry in entries:
+                target = (
+                    entry.target
+                    if hasattr(entry, "target")
+                    else (
+                        entry.get("target") if isinstance(entry, dict) else str(entry)
+                    )
+                )
+                if target in adj:
+                    adj[el.id].add(target)
+                    adj[target].add(el.id)
+
+    steps_by_scenario: dict[str, set[str]] = {}
+    for el in all_elements:
+        if el.element_type == "detailed_scenario":
+            steps = steps_by_scenario.setdefault(el.id, set())
+            for child_id in el.children or ():
+                if child_id in step_ids:
+                    steps.add(child_id)
+            for entry in (el.relationships or {}).get("refines", []):
+                target = entry.target if hasattr(entry, "target") else str(entry)
+                if target in step_ids:
+                    steps.add(target)
+    for el in all_elements:
+        if el.element_type != "step":
+            continue
+        if el.parent and el.parent in steps_by_scenario:
+            steps_by_scenario[el.parent].add(el.id)
+        for entry in (el.relationships or {}).get("refines", []):
+            target = entry.target if hasattr(entry, "target") else str(entry)
+            if target in steps_by_scenario:
+                steps_by_scenario[target].add(el.id)
+
+    linked: list[dict[str, str]] = []
+    scenarios_updated: list[str] = []
+    dirty_ids: set[str] = set()
+
+    for dsc_id in sorted(steps_by_scenario):
+        dsc = by_id[dsc_id]
+        used_screens: set[str] = set()
+        used_endpoints: set[str] = set()
+        for sid in steps_by_scenario[dsc_id]:
+            used_screens |= adj[sid] & screen_ids
+            used_endpoints |= adj[sid] & endpoint_ids
+
+        updated_this = False
+        for scr_id in sorted(used_screens):
+            if scr_id in adj[dsc_id]:
+                continue
+            dsc.relationships.setdefault("interacts_with", []).append(
+                RelationshipEntry(target=scr_id, role="uses screen via steps")
+            )
+            adj[dsc_id].add(scr_id)
+            adj[scr_id].add(dsc_id)
+            dirty_ids.add(dsc_id)
+            updated_this = True
+            linked.append(
+                {
+                    "source_id": dsc_id,
+                    "rel_type": "interacts_with",
+                    "target_id": scr_id,
+                    "scenario_id": dsc_id,
+                    "target_kind": "screen",
+                }
+            )
+
+        for ep_id in sorted(used_endpoints):
+            if ep_id in adj[dsc_id]:
+                continue
+            ep = by_id[ep_id]
+            if methodology is not None and _rel_allows(
+                methodology, dsc.aspect, "interacts_with", ep.aspect
+            ):
+                dsc.relationships.setdefault("interacts_with", []).append(
+                    RelationshipEntry(target=ep_id, role="calls endpoint via steps")
+                )
+                dirty_ids.add(dsc_id)
+                src_id, rel_type, dst_id = dsc_id, "interacts_with", ep_id
+            else:
+                ep.relationships.setdefault("implements", []).append(
+                    RelationshipEntry(
+                        target=dsc_id, role="endpoint used by scenario steps"
+                    )
+                )
+                dirty_ids.add(ep_id)
+                src_id, rel_type, dst_id = ep_id, "implements", dsc_id
+            adj[dsc_id].add(ep_id)
+            adj[ep_id].add(dsc_id)
+            updated_this = True
+            linked.append(
+                {
+                    "source_id": src_id,
+                    "rel_type": rel_type,
+                    "target_id": dst_id,
+                    "scenario_id": dsc_id,
+                    "target_kind": "api_endpoint",
+                }
+            )
+
+        if updated_this:
+            scenarios_updated.append(dsc_id)
+
+    for el_id in sorted(dirty_ids):
+        storage.write_element(by_id[el_id])
+
+    return {
+        "linked": linked,
+        "linked_count": len(linked),
+        "scenarios_checked": len(steps_by_scenario),
+        "scenarios_updated": scenarios_updated,
+    }
 
 
 @implements("COM-2781")
@@ -1516,6 +1742,9 @@ def apply_marker_consent(
     "COM-2967",
     "COM-2981",
     "COM-2994",
+    "COM-3064",
+    "COM-3066",
+    "COM-3067",
     "REQ-490",
     note="coverage, further passes; the same coverage shortfall is partial on both routes.; (index, orphans) now, and before a connectivity pass.; a connectivity pass is told the gaps to close.; unnamed source files passes name the largest unnamed files.",
 )
@@ -1627,6 +1856,14 @@ async def run_open_core_reengineer(
             linked=linked_ops,
         )
         requested = [p for p in REENGINEER_PHASES if p in phases]
+        scenario_evidence: dict[str, Any] | None = None
+        behaviour_note: list[str] = []
+        scenario_link_result: dict[str, Any] | None = None
+        if "behaviour" in requested:
+            from src.cli.commands_agents import model_user_scenarios
+
+            scenario_evidence = model_user_scenarios(code_dir)
+            behaviour_note = _format_behaviour_evidence(scenario_evidence)
         due = list(requested)
         failed = False
         passes = 0
@@ -1668,6 +1905,7 @@ async def run_open_core_reengineer(
                                 "A parent is the id of an existing element or the title of "
                                 "an element listed earlier in your answer.",
                                 "To add to an existing element, repeat its exact title.",
+                                *(behaviour_note if phase == "behaviour" else []),
                                 *short_note,
                                 *(f"--- {name}\n{text}" for name, text in batch),
                             ]
@@ -1705,6 +1943,19 @@ async def run_open_core_reengineer(
                     merged += applied["merged"]
                     linked_count += int(applied.get("linked", 0) or 0)
                     problems += [f"{where}: {f['message']}" for f in applied["failed"]]
+                if phase == "behaviour" and not failed:
+                    scenario_link_result = link_detailed_scenario_targets(
+                        storage, methodology
+                    )
+                    linked_count += scenario_link_result["linked_count"]
+                    if scenario_evidence is not None:
+                        e2e_info = scenario_evidence.get("e2e_tests") or {}
+                        e2e_total = int(e2e_info.get("total") or 0)
+                        e2e_covered = int(e2e_info.get("covered") or 0)
+                        e2e_share = float(e2e_info.get("share") or 0.0)
+                        report(
+                            f"e2e tests covered by scenarios: {e2e_covered}/{e2e_total} ({e2e_share:.0%})"
+                        )
                 report_reengineer_phase_progress(phase, "ended", len(written), report)
                 if failed:
                     break
@@ -1820,6 +2071,24 @@ async def run_open_core_reengineer(
         element_ids=list(dict.fromkeys([*written, *merged])),
         consent=add_markers,
     )
+    duplication_result: dict[str, Any] | None = None
+    if not failed:
+        from src.code_index.duplication import scan_duplications
+        from src.code_index.duplication_store import (
+            record_duplication_metrics,
+            upsert_duplication_findings,
+        )
+
+        dup_project = Path(project_path) if project_path else code_dir
+        dup_scan = scan_duplications(dup_project, storage, code_dir=code_dir)
+        dup_findings = upsert_duplication_findings(dup_project, dup_scan["groups"])
+        dup_snapshot = record_duplication_metrics(dup_project, dup_scan["summary"])
+        duplication_result = {
+            "groups": dup_scan["groups"],
+            "findings": dup_findings,
+            "summary": dup_scan["summary"],
+            "metrics_snapshot": dup_snapshot,
+        }
     per_aspect: dict[str, int] = {}
     for element_id in written:
         aspect_name = storage.read_element(element_id).aspect
@@ -1852,6 +2121,21 @@ async def run_open_core_reengineer(
         **({"quality_metrics": quality} if quality is not None else {}),
         **({"validation_errors": len(invalid)} if invalid else {}),
         "markers": marker_result,
+        **(
+            {"e2e_tests": scenario_evidence["e2e_tests"]}
+            if scenario_evidence is not None
+            else {}
+        ),
+        **(
+            {"scenario_links": scenario_link_result}
+            if scenario_link_result is not None
+            else {}
+        ),
+        **(
+            {"duplication": duplication_result}
+            if duplication_result is not None
+            else {}
+        ),
     }
 
 
