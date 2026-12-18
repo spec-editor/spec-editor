@@ -10,7 +10,10 @@ not; other projects are untouched.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,22 +25,100 @@ import click
 
 from src.tracing import implements, implements_module
 
-implements_module("COM-2129", "COM-2130", "COM-2271")
+implements_module("COM-2129", "COM-2130", "COM-2271", "COM-3098")
 
 
-SKILL_TEXT = """\
----
-name: spec-editor
-description: Work with the spec-editor project model through its MCP server (specEditor).
----
+SKILLS_DIR = Path(".agents") / "skills"
+_LEGACY_SKILL_DIR = Path(".claude") / "skills" / "spec-editor"
+_MANAGED_HASH_RE = re.compile(
+    r"^<!-- spec-editor-managed: sha256=([0-9a-f]{64}) -->\n",
+    re.MULTILINE,
+)
 
-# spec-editor
+WORKFLOW_SKILLS: dict[str, tuple[str, str]] = {
+    "spec-editor-read-context": (
+        "Read the requirements, components, and acceptance criteria for a file or task before changing code.",
+        """\
+# Read Requirements and Criteria Before Changing Code
 
-Read and change the project's requirements model only through the `specEditor` MCP tools
-(`search_elements`, `read_element`, `find_related`, `write_element`, ...). Search before you
-create, and keep element ids in the code that implements them.
-"""
-_SKILL_PATH = Path(".claude") / "skills" / "spec-editor" / "SKILL.md"
+Before editing any file or starting a task, inspect the governing specification elements through the `specEditor` MCP server:
+
+1. Call `search_elements` with keywords from the task or file path, and `code_bindings` to find elements already bound to the files you plan to touch.
+2. Call `read_element` with `deep=true` on each matching element and `element_attributes` to read its `acceptance` criteria and `code_contract`.
+3. Call `find_related` and `impact_report` to see dependent requirements, constraints, and downstream elements affected by the change.
+4. Keep every implemented element ID marked in code (`@implements("<ID>")`, `implements_module("<ID>")`, `data-spec-id="<ID>"`, or `// @implements <ID>`).
+""",
+    ),
+    "spec-editor-write-source": (
+        "File a SRC-* source element for a new need, change request, or bug report in the spec-editor project model.",
+        """\
+# File a Source for a New Need or Bug
+
+Record a new requirement, feature request, or bug report in the project model through the `specEditor` MCP server:
+
+1. Search first with `search_elements` and `list_aspect` (`aspect_name="sources"`) to avoid duplicating an existing source.
+2. Create the source element with `write_element` in the `sources` aspect, preserving the original request wording and adding a concise title.
+3. Read the created element back with `read_element` and link it to affected components or requirements using `add_relationship` (or `find_related` to inspect existing links).
+4. If the request is ambiguous, call `request_clarification` with concrete options.
+""",
+    ),
+    "spec-editor-check-change": (
+        "Check a code change against the acceptance criteria and traceability of every touched spec element.",
+        """\
+# Check a Change Against Touched Elements' Criteria
+
+After modifying code, verify that the change satisfies every touched element's criteria and traceability rules:
+
+1. Run `impact_report` (or inspect changed `@implements` markers with `code_bindings`) to list all elements touched by your change.
+2. Read each touched element's criteria with `read_element` and `element_attributes`, and run the acceptance commands declared on those elements.
+3. Call `verify_implements`, `verify_traceability`, and `run_validate` (or run `spec-editor validate`) to confirm markers, links, and model integrity.
+4. Report any failing criterion or unresolved traceability finding with its element ID and command output.
+""",
+    ),
+    "spec-editor-show-unproved": (
+        "Show what acceptance criteria, code bindings, or verification checks are still unproved for an element.",
+        """\
+# Show What Is Still Unproved for an Element
+
+Inspect an element to identify missing proof, unverified acceptance criteria, or broken bindings:
+
+1. Call `read_element` with `deep=true` and `element_attributes` for the target element ID to list its acceptance criteria, status, and tags.
+2. Call `code_bindings` and `coverage_divergence` to check whether the element has resolvable implementation and test bindings.
+3. Call `prerequisites_get`, `verify_implements`, `verify_traceability`, and `run_validate` to find open dependencies, missing markers, or validation findings.
+4. Summarize every criterion, prerequisite, or binding that still lacks passing verification.
+""",
+    ),
+}
+
+
+def _render_workflow_skill(name: str, description: str, body: str) -> str:
+    """Render a managed workflow SKILL.md with YAML frontmatter and a content digest."""
+    frontmatter = f"---\nname: {name}\ndescription: {description}\n---\n"
+    canonical = frontmatter + "\n" + body
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"{frontmatter}<!-- spec-editor-managed: sha256={digest} -->\n\n{body}"
+
+
+def _is_user_edited_skill(text: str) -> bool:
+    """True when an existing SKILL.md was edited by the user rather than written by spec-editor."""
+    match = _MANAGED_HASH_RE.search(text)
+    if match is None:
+        return True
+    stripped = _MANAGED_HASH_RE.sub("", text, count=1)
+    digest = hashlib.sha256(stripped.encode("utf-8")).hexdigest()
+    return digest != match.group(1)
+
+
+def _remove_empty_dirs(path: Path, stop_at: Path) -> None:
+    """Remove empty directories walking upward from ``path`` without crossing ``stop_at``."""
+    cur = path
+    stop = stop_at.resolve()
+    while cur.resolve() != stop and cur.exists():
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
 
 
 def _key(project: Path) -> str:
@@ -85,15 +166,96 @@ def _addresses(project: Path) -> dict[str, str]:
     }
 
 
-def _install_skill(project: Path, dry_run: bool) -> str:
-    target = project / _SKILL_PATH
-    if target.is_file() and target.read_text(encoding="utf-8") == SKILL_TEXT:
-        return "unchanged"
-    if dry_run:
-        return "would write"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(SKILL_TEXT, encoding="utf-8")
-    return "written"
+@implements("COM-2129")
+def _install_skills(
+    project: Path, dry_run: bool, clients: list[str] | None = None
+) -> dict[str, Any]:
+    """Install workflow skills in ``.agents/skills/`` and link detected assistants."""
+    from src.cli.mcp_clients import CLIENTS
+
+    detected = (
+        [n for n, c in CLIENTS.items() if c.detected()]
+        if clients is None
+        else list(clients)
+    )
+    skills_root = project / SKILLS_DIR
+    skills_status: dict[str, str] = {}
+    kept_edited: list[str] = []
+
+    for name, (description, body) in WORKFLOW_SKILLS.items():
+        target = skills_root / name / "SKILL.md"
+        rendered = _render_workflow_skill(name, description, body)
+        if target.is_file():
+            current = target.read_text(encoding="utf-8")
+            if current == rendered:
+                skills_status[name] = "unchanged"
+            elif _is_user_edited_skill(current):
+                skills_status[name] = "kept (edited)"
+                kept_edited.append(str(target.relative_to(project)))
+            else:
+                if dry_run:
+                    skills_status[name] = "would refresh"
+                else:
+                    target.write_text(rendered, encoding="utf-8")
+                    skills_status[name] = "refreshed"
+        else:
+            if dry_run:
+                skills_status[name] = "would write"
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(rendered, encoding="utf-8")
+                skills_status[name] = "written"
+
+    legacy_status: str | None = None
+    legacy_dir = project / _LEGACY_SKILL_DIR
+    legacy_file = legacy_dir / "SKILL.md"
+    if legacy_file.is_file():
+        if dry_run:
+            legacy_status = "would remove"
+        else:
+            legacy_file.unlink()
+            _remove_empty_dirs(legacy_dir, project)
+            legacy_status = "removed"
+
+    links_status: dict[str, str] = {}
+    seen_dirs: set[Path] = set()
+    for client_name in detected:
+        client = CLIENTS.get(client_name)
+        if client is None:
+            continue
+        link_dir = client.skills_path(project)
+        if link_dir is None or link_dir in seen_dirs:
+            continue
+        seen_dirs.add(link_dir)
+        for name in WORKFLOW_SKILLS:
+            link_path = link_dir / name
+            rel_link = str(link_path.relative_to(project))
+            target_dir = skills_root / name
+            rel_target = Path(os.path.relpath(target_dir, link_dir))
+            if link_path.is_symlink():
+                if Path(os.readlink(link_path)) == rel_target:
+                    links_status[rel_link] = "unchanged"
+                elif dry_run:
+                    links_status[rel_link] = "would link"
+                else:
+                    link_path.unlink()
+                    link_path.symlink_to(rel_target)
+                    links_status[rel_link] = "linked"
+            elif link_path.exists():
+                links_status[rel_link] = "kept (existing)"
+            elif dry_run:
+                links_status[rel_link] = "would link"
+            else:
+                link_dir.mkdir(parents=True, exist_ok=True)
+                link_path.symlink_to(rel_target)
+                links_status[rel_link] = "linked"
+
+    return {
+        "skills": skills_status,
+        "links": links_status,
+        "kept_edited": kept_edited,
+        "legacy_removed": legacy_status,
+    }
 
 
 @implements("COM-2881")
@@ -142,9 +304,9 @@ def _recorded_ports(project: Path) -> dict[str, int] | None:
     return None
 
 
-@implements("COM-600")
+@implements("COM-600", "COM-2129")
 def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
-    """Register agent clients, install the skill, start the services and print their addresses."""
+    """Register agent clients, install workflow skills, start services and print addresses."""
     from src.cli.mcp_clients import CLIENTS
     from src.cli.mcp_install import install
 
@@ -153,7 +315,7 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     report["clients"] = {
         name: status for name, _f, status in install(project, names, dry_run=dry_run)
     }
-    report["skill"] = _install_skill(project, dry_run)
+    report["skills"] = _install_skills(project, dry_run, clients=names)
     procs = _processes(project)
     services: dict[str, str] = {}
     if dry_run:
@@ -192,7 +354,32 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     report["services"] = services
     for name, status in report["clients"].items():
         click.echo(f"client {name}: {status}")
-    click.echo(f"skill: {report['skill']}")
+    skill_report = report["skills"]
+    changed_skills = {
+        k: v for k, v in skill_report["skills"].items() if v != "unchanged"
+    }
+    changed_links = {
+        k: v for k, v in skill_report["links"].items() if v != "unchanged"
+    }
+    if (
+        not changed_skills
+        and not changed_links
+        and not skill_report["kept_edited"]
+        and not skill_report["legacy_removed"]
+    ):
+        click.echo("skills: unchanged")
+    else:
+        for name, status in changed_skills.items():
+            if status != "kept (edited)":
+                click.echo(f"skill {name}: {status}")
+        for rel_path in skill_report["kept_edited"]:
+            click.echo(f"skill {rel_path}: kept (edited)")
+        if skill_report["legacy_removed"]:
+            click.echo(
+                f"skill {_LEGACY_SKILL_DIR / 'SKILL.md'}: {skill_report['legacy_removed']}"
+            )
+        for rel_link, status in changed_links.items():
+            click.echo(f"skill link {rel_link}: {status}")
     for kind, state in services.items():
         click.echo(f"{kind}: {state}")
     click.echo(f"MCP: {report['addresses']['mcp']}")
@@ -305,11 +492,57 @@ def _terminate(processes: list[Any]) -> None:
     raise click.ClickException(f"still running after SIGKILL: pid {pids}")
 
 
-@implements("COM-2130")
+@implements("COM-3098")
+def remove_workflow_skills(project: Path, dry_run: bool) -> dict[str, Any]:
+    """Remove only installed spec-editor workflow skills and assistant links."""
+    from src.cli.mcp_clients import CLIENTS
+
+    skills_root = project / SKILLS_DIR
+    removed_links: dict[str, str] = {}
+    removed_skills: dict[str, str] = {}
+    action = "would remove" if dry_run else "removed"
+
+    seen_dirs: set[Path] = set()
+    for client in CLIENTS.values():
+        link_dir = client.skills_path(project)
+        if link_dir is None or link_dir in seen_dirs:
+            continue
+        seen_dirs.add(link_dir)
+        for name in WORKFLOW_SKILLS:
+            link_path = link_dir / name
+            if not link_path.is_symlink():
+                continue
+            expected_target = (skills_root / name).resolve()
+            actual_target = (link_path.parent / os.readlink(link_path)).resolve()
+            if actual_target != expected_target:
+                continue
+            rel_link = str(link_path.relative_to(project))
+            if not dry_run:
+                link_path.unlink()
+            removed_links[rel_link] = action
+        if not dry_run and link_dir.is_dir():
+            _remove_empty_dirs(link_dir, project)
+
+    for name in WORKFLOW_SKILLS:
+        skill_dir = skills_root / name
+        if not skill_dir.is_dir() or skill_dir.is_symlink():
+            continue
+        if not dry_run:
+            shutil.rmtree(skill_dir)
+        removed_skills[name] = action
+
+    if not dry_run and skills_root.is_dir():
+        _remove_empty_dirs(skills_root, project)
+
+    return {"skills": removed_skills, "links": removed_links}
+
+
+@implements("COM-2130", "COM-3098")
 def stop_services(project: Path, cut: bool, dry_run: bool) -> None:
     """Stop the loop, then every web UI and MCP server process of this project.
 
     The loop stops by the stop of COM-774 (graceful, ``--cut`` interrupts runs).
+    Also removes installed spec-editor workflow skills and assistant links (COM-3098).
 
     """
     from src.cli.commands_agents import _call
@@ -340,6 +573,11 @@ def stop_services(project: Path, cut: bool, dry_run: bool) -> None:
         late = _discover(project)
         targets |= {(kind, proc.pid) for kind, proc, _ in late}
         _terminate([proc for _, proc, _ in late])
+    removed = remove_workflow_skills(project, dry_run)
+    for name, status in removed["skills"].items():
+        click.echo(f"skill {name}: {status}")
+    for rel_link, status in removed["links"].items():
+        click.echo(f"skill link {rel_link}: {status}")
     verb = "would stop" if dry_run else "stopped"
     for kind, pid in sorted(targets):
         click.echo(f"{kind}: {verb} (pid {pid})")

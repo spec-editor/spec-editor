@@ -13,7 +13,7 @@ from src.cli.commands import cli
 from src.cli.mcp_clients import CLIENTS
 from src.tracing import implements_module, verifies
 
-implements_module("COM-2129", "COM-2130")
+implements_module("COM-2129", "COM-2130", "COM-3098")
 pytestmark = pytest.mark.usefixtures("usable_model_pool")
 
 
@@ -61,19 +61,27 @@ def test_up_starts_installs_and_prints_addresses(env):
     r = invoke("agents", "start", "--services", "-p", str(proj))
     assert r.exit_code == 0, r.output
     assert spawned == ["mcp", "ui"]
-    assert (proj / ud._SKILL_PATH).read_text() == ud.SKILL_TEXT
+    for name in ud.WORKFLOW_SKILLS:
+        skill_file = proj / ud.SKILLS_DIR / name / "SKILL.md"
+        assert skill_file.is_file()
+    assert not (proj / ".claude" / "skills" / "spec-editor" / "SKILL.md").exists()
     assert "http://127.0.0.1:1/mcp" in r.output and "http://127.0.0.1:2" in r.output
 
 
 def test_up_is_idempotent(env):
     proj, spawned, store = env
     invoke("agents", "start", "--services", "-p", str(proj))
-    mtime = (proj / ud._SKILL_PATH).stat().st_mtime_ns
+    mtimes = {
+        name: (proj / ud.SKILLS_DIR / name / "SKILL.md").stat().st_mtime_ns
+        for name in ud.WORKFLOW_SKILLS
+    }
     r = invoke("agents", "start", "--services", "-p", str(proj))
     assert r.exit_code == 0, r.output
     assert spawned == ["mcp", "ui"]
     assert "running" in r.output
-    assert (proj / ud._SKILL_PATH).stat().st_mtime_ns == mtime
+    assert "skills: unchanged" in r.output
+    for name, mtime in mtimes.items():
+        assert (proj / ud.SKILLS_DIR / name / "SKILL.md").stat().st_mtime_ns == mtime
 
 
 def test_up_dry_run_writes_and_starts_nothing(env):
@@ -81,7 +89,8 @@ def test_up_dry_run_writes_and_starts_nothing(env):
     r = invoke("agents", "start", "--services", "-p", str(proj), "--dry-run")
     assert r.exit_code == 0, r.output
     assert spawned == [] and store == {}
-    assert not (proj / ud._SKILL_PATH).exists()
+    assert not (proj / ud.SKILLS_DIR).exists()
+    assert "would write" in r.output
     assert "would start" in r.output
     for c in CLIENTS.values():
         assert not c.path(proj).exists()
@@ -375,3 +384,153 @@ def test_stop_services_loop_first(env, standin, tmp_path, monkeypatch):
         for server in servers:
             server.wait(timeout=10)
     assert len(calls) == 2
+
+
+@verifies("COM-2129")
+def test_workflow_skills_install_and_links(env, monkeypatch):
+    proj, _spawned, _store = env
+    monkeypatch.setattr(
+        "src.cli.mcp_clients.shutil.which",
+        lambda b: f"/usr/bin/{b}" if b in ("claude", "codex") else None,
+    )
+    legacy = proj / ".claude" / "skills" / "spec-editor" / "SKILL.md"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("---\nname: spec-editor\n---\nlegacy\n", encoding="utf-8")
+
+    r = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r.exit_code == 0, r.output
+
+    assert len(ud.WORKFLOW_SKILLS) == 4
+    assert not legacy.exists()
+    assert not legacy.parent.exists()
+
+    for name in ud.WORKFLOW_SKILLS:
+        assert name.startswith("spec-editor-")
+        skill_file = proj / ".agents" / "skills" / name / "SKILL.md"
+        assert skill_file.is_file()
+        text = skill_file.read_text(encoding="utf-8")
+        assert text.startswith("---\n")
+        assert f"name: {name}\n" in text
+        assert "description:" in text
+        assert any(
+            tool in text
+            for tool in (
+                "search_elements",
+                "read_element",
+                "write_element",
+                "run_validate",
+                "code_bindings",
+                "impact_report",
+            )
+        )
+        claude_link = proj / ".claude" / "skills" / name
+        assert claude_link.is_symlink()
+        assert claude_link.resolve() == skill_file.parent.resolve()
+
+    assert not (proj / ".codex" / "skills").exists()
+
+    mtimes = {
+        name: (proj / ".agents" / "skills" / name / "SKILL.md").stat().st_mtime_ns
+        for name in ud.WORKFLOW_SKILLS
+    }
+    r2 = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r2.exit_code == 0, r2.output
+    assert "skills: unchanged" in r2.output
+    for name, mtime in mtimes.items():
+        assert (
+            proj / ".agents" / "skills" / name / "SKILL.md"
+        ).stat().st_mtime_ns == mtime
+
+
+@verifies("COM-2129")
+def test_workflow_skills_keep_user_edit_and_dry_run(env, monkeypatch):
+    proj, _spawned, _store = env
+    monkeypatch.setattr(
+        "src.cli.mcp_clients.shutil.which",
+        lambda b: f"/usr/bin/{b}" if b == "claude" else None,
+    )
+
+    dry = invoke("agents", "start", "--services", "-p", str(proj), "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    assert "would write" in dry.output
+    assert "would link" in dry.output
+    assert not (proj / ".agents" / "skills").exists()
+    assert not (proj / ".claude" / "skills").exists()
+
+    r1 = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r1.exit_code == 0, r1.output
+
+    edited_name = "spec-editor-read-context"
+    edited_file = proj / ".agents" / "skills" / edited_name / "SKILL.md"
+    user_text = (
+        "---\nname: spec-editor-read-context\ndescription: Custom\n---\n\nUser edit.\n"
+    )
+    edited_file.write_text(user_text, encoding="utf-8")
+
+    stale_name = "spec-editor-write-source"
+    stale_file = proj / ".agents" / "skills" / stale_name / "SKILL.md"
+    old_managed = ud._render_workflow_skill(
+        stale_name, "Old description", "Old body.\n"
+    )
+    stale_file.write_text(old_managed, encoding="utf-8")
+
+    dry2 = invoke("agents", "start", "--services", "-p", str(proj), "--dry-run")
+    assert dry2.exit_code == 0, dry2.output
+    assert f".agents/skills/{edited_name}/SKILL.md" in dry2.output
+    assert "would refresh" in dry2.output
+    assert edited_file.read_text(encoding="utf-8") == user_text
+    assert stale_file.read_text(encoding="utf-8") == old_managed
+
+    r2 = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r2.exit_code == 0, r2.output
+    assert f".agents/skills/{edited_name}/SKILL.md" in r2.output
+    assert "kept (edited)" in r2.output
+    assert edited_file.read_text(encoding="utf-8") == user_text
+
+    expected_desc, expected_body = ud.WORKFLOW_SKILLS[stale_name]
+    assert stale_file.read_text(encoding="utf-8") == ud._render_workflow_skill(
+        stale_name, expected_desc, expected_body
+    )
+
+
+@verifies("COM-3098")
+def test_workflow_skills_down_removes_only_installed(env, monkeypatch):
+    proj, _spawned, _store = env
+    killed = []
+    monkeypatch.setattr(ud.os, "kill", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(ud.os, "killpg", lambda pid, sig: killed.append(pid))
+    monkeypatch.setattr(
+        "src.cli.mcp_clients.shutil.which",
+        lambda b: f"/usr/bin/{b}" if b == "claude" else None,
+    )
+
+    r_up = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r_up.exit_code == 0, r_up.output
+
+    foreign_skill = proj / ".agents" / "skills" / "sample-foreign" / "SKILL.md"
+    foreign_skill.parent.mkdir(parents=True)
+    foreign_skill.write_text("foreign skill\n", encoding="utf-8")
+    foreign_claude_file = proj / ".claude" / "skills" / "sample-note.md"
+    foreign_claude_file.write_text("keep me\n", encoding="utf-8")
+    foreign_claude_link = proj / ".claude" / "skills" / "sample-foreign"
+    foreign_claude_link.symlink_to(
+        os.path.relpath(foreign_skill.parent, foreign_claude_link.parent)
+    )
+
+    dry = invoke("agents", "stop", "--services", "-p", str(proj), "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    assert "would remove" in dry.output
+    for name in ud.WORKFLOW_SKILLS:
+        assert (proj / ".agents" / "skills" / name / "SKILL.md").is_file()
+        assert (proj / ".claude" / "skills" / name).is_symlink()
+
+    r_down = invoke("agents", "stop", "--services", "-p", str(proj))
+    assert r_down.exit_code == 0, r_down.output
+    for name in ud.WORKFLOW_SKILLS:
+        assert not (proj / ".agents" / "skills" / name).exists()
+        assert not (proj / ".claude" / "skills" / name).exists()
+        assert not (proj / ".claude" / "skills" / name).is_symlink()
+
+    assert foreign_skill.read_text(encoding="utf-8") == "foreign skill\n"
+    assert foreign_claude_file.read_text(encoding="utf-8") == "keep me\n"
+    assert foreign_claude_link.is_symlink()

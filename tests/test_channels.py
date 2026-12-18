@@ -402,3 +402,129 @@ class TestProGating:
 
         should_load = not plugin.pro_required or tier != ProductTier.FREE
         assert should_load is True
+
+
+from src.tracing import verifies
+
+
+@verifies("COM-3096")
+def test_email_channel_pull_and_reply(tmp_path):
+    """Verify e-mail channel registration, incoming pull, reply push and correlation."""
+    import asyncio
+    import email
+    import email.policy
+    from email.message import EmailMessage
+
+    from src.channels import create_channel
+    from src.channels.backends.email_chat import (
+        EmailChatChannel,
+        pull_email_signals,
+        push_email_reply,
+    )
+    from src.channels.models import ChannelConfig, ChannelKind, LifecycleEvent
+
+    maildir = tmp_path / "maildir"
+    outbox = tmp_path / "outbox"
+    maildir.mkdir()
+
+    # 1. Incoming message addressed to project address with an attachment
+    incoming = EmailMessage()
+    incoming["From"] = "Alice Sender <alice@example.com>"
+    incoming["To"] = "inbox@project.example.com"
+    incoming["Subject"] = "Login timeout on Safari"
+    incoming["Date"] = "Wed, 16 Dec 2026 10:00:00 +0000"
+    incoming["Message-ID"] = "<orig-1@example.com>"
+    incoming.set_content("Safari users see a timeout after 30s on checkout.")
+    incoming.add_attachment(
+        b"png-bytes",
+        maintype="image",
+        subtype="png",
+        filename="safari_timeout.png",
+    )
+    (maildir / "01_incoming.eml").write_bytes(incoming.as_bytes())
+
+    # 2. Forwarded message from configured forwarding address
+    forwarded = EmailMessage()
+    forwarded["From"] = "Forwarder <team@example.com>"
+    forwarded["Reply-To"] = "customer@example.org"
+    forwarded["To"] = "inbox@project.example.com"
+    forwarded["Subject"] = "Fwd: Export CSV broken"
+    forwarded["Date"] = "Wed, 16 Dec 2026 10:05:00 +0000"
+    forwarded["Message-ID"] = "<fwd-2@example.com>"
+    forwarded["X-Forwarded-To"] = "inbox@project.example.com"
+    forwarded.set_content("Forwarding customer report: CSV export truncates rows.")
+    (maildir / "02_forwarded.eml").write_bytes(forwarded.as_bytes())
+
+    cfg = ChannelConfig(
+        type="email",
+        name="project-inbox",
+        kind=ChannelKind.CHAT,
+        config={
+            "project_address": "inbox@project.example.com",
+            "forwarding_addresses": ["team@example.com"],
+            "maildir": str(maildir),
+            "outbox_dir": str(outbox),
+        },
+    )
+    channel = create_channel(cfg, project_path=str(tmp_path))
+    assert isinstance(channel, EmailChatChannel)
+
+    items = asyncio.run(pull_email_signals(channel))
+    assert len(items) == 2
+
+    first, second = items
+    assert first.sender == "alice@example.com"
+    assert first.timestamp == "2026-12-16T10:00:00Z"
+    assert first.attachments == ["safari_timeout.png"]
+    assert first.raw["channel"] == "email:project-inbox"
+    assert "Login timeout on Safari" in first.raw["short_text"]
+    assert first.raw["signal"]["sender"] == "alice@example.com"
+    assert first.raw["signal"]["attachments"] == ["safari_timeout.png"]
+
+    assert second.sender == "customer@example.org"
+    assert second.raw["forwarded"] is True
+
+    # Pull is idempotent
+    assert asyncio.run(channel.pull()) == []
+
+    # 3. Correlate signal id and push owner question back to sender
+    channel.correlate_signal("SRC-9001", first)
+    question_evt = LifecycleEvent(
+        event_type="owner_question",
+        element_id="SRC-9001",
+        element_title="Login timeout on Safari",
+        message="Which Safari version reproduced this?",
+        severity="info",
+    )
+    assert asyncio.run(push_email_reply(channel, question_evt)) is True
+
+    sent_files = list(outbox.glob("*.eml"))
+    assert len(sent_files) == 1
+    sent_msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(
+        sent_files[0].read_bytes()
+    )
+    assert sent_msg["To"] == "alice@example.com"
+    assert sent_msg["In-Reply-To"] == "<orig-1@example.com>"
+    assert "[SRC-9001]" in sent_msg["Subject"]
+    assert "Which Safari version reproduced this?" in sent_msg.get_content()
+
+    # 4. Sender replies to the outbound question -> correlated back to SRC-9001
+    sender_reply = EmailMessage()
+    sender_reply["From"] = "alice@example.com"
+    sender_reply["To"] = "inbox@project.example.com"
+    sender_reply["Subject"] = f"Re: {sent_msg['Subject']}"
+    sender_reply["Date"] = "Wed, 16 Dec 2026 10:15:00 +0000"
+    sender_reply["Message-ID"] = "<reply-3@example.com>"
+    sender_reply["In-Reply-To"] = sent_msg["Message-ID"]
+    sender_reply["References"] = f"<orig-1@example.com> {sent_msg['Message-ID']}"
+    sender_reply.set_content("Safari 18.2 on macOS.")
+    (maildir / "03_reply.eml").write_bytes(sender_reply.as_bytes())
+
+    replies = asyncio.run(channel.pull())
+    assert len(replies) == 1
+    reply_item = replies[0]
+    assert reply_item.sender == "alice@example.com"
+    assert reply_item.thread_id == "SRC-9001"
+    assert reply_item.raw["correlated_signal_id"] == "SRC-9001"
+    assert reply_item.raw["is_reply"] is True
+    assert "Safari 18.2" in reply_item.text

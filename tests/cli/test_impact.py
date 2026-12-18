@@ -6,6 +6,9 @@ import json
 import subprocess
 from pathlib import Path
 
+from click.testing import CliRunner
+
+from src.cli.commands import cli
 from src.code_index.impact import impact_report
 from src.mcp.server_constants import _READ_ONLY_TOOLS, _READ_TOOLS
 from src.mcp.server_handler import MCPHandler, impact_report_tool
@@ -253,3 +256,147 @@ def test_impact_report_invalid_ref_returns_error(tmp_path: Path):
     report = impact_report(project, since="nonexistent-ref-xyz")
     assert "error" in report
     assert "nonexistent-ref-xyz" in report["error"]
+
+
+@verifies("COM-2973", "COM-2973.impact_report", "COM-2973.impact_cmd")
+def test_impact_code_changed_element_unchanged(tmp_path: Path):
+    """Changing a marked function and committing reports 'code changed, element unchanged'."""
+    project = _init_fixture_repo(tmp_path)
+
+    (project / "src" / "marked.py").write_text(
+        "from src.tracing import implements\n\n"
+        "@implements('COM-001')\n"
+        "def run_marked() -> int:\n"
+        "    return 99\n",
+        encoding="utf-8",
+    )
+    _git(project, "add", ".")
+    _git(project, "commit", "-m", "change marked function only")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert result.exit_code == 0, result.output
+    assert "COM-001" in result.output
+    assert "code changed, element unchanged" in result.output
+    assert "WARNING" in result.output
+
+    json_result = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1", "--json"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert json_result.exit_code == 0, json_result.output
+    payload = json.loads(json_result.output)
+    assert payload["unchanged"] == ["COM-001"]
+    assert payload["updated"] == []
+
+
+@verifies("COM-2973", "COM-2973.impact_report", "COM-2973.impact_cmd")
+def test_impact_element_updated_in_same_commit(tmp_path: Path):
+    """Changing the marked function and its element in the same commit lists it as updated."""
+    project = _init_fixture_repo(tmp_path)
+
+    (project / "src" / "marked.py").write_text(
+        "from src.tracing import implements\n\n"
+        "@implements('COM-001')\n"
+        "def run_marked() -> int:\n"
+        "    return 42\n",
+        encoding="utf-8",
+    )
+    (project / "aspects" / "modules" / "COM-001.md").write_text(
+        "---\n"
+        "id: COM-001\n"
+        "type: component\n"
+        "title: Marked Component\n"
+        "status: reviewed\n"
+        "---\n\n"
+        "Updated marked description in same commit.\n",
+        encoding="utf-8",
+    )
+    _git(project, "add", ".")
+    _git(project, "commit", "-m", "change marked function and COM-001")
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert result.exit_code == 0, result.output
+    assert "COM-001" in result.output
+    assert "updated" in result.output.lower()
+    assert "WARNING" not in result.output
+    assert "code changed, element unchanged" not in result.output
+
+    # Even with --fail-on-unchanged, an updated element does not fail.
+    strict_result = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1", "--fail-on-unchanged"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert strict_result.exit_code == 0, strict_result.output
+
+
+@verifies("COM-2973", "COM-2973.impact_report", "COM-2973.impact_cmd")
+def test_impact_warn_default_and_fail_flag(tmp_path: Path):
+    """Maps markers, anchors, and code locations; warns (exit 0) by default, fails with fail flag, and wires pre-commit & CI template."""
+    project = _init_fixture_repo(tmp_path)
+
+    (project / "src" / "marked.py").write_text(
+        "from src.tracing import implements\n\n"
+        "@implements('COM-001')\n"
+        "def run_marked() -> int:\n"
+        "    return 5\n",
+        encoding="utf-8",
+    )
+    (project / "src" / "anchored.py").write_text(
+        "def compute_total(x: int) -> int:\n    return x + 5\n",
+        encoding="utf-8",
+    )
+    (project / "src" / "located.py").write_text(
+        "VALUE = 50\n",
+        encoding="utf-8",
+    )
+    _git(project, "add", ".")
+    _git(project, "commit", "-m", "change code across marker, symbol, and code_location")
+
+    runner = CliRunner()
+    warn_res = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert warn_res.exit_code == 0, warn_res.output
+    for eid in ("COM-001", "COM-002", "COM-003"):
+        assert eid in warn_res.output
+    assert "COM-004" not in warn_res.output
+    assert "code changed, element unchanged" in warn_res.output
+
+    fail_res = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1", "--fail-on-unchanged"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert fail_res.exit_code != 0, fail_res.output
+    assert "COM-001" in fail_res.output
+
+    strict_res = runner.invoke(
+        cli,
+        ["impact", "-p", str(project), "--since", "HEAD~1", "--strict"],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert strict_res.exit_code != 0, strict_res.output
+
+    # Verify pre-commit hook sample and CI template invoke spec-editor impact in warning mode
+    repo_root = Path(__file__).resolve().parents[2]
+    pre_commit = (repo_root / ".pre-commit-hook.sample").read_text(encoding="utf-8")
+    assert "spec-editor impact" in pre_commit
+    assert "--fail-on-unchanged" in pre_commit
+
+    ci_template = (repo_root / "docs" / "ci-template.yml").read_text(encoding="utf-8")
+    assert "spec-editor impact" in ci_template
+    assert "--fail-on-unchanged" in ci_template

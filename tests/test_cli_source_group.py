@@ -360,3 +360,146 @@ def test_import_detects_format(tmp_path):
     assert imported.exit_code == 0, imported.output
     metrics = shared_storage(tmp_path).list_aspect("metrics")
     assert [m.title for m in metrics] == ["availability"]
+
+
+@verifies("COM-3105", "COM-3105.import_openspec_cli")
+def test_source_import_openspec_cli_json_and_dry_run(tmp_path, monkeypatch):
+    """Verify --format openspec folder input, summary output, --json and --dry-run."""
+    from types import SimpleNamespace
+
+    from src.cli import commands_ingest
+
+    project = tmp_path / "project"
+    (project / "aspects").mkdir(parents=True)
+    openspec_dir = tmp_path / "openspec"
+    (openspec_dir / "specs" / "auth").mkdir(parents=True)
+    (openspec_dir / "specs" / "auth" / "spec.md").write_text(
+        "## Purpose\nAuth\n", encoding="utf-8"
+    )
+    not_a_dir = tmp_path / "plain.txt"
+    not_a_dir.write_text("hello\n", encoding="utf-8")
+
+    calls: list[tuple[object, bool]] = []
+
+    def _fake_import_openspec(_storage, target_dir, *, dry_run=False):
+        calls.append((target_dir, dry_run))
+        return SimpleNamespace(
+            capabilities_read=2,
+            requirements_read=5,
+            scenarios_read=8,
+            created=["REQ-001", "REQ-002"],
+            updated=["REQ-003"],
+            left_alone=["REQ-004", "REQ-005"],
+            disappeared=["REQ-006"],
+            change_sources=["SRC-010"],
+            skipped=[
+                {
+                    "item": "openspec/specs/empty/spec.md",
+                    "reason": "no requirements found",
+                }
+            ],
+        )
+
+    monkeypatch.setattr(commands_ingest, "_run_import_openspec", _fake_import_openspec)
+
+    runner = CliRunner()
+    p = str(project)
+    before = _tree(project)
+
+    dry_text = runner.invoke(
+        cli,
+        ["source", "import", "-p", p, "--format", "openspec", str(openspec_dir), "--dry-run"],
+    )
+    assert dry_text.exit_code == 0, dry_text.output
+    assert "Dry run" in dry_text.output
+    assert "2 capabilities, 5 requirements, 8 scenarios" in dry_text.output
+    assert "2 created, 1 updated, 2 left alone" in dry_text.output
+    assert "disappeared: 1 (REQ-006)" in dry_text.output
+    assert "pending change sources: 1 (SRC-010)" in dry_text.output
+    assert "openspec/specs/empty/spec.md: no requirements found" in dry_text.output
+    assert _tree(project) == before
+
+    dry_json = runner.invoke(
+        cli,
+        [
+            "source",
+            "import",
+            "-p",
+            p,
+            "--format",
+            "openspec",
+            str(openspec_dir),
+            "--dry-run",
+            "--json",
+        ],
+    )
+    assert dry_json.exit_code == 0, dry_json.output
+    dry_payload = _last_json(dry_json)
+    assert dry_payload["ok"] is True
+    assert dry_payload["format"] == "openspec"
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["capabilities_read"] == 2
+    assert dry_payload["requirements_read"] == 5
+    assert dry_payload["scenarios_read"] == 8
+    assert dry_payload["created"] == ["REQ-001", "REQ-002"]
+    assert dry_payload["updated"] == ["REQ-003"]
+    assert dry_payload["left_alone"] == ["REQ-004", "REQ-005"]
+    assert dry_payload["disappeared"] == ["REQ-006"]
+    assert dry_payload["change_sources"] == ["SRC-010"]
+    assert dry_payload["skipped"] == [
+        {
+            "item": "openspec/specs/empty/spec.md",
+            "reason": "no requirements found",
+        }
+    ]
+    assert dry_payload["counts"] == {
+        "capabilities_read": 2,
+        "requirements_read": 5,
+        "scenarios_read": 8,
+        "created": 2,
+        "updated": 1,
+        "left_alone": 2,
+        "disappeared": 1,
+        "change_sources": 1,
+        "skipped": 1,
+    }
+    assert "2 capabilities, 5 requirements, 8 scenarios" in dry_payload["output"]
+    assert _tree(project) == before
+
+    real_json = runner.invoke(
+        cli,
+        [
+            "source",
+            "import",
+            "-p",
+            p,
+            "--format",
+            "openspec",
+            str(openspec_dir),
+            "--json",
+        ],
+    )
+    assert real_json.exit_code == 0, real_json.output
+    real_payload = _last_json(real_json)
+    assert real_payload["ok"] is True
+    assert real_payload["dry_run"] is False
+    assert real_payload["counts"] == dry_payload["counts"]
+    assert calls == [
+        (openspec_dir.resolve(), True),
+        (openspec_dir.resolve(), True),
+        (openspec_dir.resolve(), False),
+    ]
+
+    wrong_file = runner.invoke(
+        cli,
+        ["source", "import", "-p", p, "--format", "openspec", str(not_a_dir)],
+    )
+    assert wrong_file.exit_code != 0
+    assert "not a directory" in wrong_file.output
+
+    wrong_dir = runner.invoke(
+        cli,
+        ["source", "import", "-p", p, "--format", "openslo", str(openspec_dir)],
+    )
+    assert wrong_dir.exit_code != 0
+    assert "is a directory" in wrong_dir.output

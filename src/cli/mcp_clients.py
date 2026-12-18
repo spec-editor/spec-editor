@@ -24,7 +24,7 @@ import yaml
 
 from src.tracing import implements, implements_module
 
-implements_module("COM-1321", "COM-1322", "COM-1325", "COM-2983")
+implements_module("COM-1321", "COM-1322", "COM-1325", "COM-2129", "COM-2983")
 
 
 SERVER_NAME = "spec-editor"
@@ -46,6 +46,9 @@ class Client:
     )
     instruction_file: str | None = (
         None  # project-relative coding-agent instruction file (COM-2983)
+    )
+    skills_dir: str | None = (
+        None  # project-relative skills folder when assistant does not read .agents/skills (COM-2129)
     )
 
     def entry(self, project: Path, url: str | None) -> dict[str, Any]:
@@ -107,6 +110,11 @@ class Client:
         """Project-local coding-agent instruction file for this client, or None."""
         return project / self.instruction_file if self.instruction_file else None
 
+    @implements("COM-2129", silent=True)
+    def skills_path(self, project: Path) -> Path | None:
+        """Project-local skills directory when this assistant needs a link to .agents/skills."""
+        return project / self.skills_dir if self.skills_dir else None
+
     def detected(self) -> bool:
         if self.binary and shutil.which(self.binary):
             return True
@@ -154,6 +162,7 @@ CLIENTS: dict[str, Client] = {
             mandatory=True,
             binary="claude",
             instruction_file="CLAUDE.md",
+            skills_dir=".claude/skills",
         ),
         Client(
             "claude-desktop",
@@ -185,6 +194,7 @@ CLIENTS: dict[str, Client] = {
             mandatory=True,
             binary="gemini",
             instruction_file="GEMINI.md",
+            skills_dir=".gemini/skills",
         ),
         Client(
             "cursor",
@@ -195,6 +205,7 @@ CLIENTS: dict[str, Client] = {
             http="url",
             binary="cursor",
             instruction_file="AGENTS.md",
+            skills_dir=".cursor/skills",
         ),
         Client(
             "vscode",
@@ -206,6 +217,7 @@ CLIENTS: dict[str, Client] = {
             http="url",
             binary="code",
             instruction_file=".github/copilot-instructions.md",
+            skills_dir=".github/skills",
         ),
         Client(
             "windsurf",
@@ -216,6 +228,7 @@ CLIENTS: dict[str, Client] = {
             http="serverUrl",
             home_dir=lambda: _home() / ".codeium/windsurf",
             instruction_file="AGENTS.md",
+            skills_dir=".windsurf/skills",
         ),
         Client(
             "zed",
@@ -245,6 +258,7 @@ CLIENTS: dict[str, Client] = {
             lambda p: p / ".junie/mcp/mcp.json",
             home_dir=lambda: _home() / ".junie",
             instruction_file=".junie/guidelines.md",
+            skills_dir=".junie/skills",
         ),
         Client(
             "antigravity",

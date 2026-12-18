@@ -1270,11 +1270,7 @@ def _parse_source_ref(ref: str) -> tuple[str, int | None]:
     return cleaned, None
 
 
-def _strip_dot_slash(raw: str) -> str:
-    cleaned = str(raw or "").strip().replace("\\", "/")
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
+from src.code_index.impact import _normalize_rel_path as _strip_dot_slash  # noqa: E402
 
 
 def _python_symbol_entries(text: str) -> list[tuple[int, int, str, list[str]]]:

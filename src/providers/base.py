@@ -215,6 +215,17 @@ class LLMProvider(ABC):
         """
         return None
 
+    @implements("COM-3123", "COM-3123.fork_provider_session")
+    def fork_provider_session(self, session_id: str) -> bool:
+        """Prepare the next call as a non-mutating fork of ``session_id``.
+
+        Returns ``True`` when the provider supports non-mutating session
+        forking and armed the next call; ``False`` (the default) when the
+        provider lacks session fork or resume support so callers fall back
+        cleanly to a fresh cold session.
+        """
+        return False
+
     def close_session(self) -> None:
         """Stop keeping the session; later calls are stateless again."""
         return None

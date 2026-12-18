@@ -61,6 +61,10 @@ implements_module(
     "COM-2451",
     "COM-2985",
     "COM-2993",
+    "COM-3115",
+    "COM-3115.launch_se_server_control_contour",
+    "COM-3118",
+    "COM-3118.launch_se_loop_execution_contour",
 )
 
 
@@ -740,6 +744,12 @@ def _dry_run_agents_start(
 )
 @_path_option
 @_all_option
+@click.option(
+    "--backend",
+    type=click.Choice(["python", "se-server", "se-loop", "rust"], case_sensitive=False),
+    default=None,
+    help="Contour backend (python, se-server, se-loop, or rust; overrides local.yaml)",
+)
 @json_output_option
 @implements(
     "DSC-037",
@@ -748,6 +758,10 @@ def _dry_run_agents_start(
     "COM-2271",
     "COM-600",
     "COM-2730",
+    "COM-3115",
+    "COM-3115.launch_se_server_control_contour",
+    "COM-3118",
+    "COM-3118.launch_se_loop_execution_contour",
     note="reject before starting services or the control contour.",
 )
 def agents_start(
@@ -758,6 +772,7 @@ def agents_start(
     dry_run: bool,
     path: str,
     all_projects: bool,
+    backend: str | None = None,
 ) -> dict[str, Any] | None:
     """Idempotently start the execution contour and the workers.
 
@@ -814,7 +829,7 @@ def agents_start(
     if all_projects:
         for proj in _paths(path, True):
             agents_start.callback(  # type: ignore[misc]
-                role, False, False, None, False, proj, False
+                role, False, False, None, False, proj, False, backend=backend
             )
         return None
     from src.tracing import bind_from_args_or_env
@@ -837,6 +852,12 @@ def agents_start(
             return None
         _finish(_call("worker_start", path, role=role))
         return None
+    control_backend = (
+        None if (backend and backend.lower() == "se-loop") else backend
+    )
+    loop_backend = (
+        None if (backend and backend.lower() == "se-server") else backend
+    )
     if blocked:
         from src.agents.registry import AgentRegistry
 
@@ -846,16 +867,22 @@ def agents_start(
             if name not in blocked
         ]
         if unblocked:
-            _ensure_mcp_ready(project)
+            _ensure_mcp_ready(project, backend=control_backend)
         for name in unblocked:
             _finish(_call("worker_start", path, role=name))
         return None
-    control = _ensure_mcp_ready(project)
-    _finish({**_call("worker_start", path), "control_contour": control})
+    control = _ensure_mcp_ready(project, backend=control_backend)
+    worker_res = (
+        _call("worker_start", path)
+        if loop_backend is None
+        else _call("worker_start", path, backend=loop_backend)
+    )
+    _finish({**worker_res, "control_contour": control})
     return None
 
 
-def _ensure_mcp_ready(project: Path) -> str:
+@implements("COM-3115", "COM-3115.launch_se_server_control_contour")
+def _ensure_mcp_ready(project: Path, *, backend: str | None = None) -> str:
     """Ensure the project's MCP control contour is up and answering /capabilities."""
     from src.mcp.control_contour import (
         control_port,
@@ -863,7 +890,15 @@ def _ensure_mcp_ready(project: Path) -> str:
         wait_for_control_contour,
     )
 
-    control = ensure_control_contour(project)
+    try:
+        control = (
+            ensure_control_contour(project)
+            if backend is None
+            else ensure_control_contour(project, backend=backend)
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        _finish({"status": "error", "message": str(exc)})
+        raise AssertionError("unreachable")  # _finish exits on error
     if control == "port_busy":
         _finish(
             {

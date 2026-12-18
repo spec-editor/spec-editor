@@ -14,9 +14,11 @@ Usage::
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
-from src.channels.models import LifecycleEvent
+from src.channels.models import ChannelConfig, LifecycleEvent
+from src.tracing import implements
 
 # ──────────────────────────────────────────────────────────────────
 # Routing decision
@@ -274,3 +276,107 @@ class ChannelRouter:
             return response.content.strip() or base
         except Exception:
             return base  # fallback to rule-based on LLM error
+
+    @implements("COM-3095")
+    def route_sender_question(
+        self,
+        *,
+        signal_id: str,
+        channel: str,
+        sender: str,
+        question: str,
+        metadata: dict[str, Any] | None = None,
+        channels_config: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Send an owner clarifying question back through the signal's own channel.
+
+        Matches the channel instance by full ``channel_id`` (``type:name``),
+        ``type``, or ``name`` so the question is routed only to the channel the
+        signal arrived from, carrying sender/thread correlation metadata so the
+        reply returns through that same channel.
+        """
+        import asyncio
+
+        from src.channels import create_channel
+        from src.channels.plugin import ChannelPlugin
+
+        now_iso = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        extra_meta = dict(metadata or {})
+        event_meta: dict[str, Any] = {
+            "signal_id": signal_id,
+            "channel": channel,
+            "reply_channel": channel,
+            "sender": sender,
+            "recipient": sender,
+            **extra_meta,
+        }
+        event = LifecycleEvent(
+            event_type="incoming_sender_question",
+            element_id=signal_id,
+            element_title=str(extra_meta.get("title") or signal_id),
+            message=question,
+            severity="info",
+            metadata=event_meta,
+            timestamp=now_iso,
+        )
+
+        configs = (
+            list(channels_config)
+            if channels_config is not None
+            else ChannelPlugin._load_channel_configs(self._project_path)
+        )
+        normalized = channel.strip().lower()
+        matched_cfg: dict[str, Any] | None = None
+        matched_channel_id = channel
+
+        for raw in configs:
+            if not raw.get("enabled", True):
+                continue
+            ctype = str(raw.get("type", "")).strip()
+            cname = str(raw.get("name", "")).strip()
+            cid = f"{ctype}:{cname}" if cname else ctype
+            candidates = {c.lower() for c in (cid, ctype, cname) if c}
+            if normalized and normalized in candidates:
+                matched_cfg = raw
+                matched_channel_id = cid
+                break
+
+        if matched_cfg is None:
+            return {
+                "sent": False,
+                "channel": channel,
+                "sender": sender,
+                "reason": "channel_not_configured",
+                "event": event.model_dump(),
+            }
+
+        cfg = ChannelConfig(**matched_cfg)
+        backend = create_channel(cfg, project_path=self._project_path)
+        if backend is None:
+            return {
+                "sent": False,
+                "channel": matched_channel_id,
+                "sender": sender,
+                "reason": "channel_disabled",
+                "event": event.model_dump(),
+            }
+
+        async def _push() -> bool:
+            return bool(await backend.push(event))
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            delivered = asyncio.run(_push())
+        else:
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                delivered = pool.submit(asyncio.run, _push()).result()
+
+        return {
+            "sent": bool(delivered),
+            "channel": matched_channel_id,
+            "sender": sender,
+            "event": event.model_dump(),
+        }

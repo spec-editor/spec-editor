@@ -33,6 +33,7 @@ TOP_LEVEL_COMMANDS = {
     "element",
     "export",
     "gate",
+    "impact",
     "init",
     "license",
     "log",

@@ -606,12 +606,194 @@ def source_add(
         _analyze_content(storage, extractor, diff_engine, source_name, content)
 
 
+def _run_import_openspec(
+    storage: FilesystemStorage, openspec_dir: Path, *, dry_run: bool = False
+) -> Any:
+    from src.ingestion.openspec_import import import_openspec
+
+    return import_openspec(storage, openspec_dir, dry_run=dry_run)
+
+
+def _report_attr(report: Any, names: tuple[str, ...], default: Any) -> Any:
+    if isinstance(report, dict):
+        for name in names:
+            if name in report and report[name] is not None:
+                return report[name]
+        return default
+    for name in names:
+        value = getattr(report, name, None)
+        if value is not None:
+            return value
+    return default
+
+
+def _report_count(report: Any, names: tuple[str, ...]) -> int:
+    value = _report_attr(report, names, 0)
+    if isinstance(value, (list, tuple, set)):
+        return len(value)
+    return int(value)
+
+
+def _report_list_and_count(report: Any, names: tuple[str, ...]) -> tuple[list[str], int]:
+    value = _report_attr(report, names, [])
+    if isinstance(value, (list, tuple, set)):
+        items = [str(item) for item in value]
+        return items, len(items)
+    if isinstance(value, int):
+        return [], value
+    return [], 0
+
+
+def _normalize_skipped(raw: Any) -> list[dict[str, str]]:
+    if not raw:
+        return []
+    result: list[dict[str, str]] = []
+    for entry in raw:
+        if isinstance(entry, dict):
+            item = str(
+                entry.get("item")
+                or entry.get("path")
+                or entry.get("name")
+                or ""
+            )
+            reason = str(entry.get("reason") or "")
+            result.append({"item": item, "reason": reason})
+        elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            result.append({"item": str(entry[0]), "reason": str(entry[1])})
+        elif hasattr(entry, "reason"):
+            item = str(
+                getattr(entry, "item", None)
+                or getattr(entry, "path", None)
+                or getattr(entry, "name", None)
+                or ""
+            )
+            result.append({"item": item, "reason": str(entry.reason)})
+        else:
+            result.append({"item": str(entry), "reason": ""})
+    return result
+
+
+def _normalize_openspec_report(report: Any, *, dry_run: bool) -> dict[str, Any]:
+    capabilities_read = _report_count(report, ("capabilities_read", "capabilities"))
+    requirements_read = _report_count(report, ("requirements_read", "requirements"))
+    scenarios_read = _report_count(report, ("scenarios_read", "scenarios"))
+
+    created_names = ("would_create", "created") if dry_run else ("created", "would_create")
+    created_items, created_count = _report_list_and_count(report, created_names)
+    if dry_run and created_count == 0:
+        created_items, created_count = _report_list_and_count(report, ("created",))
+
+    updated_items, updated_count = _report_list_and_count(
+        report, ("updated", "would_update")
+    )
+    left_alone_items, left_alone_count = _report_list_and_count(
+        report, ("left_alone", "unchanged")
+    )
+    disappeared_items, disappeared_count = _report_list_and_count(
+        report, ("disappeared", "disappeared_requirements", "removed")
+    )
+    change_source_items, change_sources_count = _report_list_and_count(
+        report, ("change_sources", "changes_imported", "pending_changes", "changes")
+    )
+    skipped_items = _normalize_skipped(
+        _report_attr(report, ("skipped", "skipped_items"), [])
+    )
+
+    return {
+        "format": "openspec",
+        "dry_run": dry_run,
+        "capabilities_read": capabilities_read,
+        "requirements_read": requirements_read,
+        "scenarios_read": scenarios_read,
+        "created": created_items,
+        "updated": updated_items,
+        "left_alone": left_alone_items,
+        "disappeared": disappeared_items,
+        "change_sources": change_source_items,
+        "skipped": skipped_items,
+        "counts": {
+            "capabilities_read": capabilities_read,
+            "requirements_read": requirements_read,
+            "scenarios_read": scenarios_read,
+            "created": created_count,
+            "updated": updated_count,
+            "left_alone": left_alone_count,
+            "disappeared": disappeared_count,
+            "change_sources": change_sources_count,
+            "skipped": len(skipped_items),
+        },
+    }
+
+
+@implements("COM-3105", "COM-3105.import_openspec_cli")
+def import_openspec_cli(
+    storage: FilesystemStorage, openspec_dir: Path, *, dry_run: bool = False
+) -> dict[str, Any]:
+    """Import an OpenSpec folder, print a summary, and return a JSON-ready payload."""
+    try:
+        report = _run_import_openspec(storage, openspec_dir, dry_run=dry_run)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    payload = _normalize_openspec_report(report, dry_run=dry_run)
+    counts = payload["counts"]
+
+    if dry_run:
+        console.print(
+            f"[dim]Dry run — would import {openspec_dir} (OpenSpec).[/dim]",
+            soft_wrap=True,
+        )
+    else:
+        console.print(f"Imported {openspec_dir} (OpenSpec).", markup=False, soft_wrap=True)
+
+    console.print(
+        f"  read: {counts['capabilities_read']} capabilities, "
+        f"{counts['requirements_read']} requirements, "
+        f"{counts['scenarios_read']} scenarios",
+        markup=False,
+        soft_wrap=True,
+    )
+    console.print(
+        f"  elements: {counts['created']} created, "
+        f"{counts['updated']} updated, "
+        f"{counts['left_alone']} left alone",
+        markup=False,
+        soft_wrap=True,
+    )
+    disappeared_detail = (
+        f" ({', '.join(payload['disappeared'])})" if payload["disappeared"] else ""
+    )
+    console.print(
+        f"  disappeared: {counts['disappeared']}{disappeared_detail}",
+        markup=False,
+        soft_wrap=True,
+    )
+    changes_detail = (
+        f" ({', '.join(payload['change_sources'])})"
+        if payload["change_sources"]
+        else ""
+    )
+    console.print(
+        f"  pending change sources: {counts['change_sources']}{changes_detail}",
+        markup=False,
+        soft_wrap=True,
+    )
+    console.print(f"  skipped: {counts['skipped']}", markup=False, soft_wrap=True)
+    for entry in payload["skipped"]:
+        item = entry["item"]
+        reason = entry["reason"]
+        line = f"    - {item}: {reason}" if item and reason else f"    - {item or reason}"
+        console.print(line, markup=False, soft_wrap=True)
+
+    return payload
+
+
 @source_group.command(name="import")
 @click.option(
     "--format",
     "fmt",
-    type=click.Choice(["openslo"]),
-    help="Source file format (default: detected from the file)",
+    type=click.Choice(["openslo", "openspec"]),
+    help="Source format (default: detected from the input path)",
 )
 @click.option(
     "--path",
@@ -621,37 +803,53 @@ def source_add(
     type=click.Path(exists=True),
     help="Project path (default: current directory)",
 )
-@click.argument("openslo_file", type=click.Path(exists=True, dir_okay=False))
+@click.argument("source_path", type=click.Path(exists=True))
 @click.option(
     "--dry-run", is_flag=True, help="Show what would be imported without writing"
 )
 @implements("COM-562", "COM-598")
+@implements("COM-3105")
 @json_output_option
 def source_import(
-    path: str, fmt: str | None, openslo_file: str, dry_run: bool = False
-) -> None:
-    """Import an OpenSLO description as `metrics` aspect elements.
+    path: str, fmt: str | None, source_path: str, dry_run: bool = False
+) -> dict[str, Any] | None:
+    """Import an OpenSLO file or an OpenSpec folder into the project model.
 
-    Re-running with the same file updates the elements it previously
-    created instead of duplicating them; manually-created metrics elements
-    are left untouched.
+    Re-running updates elements previously created by the importer instead of
+    duplicating them; manually-created elements are left untouched.
 
     \b
     spec-editor source import -p . slo.yaml
     spec-editor source import -p . slo.yaml --dry-run
+    spec-editor source import -p . --format openspec ./openspec
+    spec-editor source import -p . --format openspec ./openspec --dry-run --json
     """
     from src.ingestion.openslo_import import import_openslo
 
     project_path = Path(path).resolve()
     storage = shared_storage(project_path)
+    resolved_source = Path(source_path).resolve()
+
+    if fmt == "openspec" or (fmt is None and resolved_source.is_dir()):
+        if not resolved_source.is_dir():
+            raise click.ClickException(
+                f"{source_path} is not a directory; openspec import requires a folder"
+            )
+        return import_openspec_cli(storage, resolved_source, dry_run=dry_run)
+
+    if resolved_source.is_dir():
+        raise click.ClickException(
+            f"{source_path} is a directory; openslo import requires a file"
+        )
+
     try:
-        report = import_openslo(storage, Path(openslo_file).resolve(), dry_run=dry_run)
+        report = import_openslo(storage, resolved_source, dry_run=dry_run)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
 
     if dry_run:
         console.print(
-            f"[dim]Dry run — would import {openslo_file} into the metrics aspect.[/dim]"
+            f"[dim]Dry run — would import {source_path} into the metrics aspect.[/dim]"
         )
         for title in report.would_create:
             console.print(f"  would create {title}", markup=False, soft_wrap=True)
@@ -659,7 +857,7 @@ def source_import(
             console.print(f"  would update {gid}")
         if not report.would_create and not report.updated:
             console.print("[dim]No SLOs found in file[/dim]")
-        return
+        return None
 
     for gid in report.created:
         console.print(f"[green]  ✓ created {gid}[/green]")
@@ -667,6 +865,7 @@ def source_import(
         console.print(f"[cyan]  ↻ updated {gid}[/cyan]")
     if not report.created and not report.updated:
         console.print("[dim]No SLOs found in file[/dim]")
+    return None
 
 
 @source_group.command(name="sync")

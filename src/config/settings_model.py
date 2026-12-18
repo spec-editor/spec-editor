@@ -30,7 +30,11 @@ from src.config.layered_settings import (
 from src.tracing import implements_module
 
 implements_module(
-    "COM-2552", "COM-2552.read_setting_origin", "COM-2552.apply_setting", "REQ-158"
+    "COM-2552",
+    "COM-2552.read_setting_origin",
+    "COM-2552.apply_setting",
+    "COM-3111",
+    "REQ-158",
 )
 
 
@@ -72,7 +76,17 @@ PROVIDERS = (
     "ollama",
 )
 #: Display order of the groups of the Settings sub-menu.
-GROUPS = ("ports", "models", "slots", "promotion", "gates", "accounts", "mcp")
+GROUPS = (
+    "ports",
+    "models",
+    "slots",
+    "promotion",
+    "gates",
+    "storage",
+    "accounts",
+    "mcp",
+)
+ARCHIVE_RETENTION_MONTHS_SETTING = "journal.archive.retention_months"
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
@@ -143,6 +157,20 @@ def _name(value: Any) -> str:
     return value.strip()
 
 
+def _optional_positive_int(value: Any) -> int | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise SettingRefusedError(f"{value!r} is not a whole number of months")
+    try:
+        months = int(value)
+    except (TypeError, ValueError):
+        raise SettingRefusedError(f"{value!r} is not a whole number of months") from None
+    if months < 1:
+        raise SettingRefusedError("retention months must be at least 1")
+    return months
+
+
 _FIXED = {
     s.path: s
     for s in (
@@ -153,6 +181,12 @@ _FIXED = {
             "promotion",
             10.0,
             _positive_number,
+        ),
+        SettingSpec(
+            ARCHIVE_RETENTION_MONTHS_SETTING,
+            "storage",
+            None,
+            _optional_positive_int,
         ),
     )
 }
@@ -298,6 +332,7 @@ def _journal(project_path: str | Path, path: str, old: Any, new: Any) -> None:
 
 
 __all__ = [
+    "ARCHIVE_RETENTION_MONTHS_SETTING",
     "GATES",
     "GROUPS",
     "PROVIDERS",

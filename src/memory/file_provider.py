@@ -73,11 +73,7 @@ def _serialize_entries(entries: list[str]) -> str:
     return f"\n{_DELIM}\n".join(entry.strip("\n") for entry in entries)
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f"{path.name}.tmp{os.getpid()}")
-    tmp_path.write_text(text, encoding="utf-8")
-    os.replace(tmp_path, path)
+from src.utils.fs import atomic_write_text as _atomic_write  # noqa: E402
 
 
 def _hash16(text: str) -> str:

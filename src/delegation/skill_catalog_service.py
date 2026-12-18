@@ -177,19 +177,7 @@ def _distinct_skills(values: Iterable[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _distinct_tools(values: Iterable[str]) -> tuple[str, ...]:
-    """Tool names as written, stripped, blanks dropped, duplicates collapsed.
-
-    Tools are not canonicalised the way skills are: ``Bash`` is the name of a
-    tool and ``bash`` is a different string, so a prohibition has to be written
-    the way the tool is.
-    """
-    seen: dict[str, None] = {}
-    for value in values:
-        stripped = value.strip()
-        if stripped:
-            seen.setdefault(stripped, None)
-    return tuple(seen)
+from src.delegation.role_spec import _distinct as _distinct_tools  # noqa: E402
 
 
 def _added(values: Sequence[str], name: str) -> tuple[str, ...]:

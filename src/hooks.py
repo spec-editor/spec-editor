@@ -167,6 +167,7 @@ class ServiceContext:
     transport: str
     writable: bool
     config: dict
+    engine_process: bool = False
 
 
 @runtime_checkable

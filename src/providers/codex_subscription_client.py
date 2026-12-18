@@ -108,14 +108,7 @@ def codex_home_dir(account_id: str) -> Path:
     return registry_home() / "codex" / account_id
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
+from src.utils.fs import pid_alive as _pid_alive  # noqa: E402
 
 
 @implements("COM-1467")
@@ -1228,19 +1221,7 @@ def _workspace_state(root: Path) -> dict[str, str]:
         return {}
 
 
-def git_workspace(root: Path) -> bool:
-    """Whether ``root`` is inside a git work tree, whose git tracking then
-    is the only changed-file detector."""
-    try:
-        probe = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
-            cwd=root,
-            capture_output=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return probe.returncode == 0 and probe.stdout.strip() == b"true"
+from src.providers.coding_limits import is_git_workspace as git_workspace  # noqa: E402
 
 
 def _fallback_state(root: Path) -> dict[str, str] | None:

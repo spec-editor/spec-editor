@@ -578,6 +578,7 @@ from src.cli import (
     commands_export,  # noqa: E402, F401
     commands_export_helpers,  # noqa: E402, F401
     commands_gate,  # noqa: E402, F401
+    commands_impact,  # noqa: E402, F401
     commands_ingest,  # noqa: E402, F401
     commands_init,  # noqa: E402, F401
     commands_license,  # noqa: E402, F401

@@ -61,6 +61,7 @@ COMMANDS: dict[str, CommandClass] = {
     "source": _public(G_SOURCES, "spec-editor source add --file FILE"),
     "export": _public(G_INTEGRATION, "spec-editor export -f html"),
     "diff": _public(G_INTEGRATION, "spec-editor diff --run RUN_ID"),
+    "impact": _public(G_INTEGRATION, "spec-editor impact --since HEAD~1"),
     "mcp": _public(G_INTEGRATION, "spec-editor mcp"),
     **dict.fromkeys(
         (

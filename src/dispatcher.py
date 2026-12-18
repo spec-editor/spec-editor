@@ -30,6 +30,7 @@ from src.tracing import implements, implements_module
 implements_module(
     "COM-1273",
     "COM-342",
+    "COM-3109",
     note="func:`supervise_project_processes` starts a missing engine or; never a second engine of the same project: a start is made only",
 )
 
@@ -113,7 +114,15 @@ def project_env(
     env = {
         k: v
         for k, v in (base or {}).items()
-        if k in ("PATH", "HOME", "LANG", "PYTHONPATH", "SPEC_EDITOR_HOME")
+        if k
+        in (
+            "PATH",
+            "HOME",
+            "LANG",
+            "PYTHONPATH",
+            "SPEC_EDITOR_HOME",
+            "SPEC_EDITOR_LOOP_STATE_DIR",
+        )
     }
     env.update(
         SPEC_EDITOR_PROJECT=str(project_path),
@@ -125,7 +134,46 @@ def project_env(
     return env
 
 
-@implements("COM-1273")
+def _supervise_kind(d: Dispatcher, kind: str, *, reason: str = "missing") -> bool:
+    """Supervise one process ``kind``: adopt if alive, restart with back-off if dead."""
+    pid = d.ops.alive(kind)
+    if pid is not None:
+        d.adopted[kind] = pid
+        d.failures.pop(kind, None)
+        d.retry_at.pop(kind, None)
+        return False
+    why = reason
+    if kind in d.adopted:
+        why = "died"
+        d.emit(DIED_KINDS[kind], {"key": d.project, "pid": d.adopted.pop(kind)})
+    now = d.clock()
+    if now < d.retry_at.get(kind, 0.0):
+        return False
+    failures = d.failures.get(kind, 0)
+    d.retry_at[kind] = (
+        now + min(BACKOFF_BASE_SECONDS * 2**failures, BACKOFF_MAX_SECONDS)
+        if failures
+        else now
+    )
+    d.failures[kind] = failures + 1
+    pid = d.ops.start(kind)
+    d.adopted[kind] = pid
+    d.emit(RESTARTED, {"key": d.project, "kind": kind, "reason": why, "pid": pid})
+    return True
+
+
+@implements("COM-3109", "COM-3109.supervise_engine_process")
+def supervise_engine_process(d: Dispatcher, *, reason: str = "missing") -> bool:
+    """Supervise a project's separate engine process independently of the MCP request server.
+
+    Adopts a running engine process, records ``project/engine-died`` if a previously
+    tracked engine exited, and restarts it with back-off (``project/restarted``)
+    without touching the MCP server or execution loop. Returns ``True`` when started.
+    """
+    return _supervise_kind(d, "engine", reason=reason)
+
+
+@implements("COM-1273", "COM-3109")
 def supervise_project_processes(d: Dispatcher, *, reason: str = "missing") -> list[str]:
     """One supervision pass: adopt what runs, start what does not. Returns restarted kinds.
 
@@ -133,31 +181,10 @@ def supervise_project_processes(d: Dispatcher, *, reason: str = "missing") -> li
     process is started again within 30 s.
     """
     started: list[str] = []
-    for kind in ("engine", "loop"):
-        pid = d.ops.alive(kind)
-        if pid is not None:
-            d.adopted[kind] = pid
-            d.failures.pop(kind, None)
-            d.retry_at.pop(kind, None)
-            continue
-        why = reason
-        if kind in d.adopted:
-            why = "died"
-            d.emit(DIED_KINDS[kind], {"key": d.project, "pid": d.adopted.pop(kind)})
-        now = d.clock()
-        if now < d.retry_at.get(kind, 0.0):
-            continue
-        failures = d.failures.get(kind, 0)
-        d.retry_at[kind] = (
-            now + min(BACKOFF_BASE_SECONDS * 2**failures, BACKOFF_MAX_SECONDS)
-            if failures
-            else now
-        )
-        d.failures[kind] = failures + 1
-        pid = d.ops.start(kind)
-        d.adopted[kind] = pid
-        d.emit(RESTARTED, {"key": d.project, "kind": kind, "reason": why, "pid": pid})
-        started.append(kind)
+    if supervise_engine_process(d, reason=reason):
+        started.append("engine")
+    if _supervise_kind(d, "loop", reason=reason):
+        started.append("loop")
     return started
 
 

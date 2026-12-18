@@ -44,6 +44,7 @@ M_SETTINGS_GROUPS = {
     "slots": "Slots per role",
     "promotion": "Promotion interval",
     "gates": "Gate modes",
+    "storage": "Storage and archive retention",
     "accounts": "Accounts per provider",
     "mcp": "MCP setup per provider",
 }

@@ -23,6 +23,7 @@ from src.llm.gateway import LlmGateway
 from src.providers import account
 from src.providers.base import LLMProvider, LLMResponse, Message, MessageRole
 from src.providers.claude_code_provider import ClaudeCodeProvider
+from src.tracing import verifies
 
 _FAKE_CLAUDE_SCRIPT = textwrap.dedent(
     """\
@@ -199,6 +200,57 @@ class TestProviderSession:
         assert "--no-session-persistence" in _args(fake_claude, 2)
         assert _cwd(fake_claude, 2) != str(session_dir)
 
+    @verifies("COM-3123")
+    async def test_a_forked_turn_passes_fork_session_and_is_spent_by_one_call(
+        self, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provider = ClaudeCodeProvider(model="sonnet", timeout_s=15)
+        provider.open_session()
+        await provider.complete(_first_turn())
+        source_id = provider.session_id
+        assert source_id == "sess-abc"
+
+        monkeypatch.setenv("FAKE_CLAUDE_SESSION_ID", "sess-fork-1")
+        assert provider.fork_provider_session(source_id) is True
+        await provider.complete(_follow_up())
+
+        fork_args = _args(fake_claude, 2)
+        assert _flag_value(fork_args, "--resume") == "sess-abc"
+        assert "--fork-session" in fork_args
+        assert "--no-session-persistence" not in fork_args
+        assert _stdin(fake_claude, 2) == "User: 1 violation must be fixed: X"
+        assert provider.session_id == "sess-fork-1"
+
+        # Fork flag is spent by the one call.
+        await provider.complete(_first_turn())
+        third_args = _args(fake_claude, 3)
+        assert "--resume" not in third_args
+        assert "--fork-session" not in third_args
+        provider.close_session()
+
+    @verifies("COM-3123")
+    async def test_resume_after_fork_clears_fork_flag(
+        self, fake_claude: Path
+    ) -> None:
+        provider = ClaudeCodeProvider(model="sonnet", timeout_s=15)
+        provider.open_session()
+        await provider.complete(_first_turn())
+
+        assert provider.fork_provider_session(provider.session_id) is True
+        provider.resume_session(provider.session_id)
+        await provider.complete(_follow_up())
+
+        args = _args(fake_claude, 2)
+        assert _flag_value(args, "--resume") == "sess-abc"
+        assert "--fork-session" not in args
+        provider.close_session()
+
+    @verifies("COM-3123")
+    def test_unsupported_provider_reports_fork_unsupported(self) -> None:
+        provider = _SessionlessProvider()
+        assert provider.fork_provider_session("sess-abc") is False
+        assert provider.session_id == ""
+
 
 class _SessionlessProvider(LLMProvider):
     async def complete(self, messages, tools=None, temperature=0.7, max_tokens=4096):
@@ -249,3 +301,71 @@ class TestGatewaySession:
             assert run.open_session() is False
             await run.complete(_first_turn())
             assert run.session_id == ""
+
+    @verifies("COM-3124")
+    async def test_fork_session_switches_role_prompt_and_records_metadata(
+        self, fake_claude: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        analyst_provider = ClaudeCodeProvider(model="sonnet", timeout_s=15)
+        planner_provider = ClaudeCodeProvider(model="sonnet", timeout_s=15)
+        gateway = LlmGateway(
+            lambda role: analyst_provider if role == "analyst" else planner_provider,
+            project_path=tmp_path,
+        )
+
+        with gateway.run("analyst", task_id="SRC-1") as analyst_run:
+            assert analyst_run.open_session() is True
+            await analyst_run.complete(_first_turn())
+            analyst_session_id = analyst_run.session_id
+
+        monkeypatch.setenv("FAKE_CLAUDE_SESSION_ID", "sess-fork-dc")
+        dc_messages = [
+            Message(role=MessageRole.SYSTEM, content="You are the delivery-coordinator."),
+            Message(role=MessageRole.USER, content="Draft the plan for COM-1."),
+        ]
+        with gateway.run("delivery-coordinator", task_id="COM-1") as dc_run:
+            await dc_run.complete(
+                dc_messages,
+                session_id=analyst_session_id,
+                fork_session=True,
+            )
+            forked_id = dc_run.session_id
+            log_path = dc_run.path
+
+        assert analyst_session_id == "sess-abc"
+        assert forked_id == "sess-fork-dc"
+        dc_args = _args(fake_claude, 2)
+        assert _flag_value(dc_args, "--resume") == "sess-abc"
+        assert "--fork-session" in dc_args
+        assert "You are the delivery-coordinator." in _flag_value(dc_args, "--system-prompt")
+        assert "You are the analyst." not in _flag_value(dc_args, "--system-prompt")
+        assert _stdin(fake_claude, 2) == "User: Draft the plan for COM-1."
+
+        lines = [json.loads(line) for line in log_path.read_text().splitlines()]
+        assert len(lines) == 1
+        assert lines[0]["session_forked"] is True
+        assert lines[0]["session_resumed"] is True
+        assert lines[0]["session_id"] == "sess-abc"
+        assert lines[0]["forked_session_id"] == "sess-fork-dc"
+        # Forked session cleaned up on run exit.
+        assert planner_provider.session_id == ""
+        assert not Path(_cwd(fake_claude, 2)).exists()
+
+    @verifies("COM-3124")
+    async def test_fork_session_falls_back_cold_on_unsupported_provider(
+        self, tmp_path: Path
+    ) -> None:
+        gateway = LlmGateway(lambda role: _SessionlessProvider(), project_path=tmp_path)
+
+        with gateway.run("delivery-coordinator", task_id="COM-1") as dc_run:
+            await dc_run.complete(
+                _first_turn(),
+                session_id="sess-abc",
+                fork_session=True,
+            )
+            log_path = dc_run.path
+
+        lines = [json.loads(line) for line in log_path.read_text().splitlines()]
+        assert len(lines) == 1
+        assert "session_forked" not in lines[0]
+        assert "session_resumed" not in lines[0]

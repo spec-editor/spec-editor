@@ -68,14 +68,7 @@ __all__ = [
 ]
 
 
-def _distinct(values: Iterable[str]) -> tuple[str, ...]:
-    """Strip the values, drop the blanks, keep the first of each duplicate."""
-    seen: dict[str, None] = {}
-    for value in values:
-        stripped = value.strip()
-        if stripped:
-            seen.setdefault(stripped, None)
-    return tuple(seen)
+from src.delegation.role_spec import _distinct  # noqa: E402
 
 
 @implements("COM-108")

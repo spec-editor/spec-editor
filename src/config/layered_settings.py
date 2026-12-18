@@ -94,6 +94,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "validation": {"flood_limit": 50},
     "feedback_widget": {"enabled": False, "location": "footer", "public_endpoint": ""},
+    "control_contour_backend": "python",
 }
 
 #: Keys of the host layer (machine facts of the installation).
@@ -147,6 +148,7 @@ PROJECT_KEYS = frozenset(
         "release_check",
         "release_check_interval_s",
         "feedback_widget",
+        "control_contour_backend",
     }
 )
 _LAYER_KEYS = {"host": MACHINE_KEYS, "project": PROJECT_KEYS, "user": PERSONAL_KEYS}
@@ -563,6 +565,42 @@ def storage_client_settings(
         else:
             out[key] = float(STORAGE_CLIENT_DEFAULTS[key])
     return out
+
+
+#: Selectable control contour backend (``"python"`` or ``"se-server"``).
+CONTROL_CONTOUR_BACKENDS: frozenset[str] = frozenset({"python", "se-server"})
+CONTROL_CONTOUR_BACKEND_DEFAULT: str = "python"
+CONTROL_CONTOUR_BACKEND_KEY: str = "control_contour_backend"
+CONTROL_CONTOUR_BACKEND_ENV: str = "SPEC_EDITOR_CONTROL_CONTOUR_BACKEND"
+
+
+@implements("COM-3116", "COM-3116.serve_capabilities_and_backend_config")
+def control_contour_backend(
+    project_path: str | Path | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    override: str | None = None,
+) -> str:
+    """Control contour backend: ``"python"`` (default) or ``"se-server"``.
+
+    Precedence: explicit ``override`` (e.g. CLI flag), then
+    ``SPEC_EDITOR_CONTROL_CONTOUR_BACKEND``, then ``control_contour_backend``
+    in ``local.yaml``, else ``"python"``.
+    """
+    environ = os.environ if env is None else env
+    local = (
+        _read_yaml(Path(project_path) / LOCAL_FILE) if project_path is not None else {}
+    )
+    for raw in (
+        override,
+        environ.get(CONTROL_CONTOUR_BACKEND_ENV),
+        local.get(CONTROL_CONTOUR_BACKEND_KEY),
+    ):
+        if isinstance(raw, str):
+            candidate = raw.strip().lower()
+            if candidate in CONTROL_CONTOUR_BACKENDS:
+                return candidate
+    return CONTROL_CONTOUR_BACKEND_DEFAULT
 
 
 def check_misplaced_settings(project_path: str | Path) -> list[dict[str, str]]:

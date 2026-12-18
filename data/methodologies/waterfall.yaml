@@ -742,8 +742,8 @@ aspects:
           # a local.yaml/keychain entry, never the secret itself.
           - name: transport
             type: string
-            values: [ssh, github-actions, gitlab-ci]
-            title: "Transport to the host: ssh (default), github-actions or gitlab-ci"
+            values: [ssh, github-actions, gitea-actions, gitlab-ci]
+            title: "Transport to the host: ssh (default), github-actions, gitea-actions or gitlab-ci"
             when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
           - name: repository
             type: string

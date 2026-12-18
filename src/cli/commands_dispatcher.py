@@ -24,7 +24,7 @@ from src.cli.commands_chatgpt import account_group
 from src.cli.options import json_output_option
 from src.tracing import implements, implements_module
 
-implements_module("COM-1273")
+implements_module("COM-1273", "COM-3109")
 
 
 console = Console()
@@ -78,12 +78,17 @@ WantedBy=default.target
 """
 
 
+@implements("COM-3109")
 def _process_ops(home: Path):
     from src.dispatcher import ProcessOps
     from src.mcp.control_contour import (
         control_port,
+        engine_process_pid,
         ensure_control_contour,
         served_project,
+        start_engine_process,
+        stop_control_contour,
+        stop_engine_process,
         supervisor_pid,
     )
 
@@ -91,6 +96,8 @@ def _process_ops(home: Path):
         from src.cli.commands_agents import _call
 
         if kind == "engine":
+            return engine_process_pid(home)
+        if kind == "mcp":
             serving = served_project(control_port(home)) == str(home.resolve())
             return supervisor_pid(home) or (1 if serving else None)
         status = _call("delivery_status", str(home))
@@ -105,6 +112,12 @@ def _process_ops(home: Path):
         from src.cli.commands_agents import _call
 
         if kind == "engine":
+            result = start_engine_process(home)
+            pid = result.get("pid")
+            return (
+                int(pid) if isinstance(pid, int) else (engine_process_pid(home) or 0)
+            )
+        if kind == "mcp":
             ensure_control_contour(home)
             return supervisor_pid(home) or 0
         _call("worker_start", str(home))
@@ -113,12 +126,19 @@ def _process_ops(home: Path):
     def stop(kind: str) -> None:
         from src.cli.commands_agents import _call
 
+        if kind == "engine":
+            stop_engine_process(home)
+            return
+        if kind == "mcp":
+            stop_control_contour(home)
+            return
         if kind == "loop":
             _call("worker_stop", str(home))
 
     return ProcessOps(alive=alive, start=start, stop=stop)
 
 
+@implements("COM-3109")
 def _registered_ops(key: str, record: dict):
     """Own-process-group, explicit-environment ops for one registered project (never signals others)."""
     import signal
@@ -126,10 +146,16 @@ def _registered_ops(key: str, record: dict):
 
     from src.config.project_registry import _load, _save, registry_home
     from src.dispatcher import ProcessOps, project_env, resolve_engine_url
+    from src.mcp.control_contour import (
+        control_port,
+        engine_process_pid,
+        register_engine_process,
+        unregister_engine_process,
+    )
 
     root, path = registry_home(), record["path"]
     cmds = {
-        "engine": ["-m", "src.main", "engine", "start", key],
+        "engine": ["-m", "src.mcp.engine_process", "-p", path, "--key", key],
         "loop": ["-m", "src.main", "agents", "start", "-p", path],
     }
 
@@ -138,13 +164,16 @@ def _registered_ops(key: str, record: dict):
 
     def alive(kind: str) -> int | None:
         pid = pids().get(kind)
-        if pid is None:
-            return None
-        try:
-            os.kill(int(pid), 0)
-        except (OSError, TypeError, ValueError):
-            return None
-        return int(pid)
+        if pid is not None:
+            try:
+                os.kill(int(pid), 0)
+            except (OSError, TypeError, ValueError):
+                pid = None
+            else:
+                return int(pid)
+        if kind == "engine":
+            return engine_process_pid(path)
+        return None
 
     @implements("COM-2789", note="retain the affected key in registry-write refusals.")
     def start(kind: str) -> int:
@@ -157,13 +186,33 @@ def _registered_ops(key: str, record: dict):
             if not commercial_plugin_present():  # agents step skipped, server/UI go on
                 console.print(PLUGIN_MISSING_NOTICE)
                 return 0
+        argv = (
+            [
+                "-m",
+                "src.main",
+                "mcp",
+                "-p",
+                path,
+                "--transport",
+                "http",
+                "--port",
+                str(record.get("port") or control_port(path)),
+                "--key",
+                key,
+                "--supervised",
+            ]
+            if kind == "mcp"
+            else cmds[kind]
+        )
         env = project_env(key, resolve_engine_url(path, record), path, dict(os.environ))
         proc = subprocess.Popen(
-            [sys.executable, *cmds[kind]], env=env, cwd=path, start_new_session=True
+            [sys.executable, *argv], env=env, cwd=path, start_new_session=True
         )
         wait = getattr(proc, "wait", None)
         if callable(wait):
             threading.Thread(target=wait, daemon=True).start()
+        if kind == "engine":
+            register_engine_process(path, proc.pid)
         projects = _load(root)
         projects[key].setdefault("processes", {})[kind] = proc.pid
         _save(root, projects, key=key)
@@ -172,7 +221,15 @@ def _registered_ops(key: str, record: dict):
     def stop(kind: str) -> None:
         pid = alive(kind)
         if pid:
-            os.killpg(pid, signal.SIGTERM)  # the project's own group only
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGTERM)  # the project's own group only
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            if kind == "engine":
+                unregister_engine_process(path, pid)
 
     return ProcessOps(alive=alive, start=start, stop=stop)
 

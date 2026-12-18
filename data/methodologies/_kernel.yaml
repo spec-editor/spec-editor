@@ -471,12 +471,12 @@ aspects:
             title: "Deployments, verifications and stands the host runs at once; one when not stated (REQ-488)"
             when_absent: "One concurrent slot (1), taken from the host's default single-stand fact"
           # @implements REQ-242 -- transport of a remote host: ssh (default),
-          # github-actions or gitlab-ci; no secret is stored here, the token
-          # comes from the environment or keychain item named in secret_ref.
+          # github-actions, gitea-actions or gitlab-ci; no secret is stored here,
+          # the token comes from the environment or keychain item named in secret_ref.
           - name: transport
             type: string
-            values: [ssh, github-actions, gitlab-ci]
-            title: "Transport to the host: ssh (default), github-actions or gitlab-ci"
+            values: [ssh, github-actions, gitea-actions, gitlab-ci]
+            title: "Transport to the host: ssh (default), github-actions, gitea-actions or gitlab-ci"
             when_absent: "Local execution on this machine when address is absent, or ssh for a remote host with address"
           - name: repository
             type: string

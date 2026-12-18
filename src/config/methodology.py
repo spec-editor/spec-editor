@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, ValidationInfo, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from src.config.unknown_fields import report_unknown_fields, split_unknown_fields
 
@@ -593,12 +600,65 @@ class PlanLifecycleDef(BaseModel):
         return self
 
 
-@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005", "COM-3026")
+@implements("COM-3093")
+class MethodologyModuleMetadata(BaseModel):
+    """Packaging, industry, and pricing/entitlement metadata for a methodology module."""
+
+    module_id: str = Field(
+        default="",
+        description="Unique module identifier (defaults to methodology name/stem when omitted).",
+    )
+    industry: str = Field(
+        default="",
+        description="Target industry (e.g. medicine, fintech, games, internal_systems).",
+    )
+    paid: bool = Field(
+        default=False,
+        description="Whether this methodology module is a paid/partner module.",
+    )
+    price_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="List price in USD (0.0 for free/bundled modules).",
+    )
+    entitlement: str | None = Field(
+        default=None,
+        description="Entitlement or license key required for this paid module.",
+    )
+    provider: str = Field(
+        default="",
+        description="Publisher or partner providing this methodology module.",
+    )
+
+    @field_validator("price_usd", mode="before")
+    @classmethod
+    def _reject_bool_price(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("price_usd must be a non-negative number")
+        return value
+
+    @model_validator(mode="after")
+    def _sync_paid_flag(self) -> "MethodologyModuleMetadata":
+        if self.price_usd > 0 and not self.paid:
+            self.paid = True
+        return self
+
+
+@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005", "COM-3026", "COM-3079", "COM-3093")
 class Methodology(BaseModel):
     """Methodology — full description of the requirements structure."""
 
     name: str
     version: str = "1.0"
+    modification: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Positive integer modification number identifying the methodology "
+            "schema revision (aspects and relationship types) that versioned "
+            "requirements modules bind to."
+        ),
+    )
     description: str = ""
     domain: str = ""
     tags: list[str] = Field(default_factory=list)
@@ -651,6 +711,13 @@ class Methodology(BaseModel):
             "with trigger events (COM-3005)."
         ),
     )
+    module: MethodologyModuleMetadata | None = Field(
+        default=None,
+        description=(
+            "Optional modular industry methodology metadata including industry, "
+            "pricing, and entitlement details (COM-3093)."
+        ),
+    )
 
     #: Keys :func:`load_methodology` did not know and skipped, as dotted
     #: paths in file order — not part of the methodology itself.
@@ -658,6 +725,13 @@ class Methodology(BaseModel):
 
     #: ``(aspect, item)`` pairs :func:`add_missing_kernel_items` merged in.
     _kernel_added: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+
+    @field_validator("modification", mode="before")
+    @classmethod
+    def _reject_bool_modification(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Methodology modification must be a positive integer")
+        return value
 
     @property
     def unknown_fields(self) -> tuple[str, ...]:
@@ -1143,7 +1217,7 @@ def migrate_methodology_translations(methodologies_dir: Path) -> list[Path]:
     return migrated
 
 
-@implements("COM-3005", "COM-3042")
+@implements("COM-3005", "COM-3042", "COM-3079")
 def load_methodology(path: Path) -> Methodology:
     """Load methodology from a YAML file.
 
@@ -2673,23 +2747,86 @@ def export_effective_methodology(methodology: Methodology) -> dict[str, Any]:
 # ------------------------------------------------------------------
 
 
+@implements("COM-3093")
 class MethodologyManager:
-    """Discovers and manages installed methodologies.
+    """Discovers and manages installed methodologies and methodology modules.
 
-    Scans the methodologies/ directory for YAML files and the built-in
-    methodology.yaml in the project root.
+    Scans the methodologies/ directory for YAML files, optional modular
+    packages under methodologies/modules/ and any configured ``modules_dirs``,
+    and the built-in methodology.yaml in the project root.
     """
 
-    def __init__(self, methodologies_dir: Path | None = None):
+    def __init__(
+        self,
+        methodologies_dir: Path | None = None,
+        modules_dirs: Iterable[Path] | None = None,
+    ):
         if methodologies_dir is None:
             from src.config._data_path import data_path
 
             methodologies_dir = data_path("methodologies")
-        self._methodologies_dir = methodologies_dir
+        self._methodologies_dir = Path(methodologies_dir)
+        self._modules_dirs: tuple[Path, ...] = tuple(
+            Path(d) for d in (modules_dirs or ())
+        )
 
     @property
     def methodologies_dir(self) -> Path:
         return self._methodologies_dir
+
+    @property
+    def modules_dirs(self) -> tuple[Path, ...]:
+        return self._modules_dirs
+
+    def _module_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        bundled_modules = self._methodologies_dir / "modules"
+        if bundled_modules.is_dir():
+            roots.append(bundled_modules)
+        for mod_dir in self._modules_dirs:
+            if mod_dir.is_dir() and mod_dir not in roots:
+                roots.append(mod_dir)
+        return roots
+
+    def is_module_path(self, path: Path) -> bool:
+        """Return True if ``path`` was discovered inside a methodology modules root."""
+        resolved = path.resolve()
+        for root in self._module_roots():
+            try:
+                resolved.relative_to(root.resolve())
+                return True
+            except ValueError:
+                continue
+        return False
+
+    def _discover_files(self) -> dict[str, Path]:
+        discovered: dict[str, Path] = {}
+        if self._methodologies_dir.is_dir():
+            for path in sorted(self._methodologies_dir.glob("*.yaml")):
+                if path.stem.startswith("_"):
+                    continue
+                discovered[path.stem] = path
+
+        for root in self._module_roots():
+            for entry in sorted(root.iterdir()):
+                if entry.name.startswith("_"):
+                    continue
+                if entry.is_file() and entry.suffix == ".yaml":
+                    discovered.setdefault(entry.stem, entry)
+                elif entry.is_dir():
+                    for yaml_file in sorted(entry.glob("*.yaml")):
+                        if yaml_file.stem.startswith("_"):
+                            continue
+                        if yaml_file.stem == "methodology":
+                            key = entry.name
+                        elif yaml_file.stem.startswith("methodology-"):
+                            suffix = yaml_file.stem[len("methodology-") :]
+                            key = f"{entry.name}-{suffix}"
+                        else:
+                            key = yaml_file.stem
+                        discovered.setdefault(key, yaml_file)
+
+        return discovered
 
     def list_available(self) -> list[str]:
         """List all discovered methodology names.
@@ -2698,27 +2835,20 @@ class MethodologyManager:
         whose stem starts with ``_`` (e.g. ``_kernel.yaml``) are internal
         building blocks, not selectable methodologies, and are excluded.
         """
-        names: list[str] = []
-        if self._methodologies_dir.is_dir():
-            for path in sorted(self._methodologies_dir.glob("*.yaml")):
-                if path.stem.startswith("_"):
-                    continue
-                names.append(path.stem)
-        return names
+        return list(self._discover_files().keys())
 
     def find(self, name: str) -> Path | None:
         """Find a methodology file by name (without .yaml extension).
 
         Searches:
-        1. methodologies/{name}.yaml
+        1. methodologies/{name}.yaml and discovered module packages
         2. methodology.yaml in project root (for 'waterfall' default)
 
         Returns the Path if found, None otherwise.
         """
-        # Check methodologies/ directory
-        candidate = self._methodologies_dir / f"{name}.yaml"
-        if candidate.is_file():
-            return candidate
+        discovered = self._discover_files()
+        if name in discovered:
+            return discovered[name]
 
         # Fallback: root methodology.yaml for 'waterfall'
         if name == "waterfall":
@@ -2753,4 +2883,14 @@ _native_source_policy(
     _journal_kernel_items,
     "07ba0c07361ec945b41fc96a6ca172a33072a43517332852276390feec41592e",
     "04c04d65737c192fdffd7456b0ea17edcecd59b0545ee5946329e6d757a9e2ca",
+)
+
+from src.config.requirements_module import (  # noqa: E402, F401
+    RequirementsModule,
+    RequirementsModuleElement,
+    RequirementsModuleReferenceCode,
+    RequirementsModuleValidationError,
+    RequirementsModuleValidationResult,
+    load_requirements_module,
+    validate_requirements_module,
 )

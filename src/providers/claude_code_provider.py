@@ -32,7 +32,8 @@ Command line built by :meth:`ClaudeCodeProvider.complete`::
               --strict-mcp-config)
            (--no-session-persistence            # default: stateless call
             | <nothing>                          # open session, first turn
-            | --resume <session_id>)             # open session, follow-up turn
+            | --resume <session_id>              # open session, follow-up turn
+            | --resume <session_id> --fork-session)  # non-mutating session fork
            --setting-sources ""
            --permission-prompts none
            --system-prompt <flattened system text>
@@ -594,6 +595,7 @@ class ClaudeCodeProvider(LLMProvider):
         self._session_id = ""
         self._session_system_text = ""
         self._resumed_session_id = ""
+        self._fork_session = False
 
     # ── Session continuation (SRC-068 item 1) ──
 
@@ -628,6 +630,24 @@ class ClaudeCodeProvider(LLMProvider):
         """
         self.open_session()
         self._resumed_session_id = session_id
+        self._fork_session = False
+
+    @implements("COM-3123", "COM-3123.fork_provider_session")
+    def fork_provider_session(self, session_id: str) -> bool:
+        """Make the next call a non-mutating fork of ``session_id``
+        (``--resume <session_id> --fork-session``).
+
+        Returns ``True`` when armed with a non-empty ``session_id``, ``False``
+        otherwise. The CLI creates a new session ID for the forked turn so
+        parallel callers share the prefix without mutating the source session
+        or sibling forks.
+        """
+        if not session_id or not session_id.strip():
+            return False
+        self.open_session()
+        self._resumed_session_id = session_id
+        self._fork_session = True
+        return True
 
     def close_session(self) -> None:
         """Forget the session and remove its working directory; calls are
@@ -636,19 +656,24 @@ class ClaudeCodeProvider(LLMProvider):
         self._session_id = ""
         self._session_system_text = ""
         self._resumed_session_id = ""
+        self._fork_session = False
         if self._session_dir is not None:
             shutil.rmtree(self._session_dir, ignore_errors=True)
             self._session_dir = None
 
-    @implements("COM-533")
-    def _session_args(self, resumed_session_id: str) -> list[str]:
+    @implements("COM-533", "COM-3123", "COM-3123.fork_provider_session")
+    def _session_args(
+        self, resumed_session_id: str, *, fork: bool = False
+    ) -> list[str]:
         """The session block of one call's command line (see the module
-        docstring): stateless, the first turn of an open session, or a
-        follow-up turn of it.
+        docstring): stateless, the first turn of an open session, a
+        follow-up turn of it, or a non-mutating fork of an existing session.
 
 
         """
         if resumed_session_id:
+            if fork:
+                return ["--resume", resumed_session_id, "--fork-session"]
             return ["--resume", resumed_session_id]
         if self._session_dir is not None:
             return []
@@ -1174,9 +1199,10 @@ class ClaudeCodeProvider(LLMProvider):
         timeout_record = record_effective_timeout(call_timeout)
 
         system_text, prompt_text = _flatten_messages(messages)
-        # A follow-up turn is one call: the resume request is spent here, and
-        # the id is set again only by a call that succeeds (see session_id).
+        # A follow-up turn is one call: the resume/fork request is spent here,
+        # and the id is set again only by a call that succeeds (see session_id).
         resumed_session_id, self._resumed_session_id = self._resumed_session_id, ""
+        fork_session, self._fork_session = self._fork_session, False
         self._session_id = ""
         if resumed_session_id:
             # history (and the block): only the new turn goes on stdin.
@@ -1211,7 +1237,7 @@ class ClaudeCodeProvider(LLMProvider):
             "--model",
             self._model,
             *self._tool_args(),
-            *self._session_args(resumed_session_id),
+            *self._session_args(resumed_session_id, fork=fork_session),
             "--setting-sources",
             "",
             "--permission-prompts",
@@ -1336,6 +1362,7 @@ class ClaudeCodeProvider(LLMProvider):
             num_turns=data.get("num_turns"),
             session_id=data.get("session_id"),
             session_resumed=bool(resumed_session_id),
+            session_forked=bool(resumed_session_id and fork_session),
             # COM-229: how many tool calls the stream reported — the calls
             # themselves go to the run log, not to this structured log line.
             tool_calls_seen=len(tool_calls),

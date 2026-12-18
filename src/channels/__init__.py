@@ -186,6 +186,13 @@ def _ensure_backends() -> None:
     except ImportError:
         pass
 
+    try:
+        from src.channels.backends.email_chat import EmailChatChannel
+
+        register_backend("email", EmailChatChannel)
+    except ImportError:
+        pass
+
 
 _FALLBACKS: dict[ChannelKind, type[ExternalChannel]] = {}
 """Fallback backends per kind — used when no real backend is registered."""

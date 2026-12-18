@@ -43,51 +43,104 @@ provider with its one account, no rotation and no cost accounting.
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.providers.account import AccountIsolation
-from src.providers.base import LLMProvider
-from src.providers.coder_task import (
-    CoderTask,
-    CoderTaskContext,
-    read_task_elements,
-)
-from src.providers.factory import (
-    NoPoolAccountError,
-    ProviderDecision,
-    ProviderDecisionError,
-    acquire_pool_account,
-    build_claude_code_provider,
-    build_provider_for_decision,
-    build_provider_for_role,
-    decide_provider,
-    decide_provider_if_routed,
-    forget_provider_decisions,
-)
-from src.providers.mcp_access import (
-    DEFAULT_TOOL_CALL_LIMIT,
-    READ_ONLY_TOOLS,
-    TOOL_BUDGET_EXHAUSTED_MESSAGE,
-    McpAccess,
-    ToolCallBudget,
-    build_mcp_access,
-)
-from src.providers.reset_at import DEFAULT_BACKOFF, ResetAt, resolve_reset_at
-from src.providers.role_llm import (
-    DEFAULT_PROVIDER_SETTING,
-    Effort,
-    ResolvedRoleLLM,
-    RoleLLM,
-    RoleLLMConfig,
-    RoleLLMConfigError,
-    check_default_provider_configured,
-    load_role_llm_config,
-)
 from src.tracing import implements
 
 if TYPE_CHECKING:
     from src.agents.registry import AgentRegistry
+    from src.providers.account import AccountIsolation
+    from src.providers.base import LLMProvider
+    from src.providers.coder_task import (
+        CoderTask,
+        CoderTaskContext,
+        read_task_elements,
+    )
+    from src.providers.factory import (
+        NoPoolAccountError,
+        ProviderDecision,
+        ProviderDecisionError,
+        acquire_pool_account,
+        build_claude_code_provider,
+        build_provider_for_decision,
+        build_provider_for_role,
+        decide_provider,
+        decide_provider_if_routed,
+        forget_provider_decisions,
+    )
+    from src.providers.mcp_access import (
+        DEFAULT_TOOL_CALL_LIMIT,
+        READ_ONLY_TOOLS,
+        TOOL_BUDGET_EXHAUSTED_MESSAGE,
+        McpAccess,
+        ToolCallBudget,
+        build_mcp_access,
+    )
+    from src.providers.reset_at import DEFAULT_BACKOFF, ResetAt, resolve_reset_at
+    from src.providers.role_llm import (
+        DEFAULT_PROVIDER_SETTING,
+        Effort,
+        ResolvedRoleLLM,
+        RoleLLM,
+        RoleLLMConfig,
+        RoleLLMConfigError,
+        check_default_provider_configured,
+        load_role_llm_config,
+    )
+
+# Lazy re-exports: importing any submodule (e.g. ``src.providers.base``) must
+# not eagerly import sibling submodules like ``src.providers.factory`` while
+# holding ``_ModuleLock('src.providers')``, which deadlocks when another thread
+# imports ``src.providers.factory`` concurrently.
+_LAZY_EXPORTS: dict[str, str] = {
+    "AccountIsolation": "src.providers.account",
+    "LLMProvider": "src.providers.base",
+    "CoderTask": "src.providers.coder_task",
+    "CoderTaskContext": "src.providers.coder_task",
+    "read_task_elements": "src.providers.coder_task",
+    "NoPoolAccountError": "src.providers.factory",
+    "ProviderDecision": "src.providers.factory",
+    "ProviderDecisionError": "src.providers.factory",
+    "acquire_pool_account": "src.providers.factory",
+    "build_claude_code_provider": "src.providers.factory",
+    "build_provider_for_decision": "src.providers.factory",
+    "build_provider_for_role": "src.providers.factory",
+    "decide_provider": "src.providers.factory",
+    "decide_provider_if_routed": "src.providers.factory",
+    "forget_provider_decisions": "src.providers.factory",
+    "DEFAULT_TOOL_CALL_LIMIT": "src.providers.mcp_access",
+    "READ_ONLY_TOOLS": "src.providers.mcp_access",
+    "TOOL_BUDGET_EXHAUSTED_MESSAGE": "src.providers.mcp_access",
+    "McpAccess": "src.providers.mcp_access",
+    "ToolCallBudget": "src.providers.mcp_access",
+    "build_mcp_access": "src.providers.mcp_access",
+    "DEFAULT_BACKOFF": "src.providers.reset_at",
+    "ResetAt": "src.providers.reset_at",
+    "resolve_reset_at": "src.providers.reset_at",
+    "DEFAULT_PROVIDER_SETTING": "src.providers.role_llm",
+    "Effort": "src.providers.role_llm",
+    "ResolvedRoleLLM": "src.providers.role_llm",
+    "RoleLLM": "src.providers.role_llm",
+    "RoleLLMConfig": "src.providers.role_llm",
+    "RoleLLMConfigError": "src.providers.role_llm",
+    "check_default_provider_configured": "src.providers.role_llm",
+    "load_role_llm_config": "src.providers.role_llm",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
 
 __all__ = [
     "DEFAULT_BACKOFF",
@@ -164,6 +217,7 @@ def create_provider_for_agent(
     from src.agents.registry import AgentRegistry, LLMRoute
     from src.config.settings import AgentConfig
     from src.config.settings import create_provider as _create_provider_from_config
+    from src.providers.factory import build_provider_for_role
     from src.providers.health import LLMHealthStore
     from src.providers.profiles import ProfileProvider
 
@@ -253,6 +307,7 @@ def create_provider_for_role(
 
     """
     from src.agents.registry import AgentRegistry
+    from src.providers.factory import build_provider_for_role
 
     routed = build_provider_for_role(project_path, role, **decision)
     if routed is not None:

@@ -290,7 +290,8 @@ class GatewayRun:
         "REQ-374",
         "COM-2206",
         "COM-2571",
-        note="every caller uses the same frozen role layers.; retain the run, account and messages during an outage.",
+        "COM-3124",
+        note="every caller uses the same frozen role layers.; retain the run, account and messages during an outage.; non-mutating session fork support for inheriting an analyst prefix.",
     )
     async def complete(
         self,
@@ -302,6 +303,7 @@ class GatewayRun:
         timeout: Any = None,
         extra: dict[str, Any] | None = None,
         session_id: str = "",
+        fork_session: bool = False,
         **params: Any,
     ) -> Any:
         """Send one attempt and record it, whatever it comes back as.
@@ -310,7 +312,14 @@ class GatewayRun:
         follow-up turn of that session: ``messages`` are only the new turn,
         so they are also all the attempt's line records as its prompt, and
         the line carries ``session_resumed: true`` and the id beside the
-        usage the turn cost.
+        usage the turn cost. When ``fork_session=True``, the provider's
+        :meth:`~src.providers.base.LLMProvider.fork_provider_session` is
+        called instead of ``resume_session`` so parallel callers share the
+        prefix without mutating the source session or sibling forks, role
+        mechanisms still apply for the target role, and the line records
+        ``session_forked: true`` alongside ``session_resumed: true``. If the
+        provider reports fork unsupported (returns ``False``), the call
+        falls back cleanly to a fresh cold session.
 
         ``validate`` is the caller's own check of the response — anything
         callable returning the violations it found (empty/``None`` when the
@@ -333,7 +342,7 @@ class GatewayRun:
         """
 
         mechanisms = getattr(self, "_role_mechanisms", None)
-        if mechanisms is not None and not session_id:
+        if mechanisms is not None and (not session_id or fork_session):
             messages = mechanisms.prepare_messages(messages)
         if self.provider is None:
             raise RuntimeError(
@@ -360,12 +369,28 @@ class GatewayRun:
             (self.run_id, self.parent_run_id, self.task_id), self.path
         )  # COM-998
         prompt = _prompt_of(messages)
-        if session_id:
-            extra = {**(extra or {}), "session_resumed": True, "session_id": session_id}
+        fork_armed = False
         started = time.monotonic()
         try:
             if session_id:
-                self.provider.resume_session(session_id)
+                if fork_session:
+                    forker = getattr(self.provider, "fork_provider_session", None)
+                    if callable(forker) and forker(session_id):
+                        self._session_opened = True
+                        fork_armed = True
+                        extra = {
+                            **(extra or {}),
+                            "session_forked": True,
+                            "session_resumed": True,
+                            "session_id": session_id,
+                        }
+                else:
+                    self.provider.resume_session(session_id)
+                    extra = {
+                        **(extra or {}),
+                        "session_resumed": True,
+                        "session_id": session_id,
+                    }
             from src.llm.call_retry import retry_connection_call
 
             response = await retry_connection_call(
@@ -393,6 +418,8 @@ class GatewayRun:
             **(extra or {}),
             "has_tool_calls": bool(getattr(response, "tool_calls", None)),
         }
+        if fork_armed and self.session_id and self.session_id != session_id:
+            extra["forked_session_id"] = self.session_id
         self.record(
             duration_ms=(time.monotonic() - started) * 1000,
             prompt=prompt,
