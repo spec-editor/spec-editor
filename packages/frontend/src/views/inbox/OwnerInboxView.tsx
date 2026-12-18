@@ -4,6 +4,7 @@
  * @implements SCR-019
  * @implements WID-044
  * @implements WID-045
+ * @implements WID-170
  * @implements REQ-062
  * @implements CON-045
  *
@@ -51,9 +52,15 @@ import {
   inboxItemAudience,
   loadOwnerInboxQuestion,
   useOwnerInboxItems,
+  type IncomingSignalItem,
+  type IncomingSignalState,
   type OwnerInboxSourceItem,
 } from "@/shell/ownerInboxSelector";
-import { OwnerInboxScreen, type OwnerInboxItem } from "@/screens/owner-inbox/OwnerInboxScreen";
+import {
+  OwnerInboxScreen,
+  type OwnerInboxIncomingItem,
+  type OwnerInboxItem,
+} from "@/screens/owner-inbox/OwnerInboxScreen";
 import { DutySummaryPanel } from "./DutySummaryPanel";
 import { SourceCostPanel } from "./SourceCostPanel";
 import { PoolTablePanel } from "./PoolTablePanel";
@@ -93,7 +100,18 @@ export function OwnerInboxView({ selectedId: initialSelectedId }: OwnerInboxView
   const mcp = useMcp();
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
   useEffect(() => setSelectedId(initialSelectedId), [initialSelectedId]);
-  const { items: sourceItems, activeCount, teamCount, teamItems, refresh, pending, error: feedError } = useOwnerInboxItems();
+  const {
+    items: sourceItems,
+    activeCount,
+    decisionsCount,
+    incoming: rawIncomingSignals = [],
+    incomingCount: serverIncomingCount,
+    teamCount,
+    teamItems,
+    refresh,
+    pending,
+    error: feedError,
+  } = useOwnerInboxItems();
   /** `<item id>:<action>` of the call in flight — one at a time. */
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -106,6 +124,18 @@ export function OwnerInboxView({ selectedId: initialSelectedId }: OwnerInboxView
    * shown as answered/closed at once, without waiting for `refresh()`'s
    * round trip (or a page reload) to reclassify them. */
   const [closedIds, setClosedIds] = useState<ReadonlySet<string>>(new Set());
+  /** @implements WID-170 — active inline triage form for an Incoming signal. */
+  const [incomingForm, setIncomingForm] = useState<{
+    signalId: string;
+    action: "merge" | "decline" | "ask_sender";
+    value: string;
+  } | null>(null);
+  /** @implements WID-170 — optimistic Incoming signal state updates until refresh lands. */
+  const [incomingOverrides, setIncomingOverrides] = useState<
+    Record<string, Partial<Pick<IncomingSignalItem, "state" | "mergedInto" | "declineReason" | "changedElements">>>
+  >({});
+  /** @implements WID-170 — per-signal confirmation notices (e.g. ask sender sent via channel). */
+  const [incomingNotices, setIncomingNotices] = useState<Record<string, string>>({});
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   /** Full texts of the rows opened so far: the feed carries only a first
    * line, the whole question is read once when its row is opened. */
@@ -321,6 +351,205 @@ export function OwnerInboxView({ selectedId: initialSelectedId }: OwnerInboxView
     );
   };
 
+  /** @implements WID-170 — run an Incoming signal triage action via `triage_incoming_signal` and refresh the single inbox feed. */
+  const runIncomingTriage = async (
+    signal: IncomingSignalItem,
+    action: "accept" | "merge" | "decline" | "ask_sender",
+    value = "",
+  ) => {
+    const trimmed = value.trim();
+    if (action !== "accept" && !trimmed) return;
+    setBusy(`incoming:${signal.id}:${action}`);
+    setErrors((prev) => {
+      const { [signal.id]: _dropped, ...rest } = prev;
+      return rest;
+    });
+    const args: Record<string, unknown> = { signal_id: signal.id, action };
+    if (action === "merge") args.target_source_id = trimmed;
+    if (action === "decline") args.reason = trimmed;
+    if (action === "ask_sender") args.question = trimmed;
+    try {
+      const result = (await mcp.callToolJson<{
+        ok?: boolean;
+        error?: string;
+        state?: IncomingSignalState;
+        merged_into?: string;
+        decline_reason?: string;
+        changed_elements?: string[];
+      }>("triage_incoming_signal", args)) ?? {};
+      if (result.ok === false) {
+        throw new Error(result.error || `Triage action "${action}" failed`);
+      }
+      setIncomingForm(null);
+      if (action === "accept") {
+        setIncomingOverrides((prev) => ({
+          ...prev,
+          [signal.id]: { state: result.state ?? "in_analysis", changedElements: result.changed_elements },
+        }));
+      } else if (action === "merge") {
+        setIncomingOverrides((prev) => ({
+          ...prev,
+          [signal.id]: { state: result.state ?? "merged", mergedInto: result.merged_into ?? trimmed },
+        }));
+      } else if (action === "decline") {
+        setIncomingOverrides((prev) => ({
+          ...prev,
+          [signal.id]: { state: result.state ?? "declined", declineReason: result.decline_reason ?? trimmed },
+        }));
+      } else if (action === "ask_sender") {
+        const channelName = signal.channel || "same channel";
+        setIncomingNotices((prev) => ({
+          ...prev,
+          [signal.id]: `Question sent to sender via ${channelName}`,
+        }));
+        if (result.state) {
+          setIncomingOverrides((prev) => ({ ...prev, [signal.id]: { state: result.state } }));
+        }
+      }
+      refresh();
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : `Triage action "${action}" failed`;
+      setErrors((prev) => ({ ...prev, [signal.id]: message }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** @implements WID-170 — triage actions available for an Incoming signal based on its current state. */
+  const incomingActionsFor = (signal: IncomingSignalItem): InboxAction[] => {
+    const canTriage = signal.state === "new";
+    const canAskSender = signal.state === "new" || signal.state === "in_analysis";
+    const actions: InboxAction[] = [];
+    if (canTriage) {
+      actions.push(
+        {
+          id: "triage:accept",
+          label: "Accept as source",
+          disabled: busy !== null,
+          onSelect: () => {
+            setIncomingForm(null);
+            void runIncomingTriage(signal, "accept");
+          },
+        },
+        {
+          id: "triage:merge",
+          label: "Merge",
+          disabled: busy !== null,
+          onSelect: () => {
+            const suggested = signal.looksLike ?? signal.relatedSources?.[0] ?? "";
+            setIncomingForm({ signalId: signal.id, action: "merge", value: suggested });
+          },
+        },
+        {
+          id: "triage:decline",
+          label: "Decline",
+          secondary: true,
+          disabled: busy !== null,
+          onSelect: () => {
+            setIncomingForm({ signalId: signal.id, action: "decline", value: "" });
+          },
+        },
+      );
+    }
+    if (canAskSender) {
+      actions.push({
+        id: "triage:ask_sender",
+        label: "Ask sender",
+        disabled: busy !== null,
+        onSelect: () => {
+          setIncomingForm({ signalId: signal.id, action: "ask_sender", value: "" });
+        },
+      });
+    }
+    return actions;
+  };
+
+  /** @implements WID-170 — inline/panel form for Merge, Decline with reason, or Ask sender. */
+  const incomingFormFor = (signal: IncomingSignalItem) => {
+    if (!incomingForm || incomingForm.signalId !== signal.id) return undefined;
+    const { action, value } = incomingForm;
+    const submitting = busy === `incoming:${signal.id}:${action}`;
+    const config =
+      action === "merge"
+        ? {
+            inputTestId: "incoming-triage-merge-input",
+            placeholder: "Target source ID (e.g. SRC-112)",
+            submitLabel: "Merge into source",
+          }
+        : action === "decline"
+          ? {
+              inputTestId: "incoming-triage-decline-input",
+              placeholder: "Reason for declining…",
+              submitLabel: "Confirm decline",
+            }
+          : {
+              inputTestId: "incoming-triage-ask-input",
+              placeholder: `Question for sender via ${signal.channel || "same channel"}…`,
+              submitLabel: "Send to sender",
+            };
+    return (
+      <>
+        <input
+          className="owner-inbox-screen-row-answer-input"
+          data-testid={config.inputTestId}
+          value={value}
+          autoFocus
+          placeholder={config.placeholder}
+          disabled={submitting}
+          onChange={(e) => setIncomingForm({ signalId: signal.id, action, value: e.target.value })}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && value.trim()) void runIncomingTriage(signal, action, value);
+            if (e.key === "Escape") setIncomingForm(null);
+          }}
+        />
+        <button
+          type="button"
+          className="owner-inbox-screen-row-action"
+          data-testid="incoming-triage-submit"
+          disabled={submitting || !value.trim()}
+          onClick={() => void runIncomingTriage(signal, action, value)}
+        >
+          {config.submitLabel}
+        </button>
+        <button
+          type="button"
+          className="owner-inbox-screen-row-action"
+          disabled={submitting}
+          onClick={() => setIncomingForm(null)}
+        >
+          Cancel
+        </button>
+      </>
+    );
+  };
+
+  /** @implements WID-170 — project Incoming signals from the single inbox response with local triage state. */
+  const incomingItems: OwnerInboxIncomingItem[] = rawIncomingSignals.map((raw) => {
+    const override = raw.state === "new" ? incomingOverrides[raw.id] : undefined;
+    const merged: IncomingSignalItem = override
+      ? {
+          ...raw,
+          ...override,
+          active: (override.state ?? raw.state) === "new",
+        }
+      : raw;
+    return {
+      ...merged,
+      actions: incomingActionsFor(merged),
+      actionForm: incomingFormFor(merged),
+      actionNotice: incomingNotices[merged.id],
+      actionError: errors[merged.id],
+    };
+  });
+  const optimisticallyTriagedNew = rawIncomingSignals.filter(
+    (raw) => raw.state === "new" && incomingOverrides[raw.id]?.state && incomingOverrides[raw.id]?.state !== "new",
+  ).length;
+  const effectiveIncomingCount =
+    serverIncomingCount !== undefined
+      ? Math.max(0, serverIncomingCount - optimisticallyTriagedNew)
+      : incomingItems.filter((s) => s.active).length;
+
   /** @implements WID-044 @implements WID-045 — one list of all five kinds; a
    * resolved row turns answered/closed at once, which the WID-046 default
    * filter keeps out of the active part of the list. */
@@ -396,7 +625,19 @@ export function OwnerInboxView({ selectedId: initialSelectedId }: OwnerInboxView
       ) : pending ? (
         <LoadingState source="inbox" onRetry={refresh} />
       ) : (
-      <OwnerInboxScreen items={items} ownerCount={activeCount} teamItems={teamRows} teamCount={teamCount} initialSelectedId={selectedId} onSelectionChange={setSelectedId} resolveId={resolveId} onOpenElement={(id) => { if (knownIds.has(id)) { selectElement(id); setViewMode(defaultViewForSection("spec")); } }} />
+      <OwnerInboxScreen
+        items={items}
+        ownerCount={activeCount}
+        decisionsCount={decisionsCount ?? activeCount}
+        incomingItems={incomingItems}
+        incomingCount={effectiveIncomingCount}
+        teamItems={teamRows}
+        teamCount={teamCount}
+        initialSelectedId={selectedId}
+        onSelectionChange={setSelectedId}
+        resolveId={resolveId}
+        onOpenElement={(id) => { if (knownIds.has(id)) { selectElement(id); setViewMode(defaultViewForSection("spec")); } }}
+      />
       )}
     </div>
   );

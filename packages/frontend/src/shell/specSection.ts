@@ -33,15 +33,42 @@
  * declared interface language instead of being hard-coded here. Section ids
  * (`"spec"`, `"trace"`, …) stay as they are: they are persisted/deep-link
  * keys, not captions.
+ *
+ * @implements WID-168
+ * @implements WID-168.render_module_library_catalog
+ * @implements WID-169
+ * @implements WID-169.render_methodology_wizard
  */
-import { registerSection } from "./registry";
+import { registerHeaderAction, registerSection } from "./registry";
+import { useSelection } from "./selection";
 import { TextReportView } from "@/views/TextReportView";
+import { ModuleLibraryCatalogView } from "@/views/ModuleLibraryCatalogView";
+import { MethodologyWizardView } from "@/views/MethodologyWizardView";
 import { InteractionView } from "@/views/interaction/InteractionView";
 import { uiText } from "@/config/uiPresentation";
 import type { ViewComponentProps } from "./types";
+import { createElement } from "react";
 
 function DiagramPlaceholder(_props: ViewComponentProps) {
   return null;
+}
+
+// @implements WID-169
+function MethodologyWizardHeaderAction() {
+  const { viewMode, setViewMode } = useSelection();
+  const active = viewMode === "methodology-wizard";
+  return createElement(
+    "button",
+    {
+      type: "button",
+      className: `toolbar-btn${active ? " active" : ""}`,
+      "data-testid": "open-methodology-wizard",
+      title: uiText("navMethodologyWizardTip"),
+      "aria-pressed": active,
+      onClick: () => setViewMode("methodology-wizard"),
+    },
+    uiText("navMethodologyWizard"),
+  );
 }
 
 let registered = false;
@@ -74,6 +101,25 @@ export function registerSpecSection(): void {
         mediaAxis: "text",
       },
       {
+        id: "catalog",
+        label: uiText("navCatalog"),
+        tip: uiText("navCatalogTip"),
+        component: ModuleLibraryCatalogView,
+        ownInspector: true,
+        timeAxis: "design",
+        mediaAxis: "text",
+      },
+      {
+        id: "methodology-wizard",
+        label: uiText("navMethodologyWizard"),
+        tip: uiText("navMethodologyWizardTip"),
+        component: MethodologyWizardView,
+        ownInspector: true,
+        timeAxis: "design",
+        mediaAxis: "text",
+        inMenu: false,
+      },
+      {
         id: "interaction",
         label: uiText("navInteraction"),
         tip: uiText("navInteractionTip"),
@@ -84,4 +130,5 @@ export function registerSpecSection(): void {
       },
     ],
   });
+  registerHeaderAction(MethodologyWizardHeaderAction);
 }

@@ -5,6 +5,7 @@
  * @implements WID-044
  * @implements WID-079
  * @implements WID-164
+ * @implements WID-170
  * @implements REQ-055
  * @implements CON-148
  * @implements REQ-406 — details dock beside the list through RightDetailPanel.
@@ -56,8 +57,12 @@ import { RightDetailPanel } from "@/layout/RightDetailPanel";
 import { InboxDetailsPanel } from "../../views/inbox/InboxDetailsPanel";
 import { InboxFilterBar } from "../../views/inbox/InboxFilterBar";
 import { InboxRowActions } from "../../views/inbox/InboxRowActions";
-import type { InboxItemDetails } from "../../views/inbox/inboxDetails";
-import type { InboxProposal } from "../../shell/ownerInboxSelector";
+import type { InboxAction, InboxItemDetails } from "../../views/inbox/inboxDetails";
+import type {
+  IncomingSignalItem,
+  IncomingSignalState,
+  InboxProposal,
+} from "../../shell/ownerInboxSelector";
 import {
   filterInboxRows,
   getAvailableInboxSourceKinds,
@@ -119,6 +124,36 @@ export interface OwnerInboxItem extends InboxItemDetails {
   cost?: string;
   /** Feature the row belongs to; a dash when unknown. */
   feature?: string;
+}
+
+/** @implements WID-170 — active stream in Owner Inbox: Decisions or Incoming. */
+export type OwnerInboxStreamId = "decisions" | "incoming";
+
+/** @implements WID-170 — Incoming signal row/detail view model projected from the single inbox response. */
+export interface OwnerInboxIncomingItem extends IncomingSignalItem {
+  actions?: InboxAction[];
+  actionForm?: ReactNode;
+  actionError?: string;
+  actionNotice?: string;
+}
+
+const INCOMING_STATE_LABELS: Record<IncomingSignalState, string> = {
+  new: "New",
+  in_analysis: "In analysis",
+  turned_into_changes: "Turned into changes",
+  merged: "Merged",
+  declined: "Declined",
+};
+
+/** Resolve the «looks like SRC-…» source id from a signal's model-relation hint. */
+function incomingLooksLikeTarget(signal: Pick<IncomingSignalItem, "looksLike" | "relatedSources">): string | null {
+  const raw = signal.looksLike?.trim();
+  if (raw) {
+    const match = /\b(SRC-[A-Za-z0-9_-]+)\b/.exec(raw);
+    return match ? match[1] : raw;
+  }
+  const firstRelated = signal.relatedSources?.[0]?.trim();
+  return firstRelated || null;
 }
 
 /** Row date; a dash when the timestamp is unknown. */
@@ -210,6 +245,253 @@ function withRowParts(item: OwnerInboxItem, openElement: (id: string) => void): 
   };
 }
 
+/** @implements WID-170 — side panel for the currently selected Incoming signal. */
+function IncomingSignalDetailsPanel({
+  signal,
+  onClose,
+  onOpenElement,
+}: {
+  signal: OwnerInboxIncomingItem;
+  onClose: () => void;
+  onOpenElement: (id: string) => void;
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+  }, [signal.id]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const looksLikeId = incomingLooksLikeTarget(signal);
+  const extraRelated = (signal.relatedSources ?? []).filter((id) => id && id !== looksLikeId);
+
+  return (
+    <div
+      className="inbox-details-panel incoming-details-panel"
+      data-testid="incoming-details-panel"
+      role="complementary"
+      aria-label="Incoming signal details"
+    >
+      <div className="inbox-details-panel-header">
+        <span className="inbox-details-panel-kind">Incoming</span>
+        <span className="inbox-details-panel-id">{signal.id}</span>
+        <span className={`inbox-details-panel-status owner-inbox-incoming-state owner-inbox-incoming-state-${signal.state}`}>
+          {INCOMING_STATE_LABELS[signal.state]}
+        </span>
+        <button
+          ref={closeButtonRef}
+          type="button"
+          className="inbox-details-panel-close"
+          onClick={onClose}
+          aria-label="Close incoming details panel"
+        >
+          ×
+        </button>
+      </div>
+
+      {signal.actions && signal.actions.length > 0 && (
+        <InboxRowActions
+          actions={signal.actions}
+          containerClassName="inbox-details-panel-actions"
+          actionClassName="inbox-details-panel-action"
+        />
+      )}
+      {signal.actionForm && <div className="owner-inbox-screen-row-form">{signal.actionForm}</div>}
+      {signal.actionNotice && (
+        <div className="owner-inbox-incoming-notice" data-testid="incoming-signal-notice">
+          {signal.actionNotice}
+        </div>
+      )}
+      {signal.actionError && (
+        <div className="owner-inbox-screen-row-error" role="alert">
+          ⚠️ {signal.actionError}
+        </div>
+      )}
+
+      <dl className="inbox-details-panel-delivery">
+        <dt>Channel</dt>
+        <dd data-testid="incoming-detail-channel">{signal.channel || "—"}</dd>
+        <dt>Sender</dt>
+        <dd data-testid="incoming-detail-sender">{signal.sender || "—"}</dd>
+        <dt>Time</dt>
+        <dd data-testid="incoming-detail-time" title={signal.time}>{formatRowDate(signal.time)}</dd>
+        <dt>State</dt>
+        <dd data-testid="incoming-detail-state">
+          {INCOMING_STATE_LABELS[signal.state]}
+          {signal.state === "merged" && signal.mergedInto && (
+            <>
+              {" into "}
+              <a
+                href="#"
+                className="owner-inbox-screen-row-element"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenElement(signal.mergedInto!);
+                }}
+              >
+                {signal.mergedInto}
+              </a>
+            </>
+          )}
+          {signal.state === "declined" && signal.declineReason && (
+            <> — {signal.declineReason}</>
+          )}
+        </dd>
+        {signal.state === "turned_into_changes" && signal.changedElements && signal.changedElements.length > 0 && (
+          <>
+            <dt>Changed elements</dt>
+            <dd data-testid="incoming-detail-changed-elements">
+              {signal.changedElements.map((id, idx) => (
+                <span key={id}>
+                  {idx > 0 && ", "}
+                  <a
+                    href="#"
+                    className="owner-inbox-screen-row-element"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onOpenElement(id);
+                    }}
+                  >
+                    {id}
+                  </a>
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
+        {looksLikeId && (
+          <>
+            <dt>Model relation</dt>
+            <dd data-testid="incoming-detail-looks-like">
+              {"Looks like "}
+              <a
+                href="#"
+                className="owner-inbox-screen-row-element"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenElement(looksLikeId);
+                }}
+              >
+                {looksLikeId}
+              </a>
+              {extraRelated.length > 0 && (
+                <>
+                  {" ("}
+                  {extraRelated.map((id, idx) => (
+                    <span key={id}>
+                      {idx > 0 && ", "}
+                      <a
+                        href="#"
+                        className="owner-inbox-screen-row-element"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenElement(id);
+                        }}
+                      >
+                        {id}
+                      </a>
+                    </span>
+                  ))}
+                  {")"}
+                </>
+              )}
+            </dd>
+          </>
+        )}
+      </dl>
+
+      <div className="inbox-details-panel-text" data-testid="incoming-detail-text">
+        {signal.shortText}
+      </div>
+
+      {signal.attachments.length > 0 && (
+        <div className="incoming-details-panel-attachments" data-testid="incoming-detail-attachments">
+          <div className="incoming-details-panel-attachments-title">Attachments</div>
+          <ul>
+            {signal.attachments.map((att, idx) => (
+              <li key={`${att.name}-${idx}`}>
+                {att.url ? (
+                  <a href={att.url} target="_blank" rel="noreferrer">
+                    {att.name}
+                  </a>
+                ) : (
+                  <span>{att.name}</span>
+                )}
+                {att.contentType && <span className="owner-inbox-incoming-attachment-type"> ({att.contentType})</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** @implements WID-170 — render_inbox_streams: Decisions and Incoming stream switcher with own counters. */
+export function renderInboxStreams({
+  activeStream,
+  onSelectStream,
+  decisionsCount,
+  incomingCount,
+}: {
+  activeStream: OwnerInboxStreamId;
+  onSelectStream: (stream: OwnerInboxStreamId) => void;
+  decisionsCount: number;
+  incomingCount: number;
+}) {
+  return (
+    <div
+      className="owner-inbox-streams"
+      data-spec-id="WID-170"
+      data-testid="inbox-streams"
+      role="tablist"
+      aria-label="Inbox streams"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeStream === "decisions"}
+        data-testid="inbox-stream-tab-decisions"
+        className={
+          activeStream === "decisions"
+            ? "owner-inbox-stream-tab owner-inbox-stream-tab-active"
+            : "owner-inbox-stream-tab"
+        }
+        onClick={() => onSelectStream("decisions")}
+      >
+        <span>Decisions</span>
+        <span className="owner-inbox-stream-count" data-testid="inbox-stream-count-decisions">
+          {decisionsCount}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeStream === "incoming"}
+        data-testid="inbox-stream-tab-incoming"
+        className={
+          activeStream === "incoming"
+            ? "owner-inbox-stream-tab owner-inbox-stream-tab-active"
+            : "owner-inbox-stream-tab"
+        }
+        onClick={() => onSelectStream("incoming")}
+      >
+        <span>Incoming</span>
+        <span className="owner-inbox-stream-count" data-testid="inbox-stream-count-incoming">
+          {incomingCount}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 export interface OwnerInboxScreenProps {
   items: OwnerInboxItem[];
   /** Open owner-audience questions (`open_count_owner`), for the list header (CON-086). */
@@ -229,9 +511,34 @@ export interface OwnerInboxScreenProps {
   teamItems?: OwnerInboxItem[];
   /** `open_count_team` (CON-086), the N of the WID-046 chip; the chip is hidden while undefined. */
   teamCount?: number;
+  /** Raw Incoming signals projected from the single inbox response (WID-170, E1/E5). */
+  incomingItems?: OwnerInboxIncomingItem[];
+  /** Incoming stream counter (WID-170, E1). */
+  incomingCount?: number;
+  /** Decisions stream counter; defaults to `ownerCount` or active decision count (WID-170, E1). */
+  decisionsCount?: number;
+  /** Initial stream to show (defaults to `"decisions"`). */
+  initialStream?: OwnerInboxStreamId;
 }
 
-export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelectedId, onSelectionChange, resolveId, onOpenElement, teamItems, teamCount }: OwnerInboxScreenProps) {
+export function OwnerInboxScreen({
+  items: ownerItems,
+  ownerCount,
+  initialSelectedId,
+  onSelectionChange,
+  resolveId,
+  onOpenElement,
+  teamItems,
+  teamCount,
+  incomingItems = [],
+  incomingCount,
+  decisionsCount,
+  initialStream = "decisions",
+}: OwnerInboxScreenProps) {
+  const [activeStream, setActiveStream] = useState<OwnerInboxStreamId>(initialStream);
+  const [highlightedIncomingId, setHighlightedIncomingId] = useState<string | null>(null);
+  const [panelIncomingId, setPanelIncomingId] = useState<string | null>(null);
+  const incomingListRef = useRef<HTMLDivElement | null>(null);
   const [filters, setFilters] = useInboxFilterUrlState();
   /** @implements WID-046 — the «Team and technical (N)» chip adds the team rows; its flag lives in the page address. */
   const showTeam = filters.team;
@@ -245,9 +552,34 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
   const [panelItemId, setPanelItemId] = useState<string | null>(initialSelectedId ?? null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingListFocusRef = useRef(false);
-  const openElement = (id: string) => onOpenElement?.(id);
+  const openElement = (id: string) => {
+    const resolved = resolveId?.(id);
+    if (resolved) {
+      resolved();
+      return;
+    }
+    onOpenElement?.(id);
+  };
   const rawPanelItem = items.find((item) => item.id === panelItemId) ?? null;
   const panelItem: OwnerInboxItem | null = rawPanelItem && withRowParts(rawPanelItem, openElement);
+  const panelIncomingItem: OwnerInboxIncomingItem | null =
+    activeStream === "incoming" ? (incomingItems.find((s) => s.id === panelIncomingId) ?? null) : null;
+
+  const effectiveDecisionsCount =
+    decisionsCount ??
+    ownerCount ??
+    ownerItems.filter((item) => item.filterKind !== "answered-closed").length;
+  const effectiveIncomingCount =
+    incomingCount ?? incomingItems.filter((item) => item.state === "new").length;
+
+  const selectStream = (stream: OwnerInboxStreamId) => {
+    setActiveStream(stream);
+    if (stream === "decisions") {
+      setPanelIncomingId(null);
+    } else {
+      setPanelItemId(null);
+    }
+  };
 
 
   const filterableRows: InboxFilterableRow[] = useMemo(
@@ -323,19 +655,23 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
   // return to the list view and restore focus once the list mounts.
   const closePanel = () => {
     setPanelItemId(null);
-    if (listRef.current) {
-      listRef.current.focus();
+    setPanelIncomingId(null);
+    const activeList = activeStream === "incoming" ? incomingListRef.current : listRef.current;
+    if (activeList) {
+      activeList.focus();
     } else {
       pendingListFocusRef.current = true;
     }
   };
 
   useEffect(() => {
-    if (panelItemId === null && pendingListFocusRef.current && listRef.current) {
+    const panelClosed = activeStream === "incoming" ? panelIncomingId === null : panelItemId === null;
+    const activeList = activeStream === "incoming" ? incomingListRef.current : listRef.current;
+    if (panelClosed && pendingListFocusRef.current && activeList) {
       pendingListFocusRef.current = false;
-      listRef.current.focus();
+      activeList.focus();
     }
-  }, [panelItemId, isPhone]);
+  }, [activeStream, panelItemId, panelIncomingId, isPhone]);
 
   // @implements WID-164 — when an answered question leaves the open list on
   // phone width, return from the single-column detail view to the open list.
@@ -345,6 +681,227 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
       setPanelItemId(null);
     }
   }, [isPhone, panelItemId, visibleItems]);
+
+  const moveIncomingHighlight = (delta: 1 | -1) => {
+    if (incomingItems.length === 0) return;
+    const currentIndex = incomingItems.findIndex((s) => s.id === highlightedIncomingId);
+    const nextIndex =
+      currentIndex === -1
+        ? delta === 1
+          ? 0
+          : incomingItems.length - 1
+        : (currentIndex + delta + incomingItems.length) % incomingItems.length;
+    const nextId = incomingItems[nextIndex].id;
+    setHighlightedIncomingId(nextId);
+    if (panelIncomingId !== null) setPanelIncomingId(nextId);
+  };
+
+  const onIncomingListKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveIncomingHighlight(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveIncomingHighlight(-1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (highlightedIncomingId !== null) {
+        setPanelIncomingId(highlightedIncomingId);
+      } else if (incomingItems.length > 0) {
+        setHighlightedIncomingId(incomingItems[0].id);
+        setPanelIncomingId(incomingItems[0].id);
+      }
+    }
+  };
+
+  const selectIncomingRow = (id: string) => {
+    setHighlightedIncomingId(id);
+    setPanelIncomingId(id);
+  };
+
+  const streamsBar = renderInboxStreams({
+    activeStream,
+    onSelectStream: selectStream,
+    decisionsCount: effectiveDecisionsCount,
+    incomingCount: effectiveIncomingCount,
+  });
+
+  const incomingListView = (
+    <div
+      ref={incomingListRef}
+      className="owner-inbox-incoming-list"
+      data-testid="inbox-incoming-list"
+      role="listbox"
+      aria-label="Incoming signals"
+      tabIndex={0}
+      onKeyDown={onIncomingListKeyDown}
+    >
+      {incomingItems.length === 0 ? (
+        <div className="owner-inbox-screen-empty" data-testid="inbox-incoming-empty">
+          No incoming signals before analysis
+        </div>
+      ) : (
+        incomingItems.map((signal) => {
+          const looksLikeId = incomingLooksLikeTarget(signal);
+          const isOpenInPanel = signal.id === panelIncomingId;
+          return (
+            <div
+              key={signal.id}
+              data-testid="inbox-incoming-row"
+              data-signal-id={signal.id}
+              data-signal-state={signal.state}
+              role="option"
+              aria-selected={signal.id === highlightedIncomingId}
+              className={
+                signal.id === highlightedIncomingId
+                  ? "owner-inbox-incoming-row owner-inbox-incoming-row-selected"
+                  : "owner-inbox-incoming-row"
+              }
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest("a, button, input, textarea, select")) return;
+                selectIncomingRow(signal.id);
+              }}
+            >
+              <div className="owner-inbox-incoming-row-main">
+                <span
+                  className="owner-inbox-incoming-channel"
+                  data-testid="incoming-signal-channel"
+                  data-channel={signal.channel}
+                >
+                  {signal.channel || "signal"}
+                </span>
+                <span className="owner-inbox-incoming-id" data-testid="incoming-signal-id">
+                  {signal.id}
+                </span>
+                <span className="owner-inbox-incoming-sender" data-testid="incoming-signal-sender">
+                  {signal.sender || "—"}
+                </span>
+                <span className="owner-inbox-incoming-text" data-testid="incoming-signal-text">
+                  {linkedSummary(signal.shortText, openElement)}
+                </span>
+                <span
+                  className={`owner-inbox-incoming-state owner-inbox-incoming-state-${signal.state}`}
+                  data-testid="incoming-signal-state"
+                >
+                  {INCOMING_STATE_LABELS[signal.state]}
+                </span>
+                <span
+                  className="owner-inbox-incoming-time"
+                  data-testid="incoming-signal-time"
+                  title={signal.time}
+                >
+                  {formatRowDate(signal.time)}
+                </span>
+              </div>
+
+              <div className="owner-inbox-incoming-row-meta">
+                {looksLikeId && (
+                  <span className="owner-inbox-incoming-looks-like" data-testid="incoming-signal-looks-like">
+                    {"Looks like "}
+                    <a
+                      href="#"
+                      className="owner-inbox-screen-row-element"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openElement(looksLikeId);
+                      }}
+                    >
+                      {looksLikeId}
+                    </a>
+                  </span>
+                )}
+                {signal.attachments.length > 0 && (
+                  <span className="owner-inbox-incoming-attachments" data-testid="incoming-signal-attachments">
+                    {signal.attachments.map((att, idx) => (
+                      <span key={`${att.name}-${idx}`} className="owner-inbox-incoming-attachment">
+                        {att.url ? (
+                          <a href={att.url} target="_blank" rel="noreferrer">
+                            {att.name}
+                          </a>
+                        ) : (
+                          att.name
+                        )}
+                      </span>
+                    ))}
+                  </span>
+                )}
+                {signal.state === "turned_into_changes" &&
+                  signal.changedElements &&
+                  signal.changedElements.length > 0 && (
+                    <span
+                      className="owner-inbox-incoming-outcome"
+                      data-testid="incoming-signal-changed-elements"
+                    >
+                      {"Changed: "}
+                      {signal.changedElements.map((id, idx) => (
+                        <span key={id}>
+                          {idx > 0 && ", "}
+                          <a
+                            href="#"
+                            className="owner-inbox-screen-row-element"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              openElement(id);
+                            }}
+                          >
+                            {id}
+                          </a>
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                {signal.state === "merged" && signal.mergedInto && (
+                  <span className="owner-inbox-incoming-outcome" data-testid="incoming-signal-merged-into">
+                    {"Merged into "}
+                    <a
+                      href="#"
+                      className="owner-inbox-screen-row-element"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        openElement(signal.mergedInto!);
+                      }}
+                    >
+                      {signal.mergedInto}
+                    </a>
+                  </span>
+                )}
+                {signal.state === "declined" && signal.declineReason && (
+                  <span className="owner-inbox-incoming-outcome" data-testid="incoming-signal-decline-reason">
+                    {"Declined: "}
+                    {signal.declineReason}
+                  </span>
+                )}
+              </div>
+
+              {signal.actions && signal.actions.length > 0 && !isOpenInPanel && (
+                <InboxRowActions
+                  actions={signal.actions}
+                  containerClassName="owner-inbox-screen-row-actions owner-inbox-incoming-actions"
+                  actionClassName="owner-inbox-screen-row-action"
+                  stopPropagation
+                />
+              )}
+              {signal.actionForm && !isOpenInPanel && (
+                <div className="owner-inbox-screen-row-form" onClick={(e) => e.stopPropagation()}>
+                  {signal.actionForm}
+                </div>
+              )}
+              {signal.actionNotice && !isOpenInPanel && (
+                <div className="owner-inbox-incoming-notice" data-testid="incoming-signal-notice">
+                  {signal.actionNotice}
+                </div>
+              )}
+              {signal.actionError && !isOpenInPanel && (
+                <div className="owner-inbox-screen-row-error" role="alert">
+                  ⚠️ {signal.actionError}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
 
   const filterBar = (
     <InboxFilterBar
@@ -484,28 +1041,47 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
     </div>
   );
 
-  const detailsPanel = panelItem ? (
-    <InboxDetailsPanel
-      item={panelItem}
-      onClose={closePanel}
-      resolveId={(id) => (items.some((i) => i.id === id) ? () => selectRow(id) : resolveId?.(id) ?? null)}
-    />
-  ) : null;
+  const detailsPanel =
+    activeStream === "incoming" ? (
+      panelIncomingItem ? (
+        <IncomingSignalDetailsPanel
+          signal={panelIncomingItem}
+          onClose={closePanel}
+          onOpenElement={openElement}
+        />
+      ) : null
+    ) : panelItem ? (
+      <InboxDetailsPanel
+        item={panelItem}
+        onClose={closePanel}
+        resolveId={(id) => (items.some((i) => i.id === id) ? () => selectRow(id) : resolveId?.(id) ?? null)}
+      />
+    ) : null;
+
+  const streamContent =
+    activeStream === "incoming" ? (
+      incomingListView
+    ) : (
+      <>
+        {filterBar}
+        {listView}
+      </>
+    );
 
   if (isPhone) {
     return (
       <div
         className={
-          panelItem
+          detailsPanel
             ? "owner-inbox-screen owner-inbox-screen--phone owner-inbox-screen--phone-detail"
             : "owner-inbox-screen owner-inbox-screen--phone"
         }
         data-spec-id="SCR-019"
       >
         <PhoneInboxSurface detail={detailsPanel} onClose={closePanel}>
-          {filterBar}
-          {listView}
-          <InboxDetailsPanel item={null} onClose={closePanel} />
+          {streamsBar}
+          {streamContent}
+          {activeStream === "decisions" && <InboxDetailsPanel item={null} onClose={closePanel} />}
         </PhoneInboxSurface>
       </div>
     );
@@ -513,15 +1089,15 @@ export function OwnerInboxScreen({ items: ownerItems, ownerCount, initialSelecte
 
   return (
     <div className="owner-inbox-screen" data-spec-id="SCR-019">
-      {filterBar}
-      {listView}
+      {streamsBar}
+      {streamContent}
 
       {detailsPanel ? (
         <RightDetailPanel minMainWidth={400}>
           {detailsPanel}
         </RightDetailPanel>
       ) : (
-        <InboxDetailsPanel item={null} onClose={closePanel} />
+        activeStream === "decisions" && <InboxDetailsPanel item={null} onClose={closePanel} />
       )}
     </div>
   );

@@ -247,7 +247,9 @@ export function allAxisViews(): AxisView[] {
 export function axisEligibleViews(): Array<AxisView & SectionView> {
   return getRegisteredSections()
     .filter((section) => section.id !== "inbox")
-    .flatMap((section) => section.views.filter(hasAxes));
+    .flatMap((section) =>
+      section.views.filter((v): v is AxisView & SectionView => hasAxes(v) && v.inMenu !== false),
+    );
 }
 
 /** The (defaulted) axis position of a view id — used to reflect the

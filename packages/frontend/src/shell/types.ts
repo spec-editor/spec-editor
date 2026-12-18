@@ -80,6 +80,9 @@ export interface SectionView {
   /** Capability flag: with `followsTreeAspect`, the view also keeps a picked
    * `?scope=` that the page drops when the tree aspect changes. */
   resetsScopeOnAspect?: boolean;
+  /** When false, the view is registered for deep-links and programmatic /
+   * header-action navigation without occupying a 3-slot AxisMatrix menu cell. */
+  inMenu?: boolean;
 }
 
 export interface RegisteredSection {

@@ -118,11 +118,16 @@ export const MENU_VIEW_CAPACITY = 3;
  */
 export function refuseUnreachableView(
   viewId: string,
-  cell: { timeAxis?: string; mediaAxis?: string },
-  registered: readonly { id: string; timeAxis?: string; mediaAxis?: string }[],
+  cell: { timeAxis?: string; mediaAxis?: string; inMenu?: boolean },
+  registered: readonly { id: string; timeAxis?: string; mediaAxis?: string; inMenu?: boolean }[],
 ): boolean {
+  if (cell.inMenu === false) return false;
   const inCell = registered.filter(
-    (v) => v.id !== viewId && v.timeAxis === cell.timeAxis && v.mediaAxis === cell.mediaAxis,
+    (v) =>
+      v.inMenu !== false &&
+      v.id !== viewId &&
+      v.timeAxis === cell.timeAxis &&
+      v.mediaAxis === cell.mediaAxis,
   );
   if (inCell.length < MENU_VIEW_CAPACITY) return false;
   console.error(

@@ -7,7 +7,7 @@
  * `?window=` observation window are highlighted, none are hidden. Colours come
  * from the theme variables, so it follows the light and dark themes.
  *
- * @implements WID-116, CON-119, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, CON-215, REQ-192
+ * @implements WID-116, CON-119, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, CON-215, CON-216, REQ-192
  * @implements COM-014 — shared report styles; only tree indentation is computed per row.
  */
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -16,12 +16,14 @@ import { selectOpenDefects, openDefectsTooltip } from "@/graph/openDefects";
 import {
   buildTraceReport,
   formatCopyShare,
+  formatCriteriaCheckStatus,
   formatObservedShare,
   isReleased,
   OBSERVED_SHARE_KIND,
   parseDuplicationReport,
   parseObservedShare,
   reportAge,
+  requirementProofOf,
   type DuplicationModuleSummary,
   type DuplicationReportData,
   type ObservedShareSummary,
@@ -221,10 +223,7 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
       <td>{r.status}</td>
       <td>{attributes.state === "loading" ? "Loading delivery…" : attributes.state === "error" || missingAttributes.has(r.id) ? `Cannot load delivery: ${attributeIssue}` : r.delivery}</td>
       <td title={openDefectsTooltip(r.openDefects, open)}>{r.openDefects.length}</td>
-      <td>{r.implementedBy}</td>
-      <td title="Acceptance criteria; confirmed means implementation and tests passed.">
-        {attributes.state === "loading" ? "Loading criteria…" : attributes.state === "error" || missingAttributes.has(r.id) ? `Cannot load criteria: ${attributeIssue}` : r.criteriaTotal ? r.criteriaPassed > 0 ?`${r.criteriaPassed}/${r.criteriaTotal}` : `${r.criteriaTotal} criteria; confirmation pending` : "No acceptance criteria"}
-      </td>
+      {renderImportedRequirementProof(r, attributes, missingAttributes, attributeIssue)}
       <td>{r.suspectLinks}</td>
       <td>{r.stalePaths.length}</td>
       <td title={r.changedAt ? `Last element change: ${r.changedAt}` : undefined}>
@@ -402,6 +401,39 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
       </table>
       {renderDuplicationMetrics(elements, duplication)}
     </div>
+  );
+}
+
+// @implements CON-216, CON-216.render_imported_requirement_proof
+function renderImportedRequirementProof(
+  r: TraceRow,
+  attributes: Remote<Record<string, Record<string, unknown>>>,
+  missingAttributes: ReadonlySet<string>,
+  attributeIssue: string,
+) {
+  const proof = requirementProofOf(r);
+  const criteriaReady = attributes.state === "ok" && !missingAttributes.has(r.id);
+  const criteriaText =
+    attributes.state === "loading"
+      ? "Loading criteria…"
+      : !criteriaReady
+        ? `Cannot load criteria: ${attributeIssue}`
+        : formatCriteriaCheckStatus(r);
+  return (
+    <>
+      <td
+        data-spec-id="CON-216"
+        data-proof-linked={proof.hasCodeLink ? "true" : "false"}
+      >
+        {proof.implementedBy}
+      </td>
+      <td
+        data-proof-check={criteriaReady ? proof.checkState : undefined}
+        title="Acceptance criteria; confirmed means implementation and tests passed."
+      >
+        {criteriaText}
+      </td>
+    </>
   );
 }
 

@@ -4,7 +4,7 @@
  * and filters. The window parameter only marks changed elements, it never
  * filters. No React, no MCP calls.
  *
- * @implements CON-118, CON-162, CON-215, REQ-192
+ * @implements CON-118, CON-162, CON-215, CON-216, REQ-192
  */
 import type { ElementSummary } from "@/graph/types";
 import { selectOpenDefects } from "@/graph/openDefects";
@@ -131,6 +131,51 @@ export function reportAge(timestamp: string, now = Date.now()): string {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+export type RequirementCheckState = "none" | "pending" | "passed";
+
+export interface ImportedRequirementProof {
+  implementedBy: number;
+  hasCodeLink: boolean;
+  criteriaPassed: number;
+  criteriaTotal: number;
+  checkState: RequirementCheckState;
+}
+
+// @implements CON-216, CON-216.render_imported_requirement_proof
+export function countCodeLinks(attributes: Record<string, unknown> | undefined): number {
+  const locs = attributes?.code_locations;
+  if (!Array.isArray(locs)) return 0;
+  return locs.filter((entry) => {
+    if (typeof entry === "string") return entry.trim().length > 0;
+    if (entry && typeof entry === "object") {
+      const path = (entry as Record<string, unknown>).path;
+      return typeof path === "string" && path.trim().length > 0;
+    }
+    return false;
+  }).length;
+}
+
+// @implements CON-216, CON-216.render_imported_requirement_proof
+export function requirementProofOf(row: TraceRow): ImportedRequirementProof {
+  const checkState: RequirementCheckState =
+    row.criteriaTotal === 0 ? "none" : row.criteriaPassed > 0 ? "passed" : "pending";
+  return {
+    implementedBy: row.implementedBy,
+    hasCodeLink: row.implementedBy > 0,
+    criteriaPassed: row.criteriaPassed,
+    criteriaTotal: row.criteriaTotal,
+    checkState,
+  };
+}
+
+// @implements CON-216, CON-216.render_imported_requirement_proof
+export function formatCriteriaCheckStatus(row: TraceRow): string {
+  if (row.criteriaTotal === 0) return "No acceptance criteria";
+  return row.criteriaPassed > 0
+    ? `${row.criteriaPassed}/${row.criteriaTotal}`
+    : `${row.criteriaTotal} criteria; confirmation pending`;
+}
+
 function rowOf(e: ElementSummary, f: TraceFacts, win?: string): TraceRow {
   const [passed, total] = f.criteria[e.id] ?? [0, 0];
   const rels = Object.values(e.relationships ?? {}).flat();
@@ -141,7 +186,8 @@ function rowOf(e: ElementSummary, f: TraceFacts, win?: string): TraceRow {
     status: e.status,
     delivery: String(e.attributes?.delivery_state ?? e.status),
     openDefects: [],
-    implementedBy: f.implementedBy[e.id] ?? 0,
+    // @implements CON-216 — count both incoming implements links and declared code_locations.
+    implementedBy: (f.implementedBy[e.id] ?? 0) + countCodeLinks(e.attributes),
     criteriaPassed: passed,
     criteriaTotal: total,
     lastVerify: f.lastVerify[e.id] ?? null,

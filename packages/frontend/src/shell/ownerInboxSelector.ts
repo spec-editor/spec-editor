@@ -6,6 +6,7 @@
  * @implements WID-082
  * @implements COM-1011
  * @implements COM-1012
+ * @implements COM-3097
  * @implements CON-045 — carry the question's element source into Discuss
  *
  * The one frontend selector that gathers items waiting on the owner's
@@ -238,12 +239,97 @@ interface QuestionRow {
   feature?: string;
 }
 
+/** @implements COM-3097 — lifecycle states of a raw Incoming signal before analysis (E2). */
+export type IncomingSignalState =
+  | "new"
+  | "in_analysis"
+  | "turned_into_changes"
+  | "merged"
+  | "declined";
+
+export interface IncomingSignalAttachment {
+  name: string;
+  url?: string;
+  contentType?: string;
+}
+
+/** @implements COM-3097 — one raw signal from the queue of sources before analysis,
+ * projected from the single `inbox` feed response (one-door rule, E1/E2/E5). */
+export interface IncomingSignalItem {
+  id: string;
+  channel: string;
+  sender: string;
+  time?: string;
+  shortText: string;
+  attachments: IncomingSignalAttachment[];
+  state: IncomingSignalState;
+  changedElements?: string[];
+  mergedInto?: string;
+  declineReason?: string;
+  relatedSources?: string[];
+  looksLike?: string;
+  active: boolean;
+}
+
+export interface OwnerInboxStream<T> {
+  items: T[];
+  count: number | undefined;
+}
+
+/** @implements COM-3097 — Decisions and Incoming streams with their own counters. */
+export interface OwnerInboxStreams {
+  decisions: OwnerInboxStream<ClassifiedOwnerInboxItem>;
+  incoming: OwnerInboxStream<IncomingSignalItem>;
+}
+
+/** @implements COM-3097 — COM-3097.select_inbox_streams: project Decisions and Incoming streams
+ * with their own counters from the single shared inbox snapshot (one-door rule: no second queue). */
+export function selectInboxStreams(input: {
+  decisionsItems: readonly ClassifiedOwnerInboxItem[];
+  decisionsCount: number | undefined;
+  incomingItems: readonly IncomingSignalItem[];
+  incomingCount: number | undefined;
+  loaded: boolean;
+}): OwnerInboxStreams {
+  const decisions = input.decisionsItems.filter(isListedInOwnerInbox);
+  const incoming = [...input.incomingItems];
+  return {
+    decisions: {
+      items: decisions,
+      count: input.loaded ? input.decisionsCount : undefined,
+    },
+    incoming: {
+      items: incoming,
+      count: input.loaded
+        ? (input.incomingCount ?? incoming.filter((item) => item.active).length)
+        : undefined,
+    },
+  };
+}
+
+interface IncomingSignalRow {
+  id: string;
+  channel?: string;
+  sender?: string;
+  time?: string;
+  short_text?: string;
+  attachments?: Array<string | { name?: string; url?: string; content_type?: string }>;
+  state?: IncomingSignalState;
+  changed_elements?: string[];
+  merged_into?: string;
+  decline_reason?: string;
+  related_sources?: string[];
+  looks_like?: string;
+}
+
 /** The server's prepared owner feed (`inbox` with `answered_since`). */
 interface InboxFeedResult {
   open_count?: number;
   open_count_owner?: number;
   open_count_team?: number;
   questions?: QuestionRow[];
+  incoming?: IncomingSignalRow[];
+  incoming_count?: number;
 }
 
 const WINDOW_RE = /^(\d+)([hdw])$/;
@@ -289,14 +375,44 @@ function toQuestionItem(q: QuestionRow): OwnerInboxSourceItem {
   };
 }
 
-/** The question part of the feed in ONE small answer: the server counts the
- * open questions (`open_count`, the badge) and sends the open ones plus
- * those answered inside the page's observation window — so a question the
- * owner just answered still shows up as `answered_closed` (WID-044) — each
- * as a short row (first line, no context). A failed `inbox` call rejects, so
- * the counter keeps showing what it showed before, never an empty-feed 0
- * (CON-085). */
-async function loadQuestionItems(mcp: McpClient): Promise<{ items: OwnerInboxSourceItem[]; openCount: number | null; teamCount: number | null }> {
+function toIncomingSignalItem(row: IncomingSignalRow): IncomingSignalItem {
+  const state: IncomingSignalState = row.state ?? "new";
+  const attachments: IncomingSignalAttachment[] = (row.attachments ?? []).map((att) =>
+    typeof att === "string"
+      ? { name: att }
+      : { name: att.name ?? att.url ?? "", url: att.url, contentType: att.content_type },
+  );
+  return {
+    id: row.id,
+    channel: row.channel ?? "",
+    sender: row.sender ?? "",
+    time: row.time,
+    shortText: row.short_text ?? "",
+    attachments,
+    state,
+    changedElements: row.changed_elements,
+    mergedInto: row.merged_into,
+    declineReason: row.decline_reason,
+    relatedSources: row.related_sources,
+    looksLike: row.looks_like,
+    active: state === "new",
+  };
+}
+
+/** The question and incoming parts of the feed in ONE small answer: the server counts the
+ * open questions (`open_count`, the badge) and incoming signals (`incoming_count`) and sends
+ * the open questions plus those answered inside the page's observation window — so a question the
+ * owner just answered still shows up as `answered_closed` (WID-044) — each as a short row
+ * (first line, no context), alongside the Incoming queue of sources before analysis (COM-3097).
+ * A failed `inbox` call rejects, so the counter keeps showing what it showed before, never an
+ * empty-feed 0 (CON-085). */
+async function loadQuestionItems(mcp: McpClient): Promise<{
+  items: OwnerInboxSourceItem[];
+  openCount: number | null;
+  teamCount: number | null;
+  incoming: IncomingSignalItem[];
+  incomingCount: number | null;
+}> {
   const r = await mcp.callToolJson<InboxFeedResult>("inbox", { answered_since: answeredSince(), include_handled: true });
   // Only the server's owner-audience count is trusted; a bare `open_count`
   // includes team questions, so then the badge counts the rows' audience.
@@ -305,6 +421,8 @@ async function loadQuestionItems(mcp: McpClient): Promise<{ items: OwnerInboxSou
     items: (r.questions ?? []).map(toQuestionItem),
     openCount: typeof ownerCount === "number" ? ownerCount : null,
     teamCount: typeof r.open_count_team === "number" ? r.open_count_team : null,
+    incoming: (r.incoming ?? []).map(toIncomingSignalItem),
+    incomingCount: typeof r.incoming_count === "number" ? r.incoming_count : null,
   };
 }
 
@@ -315,6 +433,10 @@ interface OwnerInboxSnapshot {
   activeCount: number | null;
   /** Open team-audience questions and gates; `null` when the server sent no count. */
   teamCount: number | null;
+  /** Raw Incoming signals projected from the same `inbox` feed answer (COM-3097). */
+  incoming: IncomingSignalItem[];
+  /** Server's `incoming_count`; `null` when the server sent no count. */
+  incomingCount: number | null;
 }
 
 async function loadOwnerInboxItems(mcp: McpClient): Promise<OwnerInboxSnapshot> {
@@ -328,11 +450,16 @@ async function loadOwnerInboxItems(mcp: McpClient): Promise<OwnerInboxSnapshot> 
   );
   const activeCount =
     questions.openCount === null ? null : questions.openCount + countOwnerInboxItems(extraItems).activeCount;
-  const extraCounts = countOwnerInboxItems(extraItems);
   // The «Team questions (N)» chip (WID-046) shows the server's
   // `open_count_team` of the same answer (CON-086); without one, the team rows.
   const teamCount = questions.teamCount ?? countOwnerInboxItems(items).teamCount;
-  return { items, activeCount, teamCount };
+  return {
+    items,
+    activeCount,
+    teamCount,
+    incoming: questions.incoming,
+    incomingCount: questions.incomingCount,
+  };
 }
 
 /** Full questions read so far, by id — a row's text and options as stored. */
@@ -378,6 +505,16 @@ export interface OwnerInboxItemsResult {
   items: ClassifiedOwnerInboxItem[];
   /** `undefined` until the first inbox answer arrived — never 0 then. */
   activeCount: number | undefined;
+  /** Decisions stream rows (owner decisions, COM-3097). */
+  decisions: ClassifiedOwnerInboxItem[];
+  /** Decisions stream counter (`undefined` while pending, COM-3097). */
+  decisionsCount: number | undefined;
+  /** Incoming stream rows projected from the single `inbox` response (COM-3097). */
+  incoming: IncomingSignalItem[];
+  /** Incoming stream counter (`undefined` while pending, COM-3097). */
+  incomingCount: number | undefined;
+  /** Structured Decisions and Incoming streams with their own counters (COM-3097). */
+  streams: OwnerInboxStreams;
   /** Open questions and gates addressed to the team (not in `activeCount`);
    * `undefined` until the first inbox answer arrived. */
   teamCount: number | undefined;
@@ -404,6 +541,8 @@ export const OWNER_INBOX_MIN_RELOAD_MS = 5000;
 let sharedItems: OwnerInboxSourceItem[] = [];
 let sharedActiveCount: number | null = null;
 let sharedTeamCount: number | null = null;
+let sharedIncoming: IncomingSignalItem[] = [];
+let sharedIncomingCount: number | null = null;
 let sharedLoaded = false;
 let sharedError: string | null = null;
 let inflight: Promise<void> | null = null;
@@ -434,6 +573,8 @@ function startLoad(mcp: McpClient): void {
         sharedItems = result.items;
         sharedActiveCount = result.activeCount;
         sharedTeamCount = result.teamCount;
+        sharedIncoming = result.incoming;
+        sharedIncomingCount = result.incomingCount;
         sharedLoaded = true;
         sharedError = null;
         for (const notify of [...subscribers]) notify();
@@ -509,6 +650,8 @@ export function resetOwnerInboxSnapshot(): void {
   sharedItems = [];
   sharedActiveCount = null;
   sharedTeamCount = null;
+  sharedIncoming = [];
+  sharedIncomingCount = null;
   sharedLoaded = false;
   sharedError = null;
   inflight = null;
@@ -528,16 +671,19 @@ function scheduleRevalidate(): void {
   }, JOURNAL_COALESCE_MS);
 }
 
-/** @implements COM-176 @implements WID-048 @implements WID-082 @implements COM-1012
- * Loads the merged, classified set of pending-owner items; reloads on journal change.
+/** @implements COM-176 @implements WID-048 @implements WID-082 @implements COM-1012 @implements COM-3097
+ * Loads the merged, classified set of pending-owner items and the Incoming
+ * signal stream from the single `inbox` response; reloads on journal change.
  * `activeCount` is the server's `open_count_owner` plus active plugin rows;
- * team and gate rows never raise it; both counts are `undefined` and `pending`
- * holds until the feed answers. */
+ * team and gate rows never raise it; all stream counts are `undefined` and
+ * `pending` holds until the feed answers. */
 export function useOwnerInboxItems(live = true): OwnerInboxItemsResult {
   const mcp = useMcp();
   const [items, setItems] = useState<OwnerInboxSourceItem[]>(sharedItems);
   const [serverCount, setServerCount] = useState<number | null>(sharedActiveCount);
   const [serverTeamCount, setServerTeamCount] = useState<number | null>(sharedTeamCount);
+  const [incoming, setIncoming] = useState<IncomingSignalItem[]>(sharedIncoming);
+  const [serverIncomingCount, setServerIncomingCount] = useState<number | null>(sharedIncomingCount);
   const [loaded, setLoaded] = useState(sharedLoaded);
   const [error, setError] = useState<string | null>(sharedError);
   // @implements REQ-417 — a view that does not show the inbox (live=false) reads it once
@@ -549,6 +695,8 @@ export function useOwnerInboxItems(live = true): OwnerInboxItemsResult {
       setItems(sharedItems);
       setServerCount(sharedActiveCount);
       setServerTeamCount(sharedTeamCount);
+      setIncoming(sharedIncoming);
+      setServerIncomingCount(sharedIncomingCount);
       setLoaded(sharedLoaded);
       setError(sharedError);
     };
@@ -568,8 +716,29 @@ export function useOwnerInboxItems(live = true): OwnerInboxItemsResult {
   // answered there is no count at all, not 0 (COM-176.count).
   const activeCount = loaded ? (serverCount ?? classifiedCount) : undefined;
   const teamCount = loaded ? (serverTeamCount ?? classifiedTeam) : undefined;
+  // @implements COM-3097 — project Decisions and Incoming streams from the single inbox snapshot.
+  const streams = selectInboxStreams({
+    decisionsItems: classified,
+    decisionsCount: activeCount,
+    incomingItems: incoming,
+    incomingCount: serverIncomingCount ?? undefined,
+    loaded,
+  });
 
   // Consumers get the listed rows only; none of them filters on its own.
   const teamItems = classified.filter((item) => item.kind !== "answered_closed" && isTeamItem(item));
-  return { items: classified.filter(isListedInOwnerInbox), activeCount, teamCount, teamItems, pending: !loaded, error: loaded ? null : error, refresh: refreshOwnerInboxItems };
+  return {
+    items: streams.decisions.items,
+    activeCount: streams.decisions.count,
+    decisions: streams.decisions.items,
+    decisionsCount: streams.decisions.count,
+    incoming: streams.incoming.items,
+    incomingCount: streams.incoming.count,
+    streams,
+    teamCount,
+    teamItems,
+    pending: !loaded,
+    error: loaded ? null : error,
+    refresh: refreshOwnerInboxItems,
+  };
 }

@@ -18,6 +18,20 @@ fi
 
 echo "✅ Specification valid"
 
+# Impact report (COM-2973): warn on elements whose code changed without a model update.
+# Runs in warning mode by default; set SPEC_EDITOR_IMPACT_FAIL=1 to fail the commit.
+IMPACT_FLAGS=""
+if [ "${SPEC_EDITOR_IMPACT_FAIL:-0}" = "1" ]; then
+    IMPACT_FLAGS="--fail-on-unchanged"
+fi
+spec-editor impact -p . --since HEAD $IMPACT_FLAGS
+if [ $? -ne 0 ]; then
+    echo ""
+    echo "❌ Impact check failed: code changed without updating affected elements."
+    echo "   Update the listed elements or run: spec-editor impact -p . --since HEAD"
+    exit 1
+fi
+
 # Commit gate (COM-389): only the owner commits, and only with a clean
 # public-tree audit. Pipeline roles identify themselves via
 # SPEC_EDITOR_PIPELINE_ROLE; refusals are journaled with their reason.

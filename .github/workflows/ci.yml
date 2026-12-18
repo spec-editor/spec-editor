@@ -379,6 +379,13 @@ jobs:
               python -m pytest -q "$dir/test_sweep_performance.py" -k sweep_performance_sampled_journal
             fi
           done
+      - name: Per-role model experience contract and prompt budget (COM-3114)
+        run: |
+          for dir in plugins/*/tests; do
+            if [ -f "$dir/test_model_experience_ci.py" ]; then
+              python -m pytest -q "$dir/test_model_experience_ci.py"
+            fi
+          done
       - name: Each installed plugin's UI suite
         run: |
           found=0

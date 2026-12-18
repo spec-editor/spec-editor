@@ -968,6 +968,8 @@ export default function Home() {
     !(
       viewMode !== "workspace" &&
       viewMode !== "report" &&
+      viewMode !== "catalog" &&
+      viewMode !== "methodology-wizard" &&
       !inboxRequested &&
       axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&
       axisOfView(allAxisViews(), viewMode).mediaAxis === "text"
@@ -1208,8 +1210,12 @@ export default function Home() {
                 onSelectView={openAxisCombination}
               />
             ) : /* @implements WID-116 — selecting a report row keeps the table in the main column. */
+              /* @implements WID-168 — the module library catalog stays in the main column when an element is selected. */
+              /* @implements WID-169 — the methodology selection wizard stays in the main column when an element is selected. */
               viewMode !== "workspace" &&
               viewMode !== "report" &&
+              viewMode !== "catalog" &&
+              viewMode !== "methodology-wizard" &&
               selectedElementId &&
               !inboxRequested &&
               axisOfView(allAxisViews(), viewMode).timeAxis === "design" &&

@@ -311,6 +311,39 @@ files containing machine paths and `tasks/` are git-ignored.
 Supported clients (`--client` names): claude-code, claude-desktop, codex, gemini,
 cursor, vscode, windsurf, zed, opencode, jetbrains, antigravity, deepseek-harness.
 
+## Workflow Skills in Coding Assistants
+
+`spec-editor agents start --services` installs four workflow skills under
+`<project>/.agents/skills/spec-editor-<name>/SKILL.md`:
+
+- `spec-editor-read-context` — read requirements, components, and acceptance criteria before changing code
+- `spec-editor-write-source` — file a `SRC-*` source element for a new need or bug
+- `spec-editor-check-change` — check a change against touched elements' criteria and traceability
+- `spec-editor-show-unproved` — show what acceptance criteria, bindings, or checks are still unproved
+
+For detected assistants that read a different project skills directory instead of
+`.agents/skills/`, `agents start --services` adds symlinks from that assistant's
+skills folder to `.agents/skills/spec-editor-<name>`. Repeated runs refresh unedited
+skills, keep user-edited files (naming them in the output), and `--dry-run` previews
+changes without writing. `spec-editor agents stop --services` removes only the
+installed spec-editor workflow skill folders and assistant links, leaving foreign
+skills untouched.
+
+### Tried Assistants
+
+| Assistant (`CLIENTS` name) | Project Skills Directory | Discovery Mode | Trial Date |
+|---|---|---|---|
+| `claude-code` | `.claude/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `codex` | `.agents/skills/` | Direct read | 2026-12-16 |
+| `gemini` | `.gemini/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `cursor` | `.cursor/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `vscode` | `.github/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `windsurf` | `.windsurf/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `opencode` | `.agents/skills/` | Direct read | 2026-12-16 |
+| `jetbrains` | `.junie/skills/` | Symlink to `.agents/skills/` | 2026-12-16 |
+| `antigravity` | `.agents/skills/` | Direct read | 2026-12-16 |
+| `deepseek-harness` | `.agents/skills/` | Direct read | 2026-12-16 |
+
 ## Diff & Change History
 
 Two commands, both resolving to a native `vscode.diff`:

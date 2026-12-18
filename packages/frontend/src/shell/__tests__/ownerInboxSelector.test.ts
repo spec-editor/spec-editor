@@ -9,6 +9,7 @@ import {
   countOwnerInboxItems,
   isListedInOwnerInbox,
   resetOwnerInboxSnapshot,
+  selectInboxStreams,
   useOwnerInboxItems,
   type OwnerInboxItemsResult,
   type OwnerInboxSourceItem,
@@ -256,5 +257,148 @@ describe("ownerInboxSelector", () => {
     ]);
     expect(r.activeCount).toBe(2);
     expect(r.items.filter((i) => i.active).map((i) => i.id)).toEqual(["q1", "q2"]);
+  });
+
+  /** @implements COM-3097 — AC-1 */
+  it("decisions and incoming streams", async () => {
+    resetOwnerInboxSnapshot();
+    let resolveInbox: (value: unknown) => void = () => {};
+    callToolJson.mockReset();
+    callToolJson.mockImplementation((tool: string) => {
+      if (tool !== "inbox") throw new Error(`unexpected tool ${tool}`);
+      return new Promise((resolve) => {
+        resolveInbox = resolve;
+      });
+    });
+
+    let selector: OwnerInboxItemsResult | undefined;
+    const Probe = () => {
+      selector = useOwnerInboxItems();
+      return null;
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Probe)));
+
+    // Before the single inbox answer arrives, both stream counters are undefined.
+    expect(selector?.pending).toBe(true);
+    expect(selector?.decisionsCount).toBeUndefined();
+    expect(selector?.incomingCount).toBeUndefined();
+    expect(selector?.streams.decisions.count).toBeUndefined();
+    expect(selector?.streams.incoming.count).toBeUndefined();
+
+    await act(async () => {
+      resolveInbox({
+        open_count: 2,
+        open_count_owner: 1,
+        open_count_team: 1,
+        questions: [
+          {
+            id: "q-owner",
+            question: "Approve onboarding copy?",
+            status: "open",
+            audience: "owner",
+            timestamp: "2026-10-14T10:00:00Z",
+          },
+          {
+            id: "q-team",
+            question: "Which retry backoff?",
+            status: "open",
+            audience: "team",
+            timestamp: "2026-10-14T09:50:00Z",
+          },
+        ],
+        incoming_count: 2,
+        incoming: [
+          {
+            id: "SRC-401",
+            channel: "email",
+            sender: "customer@example.com",
+            time: "2026-10-14T10:05:00Z",
+            short_text: "Invoice PDF fails to export",
+            attachments: [{ name: "trace.pdf", url: "/files/trace.pdf", content_type: "application/pdf" }],
+            state: "new",
+            looks_like: "SRC-112",
+            related_sources: ["SRC-112"],
+          },
+          {
+            id: "SRC-402",
+            channel: "slack",
+            sender: "@alice",
+            time: "2026-10-14T10:04:00Z",
+            short_text: "Alert from log detector on checkout",
+            attachments: ["log.txt"],
+            state: "new",
+          },
+          {
+            id: "SRC-403",
+            channel: "jira",
+            sender: "bob",
+            time: "2026-10-14T09:30:00Z",
+            short_text: "Duplicate checkout ticket",
+            state: "merged",
+            merged_into: "SRC-402",
+          },
+          {
+            id: "SRC-404",
+            channel: "screen",
+            sender: "owner",
+            time: "2026-10-14T09:10:00Z",
+            short_text: "Out-of-scope remark",
+            state: "declined",
+            decline_reason: "Out of scope for release",
+          },
+        ],
+      });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+
+    // One-door rule: exactly one inbox call, no second queue or polling call.
+    expect(callToolJson).toHaveBeenCalledTimes(1);
+    expect(callToolJson).toHaveBeenCalledWith("inbox", expect.any(Object));
+
+    expect(selector?.pending).toBe(false);
+    expect(selector?.decisionsCount).toBe(1);
+    expect(selector?.activeCount).toBe(1);
+    expect(selector?.decisions.map((d) => d.id)).toEqual(["q-owner"]);
+    expect(selector?.streams.decisions.count).toBe(1);
+    expect(selector?.streams.decisions.items.map((d) => d.id)).toEqual(["q-owner"]);
+
+    expect(selector?.incomingCount).toBe(2);
+    expect(selector?.streams.incoming.count).toBe(2);
+    expect(selector?.incoming.map((s) => s.id)).toEqual(["SRC-401", "SRC-402", "SRC-403", "SRC-404"]);
+    expect(selector?.incoming[0]).toMatchObject({
+      id: "SRC-401",
+      channel: "email",
+      sender: "customer@example.com",
+      time: "2026-10-14T10:05:00Z",
+      shortText: "Invoice PDF fails to export",
+      attachments: [{ name: "trace.pdf", url: "/files/trace.pdf", contentType: "application/pdf" }],
+      state: "new",
+      looksLike: "SRC-112",
+      relatedSources: ["SRC-112"],
+      active: true,
+    });
+    expect(selector?.incoming[1].attachments).toEqual([{ name: "log.txt" }]);
+    expect(selector?.incoming[2]).toMatchObject({ state: "merged", mergedInto: "SRC-402", active: false });
+    expect(selector?.incoming[3]).toMatchObject({
+      state: "declined",
+      declineReason: "Out of scope for release",
+      active: false,
+    });
+
+    // Pure selectInboxStreams fallback when server omits incoming_count.
+    const derived = selectInboxStreams({
+      decisionsItems: classifyOwnerInboxItems([item("q1", { audience: "owner" })]),
+      decisionsCount: 1,
+      incomingItems: selector!.incoming,
+      incomingCount: undefined,
+      loaded: true,
+    });
+    expect(derived.decisions.count).toBe(1);
+    expect(derived.incoming.count).toBe(2);
+
+    act(() => root.unmount());
+    resetOwnerInboxSnapshot();
   });
 });

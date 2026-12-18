@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** @implements REQ-192, WID-116, CON-119, CON-162, CON-215 */
+/** @implements REQ-192, WID-116, CON-119, CON-162, CON-215, CON-216 */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,7 @@ const retry = async () => {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  window.sessionStorage.clear();
   fail = false;
   elements[0].file_modified = new Date(Date.now() - 7200000).toISOString();
   mcp.callToolJson.mockReset();
@@ -297,6 +298,136 @@ describe("Report reads and rendering", () => {
     expect(textReport).toContain("M2 (Secondary): 0% copy share · 0 multi-place rules · 0 conflicts");
     expect(textReport).toContain("[DUP-1] Copied discount calculation | kind: code_block | status: conflict | elements: C, D | places: src/billing/a.py:10-22, src/billing/b.py:14-26");
     expect(textReport).toContain("[DUP-2] Duplicate tax rounding rule | kind: model_rule | status: consistent | elements: C | places: src/billing/tax.py:5-15");
+  });
+
+  // @implements CON-216, CON-216.render_imported_requirement_proof
+  it("openspec imported requirement code link and check status", async () => {
+    const imported: ElementSummary[] = [
+      {
+        id: "MOD-101",
+        aspect: "modules",
+        element_type: "module",
+        title: "auth",
+        status: "draft",
+        parent: null,
+        children: ["COM-101", "COM-102", "COM-103"],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+      },
+      {
+        id: "COM-101",
+        aspect: "modules",
+        element_type: "component",
+        title: "User login",
+        status: "draft",
+        parent: "MOD-101",
+        children: [],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+      },
+      {
+        id: "COM-102",
+        aspect: "modules",
+        element_type: "component",
+        title: "Session refresh",
+        status: "tested",
+        parent: "MOD-101",
+        children: [],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+      },
+      {
+        id: "COM-103",
+        aspect: "modules",
+        element_type: "component",
+        title: "Password reset",
+        status: "confirmed",
+        parent: "MOD-101",
+        children: [],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+      },
+      {
+        id: "COM-201",
+        aspect: "modules",
+        element_type: "component",
+        title: "Session handler implementation",
+        status: "tested",
+        parent: null,
+        children: [],
+        relationships: { implements: [{ role: "implements", target: "COM-102" }] },
+        derived_from: [],
+        tags: [],
+      },
+    ];
+    const importedAttrs: Record<string, Record<string, unknown>> = {
+      "MOD-101": {},
+      "COM-101": {
+        acceptance: [
+          { id: "AC-1", title: "Valid credentials", expected: "WHEN valid THEN login succeeds", source: "openspec/specs/auth/spec.md:14" },
+          { id: "AC-2", title: "Invalid password", expected: "WHEN invalid THEN login rejected", source: "openspec/specs/auth/spec.md:20" },
+        ],
+      },
+      "COM-102": {
+        acceptance: [
+          { id: "AC-1", title: "Valid refresh token", expected: "WHEN refresh token valid THEN new token issued", source: "openspec/specs/auth/spec.md:30" },
+          { id: "AC-2", title: "Expired refresh token", expected: "WHEN expired THEN rejected", source: "openspec/specs/auth/spec.md:36" },
+        ],
+      },
+      "COM-103": {
+        acceptance: [
+          { id: "AC-1", title: "Reset link sent", expected: "WHEN requested THEN reset token emailed", source: "openspec/specs/auth/spec.md:45" },
+        ],
+        code_locations: ["src/auth/reset.py:18", "src/auth/tokens.py:42"],
+      },
+      "COM-201": {},
+    };
+    mcp.callToolJson.mockImplementation(async (name: string) => {
+      if (name === "element_attributes") return { attributes: importedAttrs };
+      if (name === "journal_query") return { events: [] };
+      throw new Error(`Unexpected tool ${name}`);
+    });
+
+    await act(async () => root.render(<TraceReport elements={imported} selectedId={null} onSelect={() => {}} />));
+
+    // Imported draft requirement: stated only — zero code links and pending criteria.
+    expect(cell("COM-101", 1).textContent).toBe("draft");
+    expect(cell("COM-101", 4).textContent).toBe("0");
+    expect(cell("COM-101", 4).getAttribute("data-spec-id")).toBe("CON-216");
+    expect(cell("COM-101", 4).getAttribute("data-proof-linked")).toBe("false");
+    expect(cell("COM-101", 5).textContent).toBe("2 criteria; confirmation pending");
+    expect(cell("COM-101", 5).getAttribute("data-proof-check")).toBe("pending");
+
+    // Code-linked (via implements relationship) and tested requirement: shows linked count and passed criteria.
+    expect(cell("COM-102", 1).textContent).toBe("tested");
+    expect(cell("COM-102", 4).textContent).toBe("1");
+    expect(cell("COM-102", 4).getAttribute("data-proof-linked")).toBe("true");
+    expect(cell("COM-102", 5).textContent).toBe("2/2");
+    expect(cell("COM-102", 5).getAttribute("data-proof-check")).toBe("passed");
+
+    // Code-linked (via code_locations) and confirmed requirement: shows linked count and passed criteria.
+    expect(cell("COM-103", 1).textContent).toBe("confirmed");
+    expect(cell("COM-103", 4).textContent).toBe("2");
+    expect(cell("COM-103", 4).getAttribute("data-proof-linked")).toBe("true");
+    expect(cell("COM-103", 5).textContent).toBe("1/1");
+    expect(cell("COM-103", 5).getAttribute("data-proof-check")).toBe("passed");
+
+    // Capability parent with no criteria and no code links.
+    expect(cell("MOD-101", 4).textContent).toBe("0");
+    expect(cell("MOD-101", 4).getAttribute("data-proof-linked")).toBe("false");
+    expect(cell("MOD-101", 5).textContent).toBe("No acceptance criteria");
+    expect(cell("MOD-101", 5).getAttribute("data-proof-check")).toBe("none");
+
+    // CON-216 proof controls sit inside the WID-116 TraceReport container.
+    const proofCells = [...container.querySelectorAll('[data-spec-id="CON-216"]')];
+    expect(proofCells).toHaveLength(5);
+    for (const node of proofCells) {
+      expect(node.closest('[data-spec-id="WID-116"]')).not.toBeNull();
+    }
   });
 });
 

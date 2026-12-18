@@ -3319,7 +3319,7 @@ wheels = [
 
 [[package]]
 name = "spec-editor"
-version = "2.0"
+version = "2.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -3414,7 +3414,7 @@ requires-dist = [
     { name = "setuptools", marker = "extra == 'dev'", specifier = ">=77" },
     { name = "structlog", specifier = ">=24.0" },
     { name = "tree-sitter", specifier = ">=0.23" },
-    { name = "tree-sitter-language-pack", specifier = ">=1.10" },
+    { name = "tree-sitter-language-pack", specifier = ">=1.10,<2" },
     { name = "uv", marker = "extra == 'dev'", specifier = ">=0.5" },
     { name = "wheel", marker = "extra == 'dev'" },
 ]

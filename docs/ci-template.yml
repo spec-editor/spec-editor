@@ -31,6 +31,10 @@ jobs:
       - name: Validate specification
         run: spec-editor validate -p .
 
+      - name: Check specification impact
+        # Warning mode by default; pass --fail-on-unchanged to fail CI on unchanged elements.
+        run: spec-editor impact -p . --since HEAD~1
+
       - name: Check metrics
         run: spec-editor status -p . || true
 
