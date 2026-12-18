@@ -10,8 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8.9"
+bytes = "1.12"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4.3"
+http-body-util = "0.1"
+hyper = { version = "1.12", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 se-model-index = { path = "../se-model-index" }
 serde.workspace = true
 serde_json.workspace = true

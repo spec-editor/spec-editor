@@ -1,5 +1,6 @@
 """FilesystemStorage adapters; the existing Python instance stays assignable."""
 import json
+import os
 import threading
 import time
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ import spec_editor_core
 
 _LOCK = threading.RLock()
 _INDEXES = {}
+_WATCHERS = {}
 
 def element_statuses():
     from src.storage.models import ElementStatus
@@ -159,6 +161,11 @@ def _publish(storage, delta):
     if 'stamps' in delta:
         storage._stamps = delta['stamps']
         storage._last_fingerprint = delta['fingerprint']
+        key = str(storage._project_path.resolve())
+        with _LOCK:
+            entry = _WATCHERS.get(key)
+            if entry is not None:
+                entry[1] = dict(delta['stamps'])
     storage._files_parsed = delta['parsed']
     storage._native_generation = delta['generation']
     from .history import observe
@@ -170,36 +177,147 @@ def _publish(storage, delta):
 
 def _rebuild_index(self) -> None:
     with self._rebuild_lock:
+        _ensure_watcher(self)
+        key = str(self._project_path.resolve())
+        with _LOCK:
+            entry = _WATCHERS.get(key)
+            if entry is not None:
+                entry[3].clear()
         delta = _index(self).refresh(include_records=False)
         _publish(self, delta)
 
+def _ensure_watcher(storage):
+    key = str(storage._project_path.resolve())
+    with _LOCK:
+        entry = _WATCHERS.get(key)
+        if entry is not None and entry[0].is_active():
+            return entry
+        factory = getattr(spec_editor_core, 'watch_project_changes_native', None)
+        aspects = storage._aspects_path
+        if factory is None or not aspects.is_dir():
+            return None
+        try:
+            resolved = str(aspects.resolve())
+            watcher = factory([resolved])
+        except Exception:
+            return None
+        entry = [watcher, None, resolved, set()]
+        _WATCHERS[key] = entry
+        return entry
+
+
+def close_watcher(project_path) -> None:
+    key = str(Path(project_path).resolve())
+    with _LOCK:
+        entry = _WATCHERS.pop(key, None)
+    if entry is not None:
+        try:
+            entry[0].close()
+        except Exception:
+            pass
+
+
+def _drain_watcher_paths(entry):
+    events = entry[0].drain()
+    with _LOCK:
+        if events.get('overflow'):
+            entry[1] = None
+            entry[3].clear()
+            return None
+        resolved = entry[2]
+        deleted = []
+        changed = []
+        for raw in events.get('deleted') or ():
+            norm = os.path.realpath(raw) if resolved and not raw.startswith(resolved) else raw
+            deleted.append(norm)
+        for raw in events.get('changed') or ():
+            norm = os.path.realpath(raw) if resolved and not raw.startswith(resolved) else raw
+            name = os.path.basename(norm)
+            if name.endswith('.md') and not name.startswith('spec-'):
+                changed.append(norm)
+        cached = entry[1]
+        if cached is not None:
+            for path in deleted:
+                cached.pop(path, None)
+            for path in changed:
+                try:
+                    st = os.stat(path, follow_symlinks=False)
+                    if os.path.isfile(path):
+                        cached[path] = (st.st_mtime_ns, st.st_size)
+                    else:
+                        cached.pop(path, None)
+                except OSError:
+                    cached.pop(path, None)
+        entry[3].update(changed)
+        entry[3].update(deleted)
+        return changed, deleted
+
+
 def _fingerprint_aspects(self, stamps=None):
+    entry = _ensure_watcher(self)
+    if entry is not None:
+        with _LOCK:
+            primed = entry[1] is not None
+        if primed:
+            drained = _drain_watcher_paths(entry)
+            if drained is not None:
+                with _LOCK:
+                    cached = dict(entry[1]) if entry[1] is not None else None
+                if cached is not None:
+                    if stamps is not None:
+                        stamps.update(cached)
+                    return (len(cached), max((m for m, _ in cached.values()), default=0))
     result = _index(self).fingerprint()
+    if entry is not None:
+        with _LOCK:
+            entry[1] = dict(result['stamps'])
     if stamps is not None:
         stamps.update(result['stamps'])
     return result['fingerprint']
 
 def refresh_if_changed(self) -> bool:
     with self._rebuild_lock:
-        delta = _index(self).poll(include_records=False)
+        native = _index(self)
+        entry = _ensure_watcher(self)
+        if entry is not None:
+            with _LOCK:
+                primed = entry[1] is not None
+            if primed:
+                drained = _drain_watcher_paths(entry)
+                if drained is not None:
+                    with _LOCK:
+                        touched = list(dict.fromkeys(entry[3]))
+                        entry[3].clear()
+                    if not touched and getattr(self, '_native_generation', None) is not None:
+                        return False
+                    delta = native.refresh(touched, include_records=False)
+                    changed = bool(delta['parsed'] or delta['deleted'] or getattr(self, '_native_generation', None) != delta['generation'])
+                    if changed:
+                        _publish_refresh_delta(self, delta)
+                    return changed
+        delta = native.poll(include_records=False)
         changed = bool(delta['parsed'] or delta['deleted'] or getattr(self, '_native_generation', None) != delta['generation'])
         if changed:
-            from src.storage import filesystem
-            start = time.monotonic()
-            self._files_parsed = 0
-            try:
-                _publish(self, delta)
-            finally:
-                now = time.monotonic()
-                last_emit = self._last_index_rebuilt_emit
-                if last_emit is None or now - last_emit >= filesystem._INDEX_REBUILT_JOURNAL_INTERVAL_S:
-                    self._last_index_rebuilt_emit = now
-                    filesystem._emit_event('index_rebuilt', {
-                        'duration_ms': round((now - start) * 1000, 2),
-                        'files_parsed': self._files_parsed,
-                        'entry': filesystem._caller_entry_path(),
-                    })
+            _publish_refresh_delta(self, delta)
         return changed
+
+
+def _publish_refresh_delta(self, delta):
+    from src.storage import filesystem
+    start = time.monotonic()
+    self._files_parsed = 0
+    try:
+        _publish(self, delta)
+    finally:
+        now = time.monotonic()
+        last_emit = self._last_index_rebuilt_emit
+        if last_emit is None or now - last_emit >= filesystem._INDEX_REBUILT_JOURNAL_INTERVAL_S:
+            self._last_index_rebuilt_emit = now
+            filesystem._emit_event('index_rebuilt', {
+                'duration_ms': round((now - start) * 1000, 2),
+                'files_parsed': self._files_parsed,
+                'entry': filesystem._caller_entry_path(),
+            }, element_id='COM-1715')
 
 def apply_changed_files(self, paths: list[Path], fingerprint=None) -> int:
     with self._rebuild_lock:

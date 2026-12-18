@@ -3,16 +3,25 @@
 //! endpoint matching `src/storage/remote.py:handle_storage_call`.
 //!
 //! @implements COM-3071
+//! @implements COM-3116
+//! @implements COM-3117
 
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
-    response::IntoResponse,
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use bytes::Bytes;
 use chrono::Utc;
-use se_model_index::{ModelIndex, Record, Schema};
+use http_body_util::BodyExt;
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use se_model_index::{ModelIndex, Record, Schema, TypeAttributes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -21,12 +30,15 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, RwLock},
+    time::{Duration, Instant},
 };
 use tokio::net::TcpListener;
 use tracestorage::{
+    Query as JournalQuery,
     backend::{Backend, EmbeddedBackend},
     journal_backend::{Append, JournalBackend, SqliteJournal},
     model_history,
+    receiver_transport::{Endpoint as ReceiverEndpoint, Server as ReceiverServer},
 };
 use viz_source_spec_editor::python_yaml::PyValue;
 
@@ -48,6 +60,92 @@ fn default_schema() -> Schema {
         .collect(),
         ..Schema::default()
     }
+}
+
+fn merge_methodology_yaml(
+    schema: &mut Schema,
+    by_type: &mut BTreeMap<(String, String), BTreeSet<String>>,
+    raw: &str,
+) {
+    let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(raw) else {
+        return;
+    };
+    if let Some(common) = doc.get("common_attributes").and_then(|v| v.as_sequence()) {
+        for item in common {
+            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                schema.common_attribute_names.insert(name.to_owned());
+            }
+        }
+    }
+    if let Some(aspects) = doc.get("aspects").and_then(|v| v.as_sequence()) {
+        for aspect in aspects {
+            let Some(aspect_name) = aspect.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(rels) = aspect
+                .get("relationship_types")
+                .and_then(|v| v.as_sequence())
+            {
+                for rt in rels {
+                    if let Some(name) = rt.get("name").and_then(|v| v.as_str()) {
+                        schema.relationship_types.insert(name.to_owned());
+                    }
+                }
+            }
+            if let Some(ets) = aspect.get("element_types").and_then(|v| v.as_sequence()) {
+                for et in ets {
+                    let Some(et_name) = et.get("name").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if let Some(et_rels) =
+                        et.get("relationship_types").and_then(|v| v.as_sequence())
+                    {
+                        for rt in et_rels {
+                            if let Some(name) = rt.get("name").and_then(|v| v.as_str()) {
+                                schema.relationship_types.insert(name.to_owned());
+                            }
+                        }
+                    }
+                    let entry = by_type
+                        .entry((aspect_name.to_owned(), et_name.to_owned()))
+                        .or_default();
+                    if let Some(attrs) = et.get("attributes").and_then(|v| v.as_sequence()) {
+                        for attr in attrs {
+                            if let Some(name) = attr.get("name").and_then(|v| v.as_str()) {
+                                entry.insert(name.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Load `Schema` from `<root>/data/methodologies/_kernel.yaml` merged with
+/// `<root>/methodology.yaml` (matching `src/storage/parser.py:ParseSchema.from_methodology`)
+/// so attribute vs relationship classification in `se-model-index` matches Python parity.
+fn schema_for_project(root: &Path) -> Schema {
+    let mut schema = default_schema();
+    let mut by_type: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for path in [
+        root.join("data").join("methodologies").join("_kernel.yaml"),
+        root.join("methodology.yaml"),
+    ] {
+        if let Ok(raw) = fs::read_to_string(path) {
+            merge_methodology_yaml(&mut schema, &mut by_type, &raw);
+        }
+    }
+    for ((aspect, element_type), names) in by_type {
+        if !names.is_empty() {
+            schema.attributes_by_type.push(TypeAttributes {
+                aspect,
+                element_type,
+                names,
+            });
+        }
+    }
+    schema
 }
 
 /// Request payload for `handle_storage_call_native`.
@@ -131,9 +229,20 @@ impl StorageCallResponse {
     }
 }
 
-/// Per-project server state owning `ModelIndex` and `EmbeddedBackend` (SQLite journal + projections).
+struct ElementsCache {
+    total: usize,
+    unlinked_count: usize,
+    suspect_count: usize,
+    rows: Vec<(Value, usize, bool)>,
+}
+
+/// Per-project server state owning `ModelIndex`, `EmbeddedBackend` (SQLite journal + projections),
+/// and the canonical `tracestorage` receiver so Python workers and Rust `se-server` share
+/// `runtime/tracestorage/events.sqlite` without split-brain.
 ///
 /// @implements COM-3071
+/// @implements COM-3117
+/// @implements COM-3117.unify_trace_event_store
 pub struct ProjectState {
     pub root: PathBuf,
     pub token: String,
@@ -141,26 +250,137 @@ pub struct ProjectState {
     pub reserved_ids: Mutex<HashSet<String>>,
     pub journal: Arc<EmbeddedBackend>,
     pub journal_writer: SqliteJournal,
+    pub receiver: Mutex<Option<ReceiverServer>>,
+    receiver_generation: String,
+    last_index_refresh: Mutex<Instant>,
+    list_all_response_cache: Mutex<Option<(u64, Arc<String>)>>,
+    latest_ts_cache: Mutex<Option<(i64, Arc<HashMap<String, String>>)>>,
+    list_all_tree_cache: Mutex<Option<(u64, Arc<ElementsCache>)>>,
+    list_all_summary_cache: Mutex<Option<(u64, i64, Arc<ElementsCache>)>>,
+}
+
+fn collect_model_nodes(index: &ModelIndex) -> Vec<(String, Option<String>)> {
+    let mut nodes = Vec::new();
+    for r in index.records() {
+        if let Some(id) = r.index_fields.get("id").and_then(|v| v.text()) {
+            let parent = r
+                .index_fields
+                .get("parent")
+                .and_then(|v| v.text())
+                .map(str::to_owned);
+            nodes.push((id.to_owned(), parent));
+        }
+    }
+    nodes
+}
+
+/// Publish `runtime/tracestorage/receiver.json` (mode 0600 on Unix) so Python workers
+/// route journal and operation-event writes to this `se-server` process.
+///
+/// @implements COM-3117
+/// @implements COM-3117.unify_trace_event_store
+fn publish_receiver_descriptor(
+    root: &Path,
+    endpoint: Option<&ReceiverEndpoint>,
+    state: &str,
+    mode: &str,
+    generation: &str,
+) -> Result<()> {
+    let dir = root.join("runtime").join("tracestorage");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("receiver.json");
+    let mut payload = json!({
+        "version": 1,
+        "project": root.to_string_lossy(),
+        "pid": std::process::id(),
+        "state": state,
+        "mode": mode,
+        "since": Utc::now().to_rfc3339(),
+        "generation": generation,
+    });
+    if let Some(ep) = endpoint {
+        payload["address"] = json!(ep.address);
+        payload["token"] = json!(ep.token);
+    }
+    let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("receiver.{}.tmp", hex_encode(&nonce)));
+    fs::write(&tmp, &body).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+impl Drop for ProjectState {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.receiver.lock()
+            && let Some(mut srv) = guard.take()
+        {
+            let _ = publish_receiver_descriptor(
+                &self.root,
+                None,
+                "stopped",
+                "stopped",
+                &self.receiver_generation,
+            );
+            let _ = srv.shutdown();
+        }
+    }
 }
 
 impl ProjectState {
+    /// Open or create the canonical unified trace and journal event store for `root`,
+    /// migrating any existing legacy Python stores (`runtime/events.db`, `runtime/op_events.db`)
+    /// and starting the loopback receiver so Python workers share the exact same store.
+    ///
+    /// @implements COM-3117
+    /// @implements COM-3117.unify_trace_event_store
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root_path = root.as_ref();
         fs::create_dir_all(root_path).map_err(|e| e.to_string())?;
         let root = root_path.canonicalize().map_err(|e| e.to_string())?;
         let token = ensure_token(&root)?;
-        let mut index = ModelIndex::open(&root, default_schema())?;
+        let mut index = ModelIndex::open(&root, schema_for_project(&root))?;
         index.refresh()?;
+        let nodes = collect_model_nodes(&index);
         if !tracestorage::storage::path(&root).is_file() {
-            let store = tracestorage::storage::Store::create(&root)?;
+            let mut store = tracestorage::storage::Store::create(&root)?;
+            if !nodes.is_empty() {
+                store.sync_model(&nodes)?;
+            }
+            store.migrate_legacy_stores(&root)?;
             store.initialize_history()?;
             store.finish_migration()?;
         } else {
-            let store = tracestorage::storage::Store::open(&root)?;
+            let mut store = tracestorage::storage::Store::open(&root)?;
             store.initialize_history()?;
+            if !nodes.is_empty() {
+                let _ = store.sync_model(&nodes);
+            }
         }
         let journal = Arc::new(EmbeddedBackend::open(&root)?);
-        let journal_writer = SqliteJournal::open(&root)?;
+        let journal_writer = SqliteJournal::open_fifo(&root)?;
+        let receiver = ReceiverServer::start(
+            SqliteJournal::open_fifo(&root)?,
+            64,
+            32,
+            Duration::from_micros(100),
+        )?;
+        let mut gen_bytes = [0u8; 16];
+        getrandom::fill(&mut gen_bytes).map_err(|e| e.to_string())?;
+        let receiver_generation = hex_encode(&gen_bytes);
+        publish_receiver_descriptor(
+            &root,
+            Some(&receiver.endpoint),
+            "ready",
+            "receiver",
+            &receiver_generation,
+        )?;
         Ok(Self {
             root,
             token,
@@ -168,7 +388,38 @@ impl ProjectState {
             reserved_ids: Mutex::new(HashSet::new()),
             journal,
             journal_writer,
+            receiver: Mutex::new(Some(receiver)),
+            receiver_generation,
+            last_index_refresh: Mutex::new(Instant::now()),
+            list_all_response_cache: Mutex::new(None),
+            latest_ts_cache: Mutex::new(None),
+            list_all_tree_cache: Mutex::new(None),
+            list_all_summary_cache: Mutex::new(None),
         })
+    }
+
+    /// Incrementally refresh `ModelIndex` when at least 1 second has elapsed since
+    /// the last refresh so external markdown edits stay visible to read tools.
+    pub fn ensure_fresh_index(&self) {
+        if let Ok(mut last) = self.last_index_refresh.lock()
+            && last.elapsed() >= Duration::from_secs(1)
+        {
+            if let Ok(mut guard) = self.index.write() {
+                let _ = guard.refresh();
+            }
+            *last = Instant::now();
+        }
+    }
+
+    /// Keep `model_elements` in `events.sqlite` aligned with the live `ModelIndex`
+    /// so operation events emitted for newly created elements are accepted.
+    fn sync_model_nodes(&self, nodes: &[(String, Option<String>)]) {
+        if nodes.is_empty() {
+            return;
+        }
+        if let Ok(mut store) = tracestorage::storage::Store::open_fifo(&self.root) {
+            let _ = store.sync_model(nodes);
+        }
     }
 
     /// Fold incremental SQLite journal projections (`model_history_v2`).
@@ -181,21 +432,183 @@ impl ProjectState {
     pub fn journal_head(&self) -> Result<i64> {
         self.journal.journal_head()
     }
+
+    /// Query operation / trace events from the canonical unified store.
+    ///
+    /// @implements COM-3117
+    /// @implements COM-3117.unify_trace_event_store
+    pub fn op_query(&self, args: &Value) -> Result<Value> {
+        let mut store = tracestorage::storage::Store::open_fifo(&self.root)?;
+        store.operation_query(args)
+    }
+
+    /// Summarize operation / trace events into time bins and outcomes from the unified store.
+    pub fn op_summarize(&self, args: &Value) -> Result<Value> {
+        let store = tracestorage::storage::Store::open_fifo(&self.root)?;
+        store.runtime_summary(args)
+    }
+
+    /// Resolve matching journal sequence numbers for element ids from the unified store.
+    pub fn subject_sequences(&self, args: &Value) -> Result<Vec<i64>> {
+        let elements: Vec<String> = args
+            .get("elements")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if elements.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = tracestorage::storage::Store::open_fifo(&self.root)?;
+        store.subject_sequences(&elements)
+    }
+
+    /// Append one journal event directly to the canonical unified store.
+    pub fn append_journal(&self, event: Value) -> Result<Value> {
+        let mut inserted = self.journal_writer.append_batch(vec![Append {
+            owner: None,
+            event,
+            request_id: None,
+        }])?;
+        Ok(inserted.pop().unwrap_or(Value::Null))
+    }
+
+    /// Append operation / trace events into the canonical unified store.
+    ///
+    /// @implements COM-3117
+    /// @implements COM-3117.unify_trace_event_store
+    pub fn append_operations(&self, request_id: &str, events: Vec<Value>) -> Result<Vec<Value>> {
+        self.journal_writer.append_operations(request_id, events)
+    }
+
+    /// Return pre-serialized `StorageCallResponse::ok(summaries)` for `list_all`,
+    /// cached per `ModelIndex::generation` so repeated sweeps avoid allocating
+    /// thousands of `serde_json::Value` maps.
+    pub fn list_all_response_json(
+        &self,
+        token: &str,
+    ) -> std::result::Result<Arc<String>, StorageCallResponse> {
+        let expected = ensure_token(&self.root).unwrap_or_else(|_| self.token.clone());
+        if !constant_time_eq(token, &expected) {
+            return Err(StorageCallResponse::remote_error(
+                "storage_call refused: bad token",
+            ));
+        }
+        let index = self
+            .index
+            .read()
+            .map_err(|e| StorageCallResponse::remote_error(e.to_string()))?;
+        let index_gen = index.generation;
+        if let Ok(guard) = self.list_all_response_cache.lock()
+            && let Some((cached_gen, ref cached)) = *guard
+            && cached_gen == index_gen
+        {
+            return Ok(Arc::clone(cached));
+        }
+        let mut out = Vec::with_capacity(index.records().len());
+        for rec in index.records() {
+            match record_to_summary_json(&rec) {
+                Ok(v) => out.push(v),
+                Err(e) => return Err(StorageCallResponse::remote_error(e)),
+            }
+        }
+        let resp = StorageCallResponse::ok(Value::Array(out));
+        let serialized = serde_json::to_string(&resp)
+            .map_err(|e| StorageCallResponse::remote_error(e.to_string()))?;
+        let arc = Arc::new(serialized);
+        if let Ok(mut guard) = self.list_all_response_cache.lock() {
+            *guard = Some((index_gen, Arc::clone(&arc)));
+        }
+        Ok(arc)
+    }
+
+    /// Query journal events from the canonical unified store.
+    ///
+    /// @implements COM-3117
+    /// @implements COM-3117.unify_trace_event_store
+    pub fn journal_query(&self, args: &Value) -> Result<Vec<Value>> {
+        const MAX_JOURNAL_QUERY_EVENTS: usize = 50_000;
+        let mut query: JournalQuery = if args.is_null() {
+            JournalQuery::default()
+        } else {
+            serde_json::from_value(args.clone()).map_err(|e| e.to_string())?
+        };
+        let requested_cap = query
+            .head
+            .or(query.tail)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0);
+        let max_events = requested_cap
+            .map(|n| n.min(MAX_JOURNAL_QUERY_EVENTS))
+            .unwrap_or(MAX_JOURNAL_QUERY_EVENTS);
+        query.sequence_order = true;
+        let mut snap = self
+            .journal_writer
+            .snapshot(query, "1970-01-01T00:00:00.000Z".to_owned())?;
+        let mut out = Vec::new();
+        while out.len() < max_events {
+            let page = snap.read_page(512)?;
+            if page.is_empty() {
+                break;
+            }
+            out.extend(page);
+        }
+        if out.len() > max_events {
+            out.truncate(max_events);
+        }
+        Ok(out)
+    }
 }
+
+type HttpProxyClient = Client<HttpConnector, Body>;
 
 /// Shared registry of open projects so `handle_storage_call_native(req)` can serve
 /// multiple projects concurrently without reloading the index on every call.
-#[derive(Default)]
 pub struct ServerState {
     projects: Mutex<HashMap<PathBuf, Arc<ProjectState>>>,
     default_project: RwLock<Option<PathBuf>>,
+    upstream_url: RwLock<Option<String>>,
+    http_client: HttpProxyClient,
+    tools_list_cache: tokio::sync::Mutex<Option<(Instant, String)>>,
+}
+
+impl Default for ServerState {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+fn normalize_upstream_url(upstream_url: Option<String>) -> Option<String> {
+    upstream_url.and_then(|u| {
+        let trimmed = u.trim().trim_end_matches('/').to_owned();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    })
 }
 
 impl ServerState {
     pub fn new(default_project: Option<PathBuf>) -> Self {
+        Self::new_with_upstream(default_project, None)
+    }
+
+    pub fn new_with_upstream(
+        default_project: Option<PathBuf>,
+        upstream_url: Option<String>,
+    ) -> Self {
         Self {
             projects: Mutex::new(HashMap::new()),
             default_project: RwLock::new(default_project),
+            upstream_url: RwLock::new(normalize_upstream_url(upstream_url)),
+            http_client: Client::builder(TokioExecutor::new()).build_http(),
+            tools_list_cache: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -217,6 +630,10 @@ impl ServerState {
 
     pub fn default_project_path(&self) -> Option<PathBuf> {
         self.default_project.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn upstream_url(&self) -> Option<String> {
+        self.upstream_url.read().ok().and_then(|g| g.clone())
     }
 }
 
@@ -347,45 +764,70 @@ fn record_to_element_json(record: &Record) -> Result<Value> {
     Ok(Value::Object(obj))
 }
 
+fn json_to_yaml(v: &Value) -> serde_yaml_ng::Value {
+    match v {
+        Value::Null => serde_yaml_ng::Value::Null,
+        Value::Bool(b) => serde_yaml_ng::Value::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                serde_yaml_ng::Value::Number(i.into())
+            } else if let Some(u) = n.as_u64() {
+                serde_yaml_ng::Value::Number(u.into())
+            } else if let Some(f) = n.as_f64() {
+                serde_yaml_ng::Value::Number(f.into())
+            } else {
+                serde_yaml_ng::Value::String(n.to_string())
+            }
+        }
+        Value::String(s) => serde_yaml_ng::Value::String(s.clone()),
+        Value::Array(arr) => serde_yaml_ng::Value::Sequence(arr.iter().map(json_to_yaml).collect()),
+        Value::Object(map) => {
+            let mut out = serde_yaml_ng::Mapping::new();
+            for (k, val) in map {
+                out.insert(serde_yaml_ng::Value::String(k.clone()), json_to_yaml(val));
+            }
+            serde_yaml_ng::Value::Mapping(out)
+        }
+    }
+}
+
 fn render_element_markdown(element: &Map<String, Value>) -> Result<String> {
     let mut fm = serde_yaml_ng::Mapping::new();
-    let put = |map: &mut serde_yaml_ng::Mapping, k: &str, v: &Value| -> Result<()> {
-        let yv = serde_yaml_ng::to_value(v).map_err(|e| e.to_string())?;
-        map.insert(serde_yaml_ng::Value::String(k.to_owned()), yv);
-        Ok(())
+    let put = |map: &mut serde_yaml_ng::Mapping, k: &str, v: &Value| {
+        map.insert(serde_yaml_ng::Value::String(k.to_owned()), json_to_yaml(v));
     };
     for key in ["aspect", "element_type", "id", "title", "status"] {
         if let Some(v) = element.get(key) {
-            put(&mut fm, key, v)?;
+            put(&mut fm, key, v);
         }
     }
     if let Some(parent) = element.get("parent")
         && !parent.is_null()
     {
-        put(&mut fm, "parent", parent)?;
+        put(&mut fm, "parent", parent);
     }
     for key in ["children", "tags", "derived_from", "covered_by"] {
         if let Some(v) = element.get(key)
             && v.as_array().is_some_and(|a| !a.is_empty())
         {
-            put(&mut fm, key, v)?;
+            put(&mut fm, key, v);
         }
     }
     if let Some(rels) = element.get("relationships")
         && rels.as_object().is_some_and(|m| !m.is_empty())
     {
-        put(&mut fm, "relationships", rels)?;
+        put(&mut fm, "relationships", rels);
     }
     for key in ["provenance", "implementation_architect"] {
         if let Some(v) = element.get(key)
             && !v.is_null()
         {
-            put(&mut fm, key, v)?;
+            put(&mut fm, key, v);
         }
     }
     if let Some(attrs) = element.get("attributes").and_then(Value::as_object) {
         for (k, v) in attrs {
-            put(&mut fm, k, v)?;
+            put(&mut fm, k, v);
         }
     }
     let yaml = serde_yaml_ng::to_string(&fm).map_err(|e| e.to_string())?;
@@ -576,7 +1018,9 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                 .and_then(Value::as_str)
                 .unwrap_or("draft")
                 .to_owned();
+            let nodes = collect_model_nodes(&index);
             drop(index);
+            state.sync_model_nodes(&nodes);
 
             // Persist blob + journal event + incremental SQLite projection fold.
             if let Ok(after_hash) = state
@@ -644,7 +1088,9 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                 return StorageCallResponse::remote_error(e);
             }
             let rel_path = rel_aspect_path(&state.root, &existing.path);
+            let nodes = collect_model_nodes(&index);
             drop(index);
+            state.sync_model_nodes(&nodes);
 
             let event = json!({
                 "ts": Utc::now().to_rfc3339(),
@@ -1063,18 +1509,1231 @@ struct JsonRpcRequest {
     params: Value,
 }
 
-async fn health_handler() -> impl IntoResponse {
+fn is_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+    )
+}
+
+fn is_response_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+async fn proxy_http_request(
+    server: &ServerState,
+    method: Method,
+    path_and_query: &str,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(base) = server.upstream_url() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "status": "error",
+                "error": "no_upstream_configured",
+            })),
+        )
+            .into_response();
+    };
+    let pq = if path_and_query.starts_with('/') {
+        path_and_query.to_owned()
+    } else {
+        format!("/{path_and_query}")
+    };
+    let target = format!("{base}{pq}");
+    let mut builder = axum::http::Request::builder().method(method).uri(target);
+    for (name, value) in headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if !is_hop_by_hop_header(&lower) {
+            builder = builder.header(name, value);
+        }
+    }
+    let req = match builder.body(body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "status": "error",
+                    "error": "upstream_request_build_failed",
+                    "detail": e.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    match server.http_client.request(req).await {
+        Ok(resp) => {
+            let status = resp.status();
+            let resp_headers = resp.headers().clone();
+            let mut out = Response::new(Body::new(resp.into_body()));
+            *out.status_mut() = status;
+            for (name, value) in &resp_headers {
+                let lower = name.as_str().to_ascii_lowercase();
+                if !is_response_hop_by_hop_header(&lower) {
+                    out.headers_mut().append(name, value.clone());
+                }
+            }
+            out
+        }
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "status": "error",
+                "error": "upstream_unreachable",
+                "detail": err.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn proxy_fallback_handler(State(server): State<Arc<ServerState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let pq = parts
+        .uri
+        .path_and_query()
+        .map(|v| v.as_str())
+        .unwrap_or("/");
+    proxy_http_request(&server, parts.method, pq, &parts.headers, body).await
+}
+
+async fn health_handler(State(server): State<Arc<ServerState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
         "server": "se-server",
         "pid": std::process::id(),
+        "upstream": server.upstream_url(),
     }))
+}
+
+fn native_capabilities_json(server: &ServerState) -> Value {
+    let project = server.default_project_path().map(|p| {
+        let resolved = p.canonicalize().unwrap_or(p);
+        let key = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_owned();
+        json!({
+            "path": resolved.to_string_lossy(),
+            "key": key,
+        })
+    });
+    json!({
+        "core": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "server": "se-server",
+            "backend": "se-server",
+        },
+        "plugins": [],
+        "project": project,
+    })
+}
+
+/// Serve `GET /capabilities` so `src/mcp/control_contour.py:served_project`
+/// recognizes the project served by this `se-server` control contour.
+///
+/// @implements COM-3116
+async fn capabilities_handler(State(server): State<Arc<ServerState>>) -> impl IntoResponse {
+    if let Some(base) = server.upstream_url() {
+        let target = format!("{base}/capabilities");
+        if let Ok(req) = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(target)
+            .body(Body::empty())
+            && let Ok(resp) = server.http_client.request(req).await
+            && resp.status() == StatusCode::OK
+            && let Ok(collected) = resp.into_body().collect().await
+            && let Ok(mut parsed) = serde_json::from_slice::<Value>(&collected.to_bytes())
+            && let Some(root) = parsed.as_object_mut()
+        {
+            let core_entry = root.entry("core").or_insert_with(|| json!({}));
+            if let Some(core_obj) = core_entry.as_object_mut() {
+                core_obj.insert("backend".into(), Value::String("se-server".into()));
+                core_obj.insert("frontend".into(), Value::String("se-server".into()));
+            }
+            return Json(parsed);
+        }
+    }
+    Json(native_capabilities_json(&server))
+}
+
+const NATIVE_SYSTEM_COMMANDS: &[&str] = &[
+    "storage_call",
+    "projection_fold",
+    "journal_head",
+    "op_query",
+    "op_summarize",
+    "append_operations",
+    "append_journal",
+    "journal_query",
+    "subject_sequences",
+];
+
+fn is_native_system_tool_call(req_val: &Value) -> bool {
+    let Some(method) = req_val.get("method").and_then(Value::as_str) else {
+        return false;
+    };
+    if method != "tools/call" {
+        return false;
+    }
+    let Some(params) = req_val.get("params") else {
+        return false;
+    };
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return false;
+    };
+    if name == "spec_editor_system" {
+        let cmd = params
+            .get("arguments")
+            .and_then(|a| a.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return NATIVE_SYSTEM_COMMANDS.contains(&cmd);
+    }
+    is_eligible_native_read_call(name, params.get("arguments"))
+}
+
+fn only_allowed_keys(args: &Map<String, Value>, allowed: &[&str]) -> bool {
+    args.keys().all(|k| allowed.contains(&k.as_str()))
+}
+
+fn valid_optional_project_path(args: &Map<String, Value>) -> bool {
+    args.get("project_path")
+        .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| !s.is_empty()))
+}
+
+fn is_eligible_native_read_call(name: &str, arguments: Option<&Value>) -> bool {
+    let args = match arguments {
+        Some(Value::Object(m)) => m,
+        None => {
+            return matches!(
+                name,
+                "element_attributes" | "list_all_elements" | "get_project_info"
+            );
+        }
+        _ => return false,
+    };
+    if !valid_optional_project_path(args) {
+        return false;
+    }
+    match name {
+        "read_element" => {
+            only_allowed_keys(args, &["project_path", "element_id"])
+                && args
+                    .get("element_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+        }
+        "list_aspect" => {
+            only_allowed_keys(args, &["project_path", "aspect_name", "offset", "limit"])
+                && args
+                    .get("aspect_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                && args
+                    .get("offset")
+                    .is_none_or(|v| v.is_null() || v.as_u64().is_some())
+                && args
+                    .get("limit")
+                    .is_none_or(|v| v.is_null() || v.as_u64().is_some())
+        }
+        "list_all_elements" => {
+            only_allowed_keys(
+                args,
+                &["project_path", "offset", "limit", "unlinked_only", "fields"],
+            ) && args
+                .get("offset")
+                .is_none_or(|v| v.is_null() || v.as_u64().is_some())
+                && args
+                    .get("limit")
+                    .is_none_or(|v| v.is_null() || v.as_u64().is_some())
+                && args
+                    .get("unlinked_only")
+                    .is_none_or(|v| v.is_null() || v.is_boolean())
+                && args
+                    .get("fields")
+                    .is_none_or(|v| v.is_null() || matches!(v.as_str(), Some("" | "tree")))
+        }
+        "element_attributes" => {
+            only_allowed_keys(args, &["project_path", "element_ids"])
+                && args.get("element_ids").is_none_or(|v| {
+                    v.is_null()
+                        || v.as_array()
+                            .is_some_and(|arr| arr.iter().all(|item| item.as_str().is_some()))
+                })
+        }
+        "search_elements" => {
+            only_allowed_keys(
+                args,
+                &["project_path", "query", "aspect", "status", "limit"],
+            ) && args
+                .get("query")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+                && args
+                    .get("aspect")
+                    .is_none_or(|v| v.is_null() || v.as_str().is_some())
+                && args
+                    .get("status")
+                    .is_none_or(|v| v.is_null() || v.as_str().is_some())
+                && args
+                    .get("limit")
+                    .is_none_or(|v| v.is_null() || v.as_u64().is_some())
+        }
+        "get_project_info" => only_allowed_keys(args, &["project_path"]),
+        _ => false,
+    }
+}
+
+fn record_id(rec: &Record) -> &str {
+    rec.index_fields
+        .get("id")
+        .and_then(PyValue::text)
+        .unwrap_or("")
+}
+
+fn sha1_hex12(input: &str) -> String {
+    let msg = input.as_bytes();
+    let bit_len = (msg.len() as u64).wrapping_mul(8);
+    let mut data = Vec::with_capacity(((msg.len() + 9 + 63) / 64) * 64);
+    data.extend_from_slice(msg);
+    data.push(0x80);
+    while (data.len() + 8) % 64 != 0 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    for chunk in data.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut digest = [0u8; 20];
+    for (i, &word) in h.iter().enumerate() {
+        digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    hex_encode(&digest[..6])
+}
+
+fn derive_relationship_record_id(
+    source: &str,
+    rel_type: &str,
+    target: &str,
+    role: Option<&str>,
+    n: usize,
+) -> String {
+    let key = format!("{source}\x1f{rel_type}\x1f{target}\x1f{}\x1f{n}", role.unwrap_or(""));
+    format!("rel-{}", sha1_hex12(&key))
+}
+
+fn latest_change_ts_map(project: &ProjectState) -> Arc<HashMap<String, String>> {
+    let head = project.journal_head().unwrap_or(-1);
+    if let Ok(guard) = project.latest_ts_cache.lock()
+        && let Some((cached_head, ref cached)) = *guard
+        && cached_head == head
+    {
+        return Arc::clone(cached);
+    }
+    let mut out = HashMap::new();
+    if let Ok(state) = model_history::fold(project.journal.as_ref())
+        && let Ok(val) = serde_json::to_value(state)
+        && let Some(elements) = val.get("elements").and_then(Value::as_object)
+    {
+        for (eid, entry) in elements {
+            if let Some(ts) = entry
+                .get("versions")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.last())
+                .and_then(|v| v.get("ts"))
+                .and_then(Value::as_str)
+            {
+                out.insert(eid.clone(), ts.to_owned());
+            }
+        }
+    }
+    let arc = Arc::new(out);
+    if let Ok(mut guard) = project.latest_ts_cache.lock() {
+        *guard = Some((head, Arc::clone(&arc)));
+    }
+    arc
+}
+
+fn compute_suspect_state(
+    entry: &Map<String, Value>,
+    source_id: &str,
+    target_id: &str,
+    version_map: &HashMap<String, Option<String>>,
+    latest_ts: Option<&HashMap<String, String>>,
+) -> (bool, Option<&'static str>, Option<String>) {
+    let source_hash = version_map.get(source_id).and_then(|v| v.as_deref());
+    let target_hash = version_map.get(target_id).and_then(|v| v.as_deref());
+    let source_ver = entry
+        .get("source_version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let target_ver = entry
+        .get("target_version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+
+    let source_changed = matches!((source_ver, source_hash), (Some(sv), Some(sh)) if sh != sv);
+    let target_changed = matches!((target_ver, target_hash), (Some(tv), Some(th)) if th != tv);
+
+    match (source_changed, target_changed) {
+        (true, true) => {
+            let changed_at = latest_ts.and_then(|m| {
+                let s = m.get(source_id);
+                let t = m.get(target_id);
+                match (s, t) {
+                    (Some(a), Some(b)) => Some(if a >= b { a.clone() } else { b.clone() }),
+                    (Some(a), None) | (None, Some(a)) => Some(a.clone()),
+                    (None, None) => None,
+                }
+            });
+            (true, Some("both"), changed_at)
+        }
+        (true, false) => (
+            true,
+            Some("source"),
+            latest_ts.and_then(|m| m.get(source_id).cloned()),
+        ),
+        (false, true) => (
+            true,
+            Some("target"),
+            latest_ts.and_then(|m| m.get(target_id).cloned()),
+        ),
+        (false, false) => (false, None, None),
+    }
+}
+
+fn format_system_time_utc(t: std::time::SystemTime) -> String {
+    chrono::DateTime::<Utc>::from(t).to_rfc3339()
+}
+
+fn execute_list_all_elements(
+    project: &ProjectState,
+    guard: &ModelIndex,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    const SUMMARY_FIELDS: &[&str] = &[
+        "aspect",
+        "element_type",
+        "id",
+        "title",
+        "status",
+        "parent",
+        "children",
+        "relationships",
+        "derived_from",
+        "covered_by",
+        "tags",
+    ];
+    const TREE_FIELDS: &[&str] = &[
+        "aspect",
+        "element_type",
+        "id",
+        "title",
+        "status",
+        "parent",
+        "children",
+    ];
+    const TREE_PAGE_BUDGET_BYTES: usize = 400_000;
+
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let unlinked_only = args
+        .get("unlinked_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tree_only = args.get("fields").and_then(Value::as_str) == Some("tree");
+
+    if tree_only {
+        let index_gen = guard.generation;
+        if let Ok(cache_guard) = project.list_all_tree_cache.lock()
+            && let Some((cached_gen, ref cached)) = *cache_guard
+            && cached_gen == index_gen
+        {
+            return slice_elements_cache(
+                cached,
+                offset,
+                limit,
+                unlinked_only,
+                TREE_PAGE_BUDGET_BYTES,
+            );
+        }
+    } else {
+        let index_gen = guard.generation;
+        if let Ok(cache_guard) = project.list_all_summary_cache.lock()
+            && let Some((cached_gen, cached_head, ref cached)) = *cache_guard
+            && cached_gen == index_gen
+            && (cached.suspect_count == 0
+                || cached_head == project.journal_head().unwrap_or(-1))
+        {
+            return slice_elements_cache(cached, offset, limit, unlinked_only, usize::MAX);
+        }
+    }
+
+    let recs = guard.records();
+    let mut summaries: Vec<(Arc<Record>, Map<String, Value>)> = Vec::with_capacity(recs.len());
+    for rec in recs {
+        let val = record_to_summary_json(&rec)?;
+        let obj = val
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "summary is not an object".to_owned())?;
+        summaries.push((rec, obj));
+    }
+
+    // compute_link_flags matching src/storage/queries.py:31-79
+    let mut incoming: HashMap<String, bool> = HashMap::with_capacity(summaries.len());
+    let mut outgoing: HashMap<String, bool> = HashMap::with_capacity(summaries.len());
+    for (_, s) in &summaries {
+        if let Some(id) = s.get("id").and_then(Value::as_str) {
+            incoming.insert(id.to_owned(), false);
+        }
+    }
+    for (_, s) in &summaries {
+        let Some(id) = s.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut targets: HashSet<String> = HashSet::new();
+        if let Some(p) = s.get("parent").and_then(Value::as_str)
+            && !p.is_empty()
+        {
+            targets.insert(p.to_owned());
+        }
+        if let Some(children) = s.get("children").and_then(Value::as_array) {
+            for c in children {
+                if let Some(cs) = c.as_str() {
+                    targets.insert(cs.to_owned());
+                }
+            }
+        }
+        if let Some(rels) = s.get("relationships").and_then(Value::as_object) {
+            for entries in rels.values() {
+                if let Some(arr) = entries.as_array() {
+                    for entry in arr {
+                        if let Some(t) = entry.get("target").and_then(Value::as_str) {
+                            targets.insert(t.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(df) = s.get("derived_from").and_then(Value::as_array) {
+            for d in df {
+                if let Some(ds) = d.as_str() {
+                    targets.insert(ds.to_owned());
+                }
+            }
+        }
+        outgoing.insert(id.to_owned(), !targets.is_empty());
+        for t in targets {
+            if let Some(slot) = incoming.get_mut(&t) {
+                *slot = true;
+            }
+        }
+    }
+    let unlinked_ids: HashSet<String> = incoming
+        .into_iter()
+        .filter(|(eid, has_in)| !*has_in && !outgoing.get(eid).copied().unwrap_or(false))
+        .map(|(eid, _)| eid)
+        .collect();
+    let unlinked_count = unlinked_ids.len();
+
+    // Suspect detection matching src/storage/queries.py:82-109 & relationships.py
+    let mut version_map: HashMap<String, Option<String>> = HashMap::with_capacity(summaries.len());
+    for (_, s) in &summaries {
+        if let Some(id) = s.get("id").and_then(Value::as_str) {
+            let hash = s
+                .get("content_hash")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            version_map.insert(id.to_owned(), hash);
+        }
+    }
+    let mut suspect_ids: HashSet<String> = HashSet::new();
+    for (_, s) in &summaries {
+        let Some(id) = s.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rels) = s.get("relationships").and_then(Value::as_object) else {
+            continue;
+        };
+        if rels.is_empty() {
+            continue;
+        }
+        'rel_scan: for entries in rels.values() {
+            let Some(arr) = entries.as_array() else {
+                continue;
+            };
+            for entry_val in arr {
+                let Some(entry) = entry_val.as_object() else {
+                    continue;
+                };
+                let target_id = entry.get("target").and_then(Value::as_str).unwrap_or("");
+                let (is_suspect, _, _) =
+                    compute_suspect_state(entry, id, target_id, &version_map, None);
+                if is_suspect {
+                    suspect_ids.insert(id.to_owned());
+                    break 'rel_scan;
+                }
+            }
+        }
+    }
+    let suspect_count = suspect_ids.len();
+
+    // Lazy cached latest_ts fold only when the full summary set actually contains suspect links.
+    if tree_only {
+        let mut tree_rows: Vec<(Value, usize, bool)> = Vec::with_capacity(summaries.len());
+        for (_, s) in &summaries {
+            let id = s.get("id").and_then(Value::as_str).unwrap_or("");
+            let is_unlinked = unlinked_ids.contains(id);
+            let mut d = Map::new();
+            for &key in TREE_FIELDS {
+                if let Some(val) = s.get(key) {
+                    d.insert(key.to_owned(), val.clone());
+                }
+            }
+            d.insert(
+                "has_suspect_relationships".into(),
+                Value::Bool(suspect_ids.contains(id)),
+            );
+            d.insert("is_unlinked".into(), Value::Bool(is_unlinked));
+            d.retain(|_, v| {
+                !matches!(v, Value::Bool(false) | Value::Null)
+                    && !v.as_array().is_some_and(Vec::is_empty)
+                    && !v.as_str().is_some_and(str::is_empty)
+            });
+            let row_bytes = serde_json::to_string(&d).map(|s| s.len() + 2).unwrap_or(0);
+            tree_rows.push((Value::Object(d), row_bytes, is_unlinked));
+        }
+        let cached = Arc::new(ElementsCache {
+            total: tree_rows.len(),
+            unlinked_count,
+            suspect_count,
+            rows: tree_rows,
+        });
+        if let Ok(mut cache_guard) = project.list_all_tree_cache.lock() {
+            *cache_guard = Some((guard.generation, Arc::clone(&cached)));
+        }
+        return slice_elements_cache(&cached, offset, limit, unlinked_only, TREE_PAGE_BUDGET_BYTES);
+    }
+
+    let current_head = if suspect_count > 0 {
+        project.journal_head().unwrap_or(-1)
+    } else {
+        0
+    };
+    let latest_ts = if suspect_count > 0 {
+        Some(latest_change_ts_map(project))
+    } else {
+        None
+    };
+
+    let mut summary_rows: Vec<(Value, usize, bool)> = Vec::with_capacity(summaries.len());
+    for (rec, s) in &summaries {
+        let id = s.get("id").and_then(Value::as_str).unwrap_or("");
+        let is_unlinked = unlinked_ids.contains(id);
+        let mut d = Map::new();
+        for &key in SUMMARY_FIELDS {
+            if let Some(val) = s.get(key) {
+                d.insert(key.to_owned(), val.clone());
+            }
+        }
+        if let Some(rels) = s.get("relationships").and_then(Value::as_object)
+            && !rels.is_empty()
+        {
+            let mut annotated_rels = Map::new();
+            for (rel_type, entries_val) in rels {
+                let mut seen: HashMap<(String, Option<String>), usize> = HashMap::new();
+                let mut annotated_arr = Vec::new();
+                if let Some(entries) = entries_val.as_array() {
+                    for entry_val in entries {
+                        let Some(entry) = entry_val.as_object() else {
+                            continue;
+                        };
+                        let target = entry
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let role = entry
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let group = (target.clone(), role.clone());
+                        let n = *seen.get(&group).unwrap_or(&0);
+                        seen.insert(group, n + 1);
+                        let rec_id = derive_relationship_record_id(
+                            id,
+                            rel_type,
+                            &target,
+                            role.as_deref(),
+                            n,
+                        );
+                        let (is_suspect, changed_side, changed_at) = compute_suspect_state(
+                            entry,
+                            id,
+                            &target,
+                            &version_map,
+                            latest_ts.as_deref(),
+                        );
+                        let has_snapshot = entry
+                            .get("linked_at")
+                            .is_some_and(|v| !v.is_null());
+                        let resolved_at = entry
+                            .get("resolved_at")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        let mut item = Map::new();
+                        item.insert("id".into(), Value::String(rec_id));
+                        item.insert(
+                            "role".into(),
+                            role.map(Value::String).unwrap_or(Value::Null),
+                        );
+                        item.insert("target".into(), Value::String(target));
+                        item.insert("has_snapshot".into(), Value::Bool(has_snapshot));
+                        item.insert("resolved_at".into(), resolved_at);
+                        item.insert("suspect".into(), Value::Bool(is_suspect));
+                        item.insert(
+                            "changed_side".into(),
+                            changed_side
+                                .map(|cs| Value::String(cs.to_owned()))
+                                .unwrap_or(Value::Null),
+                        );
+                        item.insert(
+                            "changed_at".into(),
+                            changed_at.map(Value::String).unwrap_or(Value::Null),
+                        );
+                        annotated_arr.push(Value::Object(item));
+                    }
+                }
+                annotated_rels.insert(rel_type.clone(), Value::Array(annotated_arr));
+            }
+            d.insert("relationships".into(), Value::Object(annotated_rels));
+        }
+
+        d.insert(
+            "has_suspect_relationships".into(),
+            Value::Bool(suspect_ids.contains(id)),
+        );
+        if let Ok(meta) = fs::metadata(&rec.path) {
+            let modified = meta.modified().ok();
+            let created = meta.created().ok().or(modified);
+            if let Some(c) = created {
+                d.insert("file_created".into(), Value::String(format_system_time_utc(c)));
+            }
+            if let Some(m) = modified {
+                d.insert("file_modified".into(), Value::String(format_system_time_utc(m)));
+            }
+        }
+        d.insert("is_unlinked".into(), Value::Bool(is_unlinked));
+        summary_rows.push((Value::Object(d), 0, is_unlinked));
+    }
+
+    let cached = Arc::new(ElementsCache {
+        total: summary_rows.len(),
+        unlinked_count,
+        suspect_count,
+        rows: summary_rows,
+    });
+    if let Ok(mut cache_guard) = project.list_all_summary_cache.lock() {
+        *cache_guard = Some((guard.generation, current_head, Arc::clone(&cached)));
+    }
+    slice_elements_cache(&cached, offset, limit, unlinked_only, usize::MAX)
+}
+
+fn slice_elements_cache(
+    cache: &ElementsCache,
+    offset: usize,
+    limit: usize,
+    unlinked_only: bool,
+    page_budget_bytes: usize,
+) -> Result<Value> {
+    let total = if unlinked_only {
+        cache.unlinked_count
+    } else {
+        cache.total
+    };
+    let mut element_dicts: Vec<Value> = Vec::new();
+    let mut page_bytes: usize = 0;
+    let mut next_offset: Option<usize> = None;
+
+    let iter = cache
+        .rows
+        .iter()
+        .filter(|(_, _, is_unlinked)| !unlinked_only || *is_unlinked)
+        .skip(offset);
+    let max_take = if limit > 0 { limit } else { usize::MAX };
+    for (row_val, row_bytes, _) in iter.take(max_take) {
+        if page_bytes + *row_bytes > page_budget_bytes {
+            if element_dicts.is_empty() {
+                let id = row_val
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                return Ok(json!({
+                    "error": format!("Tree row {id} exceeds the response budget")
+                }));
+            }
+            next_offset = Some(offset + element_dicts.len());
+            break;
+        }
+        page_bytes += *row_bytes;
+        element_dicts.push(row_val.clone());
+    }
+
+    let mut result = Map::new();
+    result.insert("total".into(), json!(total));
+    result.insert("unlinked_count".into(), json!(cache.unlinked_count));
+    result.insert("suspect_count".into(), json!(cache.suspect_count));
+    result.insert("elements".into(), Value::Array(element_dicts));
+    if let Some(no) = next_offset {
+        result.insert("next_offset".into(), json!(no));
+    }
+    Ok(Value::Object(result))
+}
+
+fn yaml_scalar_string(v: Option<&serde_yaml_ng::Value>, default: &str) -> String {
+    match v {
+        Some(serde_yaml_ng::Value::String(s)) => s.clone(),
+        Some(serde_yaml_ng::Value::Number(n)) => n.to_string(),
+        Some(serde_yaml_ng::Value::Bool(b)) => {
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        _ => default.into(),
+    }
+}
+
+fn map_yaml_typed_items(seq: Option<&serde_yaml_ng::Value>) -> Vec<Value> {
+    let Some(items) = seq.and_then(|v| v.as_sequence()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.as_mapping().map(|_| item))
+        .map(|item| {
+            json!({
+                "name": yaml_scalar_string(item.get("name"), "?"),
+                "title": yaml_scalar_string(item.get("title"), ""),
+            })
+        })
+        .collect()
+}
+
+fn execute_get_project_info(project: &ProjectState, guard: &ModelIndex) -> Value {
+    let meth_path = project.root.join("methodology.yaml");
+    let Ok(meth_raw) = fs::read_to_string(&meth_path) else {
+        return json!({
+            "error": format!(
+                "Not a spec-editor project: {} — methodology.yaml not found",
+                project.root.display()
+            )
+        });
+    };
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&meth_raw).unwrap_or_default();
+    let project_key = fs::read_to_string(project.root.join("project.yaml"))
+        .ok()
+        .and_then(|raw| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&raw).ok())
+        .and_then(|v| v.get("key").and_then(|k| k.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+
+    let aspects: Vec<Value> = doc
+        .get("aspects")
+        .and_then(|v| v.as_sequence())
+        .map(|arr| {
+            arr.iter()
+                .map(|a| {
+                    json!({
+                        "name": yaml_scalar_string(a.get("name"), "?"),
+                        "title": yaml_scalar_string(a.get("title"), ""),
+                        "element_types": map_yaml_typed_items(a.get("element_types")),
+                        "relationship_types": map_yaml_typed_items(a.get("relationship_types")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let records = guard.records();
+    let mut status_breakdown: BTreeMap<String, usize> = BTreeMap::new();
+    for rec in &records {
+        let st = rec
+            .index_fields
+            .get("status")
+            .and_then(PyValue::text)
+            .unwrap_or("draft")
+            .to_owned();
+        *status_breakdown.entry(st).or_insert(0) += 1;
+    }
+    let pp_str = project.root.to_string_lossy().into_owned();
+    json!({
+        "project_path": pp_str,
+        "project_key": project_key,
+        "name": pp_str,
+        "methodology": yaml_scalar_string(doc.get("name"), "?"),
+        "methodology_version": yaml_scalar_string(doc.get("version"), "?"),
+        "description": yaml_scalar_string(doc.get("description"), ""),
+        "aspects": aspects,
+        "element_count": records.len(),
+        "status_breakdown": status_breakdown,
+    })
+}
+
+fn execute_native_read_tool(
+    project: &ProjectState,
+    name: &str,
+    arguments: &Value,
+    has_upstream: bool,
+) -> Option<Value> {
+    let empty_map = Map::new();
+    let args = arguments.as_object().unwrap_or(&empty_map);
+    project.ensure_fresh_index();
+    let guard = match project.index.read() {
+        Ok(g) => g,
+        Err(e) => return Some(json!({"error": e.to_string()})),
+    };
+
+    match name {
+        "read_element" => {
+            let element_id = args.get("element_id").and_then(Value::as_str)?;
+            let Some(record) = guard.get(element_id) else {
+                if has_upstream {
+                    return None;
+                }
+                return Some(json!({"error": format!("Element '{element_id}' not found")}));
+            };
+            match record_to_element_json(record) {
+                Ok(val) => Some(val),
+                Err(e) => Some(json!({"error": e})),
+            }
+        }
+        "list_aspect" => {
+            let aspect_name = args.get("aspect_name").and_then(Value::as_str)?;
+            let offset = args
+                .get("offset")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let mut matched: Vec<Arc<Record>> = guard
+                .records()
+                .into_iter()
+                .filter(|r| {
+                    r.index_fields.get("aspect").and_then(PyValue::text) == Some(aspect_name)
+                })
+                .collect();
+            matched.sort_by(|a, b| record_id(a).cmp(record_id(b)));
+            let total = matched.len();
+            let iter = matched.into_iter().skip(offset);
+            let selected: Vec<Arc<Record>> = match limit {
+                Some(n) => iter.take(n).collect(),
+                None => iter.collect(),
+            };
+            let mut elements = Vec::with_capacity(selected.len());
+            for rec in &selected {
+                match record_to_summary_json(rec) {
+                    Ok(v) => elements.push(v),
+                    Err(e) => return Some(json!({"error": e})),
+                }
+            }
+            Some(json!({
+                "aspect": aspect_name,
+                "total": total,
+                "count": elements.len(),
+                "elements": elements,
+            }))
+        }
+        "element_attributes" => {
+            let requested: Vec<String> = match args.get("element_ids").and_then(Value::as_array) {
+                Some(arr) if !arr.is_empty() => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                _ => {
+                    let mut all_ids: Vec<String> = guard.ids().to_vec();
+                    all_ids.sort();
+                    all_ids
+                }
+            };
+            let mut map = Map::new();
+            for id in requested {
+                if let Some(rec) = guard.get(&id) {
+                    let attrs = match record_to_element_json(rec) {
+                        Ok(val) => val
+                            .get("attributes")
+                            .cloned()
+                            .unwrap_or_else(|| json!({})),
+                        Err(_) => json!({}),
+                    };
+                    map.insert(id, attrs);
+                }
+            }
+            Some(json!({"attributes": Value::Object(map)}))
+        }
+        "search_elements" => {
+            let query = args.get("query").and_then(Value::as_str)?;
+            let query_lc = query.to_lowercase();
+            let aspect_filter = args.get("aspect").and_then(Value::as_str);
+            let status_filter = args.get("status").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(50);
+
+            let mut matched: Vec<Arc<Record>> = guard
+                .records()
+                .into_iter()
+                .filter(|r| {
+                    if let Some(a) = aspect_filter
+                        && r.index_fields.get("aspect").and_then(PyValue::text) != Some(a)
+                    {
+                        return false;
+                    }
+                    if let Some(s) = status_filter
+                        && r.index_fields.get("status").and_then(PyValue::text) != Some(s)
+                    {
+                        return false;
+                    }
+                    if r.search_text().contains(&query_lc) {
+                        return true;
+                    }
+                    if let Some(PyValue::Seq(tags)) = r.index_fields.get("tags") {
+                        return tags.iter().any(|t| {
+                            t.text()
+                                .is_some_and(|s| s.to_lowercase().contains(&query_lc))
+                        });
+                    }
+                    false
+                })
+                .collect();
+            matched.sort_by(|a, b| record_id(a).cmp(record_id(b)));
+            let found = matched.len();
+            matched.truncate(limit);
+            let mut elements = Vec::with_capacity(matched.len());
+            for rec in &matched {
+                match record_to_summary_json(rec) {
+                    Ok(v) => elements.push(v),
+                    Err(e) => return Some(json!({"error": e})),
+                }
+            }
+            Some(json!({
+                "query": query,
+                "found": found,
+                "elements": elements,
+            }))
+        }
+        "list_all_elements" => match execute_list_all_elements(project, &guard, args) {
+            Ok(val) => Some(val),
+            Err(e) => Some(json!({"error": e})),
+        },
+        "get_project_info" => Some(execute_get_project_info(project, &guard)),
+        _ => None,
+    }
+}
+
+fn system_rpc_response<T: Serialize>(id: &Value, is_error: bool, payload: &T) -> Response {
+    #[derive(Serialize)]
+    struct Envelope<'a, P: Serialize> {
+        jsonrpc: &'static str,
+        id: &'a Value,
+        result: ResultBody<'a, P>,
+    }
+    #[derive(Serialize)]
+    struct ResultBody<'a, P: Serialize> {
+        #[serde(rename = "isError")]
+        is_error: bool,
+        #[serde(rename = "structuredContent")]
+        structured_content: &'a P,
+        content: [Value; 0],
+    }
+    let body = serde_json::to_vec(&Envelope {
+        jsonrpc: "2.0",
+        id,
+        result: ResultBody {
+            is_error,
+            structured_content: payload,
+            content: [],
+        },
+    })
+    .unwrap_or_else(|_| {
+        b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"serialize error\"}}"
+            .to_vec()
+    });
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response()
+}
+
+fn system_rpc_raw_structured(id: &Value, structured_json: &str) -> Response {
+    let id_bytes = serde_json::to_vec(id).unwrap_or_else(|_| b"null".to_vec());
+    let mut out = Vec::with_capacity(structured_json.len() + id_bytes.len() + 96);
+    out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    out.extend_from_slice(&id_bytes);
+    out.extend_from_slice(b",\"result\":{\"isError\":false,\"structuredContent\":");
+    out.extend_from_slice(structured_json.as_bytes());
+    out.extend_from_slice(b",\"content\":[]}}");
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        out,
+    )
+        .into_response()
 }
 
 async fn mcp_handler(
     State(server): State<Arc<ServerState>>,
-    Json(req): Json<JsonRpcRequest>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    const TOOLS_LIST_CACHE_TTL: Duration = Duration::from_secs(60);
+    let parsed = serde_json::from_slice::<Value>(&body).ok();
+    if let Some(ref val) = parsed
+        && val.get("method").and_then(Value::as_str) == Some("tools/list")
+        && server.upstream_url().is_some()
+    {
+        let id = val.get("id").cloned().unwrap_or(Value::Null);
+        let mut guard = server.tools_list_cache.lock().await;
+        if let Some((ts, ref cached_result)) = *guard
+            && ts.elapsed() < TOOLS_LIST_CACHE_TTL
+        {
+            let id_bytes = serde_json::to_vec(&id).unwrap_or_else(|_| b"null".to_vec());
+            let mut out = Vec::with_capacity(cached_result.len() + id_bytes.len() + 48);
+            out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+            out.extend_from_slice(&id_bytes);
+            out.extend_from_slice(b",\"result\":");
+            out.extend_from_slice(cached_result.as_bytes());
+            out.extend_from_slice(b"}");
+            return (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                out,
+            )
+                .into_response();
+        }
+        let resp =
+            proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body)).await;
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+        if status == StatusCode::OK
+            && let Ok(collected) = resp.into_body().collect().await
+        {
+            let bytes = collected.to_bytes();
+            if let Ok(rpc) = serde_json::from_slice::<Value>(&bytes)
+                && rpc.get("error").is_none()
+                && let Some(result_val) = rpc.get("result")
+                && let Ok(result_json) = serde_json::to_string(result_val)
+            {
+                *guard = Some((Instant::now(), result_json));
+            }
+            let mut out = Response::new(Body::from(bytes));
+            *out.status_mut() = status;
+            *out.headers_mut() = resp_headers;
+            return out;
+        }
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "status": "error",
+                "error": "upstream_tools_list_failed",
+            })),
+        )
+            .into_response();
+    }
+    if let Some(ref val) = parsed
+        && !is_native_system_tool_call(val)
+        && server.upstream_url().is_some()
+    {
+        return proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body)).await;
+    }
+
+    let req: JsonRpcRequest = match parsed.and_then(|v| serde_json::from_value(v).ok()) {
+        Some(r) => r,
+        None => {
+            if server.upstream_url().is_some() {
+                return proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body))
+                    .await;
+            }
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": {
+                        "code": -32700,
+                        "message": "Parse error"
+                    }
+                })),
+            )
+                .into_response();
+        }
+    };
+
     let id = req.id;
     match req.method.as_str() {
         "initialize" => (
@@ -1093,7 +2752,8 @@ async fn mcp_handler(
                     }
                 }
             })),
-        ),
+        )
+            .into_response(),
         "tools/list" => (
             StatusCode::OK,
             Json(json!({
@@ -1108,7 +2768,8 @@ async fn mcp_handler(
                     ]
                 }
             })),
-        ),
+        )
+            .into_response(),
         "tools/call" => {
             let name = req.params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = req
@@ -1116,6 +2777,83 @@ async fn mcp_handler(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if is_eligible_native_read_call(name, Some(&arguments)) {
+                let resolved_project = arguments
+                    .get("project_path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| server.default_project_path());
+                let Some(project_path) = resolved_project else {
+                    if server.upstream_url().is_some() {
+                        return proxy_http_request(
+                            &server,
+                            Method::POST,
+                            "/mcp",
+                            &headers,
+                            Body::from(body),
+                        )
+                        .await;
+                    }
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32602,
+                                "message": "project_path is required"
+                            }
+                        })),
+                    )
+                        .into_response();
+                };
+                let srv = server.clone();
+                let tool_name = name.to_owned();
+                let tool_args = arguments.clone();
+                let has_upstream = server.upstream_url().is_some();
+                let res = tokio::task::spawn_blocking(move || -> Option<Value> {
+                    let project = match srv.project(&project_path) {
+                        Ok(p) => p,
+                        Err(e) => return Some(json!({"error": e})),
+                    };
+                    execute_native_read_tool(&project, &tool_name, &tool_args, has_upstream)
+                })
+                .await
+                .ok()
+                .flatten();
+                match res {
+                    Some(reply_value) => {
+                        let is_error = reply_value.get("error").is_some();
+                        let text = serde_json::to_string(&reply_value).unwrap_or_default();
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "isError": is_error,
+                                    "content": [
+                                        { "type": "text", "text": text }
+                                    ]
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    None if server.upstream_url().is_some() => {
+                        return proxy_http_request(
+                            &server,
+                            Method::POST,
+                            "/mcp",
+                            &headers,
+                            Body::from(body),
+                        )
+                        .await;
+                    }
+                    None => {}
+                }
+            }
             if name != "spec_editor_system" {
                 return (
                     StatusCode::OK,
@@ -1127,7 +2865,8 @@ async fn mcp_handler(
                             "message": format!("unknown tool: {name}")
                         }
                     })),
-                );
+                )
+                    .into_response();
             }
             let command = arguments
                 .get("command")
@@ -1149,28 +2888,54 @@ async fn mcp_handler(
                             "message": "project_path is required"
                         }
                     })),
-                );
+                )
+                    .into_response();
             };
 
-            let reply_value = match command {
-                "storage_call" => {
-                    let call_req = StorageCallRequest {
-                        project_path,
-                        op: arguments
-                            .get("op")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned(),
-                        args: arguments.get("args").cloned().unwrap_or_else(|| json!({})),
-                        token: arguments
-                            .get("token")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned(),
+            if command == "storage_call" {
+                let op = arguments
+                    .get("op")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let call_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                let token = arguments
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let offset_zero = call_args.get("offset").and_then(Value::as_u64).unwrap_or(0) == 0;
+                let limit_zero = call_args.get("limit").and_then(Value::as_u64).unwrap_or(0) == 0;
+                if op == "list_all" && offset_zero && limit_zero {
+                    let fast = tokio::task::spawn_blocking(move || match server.project(&project_path) {
+                        Ok(project) => project.list_all_response_json(&token),
+                        Err(e) => Err(StorageCallResponse::remote_error(format!(
+                            "project load failed: {e}"
+                        ))),
+                    })
+                    .await
+                    .unwrap_or_else(|e| {
+                        Err(StorageCallResponse::remote_error(format!(
+                            "worker join error: {e}"
+                        )))
+                    });
+                    return match fast {
+                        Ok(cached) => system_rpc_raw_structured(&id, &cached),
+                        Err(err_resp) => system_rpc_response(&id, true, &err_resp),
                     };
-                    let resp = handle_storage_call_with_state(server, call_req).await;
-                    serde_json::to_value(&resp).unwrap_or_else(|_| json!({"status": "error"}))
                 }
+                let call_req = StorageCallRequest {
+                    project_path,
+                    op,
+                    args: call_args,
+                    token,
+                };
+                let resp = handle_storage_call_with_state(server, call_req).await;
+                let is_error = resp.status != "ok";
+                return system_rpc_response(&id, is_error, &resp);
+            }
+
+            let reply_value = match command {
                 "projection_fold" => {
                     let res = tokio::task::spawn_blocking(move || {
                         let project = server.project(&project_path)?;
@@ -1195,6 +2960,101 @@ async fn mcp_handler(
                         Err(e) => json!({"status": "error", "message": e}),
                     }
                 }
+                "op_query" => {
+                    let query_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.op_query(&query_args)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "op_summarize" => {
+                    let query_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.op_summarize(&query_args)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "append_operations" => {
+                    let req_id = arguments
+                        .get("request_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            let mut nonce = [0u8; 16];
+                            let _ = getrandom::fill(&mut nonce);
+                            hex_encode(&nonce)
+                        });
+                    let events: Vec<Value> = arguments
+                        .get("events")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.append_operations(&req_id, events)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "journal_query" => {
+                    let query_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.journal_query(&query_args)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "subject_sequences" => {
+                    let query_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.subject_sequences(&query_args)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "append_journal" => {
+                    let event_arg = arguments
+                        .get("args")
+                        .cloned()
+                        .or_else(|| arguments.get("event").cloned())
+                        .unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.append_journal(event_arg)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
                 other => json!({
                     "status": "error",
                     "error": {
@@ -1207,21 +3067,7 @@ async fn mcp_handler(
             };
 
             let is_error = reply_value.get("status").and_then(Value::as_str) != Some("ok");
-            let text = serde_json::to_string(&reply_value).unwrap_or_default();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "isError": is_error,
-                        "structuredContent": reply_value,
-                        "content": [
-                            { "type": "text", "text": text }
-                        ]
-                    }
-                })),
-            )
+            system_rpc_response(&id, is_error, &reply_value)
         }
         other => (
             StatusCode::OK,
@@ -1233,15 +3079,60 @@ async fn mcp_handler(
                     "message": format!("method not found: {other}")
                 }
             })),
-        ),
+        )
+            .into_response(),
     }
 }
 
-/// Build the Axum router serving `/mcp` and `/health`.
+/// Build the Axum router serving `/mcp`, `/health`, and `/capabilities`, plus
+/// transparent upstream HTTP/MCP proxy fallback when configured.
+///
+/// @implements COM-3116
+async fn cors_middleware(req: Request, next: axum::middleware::Next) -> Response {
+    use axum::http::header::{
+        ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS,
+        ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue,
+    };
+
+    if req.method() == Method::OPTIONS {
+        return (
+            StatusCode::NO_CONTENT,
+            [
+                (ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*")),
+                (
+                    ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+                ),
+                (
+                    ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static(
+                        "Content-Type, Authorization, Accept, X-Project-Key, X-Project-Path, X-Agent-Role, X-Run-Id, X-Task-Id, X-Code-Dir, X-Client-Kind, X-Client-Screen, X-Connection-Id",
+                    ),
+                ),
+                (
+                    ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                    HeaderValue::from_static("true"),
+                ),
+            ],
+        )
+            .into_response();
+    }
+
+    let mut resp = next.run(req).await;
+    if !resp.headers().contains_key(&ACCESS_CONTROL_ALLOW_ORIGIN) {
+        resp.headers_mut()
+            .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    }
+    resp
+}
+
 pub fn build_router(state: Arc<ServerState>) -> Router {
     Router::new()
-        .route("/mcp", post(mcp_handler))
+        .route("/mcp", post(mcp_handler).get(proxy_fallback_handler))
         .route("/health", get(health_handler))
+        .route("/capabilities", get(capabilities_handler))
+        .fallback(proxy_fallback_handler)
+        .layer(axum::middleware::from_fn(cors_middleware))
         .with_state(state)
 }
 
@@ -1263,10 +3154,23 @@ pub async fn serve_mcp_http_with_state(addr: SocketAddr, state: Arc<ServerState>
         let _ = write_mcp_http_record(&default_project, local_addr.port());
     }
     let app = build_router(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| e.to_string())
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let server_fut = std::future::IntoFuture::into_future(
+        axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = rx.await;
+        }),
+    );
+    tokio::pin!(server_fut);
+    tokio::select! {
+        res = &mut server_fut => res.map_err(|e| e.to_string()),
+        _ = shutdown_signal() => {
+            let _ = tx.send(());
+            match tokio::time::timeout(Duration::from_secs(2), server_fut).await {
+                Ok(res) => res.map_err(|e| e.to_string()),
+                Err(_) => Ok(()),
+            }
+        }
+    }
 }
 
 async fn shutdown_signal() {
@@ -1476,6 +3380,714 @@ mod tests {
         for h in handles {
             h.await.unwrap();
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn proxy_fallback_preserves_native_system_fast_path_and_forwards_upstream() {
+        use std::sync::atomic::AtomicUsize;
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let upstream_calls_mcp = upstream_calls.clone();
+
+        let upstream_app = Router::new()
+            .route(
+                "/capabilities",
+                get(|| async {
+                    Json(json!({
+                        "core": {"version": "py"},
+                        "plugins": ["cycle"],
+                        "project": {"path": "/tmp/p", "key": "p"}
+                    }))
+                }),
+            )
+            .route(
+                "/mcp",
+                post(move |Json(req): Json<JsonRpcRequest>| {
+                    let count = upstream_calls_mcp.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": req.id,
+                            "result": {"proxied": true, "method": req.method}
+                        }))
+                    }
+                }),
+            )
+            .route("/api/ping", get(|| async { "pong" }));
+
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let root = temp_project("proxy");
+        let server = Arc::new(ServerState::new_with_upstream(
+            Some(root.clone()),
+            Some(format!("http://{upstream_addr}")),
+        ));
+        let _ = server.project(&root).unwrap();
+
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_app = build_router(server);
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, se_app).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+
+        // 1. GET /health
+        let req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://{se_addr}/health"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let health: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(health["server"], "se-server");
+
+        // 2. GET /capabilities merges upstream plugins/project and tags backend=se-server
+        let req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://{se_addr}/capabilities"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let caps: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(caps["plugins"], json!(["cycle"]));
+        assert_eq!(caps["core"]["backend"], "se-server");
+
+        // 3. POST /mcp spec_editor_system journal_head runs natively (upstream counter stays 0)
+        let req = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{se_addr}/mcp"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "spec_editor_system",
+                        "arguments": {"command": "journal_head"}
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let sys_reply: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sys_reply["result"]["structuredContent"]["status"], "ok");
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 0);
+
+        // 4. POST /mcp tools/list and delivery_status proxy to upstream (counter becomes 2)
+        for payload in [
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "delivery_status", "arguments": {}}
+            }),
+        ] {
+            let req = axum::http::Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{se_addr}/mcp"))
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let resp = client.request(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["result"]["proxied"], true);
+        }
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 2);
+
+        // 5. Fallback GET /api/ping -> pong
+        let req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://{se_addr}/api/ping"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"pong");
+
+        se_task.abort();
+        upstream_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn native_mcp_read_tools_bypass_upstream() {
+        use std::sync::atomic::AtomicUsize;
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let upstream_calls_mcp = upstream_calls.clone();
+
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |Json(req): Json<JsonRpcRequest>| {
+                let count = upstream_calls_mcp.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req.id,
+                        "result": {"proxied": true}
+                    }))
+                }
+            }),
+        );
+
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let root = temp_project("read-tools");
+        fs::write(
+            root.join("methodology.yaml"),
+            "common_attributes:\n  - name: owner\naspects: []\n",
+        )
+        .unwrap();
+        let server = Arc::new(ServerState::new_with_upstream(
+            Some(root.clone()),
+            Some(format!("http://{upstream_addr}")),
+        ));
+        let project = server.project(&root).unwrap();
+        let token = project.token.clone();
+
+        for (id, aspect, el_type, title, body) in [
+            ("MOD-001", "modules", "module", "Native Server Module", "handles se-server HTTP"),
+            ("COM-001", "components", "component", "Router Component", "dispatches reads"),
+        ] {
+            let resp = handle_storage_call_with_state(
+                server.clone(),
+                StorageCallRequest {
+                    project_path: root.clone(),
+                    op: "write_element".into(),
+                    args: json!({
+                        "element": {
+                            "id": id,
+                            "aspect": aspect,
+                            "element_type": el_type,
+                            "title": title,
+                            "status": "draft",
+                            "attributes": {"owner": "rust"},
+                            "content": body
+                        },
+                        "intent": "create"
+                    }),
+                    token: token.clone(),
+                },
+            )
+            .await;
+            assert_eq!(resp.status, "ok");
+        }
+
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(server)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let call = |id: u64, name: &str, args: Value| {
+            let cli = client.clone();
+            let tool_name = name.to_owned();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "method": "tools/call",
+                            "params": {"name": tool_name, "arguments": args}
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap();
+                let resp = cli.request(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                let rpc: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(rpc["result"]["isError"], false);
+                let text = rpc["result"]["content"][0]["text"].as_str().unwrap();
+                serde_json::from_str::<Value>(text).unwrap()
+            }
+        };
+
+        let re = call(1, "read_element", json!({"element_id": "MOD-001"})).await;
+        assert_eq!(re["id"], "MOD-001");
+        assert_eq!(re["attributes"]["owner"], "rust");
+
+        let la = call(2, "list_aspect", json!({"aspect_name": "modules", "limit": 5})).await;
+        assert_eq!(la["aspect"], "modules");
+        assert_eq!(la["total"], 1);
+        assert_eq!(la["elements"][0]["id"], "MOD-001");
+
+        let ea = call(3, "element_attributes", json!({"element_ids": ["MOD-001"]})).await;
+        assert_eq!(ea["attributes"]["MOD-001"]["owner"], "rust");
+
+        let se = call(4, "search_elements", json!({"query": "se-server", "limit": 5})).await;
+        assert_eq!(se["found"], 1);
+        assert_eq!(se["elements"][0]["id"], "MOD-001");
+
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 0);
+
+        se_task.abort();
+        upstream_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn render_element_markdown_serializes_numbers_without_arbitrary_precision_wrapper() {
+        let val = json!({
+            "aspect": "implementation",
+            "element_type": "host",
+            "id": "HOST-control",
+            "title": "Control host",
+            "status": "approved",
+            "provenance": {"confidence": 0.9},
+            "attributes": {
+                "keep_revisions": 3,
+                "mcp_port": 8088,
+                "samples": [1, 2.5]
+            },
+            "content": "Body"
+        });
+        let md = render_element_markdown(val.as_object().unwrap()).unwrap();
+        assert!(!md.contains("$serde_json::private::Number"), "got:\n{md}");
+        assert!(md.contains("keep_revisions: 3"), "got:\n{md}");
+        assert!(md.contains("mcp_port: 8088"), "got:\n{md}");
+        assert!(md.contains("confidence: 0.9"), "got:\n{md}");
+        assert!(md.contains("- 1\n") && md.contains("- 2.5\n"), "got:\n{md}");
+    }
+
+    #[tokio::test]
+    async fn spec_editor_system_list_all_caches_and_omits_duplicate_content_text() {
+        let root = std::env::temp_dir().join(format!(
+            "se-server-list-all-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("aspects/modules")).unwrap();
+        fs::write(root.join("project.yaml"), "key: se_test\n").unwrap();
+        fs::write(
+            root.join("methodology.yaml"),
+            "name: test\nversion: \"1.0\"\naspects: []\n",
+        )
+        .unwrap();
+        let server = Arc::new(ServerState::new(Some(root.clone())));
+        let token = server.project(&root).unwrap().token.clone();
+
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(server)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let sys_call = |id: u64, op: &str, args: Value| {
+            let cli = client.clone();
+            let op_s = op.to_owned();
+            let tok = token.clone();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "spec_editor_system",
+                                "arguments": {
+                                    "command": "storage_call",
+                                    "op": op_s,
+                                    "args": args,
+                                    "token": tok,
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap();
+                let resp = cli.request(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+
+        let r1 = sys_call(1, "list_all", json!({})).await;
+        assert_eq!(r1["result"]["isError"], false);
+        assert_eq!(r1["result"]["structuredContent"]["status"], "ok");
+        assert_eq!(r1["result"]["content"], json!([]));
+        assert_eq!(r1["result"]["structuredContent"]["value"], json!([]));
+
+        let w = sys_call(
+            2,
+            "write_element",
+            json!({
+                "element": {
+                    "id": "MOD-001",
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Cached module",
+                    "status": "draft",
+                    "content": "Body"
+                },
+                "intent": "create"
+            }),
+        )
+        .await;
+        assert_eq!(w["result"]["structuredContent"]["status"], "ok");
+
+        let r2 = sys_call(3, "list_all", json!({})).await;
+        assert_eq!(r2["result"]["content"], json!([]));
+        let items = r2["result"]["structuredContent"]["value"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "MOD-001");
+
+        // Repeat call hits cache with identical payload.
+        let r3 = sys_call(4, "list_all", json!({})).await;
+        assert_eq!(r3["result"]["structuredContent"]["value"], r2["result"]["structuredContent"]["value"]);
+
+        se_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cached_tools_list_and_native_list_all_elements() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        assert_eq!(sha1_hex12("abc"), "a9993e364706");
+
+        let root = std::env::temp_dir().join(format!(
+            "se-server-tools-list-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("aspects/modules")).unwrap();
+        fs::write(root.join("project.yaml"), "key: se_test\n").unwrap();
+        fs::write(
+            root.join("methodology.yaml"),
+            "name: test\nversion: \"1.0\"\naspects: []\n",
+        )
+        .unwrap();
+
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = upstream_calls.clone();
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |_headers: HeaderMap, _body: Bytes| {
+                let c = calls_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"tools": [{"name": "read_element"}, {"name": "list_all_elements"}]}
+                    }))
+                }
+            }),
+        );
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream_app).await;
+        });
+
+        let server = Arc::new(ServerState::new_with_upstream(
+            Some(root.clone()),
+            Some(format!("http://{up_addr}")),
+        ));
+        let token = server.project(&root).unwrap().token.clone();
+        let resp = handle_storage_call_with_state(
+            server.clone(),
+            StorageCallRequest {
+                project_path: root.clone(),
+                op: "write_element".into(),
+                args: json!({
+                    "element": {
+                        "id": "MOD-001",
+                        "aspect": "modules",
+                        "element_type": "module",
+                        "title": "Native list_all_elements test",
+                        "status": "draft",
+                        "content": "Body"
+                    },
+                    "intent": "create"
+                }),
+                token,
+            },
+        )
+        .await;
+        assert_eq!(resp.status, "ok");
+
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(server)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let rpc_post = |body_val: Value| {
+            let cli = client.clone();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body_val.to_string()))
+                    .unwrap();
+                let r = cli.request(req).await.unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let b = r.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&b).unwrap()
+            }
+        };
+
+        // 1. Cold tools/list hits upstream once; second tools/list hits cache with new id.
+        let t1 = rpc_post(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}})).await;
+        assert_eq!(t1["result"]["tools"].as_array().unwrap().len(), 2);
+        let t2 = rpc_post(json!({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}})).await;
+        assert_eq!(t2["id"], 99);
+        assert_eq!(t2["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Native list_all_elements (default and tree) bypasses upstream.
+        let la_full = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "list_all_elements", "arguments": {}}
+        }))
+        .await;
+        let full_val: Value =
+            serde_json::from_str(la_full["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(full_val["total"], 1);
+        assert_eq!(full_val["unlinked_count"], 1);
+        assert_eq!(full_val["suspect_count"], 0);
+        assert_eq!(full_val["elements"][0]["id"], "MOD-001");
+        assert_eq!(full_val["elements"][0]["is_unlinked"], true);
+
+        let la_tree = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {"name": "list_all_elements", "arguments": {"project_path": root.to_string_lossy(), "fields": "tree", "limit": 5}}
+        }))
+        .await;
+        let tree_val: Value =
+            serde_json::from_str(la_tree["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tree_val["total"], 1);
+        assert_eq!(tree_val["elements"][0]["id"], "MOD-001");
+        assert_eq!(tree_val["elements"][0]["is_unlinked"], true);
+        assert!(tree_val["elements"][0].get("has_suspect_relationships").is_none());
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        // Repeat cached tree call & read_element with project_path must still bypass upstream.
+        let la_tree2 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {"name": "list_all_elements", "arguments": {"project_path": root.to_string_lossy(), "fields": "tree", "limit": 5}}
+        }))
+        .await;
+        let tree_val2: Value =
+            serde_json::from_str(la_tree2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tree_val2, tree_val);
+
+        let re_with_proj = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {"name": "read_element", "arguments": {"project_path": root.to_string_lossy(), "element_id": "MOD-001"}}
+        }))
+        .await;
+        let re_val: Value =
+            serde_json::from_str(re_with_proj["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(re_val["id"], "MOD-001");
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        // 3. CORS preflight (OPTIONS /mcp) + normal responses include Access-Control-Allow-Origin: *
+        let opt_req = axum::http::Request::builder()
+            .method(Method::OPTIONS)
+            .uri(format!("http://{se_addr}/mcp"))
+            .header("origin", "http://127.0.0.1:3080")
+            .header("access-control-request-method", "POST")
+            .header(
+                "access-control-request-headers",
+                "content-type, x-project-key",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let opt_resp = client.request(opt_req).await.unwrap();
+        assert_eq!(opt_resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            opt_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        assert!(
+            opt_resp
+                .headers()
+                .get("access-control-allow-headers")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|h| h.contains("X-Project-Key"))
+        );
+
+        let health_req = axum::http::Request::builder()
+            .method(Method::GET)
+            .uri(format!("http://{se_addr}/health"))
+            .body(Body::empty())
+            .unwrap();
+        let health_resp = client.request(health_req).await.unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        assert_eq!(
+            health_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+
+        // 4. Native default summary cache + get_project_info + op_summarize + subject_sequences
+        let summary_1 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {"name": "list_all_elements", "arguments": {"project_path": root.to_string_lossy()}}
+        }))
+        .await;
+        let summary_val1: Value = serde_json::from_str(
+            summary_1["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(summary_val1["total"], 1);
+        assert_eq!(summary_val1["elements"][0]["id"], "MOD-001");
+
+        let summary_2 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {"name": "list_all_elements", "arguments": {}}
+        }))
+        .await;
+        let summary_val2: Value = serde_json::from_str(
+            summary_2["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(summary_val2, summary_val1);
+
+        let info_resp = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {"name": "get_project_info", "arguments": {"project_path": root.to_string_lossy()}}
+        }))
+        .await;
+        let info_val: Value = serde_json::from_str(
+            info_resp["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(info_val["element_count"], 1);
+        assert_eq!(info_val["status_breakdown"]["draft"], 1);
+        assert_eq!(info_val["methodology"], "test");
+
+        let op_sum = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "op_summarize",
+                    "project_path": root.to_string_lossy(),
+                    "args": {"bin_seconds": 3600}
+                }
+            }
+        }))
+        .await;
+        assert_eq!(op_sum["result"]["isError"], false);
+        assert_eq!(op_sum["result"]["structuredContent"]["status"], "ok");
+        assert!(
+            op_sum["result"]["structuredContent"]["value"]["event_count"]
+                .as_i64()
+                .is_some()
+        );
+
+        let subj_seqs = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "subject_sequences",
+                    "project_path": root.to_string_lossy(),
+                    "args": {"elements": ["MOD-001"]}
+                }
+            }
+        }))
+        .await;
+        assert_eq!(subj_seqs["result"]["isError"], false);
+        assert_eq!(subj_seqs["result"]["structuredContent"]["status"], "ok");
+        assert!(
+            subj_seqs["result"]["structuredContent"]["value"].is_array()
+        );
+
+        let app_ev = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "append_journal",
+                    "project_path": root.to_string_lossy(),
+                    "args": {
+                        "ts": Utc::now().to_rfc3339(),
+                        "kind": "loop/heartbeat",
+                        "elements": ["COM-941"],
+                        "payload": {"pid": 4242}
+                    }
+                }
+            }
+        }))
+        .await;
+        assert_eq!(app_ev["result"]["isError"], false);
+        assert_eq!(app_ev["result"]["structuredContent"]["status"], "ok");
+        assert_eq!(
+            app_ev["result"]["structuredContent"]["value"]["kind"],
+            "loop/heartbeat"
+        );
+        // None of list_all_elements summary, get_project_info, op_summarize, subject_sequences, append_journal hit upstream.
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        se_task.abort();
+        up_task.abort();
         let _ = fs::remove_dir_all(&root);
     }
 }

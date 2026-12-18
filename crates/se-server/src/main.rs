@@ -1,7 +1,7 @@
 //! Standalone multi-threaded tokio `se-server` binary.
 //!
 //! Usage:
-//!   se-server [--host 127.0.0.1] [--port 8088] [--project /path/to/project]
+//!   se-server [--host 127.0.0.1] [--port 8088] [--project /path/to/project] [--upstream http://127.0.0.1:8087]
 //!
 //! @implements COM-3071
 
@@ -18,6 +18,9 @@ async fn main() {
         .unwrap_or(8088);
     let mut project: Option<PathBuf> =
         std::env::var_os("SPEC_EDITOR_PROJECT_PATH").map(PathBuf::from);
+    let mut upstream: Option<String> = std::env::var("SE_SERVER_UPSTREAM_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -39,6 +42,13 @@ async fn main() {
                     project = Some(PathBuf::from(v));
                 }
             }
+            "--upstream" => {
+                if let Some(v) = args.next()
+                    && !v.trim().is_empty()
+                {
+                    upstream = Some(v);
+                }
+            }
             _ => {}
         }
     }
@@ -46,7 +56,7 @@ async fn main() {
     let addr: SocketAddr = format!("{host}:{port}")
         .parse()
         .unwrap_or_else(|e| panic!("invalid listen address {host}:{port}: {e}"));
-    let state = Arc::new(ServerState::new(project));
+    let state = Arc::new(ServerState::new_with_upstream(project, upstream));
     if let Err(err) = serve_mcp_http_with_state(addr, state).await {
         eprintln!("se-server failed: {err}");
         std::process::exit(1);

@@ -526,3 +526,125 @@ pub fn migrate(
     report.operator_signals = store.operator_signals(0, 2000)?;
     Ok(report)
 }
+
+impl Store {
+    /// Migrate existing legacy Python SQLite stores (`runtime/events.db` and
+    /// `runtime/op_events.db`) into this canonical `runtime/tracestorage/events.sqlite`
+    /// store so Python workers and Rust `se-server` share one unified store without
+    /// split-brain. Legacy databases are opened strictly read-only.
+    ///
+    /// @implements COM-3117
+    /// @implements COM-3117.unify_trace_event_store
+    pub fn migrate_legacy_stores(&mut self, root: &Path) -> Result<(u64, u64)> {
+        let mut journal_count = 0u64;
+        let mut op_count = 0u64;
+        let mut max_journal_seq = 0i64;
+        let mut max_op_seq = 0i64;
+
+        let sources = [
+            ("events.db", "journal_events", 0i64),
+            ("op_events.db", "op_events", 1i64),
+            ("events.db", "op_events", 1i64),
+        ];
+
+        for (file, table, stream) in sources {
+            let path = root.join("runtime").join(file);
+            if !path.is_file() {
+                continue;
+            }
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(err)?;
+            let exists: i64 = db
+                .cached_query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+                    [table],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if exists == 0 {
+                continue;
+            }
+            let columns: Vec<String> = db
+                .prepare_cached(&format!("PRAGMA table_info({table})"))
+                .map_err(err)?
+                .query_map([], |r| r.get(1))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            let row_key = if stream == 0 { "seq" } else { "rowid" };
+            let ranges = input_ranges(&db, table, row_key, i64::MIN, 512, None)?;
+            let source_name = format!("{file}:{table}");
+            for (first, last) in ranges {
+                let rows = read_input_page(&db, table, stream, &columns, first, last)?;
+                self.begin()?;
+                let batch_res: Result<()> = (|| {
+                    for (row_id, mut record) in rows {
+                        if stream == 0 {
+                            let seq = record["seq"].as_i64().unwrap_or(row_id);
+                            if seq > max_journal_seq {
+                                max_journal_seq = seq;
+                            }
+                            self.import_journal_owner(record, &source_name, false, None)?;
+                            journal_count += 1;
+                        } else {
+                            let seq = record["seq"].as_i64().unwrap_or(row_id);
+                            if record["seq"].is_null() {
+                                record["seq"] = json!(seq);
+                            }
+                            if seq > max_op_seq {
+                                max_op_seq = seq;
+                            }
+                            if let Some(eid) = record["element_id"].as_str().filter(|s| !s.is_empty()) {
+                                let elem_id = self.intern("elements", eid)?;
+                                self.conn
+                                    .cached_execute(
+                                        "INSERT OR IGNORE INTO model_elements VALUES(?,1)",
+                                        params![elem_id],
+                                    )
+                                    .map_err(err)?;
+                            }
+                            self.import_operation_row(record, &source_name, false, row_id)?;
+                            op_count += 1;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = batch_res {
+                    self.rollback();
+                    return Err(e);
+                }
+                self.commit()?;
+            }
+        }
+
+        if max_journal_seq > 0 || max_op_seq > 0 {
+            self.begin()?;
+            let res: Result<()> = (|| {
+                if max_journal_seq > 0 {
+                    self.conn
+                        .cached_execute(
+                            "INSERT INTO allocators VALUES('journal',?) ON CONFLICT(name) DO UPDATE SET value=MAX(value,excluded.value)",
+                            params![max_journal_seq],
+                        )
+                        .map_err(err)?;
+                }
+                if max_op_seq > 0 {
+                    self.conn
+                        .cached_execute(
+                            "INSERT INTO allocators VALUES('runtime',?) ON CONFLICT(name) DO UPDATE SET value=MAX(value,excluded.value)",
+                            params![max_op_seq],
+                        )
+                        .map_err(err)?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = res {
+                self.rollback();
+                return Err(e);
+            }
+            self.commit()?;
+        }
+
+        Ok((journal_count, op_count))
+    }
+}

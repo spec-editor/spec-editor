@@ -16,3 +16,7 @@ ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"
 
 # Matches the receiving workspace's existing SQLite binding.
 rusqlite = { version = "0.31", features = ["bundled", "functions"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

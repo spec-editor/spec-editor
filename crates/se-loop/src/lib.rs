@@ -7,6 +7,7 @@
 //! in thin stateless Python invoked on demand as short-lived subprocesses.
 //!
 //! @implements COM-3072
+//! @implements COM-3119
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,13 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, task::JoinSet};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    process::Command,
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -153,6 +160,116 @@ pub struct TaskReceipt {
     pub finished_at: String,
 }
 
+/// Execution-loop worker roles eligible for resident auto-respawn when `idle_stop_minutes == 0`.
+pub const RESIDENT_WORKER_ROLES: [&str; 4] = ["coding", "tester", "devops", "reengineer"];
+
+/// Return whether `role` is one of the execution-loop resident worker roles.
+pub fn is_resident_worker_role(role: &str) -> bool {
+    RESIDENT_WORKER_ROLES.contains(&role)
+}
+
+fn default_one() -> usize {
+    1
+}
+
+fn default_redis_initial_backoff_ms() -> u64 {
+    100
+}
+
+fn default_redis_max_backoff_ms() -> u64 {
+    5_000
+}
+
+fn default_redis_max_attempts() -> usize {
+    10
+}
+
+fn default_redis_connect_timeout_ms() -> u64 {
+    1_000
+}
+
+fn default_respawn_backoff_ms() -> u64 {
+    100
+}
+
+/// Startup Redis connection and exponential reconnect backoff configuration.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RedisBackoffConfig {
+    pub url: String,
+    #[serde(default = "default_redis_initial_backoff_ms")]
+    pub initial_backoff_ms: u64,
+    #[serde(default = "default_redis_max_backoff_ms")]
+    pub max_backoff_ms: u64,
+    #[serde(default = "default_redis_max_attempts")]
+    pub max_attempts: usize,
+    #[serde(default = "default_redis_connect_timeout_ms")]
+    pub connect_timeout_ms: u64,
+}
+
+impl RedisBackoffConfig {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            initial_backoff_ms: default_redis_initial_backoff_ms(),
+            max_backoff_ms: default_redis_max_backoff_ms(),
+            max_attempts: default_redis_max_attempts(),
+            connect_timeout_ms: default_redis_connect_timeout_ms(),
+        }
+    }
+}
+
+/// Telemetry from startup Redis reconnect backoff.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RedisConnectReport {
+    pub url: String,
+    pub connected: bool,
+    pub attempts: usize,
+    pub backoff_delays_ms: Vec<u64>,
+    pub last_error: Option<String>,
+}
+
+/// Configuration for a pool of resident worker slots for one execution-loop role.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResidentSlotSpec {
+    /// Worker role: `"coding"`, `"tester"`, `"devops"`, or `"reengineer"`.
+    pub role: String,
+    /// Number of slots to supervise for this role.
+    #[serde(default = "default_one")]
+    pub count: usize,
+    /// Command executed inside each supervised slot.
+    pub command: WorkerCommand,
+    /// Optional per-role override of `idle_stop_minutes` (`0` = resident auto-respawn).
+    #[serde(default)]
+    pub idle_stop_minutes: Option<u64>,
+    /// Delay in milliseconds before respawning a crashed resident slot.
+    #[serde(default = "default_respawn_backoff_ms")]
+    pub respawn_backoff_ms: u64,
+    /// Optional maximum respawn count per slot (`None` = unlimited until drain/shutdown).
+    #[serde(default)]
+    pub max_respawns: Option<usize>,
+}
+
+/// Runtime counters for one supervised resident worker slot.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ResidentSlotStats {
+    pub role: String,
+    pub slot_id: usize,
+    pub role_slot: usize,
+    pub resident: bool,
+    pub launches: usize,
+    pub respawns: usize,
+    pub crashes: usize,
+    pub last_exit_code: Option<i32>,
+    pub last_error: Option<String>,
+}
+
+/// Aggregated report written by `supervise_resilient_resident_slots`.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct ResidentSupervisionReport {
+    pub redis: Option<RedisConnectReport>,
+    pub slots: Vec<ResidentSlotStats>,
+}
+
 /// Runtime configuration for `run_execution_loop_with_config`.
 #[derive(Clone, Debug)]
 pub struct LoopConfig {
@@ -163,6 +280,9 @@ pub struct LoopConfig {
     pub queue_dir: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub exit_when_idle: bool,
+    pub idle_stop_minutes: u64,
+    pub redis: Option<RedisBackoffConfig>,
+    pub resident_slots: Vec<ResidentSlotSpec>,
 }
 
 impl LoopConfig {
@@ -175,6 +295,9 @@ impl LoopConfig {
             queue_dir: None,
             state_dir: None,
             exit_when_idle: false,
+            idle_stop_minutes: 30,
+            redis: None,
+            resident_slots: Vec::new(),
         }
     }
 
@@ -307,6 +430,7 @@ pub fn host_load_permits(max_load_avg: Option<f64>) -> bool {
 /// `pytest`, `git`, or thin Python boundary hook).
 ///
 /// @implements COM-3072
+/// @implements COM-3119
 pub async fn supervise_worker_slot(slot_id: usize, cmd: WorkerCommand) -> Result<ExitStatus> {
     if cmd.program.trim().is_empty() {
         return Err("WorkerCommand.program must not be empty".into());
@@ -772,11 +896,429 @@ pub async fn run_execution_loop_native(project: PathBuf, max_slots: usize) -> Re
     run_execution_loop_with_config(LoopConfig::new(project, max_slots)).await
 }
 
+fn parse_redis_endpoint(url: &str) -> Result<(String, Option<String>)> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("redis url must not be empty".into());
+    }
+    let rest = trimmed
+        .strip_prefix("redis://")
+        .or_else(|| trimmed.strip_prefix("rediss://"))
+        .unwrap_or(trimmed);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (auth_part, host_port_raw) = match authority.rsplit_once('@') {
+        Some((auth, hp)) => (Some(auth), hp),
+        None => (None, authority),
+    };
+    let password = auth_part.and_then(|auth| {
+        let pass = match auth.split_once(':') {
+            Some((_, p)) => p,
+            None => auth,
+        };
+        if pass.is_empty() {
+            None
+        } else {
+            Some(pass.to_string())
+        }
+    });
+    if host_port_raw.is_empty() {
+        return Err(format!("invalid redis url '{url}': missing host"));
+    }
+    let addr = if host_port_raw.starts_with('[') {
+        if host_port_raw.contains("]:") {
+            host_port_raw.to_string()
+        } else {
+            format!("{host_port_raw}:6379")
+        }
+    } else if host_port_raw.contains(':') {
+        host_port_raw.to_string()
+    } else {
+        format!("{host_port_raw}:6379")
+    };
+    Ok((addr, password))
+}
+
+async fn probe_redis_once(addr: &str, password: Option<&str>, timeout: Duration) -> Result<()> {
+    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
+        .await
+        .map_err(|_| format!("redis connect to {addr} timed out"))?
+        .map_err(|e| format!("redis connect to {addr} failed: {e}"))?;
+
+    let mut buf = [0u8; 128];
+    if let Some(pass) = password {
+        let auth_cmd = format!("*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n", pass.len(), pass);
+        tokio::time::timeout(timeout, stream.write_all(auth_cmd.as_bytes()))
+            .await
+            .map_err(|_| "redis AUTH write timed out".to_string())?
+            .map_err(|e| format!("redis AUTH write failed: {e}"))?;
+        let n = tokio::time::timeout(timeout, stream.read(&mut buf))
+            .await
+            .map_err(|_| "redis AUTH read timed out".to_string())?
+            .map_err(|e| format!("redis AUTH read failed: {e}"))?;
+        let reply = String::from_utf8_lossy(&buf[..n]);
+        if !reply.starts_with("+OK") {
+            return Err(format!("redis AUTH rejected: {}", reply.trim()));
+        }
+    }
+
+    tokio::time::timeout(timeout, stream.write_all(b"*1\r\n$4\r\nPING\r\n"))
+        .await
+        .map_err(|_| "redis PING write timed out".to_string())?
+        .map_err(|e| format!("redis PING write failed: {e}"))?;
+    let n = tokio::time::timeout(timeout, stream.read(&mut buf))
+        .await
+        .map_err(|_| "redis PING read timed out".to_string())?
+        .map_err(|e| format!("redis PING read failed: {e}"))?;
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    if reply.starts_with("+PONG") {
+        Ok(())
+    } else {
+        Err(format!("unexpected redis PING reply: {}", reply.trim()))
+    }
+}
+
+fn write_resident_report(path: &Path, report: &ResidentSupervisionReport) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(report)
+        && fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
+/// Connect to the startup Redis queue endpoint with exponential reconnect backoff.
+///
+/// Retries failed connection or `PING` probes using exponential backoff capped at
+/// `cfg.max_backoff_ms` until connected, `cfg.max_attempts` is exhausted, or
+/// shutdown/drain is requested.
+///
+/// @implements COM-3119
+pub async fn connect_redis_with_backoff(
+    cfg: &RedisBackoffConfig,
+    project: Option<&Path>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<RedisConnectReport> {
+    let (addr, password) = parse_redis_endpoint(&cfg.url)?;
+    let initial_ms = cfg.initial_backoff_ms.max(1);
+    let max_ms = cfg.max_backoff_ms.max(initial_ms);
+    let timeout = Duration::from_millis(cfg.connect_timeout_ms.max(50));
+
+    let mut report = RedisConnectReport {
+        url: cfg.url.clone(),
+        connected: false,
+        attempts: 0,
+        backoff_delays_ms: Vec::new(),
+        last_error: None,
+    };
+
+    loop {
+        if *shutdown.borrow() || project.is_some_and(drain_requested) {
+            return Err(format!(
+                "redis_startup_aborted: shutdown requested after {} attempts (last_error={:?})",
+                report.attempts, report.last_error
+            ));
+        }
+
+        report.attempts += 1;
+        match probe_redis_once(&addr, password.as_deref(), timeout).await {
+            Ok(()) => {
+                report.connected = true;
+                return Ok(report);
+            }
+            Err(err) => {
+                report.last_error = Some(err.clone());
+                if cfg.max_attempts > 0 && report.attempts >= cfg.max_attempts {
+                    return Err(format!(
+                        "redis_startup_connect_failed: attempts={} url={} last_error={err}",
+                        report.attempts, cfg.url
+                    ));
+                }
+                let shift = (report.attempts.saturating_sub(1)).min(62) as u32;
+                let delay_ms = initial_ms
+                    .saturating_mul(1u64.checked_shl(shift).unwrap_or(u64::MAX))
+                    .min(max_ms);
+                report.backoff_delays_ms.push(delay_ms);
+
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            return Err(format!(
+                                "redis_startup_aborted: shutdown during backoff after {} attempts",
+                                report.attempts
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Supervise resilient resident worker slots (`coding`, `tester`, `devops`, `reengineer`)
+/// with startup Redis reconnect backoff and automatic respawn of crashed resident slots
+/// when `idle_stop_minutes == 0`.
+///
+/// @implements COM-3119
+/// @implements COM-3119.supervise_resilient_resident_slots
+pub async fn supervise_resilient_resident_slots(
+    project: PathBuf,
+    specs: Vec<ResidentSlotSpec>,
+    default_idle_stop_minutes: u64,
+    redis: Option<RedisBackoffConfig>,
+    shutdown: watch::Receiver<bool>,
+    state_path: Option<PathBuf>,
+) -> Result<ResidentSupervisionReport> {
+    let redis_report = if let Some(redis_cfg) = redis {
+        Some(connect_redis_with_backoff(&redis_cfg, Some(&project), shutdown.clone()).await?)
+    } else {
+        None
+    };
+
+    Ok(supervise_resident_slots_inner(
+        project,
+        specs,
+        default_idle_stop_minutes,
+        redis_report,
+        shutdown,
+        state_path,
+    )
+    .await)
+}
+
+async fn supervise_resident_slots_inner(
+    project: PathBuf,
+    specs: Vec<ResidentSlotSpec>,
+    default_idle_stop_minutes: u64,
+    redis_report: Option<RedisConnectReport>,
+    shutdown: watch::Receiver<bool>,
+    state_path: Option<PathBuf>,
+) -> ResidentSupervisionReport {
+
+    let mut initial_slots = Vec::new();
+    let mut slot_defs = Vec::new();
+    let mut next_slot_id: usize = 0;
+
+    for spec in specs {
+        let count = spec.count.max(1);
+        let effective_idle = spec.idle_stop_minutes.unwrap_or(default_idle_stop_minutes);
+        let resident = effective_idle == 0 && is_resident_worker_role(&spec.role);
+        for role_slot in 0..count {
+            let slot_id = next_slot_id;
+            next_slot_id += 1;
+            let idx = initial_slots.len();
+            initial_slots.push(ResidentSlotStats {
+                role: spec.role.clone(),
+                slot_id,
+                role_slot,
+                resident,
+                launches: 0,
+                respawns: 0,
+                crashes: 0,
+                last_exit_code: None,
+                last_error: None,
+            });
+            slot_defs.push((idx, slot_id, role_slot, effective_idle, resident, spec.clone()));
+        }
+    }
+
+    let shared_report = Arc::new(Mutex::new(ResidentSupervisionReport {
+        redis: redis_report,
+        slots: initial_slots,
+    }));
+
+    if let Some(ref path) = state_path
+        && let Ok(guard) = shared_report.lock()
+    {
+        write_resident_report(path, &guard);
+    }
+
+    let mut join_set: JoinSet<()> = JoinSet::new();
+    for (idx, slot_id, role_slot, effective_idle, resident, spec) in slot_defs {
+        let project_clone = project.clone();
+        let mut slot_shutdown = shutdown.clone();
+        let report_ref = shared_report.clone();
+        let state_path_clone = state_path.clone();
+
+        join_set.spawn(async move {
+            let mut respawn_count: usize = 0;
+            loop {
+                if *slot_shutdown.borrow() || drain_requested(&project_clone) {
+                    break;
+                }
+
+                let mut cmd = spec.command.clone();
+                cmd.env.insert("SE_LOOP_ROLE".into(), spec.role.clone());
+                cmd.env
+                    .insert("SE_LOOP_ROLE_SLOT".into(), role_slot.to_string());
+                cmd.env
+                    .insert("SE_LOOP_RESPAWN_COUNT".into(), respawn_count.to_string());
+                cmd.env.insert(
+                    "SE_LOOP_IDLE_STOP_MINUTES".into(),
+                    effective_idle.to_string(),
+                );
+
+                if let Ok(mut guard) = report_ref.lock() {
+                    guard.slots[idx].launches += 1;
+                    if let Some(ref path) = state_path_clone {
+                        write_resident_report(path, &guard);
+                    }
+                }
+
+                let outcome = tokio::select! {
+                    res = supervise_worker_slot(slot_id, cmd) => Some(res),
+                    _ = slot_shutdown.changed() => {
+                        if *slot_shutdown.borrow() {
+                            None
+                        } else {
+                            None
+                        }
+                    }
+                };
+
+                let Some(res) = outcome else {
+                    break;
+                };
+
+                let crashed = match &res {
+                    Ok(status) => !status.success(),
+                    Err(_) => true,
+                };
+
+                if let Ok(mut guard) = report_ref.lock() {
+                    let slot_stat = &mut guard.slots[idx];
+                    match res {
+                        Ok(status) => {
+                            slot_stat.last_exit_code = status.code();
+                            if !status.success() {
+                                slot_stat.crashes += 1;
+                                slot_stat.last_error = Some(format!(
+                                    "resident role '{}' slot {} exited with code {:?}",
+                                    spec.role, role_slot, status.code()
+                                ));
+                            } else {
+                                slot_stat.last_error = None;
+                            }
+                        }
+                        Err(err) => {
+                            slot_stat.crashes += 1;
+                            slot_stat.last_exit_code = None;
+                            slot_stat.last_error = Some(err);
+                        }
+                    }
+                    if let Some(ref path) = state_path_clone {
+                        write_resident_report(path, &guard);
+                    }
+                }
+
+                if *slot_shutdown.borrow() || drain_requested(&project_clone) {
+                    break;
+                }
+
+                let under_cap = spec.max_respawns.is_none_or(|cap| respawn_count < cap);
+                // When idle_stop_minutes == 0 for a resident role, automatically respawn crashed
+                // slots until recovery, shutdown/drain, or configured cap.
+                if !resident || !crashed || !under_cap {
+                    break;
+                }
+
+                respawn_count += 1;
+                if let Ok(mut guard) = report_ref.lock() {
+                    guard.slots[idx].respawns = respawn_count;
+                    if let Some(ref path) = state_path_clone {
+                        write_resident_report(path, &guard);
+                    }
+                }
+
+                let backoff = Duration::from_millis(spec.respawn_backoff_ms.max(10));
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    _ = slot_shutdown.changed() => {
+                        if *slot_shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    while join_set.join_next().await.is_some() {}
+
+    let final_report = shared_report
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if let Some(ref path) = state_path {
+        write_resident_report(path, &final_report);
+    }
+    final_report
+}
+
 /// Configurable native tokio execution loop with queue polling, slot and host-load
 /// permit governance, duplicate-loop prevention, git worktree prep, done-gate
-/// orchestration, and graceful drain.
+/// orchestration, startup Redis reconnect backoff, resident slot respawn, and graceful drain.
 ///
+/// Emit one `loop/*` lifecycle event (`loop/started`, `loop/heartbeat`, `loop/stopped`)
+/// into `se-server` via `<project>/runtime/mcp-http.json`. Best-effort with short
+/// timeouts so queue polling and shutdown never hang when the MCP server is restarting.
+async fn emit_loop_journal_event(project: &Path, kind: &str, pid: u32) -> Result<()> {
+    let record_path = project.join("runtime").join("mcp-http.json");
+    let Ok(raw) = fs::read_to_string(&record_path) else {
+        return Ok(());
+    };
+    let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let Some(port) = parsed.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) else {
+        return Ok(());
+    };
+    let body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "spec_editor_system",
+            "arguments": {
+                "command": "append_journal",
+                "project_path": project.to_string_lossy(),
+                "args": {
+                    "ts": Utc::now().to_rfc3339(),
+                    "kind": kind,
+                    "elements": ["COM-941"],
+                    "payload": { "pid": pid },
+                }
+            }
+        }
+    }))
+    .map_err(|e| e.to_string())?;
+    let mut stream = tokio::time::timeout(
+        Duration::from_millis(800),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "connect timeout".to_owned())?
+    .map_err(|e| e.to_string())?;
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    tokio::time::timeout(Duration::from_millis(800), async {
+        stream.write_all(req.as_bytes()).await?;
+        stream.write_all(&body).await?;
+        stream.flush().await?;
+        let mut sink = [0u8; 512];
+        let _ = stream.read(&mut sink).await;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| "write timeout".to_owned())?
+    .map_err(|e| e.to_string())
+}
+
 /// @implements COM-3072
+/// @implements COM-3119
 pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
     let project = fs::canonicalize(&config.project).unwrap_or_else(|_| config.project.clone());
     let max_slots = config.max_slots.max(1);
@@ -785,6 +1327,50 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
 
     ensure_queue_dirs(&queue_dir)?;
     let lock = ProjectLoopLock::acquire(&project, &state_dir, max_slots)?;
+    let loop_pid = std::process::id();
+    let _ = emit_loop_journal_event(&project, "loop/started", loop_pid).await;
+    let mut last_journal_beat = std::time::Instant::now();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let resident_state_path = state_dir.join(format!("se-loop-{}.resident.json", project_lock_key(&project)));
+
+    // Resilient startup Redis reconnect backoff before entering queue/slot supervision.
+    let redis_report = if let Some(ref redis_cfg) = config.redis {
+        let report = connect_redis_with_backoff(redis_cfg, Some(&project), shutdown_rx.clone()).await?;
+        write_resident_report(
+            &resident_state_path,
+            &ResidentSupervisionReport {
+                redis: Some(report.clone()),
+                slots: Vec::new(),
+            },
+        );
+        Some(report)
+    } else {
+        None
+    };
+
+    // Supervise resident worker slots (coding, tester, devops, reengineer) when configured.
+    let resident_handle = if !config.resident_slots.is_empty() {
+        let project_res = project.clone();
+        let specs = config.resident_slots.clone();
+        let idle_stop = config.idle_stop_minutes;
+        let rx = shutdown_rx.clone();
+        let state_path = resident_state_path.clone();
+        let startup_redis = redis_report.clone();
+        Some(tokio::spawn(async move {
+            supervise_resident_slots_inner(
+                project_res,
+                specs,
+                idle_stop,
+                startup_redis,
+                rx,
+                Some(state_path),
+            )
+            .await
+        }))
+    } else {
+        None
+    };
 
     let semaphore = Arc::new(Semaphore::new(max_slots));
     let free_slots = Arc::new(Mutex::new((0..max_slots).collect::<VecDeque<usize>>()));
@@ -800,6 +1386,13 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
 
         let active_slots = max_slots.saturating_sub(semaphore.available_permits());
         lock.touch_heartbeat(&project, max_slots, active_slots);
+        if last_journal_beat.elapsed() >= Duration::from_secs(30) {
+            last_journal_beat = std::time::Instant::now();
+            let proj_hb = project.clone();
+            tokio::spawn(async move {
+                let _ = emit_loop_journal_event(&proj_hb, "loop/heartbeat", loop_pid).await;
+            });
+        }
 
         let should_drain = drain_requested(&project);
         let pending = list_pending_files(&queue_dir.join("pending"));
@@ -859,10 +1452,15 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
             }
         }
 
+        let resident_idle = resident_handle
+            .as_ref()
+            .is_none_or(|handle| handle.is_finished());
+
         if should_drain
             || (config.exit_when_idle
                 && list_pending_files(&queue_dir.join("pending")).is_empty()
-                && join_set.is_empty())
+                && join_set.is_empty()
+                && resident_idle)
         {
             break;
         }
@@ -884,8 +1482,13 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
         }
     }
 
-    // Graceful drain: wait for all active worker slots to finish before releasing the lock.
+    // Signal resident slots to stop and drain all active worker slots before releasing the lock.
+    let _ = shutdown_tx.send(true);
+    if let Some(handle) = resident_handle {
+        let _ = handle.await;
+    }
     while join_set.join_next().await.is_some() {}
+    let _ = emit_loop_journal_event(&project, "loop/stopped", loop_pid).await;
     drop(lock);
     Ok(())
 }
@@ -989,6 +1592,277 @@ mod tests {
             assert_eq!(receipt.status, "done");
             assert!(receipt.done_gate_passed);
         }
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[tokio::test]
+    async fn redis_startup_reconnect_backoff_succeeds_after_transient_failures() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock redis");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            for attempt in 1..=3 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                if attempt < 3 {
+                    // Simulate transient startup failure by dropping connection before PONG.
+                    drop(sock);
+                    continue;
+                }
+                let mut buf = [0u8; 64];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(b"+PONG\r\n").await;
+            }
+        });
+
+        let (_tx, rx) = watch::channel(false);
+        let cfg = RedisBackoffConfig {
+            url: format!("redis://{addr}/0"),
+            initial_backoff_ms: 15,
+            max_backoff_ms: 60,
+            max_attempts: 5,
+            connect_timeout_ms: 500,
+        };
+        let report = connect_redis_with_backoff(&cfg, None, rx)
+            .await
+            .expect("redis should connect on attempt 3");
+        server.await.expect("mock redis task");
+
+        assert!(report.connected);
+        assert_eq!(report.attempts, 3);
+        assert_eq!(report.backoff_delays_ms, vec![15, 30]);
+    }
+
+    #[tokio::test]
+    async fn redis_startup_reconnect_backoff_exhausts_max_attempts() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind failing mock redis");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                if let Ok((sock, _)) = listener.accept().await {
+                    drop(sock);
+                }
+            }
+        });
+
+        let (_tx, rx) = watch::channel(false);
+        let cfg = RedisBackoffConfig {
+            url: format!("redis://{addr}"),
+            initial_backoff_ms: 10,
+            max_backoff_ms: 25,
+            max_attempts: 3,
+            connect_timeout_ms: 500,
+        };
+        let err = connect_redis_with_backoff(&cfg, None, rx)
+            .await
+            .err()
+            .expect("must fail after max_attempts");
+        server.await.expect("mock redis task");
+
+        assert!(err.contains("redis_startup_connect_failed"), "{err}");
+        assert!(err.contains("attempts=3"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn supervise_resilient_resident_slots_respawns_crashed_resident_roles() {
+        let project = temp_dir("resident-respawn");
+        let state_path = project.join("runtime").join("resident.json");
+
+        let crash_once_cmd = WorkerCommand {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "if [ \"$SE_LOOP_RESPAWN_COUNT\" = \"0\" ]; then exit 1; fi; exit 0".into(),
+            ],
+            cwd: None,
+            env: BTreeMap::new(),
+            kind: WorkerKind::Custom,
+            timeout_secs: Some(5),
+        };
+
+        let mut specs: Vec<ResidentSlotSpec> = RESIDENT_WORKER_ROLES
+            .iter()
+            .map(|role| ResidentSlotSpec {
+                role: (*role).to_string(),
+                count: 1,
+                command: crash_once_cmd.clone(),
+                idle_stop_minutes: Some(0),
+                respawn_backoff_ms: 10,
+                max_respawns: Some(3),
+            })
+            .collect();
+
+        // Non-resident slot (idle_stop_minutes > 0) must NOT respawn after crashing.
+        specs.push(ResidentSlotSpec {
+            role: "coding".into(),
+            count: 1,
+            command: crash_once_cmd,
+            idle_stop_minutes: Some(30),
+            respawn_backoff_ms: 10,
+            max_respawns: Some(3),
+        });
+
+        let (_tx, rx) = watch::channel(false);
+        let report = supervise_resilient_resident_slots(
+            project.clone(),
+            specs,
+            0,
+            None,
+            rx,
+            Some(state_path.clone()),
+        )
+        .await
+        .expect("supervise resident slots");
+
+        assert_eq!(report.slots.len(), 5);
+        for (i, role) in RESIDENT_WORKER_ROLES.iter().enumerate() {
+            let slot = &report.slots[i];
+            assert_eq!(slot.role, *role);
+            assert!(slot.resident, "role {role} must be resident");
+            assert_eq!(slot.crashes, 1, "role {role} should crash once");
+            assert_eq!(slot.respawns, 1, "role {role} should respawn once");
+            assert_eq!(slot.launches, 2, "role {role} should launch twice");
+            assert_eq!(slot.last_exit_code, Some(0));
+        }
+
+        let non_resident = &report.slots[4];
+        assert!(!non_resident.resident);
+        assert_eq!(non_resident.crashes, 1);
+        assert_eq!(non_resident.respawns, 0);
+        assert_eq!(non_resident.launches, 1);
+        assert!(state_path.is_file());
+
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[tokio::test]
+    async fn run_execution_loop_with_config_runs_redis_backoff_and_resident_respawn() {
+        let project = temp_dir("loop-resident-redis");
+        let state_dir = project.join("runtime").join("loop_state");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock redis");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            for attempt in 1..=3 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                if attempt < 3 {
+                    drop(sock);
+                    continue;
+                }
+                let mut buf = [0u8; 64];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(b"+PONG\r\n").await;
+            }
+        });
+
+        let mut cfg = LoopConfig::new(project.clone(), 4);
+        cfg.state_dir = Some(state_dir.clone());
+        cfg.poll_interval_ms = 10;
+        cfg.exit_when_idle = true;
+        cfg.idle_stop_minutes = 0;
+        cfg.redis = Some(RedisBackoffConfig {
+            url: format!("redis://{addr}"),
+            initial_backoff_ms: 10,
+            max_backoff_ms: 40,
+            max_attempts: 5,
+            connect_timeout_ms: 500,
+        });
+        cfg.resident_slots = RESIDENT_WORKER_ROLES
+            .iter()
+            .map(|role| ResidentSlotSpec {
+                role: (*role).to_string(),
+                count: 1,
+                command: WorkerCommand {
+                    program: "/bin/sh".into(),
+                    args: vec![
+                        "-c".into(),
+                        "if [ \"$SE_LOOP_RESPAWN_COUNT\" = \"0\" ]; then exit 2; fi; exit 0".into(),
+                    ],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                    kind: WorkerKind::Custom,
+                    timeout_secs: Some(5),
+                },
+                idle_stop_minutes: None,
+                respawn_backoff_ms: 10,
+                max_respawns: Some(2),
+            })
+            .collect();
+
+        run_execution_loop_with_config(cfg).await.expect("loop run");
+        server.await.expect("mock redis");
+
+        let canonical = fs::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let resident_path = state_dir.join(format!("se-loop-{}.resident.json", project_lock_key(&canonical)));
+        assert!(resident_path.is_file(), "resident state file missing");
+        let report: ResidentSupervisionReport =
+            serde_json::from_str(&fs::read_to_string(&resident_path).unwrap()).unwrap();
+        let redis = report.redis.expect("redis report");
+        assert!(redis.connected);
+        assert_eq!(redis.attempts, 3);
+        assert_eq!(redis.backoff_delays_ms, vec![10, 20]);
+        assert_eq!(report.slots.len(), 4);
+        for slot in &report.slots {
+            assert!(slot.resident);
+            assert_eq!(slot.crashes, 1);
+            assert_eq!(slot.respawns, 1);
+            assert_eq!(slot.launches, 2);
+            assert_eq!(slot.last_exit_code, Some(0));
+        }
+
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn test_parse_redis_endpoint_strips_query_and_fragment() {
+        assert_eq!(
+            parse_redis_endpoint("redis://localhost:6379?prefix=se"),
+            Ok(("localhost:6379".to_string(), None))
+        );
+        assert_eq!(
+            parse_redis_endpoint("redis://:secret@127.0.0.1:6379/0?prefix=se"),
+            Ok(("127.0.0.1:6379".to_string(), Some("secret".to_string())))
+        );
+        assert_eq!(
+            parse_redis_endpoint("redis://localhost?prefix=se"),
+            Ok(("localhost:6379".to_string(), None))
+        );
+    }
+
+    #[tokio::test]
+    async fn emit_loop_journal_event_posts_append_journal_rpc() {
+        let project = temp_dir("hb");
+        let rt_dir = project.join("runtime");
+        fs::create_dir_all(&rt_dir).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(rt_dir.join("mcp-http.json"), format!("{{\"port\":{port}}}")).unwrap();
+
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await;
+            req
+        });
+
+        emit_loop_journal_event(&project, "loop/started", 98765)
+            .await
+            .expect("emit loop event");
+        let received = srv.await.unwrap();
+        assert!(received.contains("\"command\":\"append_journal\""), "{received}");
+        assert!(received.contains("\"kind\":\"loop/started\""), "{received}");
+        assert!(received.contains("\"pid\":98765"), "{received}");
+
         let _ = fs::remove_dir_all(&project);
     }
 }

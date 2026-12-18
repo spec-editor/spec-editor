@@ -1,8 +1,10 @@
 //! ABI-stable Python boundary; heavy operations run while detached from Python.
+mod code_index;
 mod content_store;
 mod journal_receiver;
 mod model_history;
 mod tracestorage;
+mod watcher;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -978,10 +980,18 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySqlCursor>()?;
     module.add_class::<PyKeySet>()?;
     module.add_class::<PyModel>()?;
+    module.add_class::<watcher::PyProjectWatcher>()?;
     module.add_function(wrap_pyfunction!(existing_canonical_path, module)?)?;
     module.add_function(wrap_pyfunction!(parse_file, module)?)?;
     module.add_function(wrap_pyfunction!(classify_frontmatter_keys, module)?)?;
     module.add_function(wrap_pyfunction!(fold_projection, module)?)?;
+    module.add_function(wrap_pyfunction!(watcher::watch_project_changes_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::scan_markers_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::resolve_marker_symbol_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::parse_file_bindings_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::build_code_index_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::held_index_native, module)?)?;
+    module.add_function(wrap_pyfunction!(code_index::clear_code_index_native, module)?)?;
     module.add("ABI_MINIMUM", "3.12")?;
     Ok(())
 }

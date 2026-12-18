@@ -354,13 +354,16 @@ def test_dual_backend_parity_and_cutover():
         run_dual_backend_parity,
     )
 
-    # E4: black-box HTTP, JSON-RPC, storage, journal, and queue contracts exist first.
+    # E4: black-box HTTP, JSON-RPC, storage, journal, traces, queue, slot, and done_gate contracts exist first.
     assert set(CONTRACT_CATEGORIES) == {
         "http",
         "json_rpc",
         "storage",
         "journal",
+        "traces",
         "queue",
+        "slot",
+        "done_gate",
     }
     resolved = resolve_contract_targets(
         DEFAULT_CONTRACT_SUITE, root=ROOT, require_existing=True
@@ -461,3 +464,196 @@ def test_dual_backend_parity_and_cutover():
     assert evaluate_phase_cutover(True, passing_loop) is True
     assert evaluate_phase_cutover(True, {**passing_loop, "rss_mb": 155.0}) is False
     assert evaluate_phase_cutover(True, {**passing_loop, "cpu_pct": 5.5}) is False
+
+
+@verifies("COM-3070")
+def test_se_server_parity_and_cutover_gate():
+    from src.native_parity import (
+        CONTRACT_CATEGORIES,
+        DEFAULT_CONTRACT_SUITE,
+        SE_SERVER_CATEGORIES,
+        evaluate_phase_cutover,
+        resolve_contract_targets,
+        run_dual_backend_parity,
+    )
+
+    assert set(SE_SERVER_CATEGORIES) == {
+        "http",
+        "json_rpc",
+        "storage",
+        "journal",
+        "traces",
+    }
+    assert set(SE_SERVER_CATEGORIES).issubset(CONTRACT_CATEGORIES)
+    resolved = resolve_contract_targets(
+        DEFAULT_CONTRACT_SUITE,
+        categories=SE_SERVER_CATEGORIES,
+        root=ROOT,
+        require_existing=True,
+    )
+    assert DEFAULT_CONTRACT_SUITE["traces"][0] in resolved
+
+    missing_traces = {
+        k: v for k, v in DEFAULT_CONTRACT_SUITE.items() if k != "traces"
+    }
+    with pytest.raises(ValueError, match="traces"):
+        run_dual_backend_parity(
+            "rust",
+            contract_tests=missing_traces,
+            categories=SE_SERVER_CATEGORIES,
+        )
+
+    invocations: list[tuple[list[str], str]] = []
+
+    def fake_runner(cmd: list[str], env: dict[str, str]) -> int:
+        invocations.append((cmd, env["SPEC_EDITOR_PARITY_BACKEND"]))
+        return 0
+
+    assert (
+        run_dual_backend_parity(
+            "python",
+            categories=SE_SERVER_CATEGORIES,
+            runner=fake_runner,
+            root=ROOT,
+            require_existing=True,
+        )
+        == 0
+    )
+    assert (
+        run_dual_backend_parity(
+            "rust",
+            categories=SE_SERVER_CATEGORIES,
+            runner=fake_runner,
+            root=ROOT,
+            require_existing=True,
+        )
+        == 0
+    )
+    (py_cmd, py_env), (rs_cmd, rs_env) = invocations
+    assert py_env == "python" and rs_env == "rust"
+    assert [a for a in py_cmd if not a.startswith("--backend=")] == [
+        a for a in rs_cmd if not a.startswith("--backend=")
+    ]
+    assert py_cmd[-len(resolved) :] == resolved
+
+    passing = {
+        "phase": "se-server",
+        "rss_mb": 240.0,
+        "p90_latency_ms": 19.0,
+        "concurrency_cores": 24,
+        "concurrency_passed": True,
+        "real_data": True,
+        "parity_pass_rate": 1.0,
+        "failed_requests": 0,
+        "parity_categories": SE_SERVER_CATEGORIES,
+    }
+    assert evaluate_phase_cutover(True, passing) is True
+    assert evaluate_phase_cutover(False, passing) is False
+    assert evaluate_phase_cutover(True, {**passing, "rss_mb": 300.0}) is False
+    assert evaluate_phase_cutover(True, {**passing, "real_data": False}) is False
+    without_real_data = {k: v for k, v in passing.items() if k != "real_data"}
+    assert evaluate_phase_cutover(True, without_real_data) is False
+    assert (
+        evaluate_phase_cutover(
+            True,
+            {
+                **passing,
+                "parity_categories": ("http", "json_rpc", "storage", "journal"),
+            },
+        )
+        is False
+    )
+
+
+@verifies("COM-3070")
+def test_se_loop_parity_and_cutover_gate():
+    from src.native_parity import (
+        CONTRACT_CATEGORIES,
+        DEFAULT_CONTRACT_SUITE,
+        SE_LOOP_CATEGORIES,
+        evaluate_phase_cutover,
+        resolve_contract_targets,
+        run_dual_backend_parity,
+    )
+
+    assert set(SE_LOOP_CATEGORIES) == {"queue", "slot", "done_gate"}
+    assert set(SE_LOOP_CATEGORIES).issubset(CONTRACT_CATEGORIES)
+    resolved = resolve_contract_targets(
+        DEFAULT_CONTRACT_SUITE,
+        categories=SE_LOOP_CATEGORIES,
+        root=ROOT,
+        require_existing=True,
+    )
+    for cat in SE_LOOP_CATEGORIES:
+        assert DEFAULT_CONTRACT_SUITE[cat][0] in resolved
+
+    for missing_cat in ("slot", "done_gate"):
+        incomplete = {
+            k: v for k, v in DEFAULT_CONTRACT_SUITE.items() if k != missing_cat
+        }
+        with pytest.raises(ValueError, match=missing_cat):
+            run_dual_backend_parity(
+                "rust",
+                contract_tests=incomplete,
+                categories=SE_LOOP_CATEGORIES,
+            )
+
+    invocations: list[tuple[list[str], str]] = []
+
+    def fake_runner(cmd: list[str], env: dict[str, str]) -> int:
+        invocations.append((cmd, env["SPEC_EDITOR_PARITY_BACKEND"]))
+        return 0
+
+    assert (
+        run_dual_backend_parity(
+            "python",
+            categories=SE_LOOP_CATEGORIES,
+            runner=fake_runner,
+            root=ROOT,
+            require_existing=True,
+        )
+        == 0
+    )
+    assert (
+        run_dual_backend_parity(
+            "rust",
+            categories=SE_LOOP_CATEGORIES,
+            runner=fake_runner,
+            root=ROOT,
+            require_existing=True,
+        )
+        == 0
+    )
+    (py_cmd, py_env), (rs_cmd, rs_env) = invocations
+    assert py_env == "python" and rs_env == "rust"
+    assert [a for a in py_cmd if not a.startswith("--backend=")] == [
+        a for a in rs_cmd if not a.startswith("--backend=")
+    ]
+    assert py_cmd[-len(resolved) :] == resolved
+
+    passing = {
+        "phase": "se-loop",
+        "rss_mb": 110.0,
+        "cpu_pct": 3.2,
+        "p90_latency_ms": 15.0,
+        "slots": 24,
+        "concurrency_passed": True,
+        "real_data": True,
+        "parity_pass_rate": 1.0,
+        "parity_categories": SE_LOOP_CATEGORIES,
+    }
+    assert evaluate_phase_cutover(True, passing) is True
+    assert evaluate_phase_cutover(True, {**passing, "slots": 32}) is True
+    assert evaluate_phase_cutover(False, passing) is False
+    assert evaluate_phase_cutover(True, {**passing, "rss_mb": 150.0}) is False
+    assert evaluate_phase_cutover(True, {**passing, "cpu_pct": 5.0}) is False
+    without_cpu = {k: v for k, v in passing.items() if k != "cpu_pct"}
+    assert evaluate_phase_cutover(True, without_cpu) is False
+    assert evaluate_phase_cutover(True, {**passing, "slots": 16}) is False
+    assert evaluate_phase_cutover(True, {**passing, "slots": 40}) is False
+    assert (
+        evaluate_phase_cutover(
+            True, {**passing, "parity_categories": ("queue", "slot")}
+        )
+        is False
+    )
