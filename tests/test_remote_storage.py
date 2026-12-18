@@ -522,3 +522,356 @@ def test_se_server_rss_and_concurrency(tmp_path: Path) -> None:
         assert rss_kb < 300 * 1024, f"se-server RSS too high: {rss_kb} KB"
     finally:
         _stop_se_server(proc)
+
+
+@verifies("COM-3116")
+def test_se_server_capabilities_and_backend_setting(tmp_path: Path) -> None:
+    import urllib.request
+
+    from src.config.layered_settings import (
+        CONTROL_CONTOUR_BACKEND_ENV,
+        DEFAULTS,
+        PROJECT_KEYS,
+        control_contour_backend,
+    )
+    from src.mcp.control_contour import served_project
+
+    # 1. Backend switch config reader: default, local.yaml, env override, explicit override, invalid fallback.
+    assert "control_contour_backend" in PROJECT_KEYS
+    assert DEFAULTS["control_contour_backend"] == "python"
+    assert control_contour_backend(tmp_path, env={}) == "python"
+
+    (tmp_path / "local.yaml").write_text(
+        "control_contour_backend: se-server\n", encoding="utf-8"
+    )
+    assert control_contour_backend(tmp_path, env={}) == "se-server"
+
+    # Environment variable overrides local.yaml.
+    assert (
+        control_contour_backend(
+            tmp_path, env={CONTROL_CONTOUR_BACKEND_ENV: "python"}
+        )
+        == "python"
+    )
+    # Invalid env value falls through to local.yaml.
+    assert (
+        control_contour_backend(
+            tmp_path, env={CONTROL_CONTOUR_BACKEND_ENV: "unknown-backend"}
+        )
+        == "se-server"
+    )
+    # Explicit CLI override beats both env and local.yaml.
+    assert (
+        control_contour_backend(
+            tmp_path,
+            env={CONTROL_CONTOUR_BACKEND_ENV: "python"},
+            override="se-server",
+        )
+        == "se-server"
+    )
+    # Invalid local.yaml falls back to built-in default.
+    (tmp_path / "local.yaml").write_text(
+        "control_contour_backend: bogus\n", encoding="utf-8"
+    )
+    assert control_contour_backend(tmp_path, env={}) == "python"
+
+    # 2. Live se-server exposes GET /capabilities and is recognized by served_project.
+    proc, port = _start_se_server(tmp_path)
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/capabilities", timeout=5.0
+        ) as resp:
+            assert resp.status == 200
+            caps = json.loads(resp.read().decode("utf-8"))
+        assert caps["core"]["server"] == "se-server"
+        assert caps["core"]["backend"] == "se-server"
+        assert caps["plugins"] == []
+        assert caps["project"]["path"] == str(tmp_path.resolve())
+        assert served_project(port) == str(tmp_path.resolve())
+    finally:
+        _stop_se_server(proc)
+
+
+@verifies("COM-3117", "COM-3117.unify_trace_event_store")
+def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
+    import sqlite3
+
+    from src.journal import store as jstore
+    from src.journal.models import JournalEvent
+    from src.mcp.runtime_tools import query_runtime
+
+    def _mcp_system(port: int, command: str, **extra) -> dict:
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": command,
+                        "project_path": str(tmp_path),
+                        **extra,
+                    },
+                },
+            }
+        ).encode("utf-8")
+        return remote._post(port, body, timeout=5.0)
+
+    # 1. Seed a project with a model element and legacy Python stores
+    #    (runtime/events.db and runtime/op_events.db) BEFORE se-server starts.
+    modules_dir = tmp_path / "aspects" / "modules"
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    (modules_dir / "MOD-001.md").write_text(
+        "---\nid: MOD-001\naspect: modules\nelement_type: module\ntitle: Unified Seed\nstatus: draft\n---\n\nSeed.\n",
+        encoding="utf-8",
+    )
+
+    legacy_j = jstore.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=1,
+            ts="2026-12-17T01:00:00.000Z",
+            kind="run/start",
+            agent="worker-py",
+            run_id="run-legacy-1",
+            elements=["MOD-001"],
+            payload={"step": "before-migration"},
+        ),
+    )
+    assert legacy_j.seq == 1
+    assert jstore.db_path(tmp_path).is_file()
+
+    jstore.append_op_event(
+        tmp_path,
+        {
+            "ts": "2026-12-17T01:00:01.000Z",
+            "element_id": "MOD-001",
+            "operation": "seed_op",
+            "event": "trace/legacy",
+            "level": "info",
+            "message": "legacy op trace before cutover",
+            "run_id": "run-legacy-1",
+            "outcome": "ok",
+            "host": "default",
+            "payload": {"phase": "legacy"},
+        },
+    )
+    assert jstore.op_db_path(tmp_path).is_file()
+
+    def _sqlite_count(db_file: Path, table: str) -> int:
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        try:
+            return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        finally:
+            conn.close()
+
+    legacy_journal_stat = jstore.db_path(tmp_path).stat()
+    legacy_op_stat = jstore.op_db_path(tmp_path).stat()
+    legacy_journal_rows = _sqlite_count(jstore.db_path(tmp_path), "journal_events")
+    legacy_op_rows = _sqlite_count(jstore.op_db_path(tmp_path), "op_events")
+    assert legacy_journal_rows == 1
+    assert legacy_op_rows >= 1
+
+    # 2. Start se-server: it migrates legacy stores into runtime/tracestorage/events.sqlite
+    #    and publishes runtime/tracestorage/receiver.json.
+    proc, port = _start_se_server(tmp_path)
+    try:
+        assert jstore.canonical_store_path(tmp_path).is_file()
+        assert jstore.is_unified_store(tmp_path)
+        assert (tmp_path / "runtime" / "tracestorage" / "receiver.json").is_file()
+
+        # Both Rust se-server and Python see the migrated journal & operation events.
+        head_reply = _mcp_system(port, "journal_head")
+        assert head_reply["status"] == "ok"
+        assert head_reply["value"] == 1
+        assert jstore.last_seq(tmp_path) == 1
+
+        rust_journal = _mcp_system(port, "journal_query", args={})
+        assert rust_journal["status"] == "ok"
+        assert [e["kind"] for e in rust_journal["value"]] == ["run/start"]
+
+        py_journal = jstore.load_events(tmp_path)
+        assert [e.kind for e in py_journal] == ["run/start"]
+
+        rust_ops = _mcp_system(port, "op_query", args={"element": "MOD-001"})
+        assert rust_ops["status"] == "ok"
+        assert rust_ops["value"]["count"] == 1
+        assert rust_ops["value"]["events"][0]["operation"] == "seed_op"
+
+        py_ops = query_runtime(tmp_path, element="MOD-001")
+        assert py_ops["count"] == 1
+        assert py_ops["events"][0]["operation"] == "seed_op"
+
+        # Expire trace-config poll cache so @implements calls after cutover
+        # must poll trace_config from the unified store without touching legacy DBs.
+        import src.tracing as _tracing
+        from src.storage import trace_config
+
+        _tracing._host_trace_cache.clear()
+        assert trace_config.get_trace(tmp_path, element="MOD-004", host="default")["level"] is None
+        trace_config.set_trace(tmp_path, element="MOD-001", host="default", level="info")
+        assert trace_config.get_trace(tmp_path, element="MOD-001", host="default")["level"] == "info"
+        assert any(r["element"] == "MOD-001" for r in trace_config.list_trace(tmp_path, host="default"))
+
+        # 3. Python worker writes journal + trace events -> Rust se-server and Python
+        #    both see them immediately; legacy DBs are untouched (no split-brain).
+        py_new = jstore.append_event(
+            tmp_path,
+            JournalEvent(
+                seq=1,
+                ts="2026-12-17T01:01:00.000Z",
+                kind="run/finish",
+                agent="worker-py",
+                run_id="run-unified-2",
+                elements=["MOD-001"],
+                payload={"step": "from-python"},
+            ),
+        )
+        assert py_new.seq == 2
+
+        jstore.append_op_event(
+            tmp_path,
+            {
+                "ts": "2026-12-17T01:01:01.000Z",
+                "element_id": "MOD-001",
+                "operation": "py_worker_op",
+                "event": "trace/python",
+                "level": "info",
+                "message": "op trace written by Python worker",
+                "run_id": "run-unified-2",
+                "outcome": "ok",
+                "host": "default",
+                "payload": {"writer": "python"},
+            },
+        )
+
+        assert _mcp_system(port, "journal_head")["value"] == 2
+        assert jstore.last_seq(tmp_path) == 2
+        rust_journal_after_py = _mcp_system(port, "journal_query", args={})["value"]
+        assert [e["kind"] for e in rust_journal_after_py] == ["run/start", "run/finish"]
+
+        rust_ops_after_py = _mcp_system(port, "op_query", args={"element": "MOD-001"})["value"]
+        assert [e["operation"] for e in rust_ops_after_py["events"]] == [
+            "seed_op",
+            "py_worker_op",
+        ]
+        py_ops_after_py = query_runtime(tmp_path, element="MOD-001")
+        assert [e["operation"] for e in py_ops_after_py["events"]] == [
+            "seed_op",
+            "py_worker_op",
+        ]
+
+        # Legacy SQLite files must NOT be modified after cutover.
+        after_journal_stat = jstore.db_path(tmp_path).stat()
+        after_op_stat = jstore.op_db_path(tmp_path).stat()
+        assert (after_journal_stat.st_mtime_ns, after_journal_stat.st_size) == (
+            legacy_journal_stat.st_mtime_ns,
+            legacy_journal_stat.st_size,
+        )
+        assert (after_op_stat.st_mtime_ns, after_op_stat.st_size) == (
+            legacy_op_stat.st_mtime_ns,
+            legacy_op_stat.st_size,
+        )
+
+        # 4. Rust se-server writes a journal event (via write_element) and an op trace
+        #    (via append_operations) -> Python immediately reads both from the same store.
+        client = remote.RemoteStorage(tmp_path, port=port, retry_s=2.0)
+        client.write_element(_module("MOD-002", "Created by Rust"), intent="create", actor="se-server")
+
+        rust_op_reply = _mcp_system(
+            port,
+            "append_operations",
+            request_id="rust-op-req-1",
+            events=[
+                {
+                    "ts": "2026-12-17T01:02:00.000Z",
+                    "element_id": "MOD-002",
+                    "operation": "rust_server_op",
+                    "event": "trace/rust",
+                    "level": "info",
+                    "message": "op trace written by Rust se-server",
+                    "run_id": "run-unified-3",
+                    "outcome": "ok",
+                    "host": "default",
+                    "payload": {"writer": "rust"},
+                }
+            ],
+        )
+        assert rust_op_reply["status"] == "ok"
+
+        assert _mcp_system(port, "journal_head")["value"] == 3
+        assert jstore.last_seq(tmp_path) == 3
+
+        py_journal_all = jstore.load_events(tmp_path)
+        assert [e.kind for e in py_journal_all] == [
+            "run/start",
+            "run/finish",
+            "element/changed",
+        ]
+        assert py_journal_all[-1].elements == ["MOD-002"]
+
+        py_ops_mod2 = query_runtime(tmp_path, element="MOD-002")
+        assert py_ops_mod2["count"] == 1
+        assert py_ops_mod2["events"][0]["operation"] == "rust_server_op"
+        assert py_ops_mod2["events"][0]["message"] == "op trace written by Rust se-server"
+
+        py_ops_all = query_runtime(tmp_path)
+        ops_seen = [e["operation"] for e in py_ops_all["events"]]
+        for expected_op in ("seed_op", "py_worker_op", "rust_server_op"):
+            assert expected_op in ops_seen
+    finally:
+        _stop_se_server(proc)
+
+
+def test_remote_storage_list_all_caches_by_revision(tmp_path: Path) -> None:
+    remote.token_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    remote.token_path(tmp_path).write_text("tok-123", encoding="utf-8")
+    client = remote.RemoteStorage(tmp_path, port=1, retry_s=0.1)
+
+    calls: list[tuple[str, dict]] = []
+    state = {"rev": "1:1:100"}
+
+    def fake_call(op: str, **args: object) -> object:
+        calls.append((op, args))
+        if op == "current_revision":
+            return state["rev"]
+        if op == "list_all":
+            return [
+                {
+                    "id": "MOD-001",
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "One",
+                    "status": "draft",
+                }
+            ]
+        if op == "write_element":
+            return {"element_id": "MOD-001", "merged": False, "kept_fields": []}
+        if op == "delete_element":
+            return None
+        raise AssertionError(f"unexpected op: {op}")
+
+    client._call = fake_call  # type: ignore[method-assign]
+
+    assert len(client.list_all()) == 1
+    assert len(client.list_all()) == 1
+    assert [c[0] for c in calls] == ["current_revision", "list_all", "current_revision"]
+
+    state["rev"] = "2:1:200"
+    assert len(client.list_all()) == 1
+    assert [c[0] for c in calls] == [
+        "current_revision",
+        "list_all",
+        "current_revision",
+        "current_revision",
+        "list_all",
+    ]
+
+    client.write_element(_module("MOD-001", "One"), intent="update")
+    assert len(client.list_all()) == 1
+    assert calls[-1][0] == "list_all"
+
+    client.delete_element("MOD-001")
+    assert len(client.list_all()) == 1
+    assert calls[-1][0] == "list_all"

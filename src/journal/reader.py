@@ -31,16 +31,52 @@ HOT_WINDOW_DAYS = 3
 ITER_PAGE_SIZE = 5000
 
 
-@implements("COM-736")
-def hot_window_since(days: int = HOT_WINDOW_DAYS) -> str:
-    """Start of the hot window in UTC."""
+def _utc_dt(ts: str):
+    from datetime import UTC, datetime
+
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _ts_lt(left: str, right: str) -> bool:
+    """Compare two ISO-8601 UTC timestamps, handling mixed ``+00:00`` and ``Z``."""
+    if left.endswith("Z") and right.endswith("Z") and len(left) == len(right):
+        return left < right
+    left_dt, right_dt = _utc_dt(left), _utc_dt(right)
+    if left_dt is not None and right_dt is not None:
+        return left_dt < right_dt
+    return left < right
+
+
+@implements("COM-736", "COM-1402")
+def hot_window_since(
+    days: int = HOT_WINDOW_DAYS,
+    project_path: str | Path | None = None,
+) -> str:
+    """Start of the hot window in UTC.
+
+    When ``project_path`` is given and its live journal store holds rows,
+    aligns with the live store's oldest ``ts`` whenever the byte bound
+    trimmed the hot store narrower than ``days``; falls back to ``days``
+    (``HOT_WINDOW_DAYS``) when ``project_path`` is omitted or the live store
+    is empty or absent.
+    """
     from datetime import UTC, datetime, timedelta
 
     day = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d")
-    return f"{day}T00:00:00.000Z"
+    fallback = f"{day}T00:00:00.000Z"
+    if project_path is None:
+        return fallback
+    oldest = store.oldest_live_ts(project_path)
+    if not oldest:
+        return fallback
+    return oldest if _ts_lt(fallback, oldest) else fallback
 
 
-@implements("COM-2137", "COM-1402", "REQ-099")
+@implements("COM-2137", "COM-1402", "REQ-099", "COM-3112")
 def read_events(project_path: str | Path, **filters: Any) -> list:
     """Read matching live and cold rows in append order, with global limits.
 
@@ -75,7 +111,7 @@ class JournalReader:
     def __init__(self, project_path: str | Path) -> None:
         self._project_path = Path(project_path)
 
-    @implements("COM-734", "COM-2137")
+    @implements("COM-734", "COM-2137", "COM-3112")
     def iter_events(
         self,
         *,
@@ -89,7 +125,7 @@ class JournalReader:
     ) -> Iterator[JournalEvent]:
         """Yield matching events in seq order."""
         kinds_set = set(kinds) if kinds is not None else None
-        if kinds_set and min_seq is None and since_ts is None:
+        if kinds_set and min_seq is None and since_ts is None and until_ts is None:
             from src.journal.seq_cache import cached_events
 
             events = cached_events(self._project_path, tuple(sorted(kinds_set)))

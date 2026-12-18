@@ -59,10 +59,6 @@ def _node_is_named(node) -> bool:
     return _call(node.is_named)
 
 
-def _node_parent(node):
-    return _call(getattr(node, "parent", lambda: None))
-
-
 def _root_node(tree):
     rn = tree.root_node
     return rn() if callable(rn) else rn

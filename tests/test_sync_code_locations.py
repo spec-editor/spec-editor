@@ -694,3 +694,198 @@ def test_renamed_symbol_reported_as_stale(storage, tmp_path):
         and "src/billing.py::Ledger.record" in w["message"]
         for w in warnings
     )
+
+
+@verifies("COM-2968")
+def test_reengineer_symbol_anchor_survives_ten_line_shift(storage, tmp_path):
+    """Running reengineer on a fixture and inserting ten lines above a modelled function keeps resolve_code_location_anchor pointing at that function."""
+    from src.agents.open_core_analysis import run_open_core_reengineer
+    from src.agents.tools import read_element, system_caller
+    from src.config.methodology import load_methodology
+
+    (tmp_path / "src").mkdir()
+    billing_py = tmp_path / "src/billing.py"
+    billing_py.write_text(
+        "# billing module\n\ndef create_invoice(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+    )
+
+    methodology = load_methodology(tmp_path / "methodology.yaml")
+
+    async def analyst(_name, _context):
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Invoice Creation",
+                    "content": "Creates invoices.",
+                    "provenance_source": "src/billing.py:3",
+                }
+            ]
+        }
+
+    with system_caller(tmp_path):
+        asyncio.run(
+            run_open_core_reengineer(
+                storage,
+                methodology,
+                tmp_path,
+                analyst,
+                str(tmp_path),
+                phases=("structure",),
+                max_passes=1,
+            )
+        )
+
+    reloaded = FilesystemStorage(tmp_path)
+    modelled = [
+        reloaded.read_element(s.id)
+        for s in reloaded.list_all()
+        if s.aspect != "sources"
+    ]
+    assert len(modelled) == 1
+    el = modelled[0]
+    assert el.provenance is not None
+    assert el.provenance.symbol == "src/billing.py::create_invoice"
+
+    initial = resolve_code_location_anchor(el, tmp_path)
+    assert initial["is_stale"] is False
+    assert initial["resolved"] == [
+        {
+            "anchor": "src/billing.py::create_invoice",
+            "kind": "symbol",
+            "path": "src/billing.py",
+            "symbol": "create_invoice",
+            "line": 3,
+            "location": "src/billing.py:3",
+        }
+    ]
+
+    # Insert ten lines above the modelled function.
+    padding = "".join(f"# inserted line {i}\n" for i in range(1, 11))
+    billing_py.write_text(
+        padding + billing_py.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    shifted = resolve_code_location_anchor(el, tmp_path)
+    assert shifted["is_stale"] is False
+    assert shifted["stale"] == []
+    assert shifted["resolved"] == [
+        {
+            "anchor": "src/billing.py::create_invoice",
+            "kind": "symbol",
+            "path": "src/billing.py",
+            "symbol": "create_invoice",
+            "line": 13,
+            "location": "src/billing.py:13",
+        }
+    ]
+
+    assert stale_report(reloaded, tmp_path) == {"count": 0, "elements": {}}
+
+    read_res = asyncio.run(read_element(reloaded, el.id))
+    assert read_res["code_location_anchors"]["is_stale"] is False
+    assert read_res["code_location_anchors"]["resolved"][0]["line"] == 13
+    assert (
+        read_res["code_location_anchors"]["resolved"][0]["symbol"] == "create_invoice"
+    )
+
+
+@verifies("COM-2968")
+def test_reengineer_renamed_symbol_reported_as_stale(storage, tmp_path):
+    """Running reengineer on a fixture and renaming the modelled function reports the old symbol as stale and never silently points at another line."""
+    from click.testing import CliRunner
+
+    from src.agents.open_core_analysis import run_open_core_reengineer
+    from src.agents.tools import read_element, system_caller
+    from src.cli.commands import cli
+    from src.config.methodology import load_methodology
+
+    (tmp_path / "src").mkdir()
+    billing_py = tmp_path / "src/billing.py"
+    billing_py.write_text(
+        "# billing module\n\ndef create_invoice(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+    )
+
+    methodology = load_methodology(tmp_path / "methodology.yaml")
+
+    async def analyst(_name, _context):
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Invoice Creation",
+                    "content": "Creates invoices.",
+                    "provenance_source": "src/billing.py:3",
+                }
+            ]
+        }
+
+    with system_caller(tmp_path):
+        asyncio.run(
+            run_open_core_reengineer(
+                storage,
+                methodology,
+                tmp_path,
+                analyst,
+                str(tmp_path),
+                phases=("structure",),
+                max_passes=1,
+            )
+        )
+
+    reloaded = FilesystemStorage(tmp_path)
+    modelled = [
+        reloaded.read_element(s.id)
+        for s in reloaded.list_all()
+        if s.aspect != "sources"
+    ]
+    assert len(modelled) == 1
+    el = modelled[0]
+    assert el.provenance is not None
+    assert el.provenance.symbol == "src/billing.py::create_invoice"
+    assert resolve_code_location_anchor(el, tmp_path)["is_stale"] is False
+
+    # Rename create_invoice -> issue_invoice and put an unrelated function on line 3.
+    billing_py.write_text(
+        "# billing module\n\ndef unrelated_helper() -> None:\n    pass\n\ndef issue_invoice(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+    )
+
+    renamed = resolve_code_location_anchor(el, tmp_path)
+    assert renamed["is_stale"] is True
+    assert renamed["resolved"] == []
+    assert renamed["stale"] == [
+        {
+            "anchor": "src/billing.py::create_invoice",
+            "kind": "symbol",
+            "path": "src/billing.py",
+            "symbol": "create_invoice",
+            "reason": "symbol_not_found",
+        }
+    ]
+
+    assert stale_report(reloaded, tmp_path) == {
+        "count": 1,
+        "elements": {el.id: ["src/billing.py::create_invoice"]},
+    }
+
+    read_res = asyncio.run(read_element(reloaded, el.id))
+    assert read_res["code_location_anchors"]["is_stale"] is True
+    assert read_res["code_location_anchors"]["resolved"] == []
+    assert read_res["code_location_anchors"]["stale"][0]["symbol"] == "create_invoice"
+
+    runner = CliRunner()
+    val_res = runner.invoke(cli, ["validate", "-p", str(tmp_path), "--json"])
+    assert val_res.exit_code == 0, val_res.output
+    warnings = json.loads(val_res.output)["model"]["warnings"]
+    assert any(
+        w["element_id"] == el.id
+        and w["field"] == "provenance.symbol"
+        and "stale_code_path" in w["message"]
+        and "src/billing.py::create_invoice" in w["message"]
+        for w in warnings
+    )

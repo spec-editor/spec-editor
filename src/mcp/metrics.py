@@ -3,14 +3,22 @@
 import sqlite3
 import threading
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 from src.config import get_logger
+from src.config.methodology import (
+    Methodology,
+    get_aspect,
+    get_element_type,
+    get_relationship_type,
+)
 from src.storage.adapter import StorageAdapter
 from src.storage.models import ElementStatus, ElementSummary
 from src.storage.queries import load_all_elements
@@ -1193,4 +1201,336 @@ def take_snapshot(
     return Snapshot(
         elements=elements_dict,
         metrics=metrics,
+    )
+
+
+# ------------------------------------------------------------------
+# Methodology fit & ontology mismatch signals
+# ------------------------------------------------------------------
+
+DEFAULT_METHODOLOGY_FIT_THRESHOLD = 0.8
+DEFAULT_METHODOLOGY_FIT_WEIGHTS: dict[str, float] = {
+    "foreign_type_placements": 0.12,
+    "unknown_relations": 0.10,
+    "validation_bounces": 0.10,
+    "empty_topics": 0.08,
+    "missing_type_stalls": 0.15,
+}
+_VALIDATION_BOUNCE_VERDICTS = frozenset({"revise", "reject", "bounce", "fail"})
+_VALIDATION_BOUNCE_KINDS = frozenset(
+    {"validation/bounce", "validation/failed", "validation/rejected"}
+)
+_STALL_EVENT_KINDS = frozenset(
+    {
+        "analysis/stalled",
+        "analysis/stall",
+        "analysis/missing-type",
+        "analysis/blocked",
+        "analysis/failed",
+    }
+)
+_MISSING_TYPE_MARKERS = (
+    "missing_type",
+    "missing type",
+    "unknown type",
+    "no matching type",
+    "unsupported type",
+)
+
+
+@implements("COM-3089")
+class MismatchSignals(BaseModel):
+    """Evidence accumulated when a project's ontology does not fit its methodology."""
+
+    foreign_type_placements: list[dict[str, Any]] = Field(default_factory=list)
+    unknown_relations: list[dict[str, Any]] = Field(default_factory=list)
+    validation_bounces: list[dict[str, Any]] = Field(default_factory=list)
+    empty_topics: list[str] = Field(default_factory=list)
+    missing_type_stalls: list[dict[str, Any]] = Field(default_factory=list)
+    total_elements: int = 0
+    total_topics: int = 0
+
+    @property
+    def signal_counts(self) -> dict[str, int]:
+        return {
+            "foreign_type_placements": len(self.foreign_type_placements),
+            "unknown_relations": len(self.unknown_relations),
+            "validation_bounces": len(self.validation_bounces),
+            "empty_topics": len(self.empty_topics),
+            "missing_type_stalls": len(self.missing_type_stalls),
+        }
+
+    @property
+    def total_signals(self) -> int:
+        return sum(self.signal_counts.values())
+
+
+@implements("COM-3089")
+class MethodologyFitReport(BaseModel):
+    """Aggregated methodology fit metric computed from mismatch signals."""
+
+    score: float = Field(ge=0.0, le=1.0)
+    threshold: float = DEFAULT_METHODOLOGY_FIT_THRESHOLD
+    deviates: bool = False
+    signals: MismatchSignals = Field(default_factory=MismatchSignals)
+    signal_counts: dict[str, int] = Field(default_factory=dict)
+    reasons: list[str] = Field(default_factory=list)
+
+
+def _is_missing_type_reason(value: Any) -> bool:
+    if not value:
+        return False
+    text = str(value).lower()
+    return any(marker in text for marker in _MISSING_TYPE_MARKERS)
+
+
+def _normalize_event(ev: Any) -> tuple[str, Mapping[str, Any], list[str]]:
+    if isinstance(ev, Mapping):
+        kind = str(ev.get("kind") or "")
+        payload = ev.get("payload")
+        if not isinstance(payload, Mapping):
+            payload = ev
+        raw_elements = ev.get("elements")
+        elements = [str(e) for e in raw_elements] if isinstance(raw_elements, list) else []
+        if ev.get("element") and str(ev["element"]) not in elements:
+            elements.insert(0, str(ev["element"]))
+        return kind, payload, elements
+    kind = str(getattr(ev, "kind", "") or "")
+    payload = getattr(ev, "payload", None)
+    if not isinstance(payload, Mapping):
+        payload = {}
+    raw_elements = getattr(ev, "elements", None) or []
+    elements = [str(e) for e in raw_elements]
+    return kind, payload, elements
+
+
+def _load_journal_events(storage: StorageAdapter) -> list[Any]:
+    project_path = getattr(storage, "_project_path", None)
+    if project_path is None:
+        return []
+    try:
+        from src.journal.reader import JournalReader
+
+        reader = JournalReader(Path(project_path))
+        return list(
+            reader.iter_events(
+                kinds=[
+                    "analysis/validation",
+                    *_VALIDATION_BOUNCE_KINDS,
+                    *_STALL_EVENT_KINDS,
+                ]
+            )
+        )
+    except Exception:
+        return []
+
+
+@implements("COM-3089", "COM-3089.collect_mismatch_signals")
+def collect_mismatch_signals(
+    storage: StorageAdapter,
+    methodology: Methodology,
+    *,
+    events: Sequence[Mapping[str, Any]] | None = None,
+    bounce_threshold: int = 2,
+) -> MismatchSignals:
+    """Collect ontology mismatch signals from specification elements and journal events."""
+    elements = [
+        el
+        for el in load_all_elements(storage)
+        if el.status != ElementStatus.DEPRECATED
+    ]
+
+    type_to_aspects: dict[str, list[str]] = {}
+    for aspect_def in methodology.aspects:
+        for et in aspect_def.element_types:
+            type_to_aspects.setdefault(et.name, []).append(aspect_def.name)
+
+    aspect_counts: Counter[str] = Counter()
+    foreign_type_placements: list[dict[str, Any]] = []
+    unknown_relations: list[dict[str, Any]] = []
+    missing_type_stalls: list[dict[str, Any]] = []
+    seen_stalls: set[tuple[str, str]] = set()
+
+    for element in elements:
+        aspect_counts[element.aspect] += 1
+        aspect_def = get_aspect(methodology, element.aspect)
+        if aspect_def is None:
+            foreign_type_placements.append(
+                {
+                    "element_id": element.id,
+                    "aspect": element.aspect,
+                    "element_type": element.element_type,
+                    "foreign_aspects": type_to_aspects.get(element.element_type, []),
+                    "reason": "unknown_aspect",
+                }
+            )
+        elif get_element_type(methodology, element.aspect, element.element_type) is None:
+            foreign_aspects = [
+                a
+                for a in type_to_aspects.get(element.element_type, [])
+                if a != element.aspect
+            ]
+            foreign_type_placements.append(
+                {
+                    "element_id": element.id,
+                    "aspect": element.aspect,
+                    "element_type": element.element_type,
+                    "foreign_aspects": foreign_aspects,
+                    "reason": "foreign_type" if foreign_aspects else "unknown_type",
+                }
+            )
+
+        valid_rels = (
+            {rt.name for rt in aspect_def.relationship_types}
+            if aspect_def is not None
+            else set()
+        )
+        for rel_type, entries in element.relationships.items():
+            if rel_type == "derived_from":
+                continue
+            if rel_type not in valid_rels and get_relationship_type(methodology, rel_type) is None:
+                unknown_relations.append(
+                    {
+                        "element_id": element.id,
+                        "aspect": element.aspect,
+                        "relationship_type": rel_type,
+                        "targets": [entry.target for entry in entries],
+                    }
+                )
+
+        if element.aspect == "sources" or element.id.startswith("SRC-"):
+            attrs = element.attributes or {}
+            analysis = attrs.get("analysis") if isinstance(attrs.get("analysis"), Mapping) else {}
+            missing_type = str(
+                attrs.get("missing_type") or analysis.get("missing_type") or ""
+            ).strip()
+            stall_reason = (
+                attrs.get("stall_reason")
+                or analysis.get("stall_reason")
+                or analysis.get("error")
+                or ""
+            )
+            if missing_type or _is_missing_type_reason(stall_reason):
+                key = (element.id, missing_type)
+                if key not in seen_stalls:
+                    seen_stalls.add(key)
+                    missing_type_stalls.append(
+                        {
+                            "source_id": element.id,
+                            "missing_type": missing_type,
+                            "reason": str(stall_reason or "missing_type"),
+                        }
+                    )
+
+    empty_topics = (
+        [
+            aspect_def.name
+            for aspect_def in methodology.aspects
+            if aspect_counts.get(aspect_def.name, 0) == 0
+        ]
+        if elements
+        else []
+    )
+
+    raw_events = list(events) if events is not None else _load_journal_events(storage)
+    bounce_counts: Counter[str] = Counter()
+    for ev in raw_events:
+        kind, payload, ev_elements = _normalize_event(ev)
+        target_id = str(
+            payload.get("source_id")
+            or payload.get("element_id")
+            or (ev_elements[0] if ev_elements else "")
+        ).strip()
+
+        is_bounce = (
+            kind == "analysis/validation"
+            and str(payload.get("verdict") or "").lower() in _VALIDATION_BOUNCE_VERDICTS
+        ) or kind in _VALIDATION_BOUNCE_KINDS
+        if is_bounce and target_id:
+            bounce_counts[target_id] += 1
+
+        missing_type = str(payload.get("missing_type") or "").strip()
+        stall_reason = (
+            payload.get("reason")
+            or payload.get("stall_reason")
+            or payload.get("detail")
+            or payload.get("message")
+            or payload.get("error")
+            or ""
+        )
+        is_stall = (
+            kind == "analysis/missing-type"
+            or (
+                kind in _STALL_EVENT_KINDS
+                and (bool(missing_type) or _is_missing_type_reason(stall_reason))
+            )
+            or (
+                kind.startswith("analysis/")
+                and (bool(missing_type) or _is_missing_type_reason(stall_reason))
+            )
+        )
+        if is_stall and target_id:
+            key = (target_id, missing_type)
+            if key not in seen_stalls:
+                seen_stalls.add(key)
+                missing_type_stalls.append(
+                    {
+                        "source_id": target_id,
+                        "missing_type": missing_type,
+                        "reason": str(stall_reason or "missing_type"),
+                    }
+                )
+
+    validation_bounces = [
+        {"element_id": eid, "bounces": count}
+        for eid, count in sorted(bounce_counts.items())
+        if count >= bounce_threshold
+    ]
+
+    return MismatchSignals(
+        foreign_type_placements=foreign_type_placements,
+        unknown_relations=unknown_relations,
+        validation_bounces=validation_bounces,
+        empty_topics=empty_topics,
+        missing_type_stalls=missing_type_stalls,
+        total_elements=len(elements),
+        total_topics=len(methodology.aspects),
+    )
+
+
+@implements("COM-3089", "COM-3089.compute_methodology_fit")
+def compute_methodology_fit(
+    signals: MismatchSignals,
+    *,
+    threshold: float = DEFAULT_METHODOLOGY_FIT_THRESHOLD,
+    weights: Mapping[str, float] | None = None,
+) -> MethodologyFitReport:
+    """Aggregate ontology mismatch signals into a methodology fit metric in [0.0, 1.0]."""
+    counts = signals.signal_counts
+    effective_weights = {**DEFAULT_METHODOLOGY_FIT_WEIGHTS, **(weights or {})}
+    penalty = sum(
+        count * float(effective_weights.get(key, 0.1))
+        for key, count in counts.items()
+    )
+    score = round(1.0 / (1.0 + max(0.0, penalty)), 4)
+
+    reasons: list[str] = []
+    if counts["foreign_type_placements"]:
+        reasons.append(f"{counts['foreign_type_placements']} foreign-type placement(s)")
+    if counts["unknown_relations"]:
+        reasons.append(f"{counts['unknown_relations']} unknown relation(s)")
+    if counts["validation_bounces"]:
+        reasons.append(f"{counts['validation_bounces']} repeated validation bounce(s)")
+    if counts["empty_topics"]:
+        reasons.append(f"{counts['empty_topics']} empty topic(s)")
+    if counts["missing_type_stalls"]:
+        reasons.append(f"{counts['missing_type_stalls']} missing-type analysis stall(s)")
+
+    return MethodologyFitReport(
+        score=score,
+        threshold=threshold,
+        deviates=score < threshold,
+        signals=signals,
+        signal_counts=counts,
+        reasons=reasons,
     )

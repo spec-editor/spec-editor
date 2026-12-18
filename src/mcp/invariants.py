@@ -109,6 +109,26 @@ def check_write_over_30s(
     project_path: Path, elements: list[Element], now: datetime
 ) -> list[str]:
     """Ids of the elements with a write_element operation longer than 30 s within the window."""
+    from src.journal.store import is_unified_store, query_unified_op_events
+
+    since_iso = (now - WINDOW).isoformat()
+    if is_unified_store(project_path):
+        res = query_unified_op_events(
+            project_path,
+            operation="write_element",
+            since=since_iso,
+            limit=2000,
+        )
+        return sorted(
+            {
+                str(ev["element_id"])
+                for ev in res.get("events", [])
+                if ev.get("element_id")
+                and ev.get("duration_ms") is not None
+                and float(ev["duration_ms"]) > WRITE_LIMIT_MS
+            }
+        )
+
     conn = connect_op_store(project_path, create=False)
     if conn is None:
         return []
@@ -116,7 +136,7 @@ def check_write_over_30s(
         rows = conn.execute(
             "SELECT DISTINCT element_id FROM op_events "
             "WHERE operation = 'write_element' AND duration_ms > ? AND ts >= ?",
-            [WRITE_LIMIT_MS, (now - WINDOW).isoformat()],
+            [WRITE_LIMIT_MS, since_iso],
         ).fetchall()
     finally:
         conn.close()

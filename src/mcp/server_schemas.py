@@ -16,6 +16,8 @@ implements_module(
     "COM-2974",
     "COM-3059",
     "CON-215",
+    "WID-168",
+    "WID-169",
     note="MCP tool schema builders and annotation helpers extracted from src/mcp/server.py.",
 )
 
@@ -295,6 +297,20 @@ def _duplication_report_schema() -> dict:
             "required": ["project_path"],
         },
     }
+
+
+@implements("WID-168")
+def _search_module_library_schema() -> dict:
+    from src.mcp.module_library_catalog import search_module_library_schema
+
+    return search_module_library_schema()
+
+
+@implements("WID-169")
+def _propose_start_methodology_schema() -> dict:
+    from src.mcp.methodology_wizard import propose_start_methodology_schema
+
+    return propose_start_methodology_schema()
 
 
 def _get_file_tree_schema() -> dict:
@@ -602,6 +618,18 @@ def _inbox_schema() -> dict:
     return inbox_schema()
 
 
+def _triage_incoming_signal_schema() -> dict:
+    from src.mcp.journal_tools import triage_incoming_signal_schema
+
+    return triage_incoming_signal_schema()
+
+
+def _suggest_related_sources_schema() -> dict:
+    from src.mcp.journal_tools import suggest_related_sources_schema
+
+    return suggest_related_sources_schema()
+
+
 def _delivery_board_schema() -> dict:
     from src.mcp.journal_tools import delivery_board_schema
 
@@ -708,6 +736,8 @@ def build_mcp_handler_schemas(
         _impact_report_schema(),
         _duplication_scan_schema(),
         _duplication_report_schema(),
+        _search_module_library_schema(),
+        _propose_start_methodology_schema(),
         _get_file_tree_schema(),
         _generate_diagram_schema(),
         _is_run_active_schema(),
@@ -732,6 +762,8 @@ def build_mcp_handler_schemas(
         _element_events_schema(),
         _runtime_summary_schema(),
         _inbox_schema(),
+        _triage_incoming_signal_schema(),
+        _suggest_related_sources_schema(),
         _prerequisites_get_schema(),
         _delivery_board_schema(),
         _query_runtime_schema(),

@@ -2660,26 +2660,25 @@ def pipeline_status(project_path: str | Path) -> dict[str, Any]:
         last_restart = None
     from src.mcp.restart import report_pipeline_lifecycle
 
+    lifecycle = report_pipeline_lifecycle(project_path)
     starting_since: int | None = None
-    try:
-        from src.mcp.restart import STARTING_PATH
+    if lifecycle.get("state") != "running":
+        try:
+            from src.mcp.restart import STARTING_PATH
 
-        raw = json.loads(
-            (Path(project_path) / STARTING_PATH).read_text(encoding="utf-8")
-        )
-        if isinstance(raw, dict) and isinstance(raw.get("since_seconds"), int):
-            starting_since = raw["since_seconds"]
-    except Exception:
-        starting_since = None
+            raw = json.loads(
+                (Path(project_path) / STARTING_PATH).read_text(encoding="utf-8")
+            )
+            if isinstance(raw, dict) and isinstance(raw.get("since_seconds"), int):
+                starting_since = raw["since_seconds"]
+        except Exception:
+            starting_since = None
     # COM-941: the control server marks the execution loop down after 2
     # missed heartbeats; the indicator then reads stopped.
+    loop_down_path = Path(project_path) / ".spec-editor" / "loop_down.json"
     loop_down: dict[str, Any] | None = None
     try:
-        raw = json.loads(
-            (Path(project_path) / ".spec-editor" / "loop_down.json").read_text(
-                encoding="utf-8"
-            )
-        )
+        raw = json.loads(loop_down_path.read_text(encoding="utf-8"))
         loop_down = raw if isinstance(raw, dict) else None
     except Exception:
         loop_down = None
@@ -2694,6 +2693,26 @@ def pipeline_status(project_path: str | Path) -> dict[str, Any]:
         )
         beat = beat if beat.tzinfo else beat.replace(tzinfo=UTC)
         engine_running = (now - beat).total_seconds() < _ENGINE_HEARTBEAT_FRESH_SECONDS
+    if loop_down is not None and engine_running:
+        marker_ts = str(loop_down.get("ts") or loop_down.get("last_heartbeat") or "")
+        engine_since = str(engine_run.get("engine_since") or "")
+        if marker_ts and engine_since and engine_since > marker_ts:
+            old_pid = loop_down.get("pid")
+            loop_down = None
+            pid_alive = False
+            if isinstance(old_pid, int) and old_pid > 0:
+                try:
+                    import os
+
+                    os.kill(old_pid, 0)
+                    pid_alive = True
+                except OSError:
+                    pid_alive = False
+            if not pid_alive:
+                try:
+                    loop_down_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     # COM-1383: silent roles put the indicator in attention and name them.
     attention_line = (
         "No heartbeat: "

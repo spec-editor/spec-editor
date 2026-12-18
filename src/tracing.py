@@ -1486,11 +1486,155 @@ NATIVE_CORE_ALLOWED = (
     "tracestorage",
     "model-history",
     "policies",
+    "code-index",
 )
 NATIVE_CORE_ENV = "SPEC_EDITOR_NATIVE_CORE"
+CODE_INDEX_CUTOVER_MAX_DAYS = 3
+CODE_INDEX_SWITCHED_AT_ENV = "SPEC_EDITOR_CODE_INDEX_SWITCHED_AT"
 #: Worker threads of the native parallel parse; more add memory, not load speed.
 NATIVE_CORE_THREADS = 8
 NATIVE_CORE_ACTIVATION_REFUSED = "native-core activation refused"
+
+
+def _parse_cutover_timestamp(value: Any) -> Any:
+    from datetime import date, datetime, timezone
+
+    if isinstance(value, datetime):
+        return (
+            value.replace(tzinfo=timezone.utc)
+            if value.tzinfo is None
+            else value.astimezone(timezone.utc)
+        )
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ValueError("code-index switch date must not be empty")
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+        return (
+            parsed.replace(tzinfo=timezone.utc)
+            if parsed.tzinfo is None
+            else parsed.astimezone(timezone.utc)
+        )
+    raise ValueError(f"invalid code-index switch date: {value!r}")
+
+
+def _python_code_index_present() -> bool:
+    return (Path(__file__).resolve().parent / "code_index" / "bindings.py").exists()
+
+
+@implements("COM-3102", "COM-3102.enforce_code_index_cutover_window", silent=True)
+def enforce_code_index_cutover_window(
+    switched_at: Any,
+    *,
+    now: Any = None,
+    python_present: bool | None = None,
+    rust_active: bool = True,
+    max_days: int = CODE_INDEX_CUTOVER_MAX_DAYS,
+    strict: bool = True,
+) -> dict[str, Any]:
+    """Enforce the 3-day Python/Rust code-index coexistence limit after switch.
+
+    Allows coexistence while ``now - switched_at <= max_days`` days, or when
+    the Python code-index implementation has already been retired
+    (``python_present=False``) or Rust code-index is not active. After the
+    window elapses with both implementations present, raises ``RuntimeError``
+    when ``strict=True`` or returns ``{"allowed": False, "expired": True, ...}``
+    when ``strict=False``.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    if max_days < 0:
+        raise ValueError("max_days must be non-negative")
+    py_present = (
+        _python_code_index_present()
+        if python_present is None
+        else bool(python_present)
+    )
+    switched_dt = (
+        _parse_cutover_timestamp(switched_at) if switched_at is not None else None
+    )
+    switched_iso = switched_dt.isoformat() if switched_dt is not None else None
+    if not rust_active:
+        return {
+            "allowed": True,
+            "coexisting": False,
+            "expired": False,
+            "retired": not py_present,
+            "switched_at": switched_iso,
+            "elapsed_days": 0.0,
+            "remaining_days": float(max_days),
+            "max_days": max_days,
+            "reason": None,
+        }
+    now_dt = (
+        _parse_cutover_timestamp(now)
+        if now is not None
+        else datetime.now(timezone.utc)
+    )
+    elapsed = (
+        now_dt - switched_dt if switched_dt is not None else timedelta(0)
+    )
+    elapsed_days = elapsed.total_seconds() / 86400.0
+    if not py_present:
+        return {
+            "allowed": True,
+            "coexisting": False,
+            "expired": False,
+            "retired": True,
+            "switched_at": switched_iso,
+            "elapsed_days": elapsed_days,
+            "remaining_days": 0.0,
+            "max_days": max_days,
+            "reason": None,
+        }
+    if switched_dt is None:
+        return {
+            "allowed": True,
+            "coexisting": True,
+            "expired": False,
+            "retired": False,
+            "switched_at": None,
+            "elapsed_days": 0.0,
+            "remaining_days": float(max_days),
+            "max_days": max_days,
+            "reason": None,
+        }
+    limit = timedelta(days=max_days)
+    expired = elapsed > limit
+    remaining_days = max(0.0, (limit - elapsed).total_seconds() / 86400.0)
+    if expired:
+        reason = (
+            f"code-index cutover window expired ({elapsed_days:.2f}d > {max_days}d "
+            f"since {switched_iso}): retire Python code-index implementation"
+        )
+        if strict:
+            raise RuntimeError(reason)
+        return {
+            "allowed": False,
+            "coexisting": True,
+            "expired": True,
+            "retired": False,
+            "switched_at": switched_iso,
+            "elapsed_days": elapsed_days,
+            "remaining_days": 0.0,
+            "max_days": max_days,
+            "reason": reason,
+        }
+    return {
+        "allowed": True,
+        "coexisting": True,
+        "expired": False,
+        "retired": False,
+        "switched_at": switched_iso,
+        "elapsed_days": elapsed_days,
+        "remaining_days": remaining_days,
+        "max_days": max_days,
+        "reason": None,
+    }
 
 
 @implements(
@@ -1504,6 +1648,7 @@ NATIVE_CORE_ACTIVATION_REFUSED = "native-core activation refused"
     "COM-1976.journal_install_outcome",
     "COM-1999.select_single_element_store",
     "COM-2000",
+    "COM-3102",
     note="each native parse worker keeps its parsed",
     silent=True,
 )
@@ -1538,11 +1683,13 @@ def resolve_native_core(
     import os
 
     environ = os.environ if env is None else env
+    local_cfg: dict[str, Any] | None = None
     raw = environ.get(NATIVE_CORE_ENV)
     if raw is None or not str(raw).strip():
         from src.config.layered_settings import _read_yaml
 
-        listed = _read_yaml(Path(project) / "local.yaml").get("native_core") or []
+        local_cfg = _read_yaml(Path(project) / "local.yaml")
+        listed = local_cfg.get("native_core") or []
         if not isinstance(listed, list):
             listed = [listed]
         raw = ",".join(str(v).strip() for v in listed)
@@ -1552,6 +1699,20 @@ def resolve_native_core(
             raise ValueError(
                 f"native_core: {value!r} is not allowed; allowed: {', '.join(NATIVE_CORE_ALLOWED)}"
             )
+    if "code-index" in selected:
+        switched_at = environ.get(CODE_INDEX_SWITCHED_AT_ENV)
+        if switched_at is None or not str(switched_at).strip():
+            if local_cfg is None:
+                from src.config.layered_settings import _read_yaml
+
+                local_cfg = _read_yaml(Path(project) / "local.yaml")
+            switched_at = local_cfg.get("code_index_switched_at")
+        if switched_at is not None and str(switched_at).strip():
+            cutover = enforce_code_index_cutover_window(
+                switched_at, rust_active=True, strict=True
+            )
+            if cutover.get("switched_at"):
+                environ[CODE_INDEX_SWITCHED_AT_ENV] = cutover["switched_at"]
     if selected:
         environ[NATIVE_CORE_ENV] = ",".join(selected)
 

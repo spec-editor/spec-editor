@@ -213,7 +213,7 @@ def _fetch(
 
 
 # silent: a read of the runtime store writes no event into it (COM-843, E3).
-@implements("COM-843.query_runtime", "COM-985", silent=True)
+@implements("COM-843.query_runtime", "COM-985", "COM-3117", silent=True)
 def query_runtime(
     project_path: str | Path,
     *,
@@ -250,6 +250,38 @@ def query_runtime(
     except (TypeError, ValueError):
         limit_n = _DEFAULT_LIMIT
     limit_n = max(1, min(limit_n, _MAX_LIMIT))
+
+    from src.journal.store import is_unified_store, query_unified_op_events
+
+    if is_unified_store(project_path):
+        try:
+            res = query_unified_op_events(
+                project_path,
+                element=element,
+                operation=operation,
+                outcome=outcome,
+                run_id=run_id,
+                level=level,
+                since=since,
+                until=until,
+                exclude_events=exclude_events,
+                event=event,
+                signature=signature,
+                limit=limit_n,
+                cursor=cursor,
+            )
+        except Exception as exc:
+            return {"error": "store unavailable", "detail": str(exc)}
+        if "error" in res:
+            return res
+        events = list(res.get("events", []))
+        if origin:
+            events = [ev for ev in events if ev.get("origin") == origin]
+        return {
+            "events": events,
+            "count": len(events),
+            "next_cursor": res.get("next_cursor"),
+        }
 
     clauses: list[str] = []
     params: list[Any] = []
@@ -398,6 +430,21 @@ def summarize_runtime(
     except (TypeError, ValueError):
         width = _DEFAULT_BIN_SECONDS
     width = max(1, width)
+
+    from src.journal.store import is_unified_store, summarize_unified_op_events
+
+    if is_unified_store(project_path):
+        try:
+            return summarize_unified_op_events(
+                project_path,
+                element=element,
+                run_id=run_id,
+                since=since,
+                until=until,
+                bin_seconds=width,
+            )
+        except Exception as exc:
+            return {"error": "store unavailable", "detail": str(exc)}
 
     clauses: list[str] = []
     params: list[Any] = []

@@ -50,7 +50,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from src.journal.reader import HOT_WINDOW_DAYS, JournalReader, hot_window_since
+from src.journal.reader import HOT_WINDOW_DAYS, JournalReader, _ts_lt, hot_window_since
 from src.tracing import implements, implements_module
 
 implements_module("REQ-049", "COM-517", "COM-1228")
@@ -279,7 +279,7 @@ def _trim(store: _EventStore, cutoff: str) -> None:
     for kind, held in store.by_kind.items():
         keep = []
         for event in held:
-            if event.ts < cutoff:
+            if _ts_lt(event.ts, cutoff):
                 _fold(store, kind, event)
             else:
                 keep.append(event)
@@ -307,7 +307,7 @@ def _sync_store(
                     unstored[event.seq] = event
                 elif event.seq <= store.read_seq.get(event.kind, 0):
                     continue  # a racing caller already holds it
-                elif event.ts < cutoff:
+                elif _ts_lt(event.ts, cutoff):
                     _fold(store, event.kind, event)
                 else:
                     store.by_kind.setdefault(event.kind, []).append(event)
@@ -335,7 +335,7 @@ def _sync_store(
                         store.read_seq[kind] = 0
                     cold = []
             if cold:
-                read(0, cutoff, cold)
+                read(0, hot_window_since(project_path=project_path), cold)
     with _LOCK:
         # the other kinds: one tail read per seq they stopped at
         behind: dict[int, list[str]] = {}
@@ -489,7 +489,7 @@ def tail_if_warm(
     return list(heapq.merge(*tail_lists, key=lambda e: e.seq))
 
 
-@implements("COM-517", "COM-1228", "REQ-409")
+@implements("COM-517", "COM-1228", "REQ-409", "COM-1402")
 def cached_events(project_path: str | Path, kinds: tuple[str, ...]) -> list:
     """All hot-window journal events of ``kinds`` in seq order.
 

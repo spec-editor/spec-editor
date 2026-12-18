@@ -496,7 +496,12 @@ def mark_storage_owner(project_path: Path | str) -> None:
     """
     from src.storage.remote import ensure_token
 
-    _STORAGE_OWNER.add(str(Path(project_path).resolve()))
+    key = str(Path(project_path).resolve())
+    with _shared_storage_lock:
+        _STORAGE_OWNER.add(key)
+        cached = _shared_storage_cache.get(key)
+        if cached is not None and not isinstance(cached, FilesystemStorage):
+            _shared_storage_cache.pop(key, None)
     ensure_token(project_path)
 
 
@@ -870,6 +875,9 @@ class FilesystemStorage(StorageAdapter):
         # md file -> (mtime_ns, size) as of the last parse that this index
         # holds — refresh_if_changed applies only files that differ (COM-1136).
         self._stamps: dict[str, tuple[int, int]] = {}
+        self._aspects_watcher: Any = None
+        self._watcher_stamps: dict[str, tuple[int, int]] | None = None
+        self._watcher_aspects_resolved: str = ""
         self._files_parsed = 0
         # Monotonic time of the last journalled index_rebuilt; the event is
         # written at most once per _INDEX_REBUILT_JOURNAL_INTERVAL_S (COM-1715).
@@ -2818,22 +2826,94 @@ class FilesystemStorage(StorageAdapter):
         if aspect_cache and aspect_cache.get(title_lower) == element_id:
             del aspect_cache[title_lower]
 
+    @implements("COM-3101", "COM-3101.watch_project_changes_native", silent=True)
+    def _ensure_aspects_watcher(self) -> Any:
+        """Start or return the native notify-crate watcher for ``aspects/``."""
+        if self._aspects_watcher is not None and self._aspects_watcher.is_active():
+            return self._aspects_watcher
+        if not self._aspects_path.is_dir():
+            return None
+        try:
+            import spec_editor_core
+        except ImportError:
+            return None
+        factory = getattr(spec_editor_core, "watch_project_changes_native", None)
+        if factory is None:
+            return None
+        try:
+            resolved = str(self._aspects_path.resolve())
+            self._aspects_watcher = factory([resolved])
+            self._watcher_aspects_resolved = resolved
+            return self._aspects_watcher
+        except Exception:
+            return None
+
+    @implements("COM-3101", silent=True)
+    def close_watcher(self) -> None:
+        """Stop the native ``aspects/`` file watcher if active."""
+        watcher = getattr(self, "_aspects_watcher", None)
+        self._aspects_watcher = None
+        self._watcher_stamps = None
+        if watcher is not None:
+            try:
+                watcher.close()
+            except Exception:
+                pass
+
+    def _normalize_watched_aspect_path(self, raw_path: str) -> str:
+        aspects_str = str(self._aspects_path)
+        resolved = self._watcher_aspects_resolved
+        if resolved and resolved != aspects_str and raw_path.startswith(resolved):
+            return aspects_str + raw_path[len(resolved) :]
+        return raw_path
+
+    @implements("COM-3101", silent=True)
     def _fingerprint_aspects(
         self, stamps: dict[str, tuple[int, int]] | None = None
     ) -> tuple[int, int]:
         """Cheap fingerprint of the aspects tree: (md_file_count, max_mtime_ns).
 
-        Uses ``os.scandir`` recursion (an explicit stack, not ``rglob``) so
-        it stays fast — well under 20ms — for 1000+ files. Used by
-        ``refresh_if_changed`` to decide whether a real rebuild is needed.
-        With ``stamps`` given, every md file's (mtime_ns, size) is stored in
-        it; no file content is read.
+        When the native notify-crate watcher (COM-3101) is active, drains
+        changed/deleted events and updates cached stamps with zero directory
+        walks. Falls back to an explicit ``os.scandir`` stack on the initial
+        scan or after a watcher overflow.
         """
-        count = 0
-        max_mtime_ns = 0
         if not self._aspects_path.is_dir():
+            self._watcher_stamps = None
             return (0, 0)
 
+        watcher = self._ensure_aspects_watcher()
+        watched_stamps = getattr(self, "_watcher_stamps", None)
+        if watcher is not None and watched_stamps is not None:
+            events = watcher.drain()
+            if not events.get("overflow"):
+                for raw in events.get("deleted") or ():
+                    norm = self._normalize_watched_aspect_path(raw)
+                    watched_stamps.pop(norm, None)
+                for raw in events.get("changed") or ():
+                    norm = self._normalize_watched_aspect_path(raw)
+                    name = os.path.basename(norm)
+                    if not (name.endswith(".md") and not name.startswith("spec-")):
+                        continue
+                    try:
+                        st = os.stat(norm, follow_symlinks=False)
+                        if os.path.isfile(norm):
+                            watched_stamps[norm] = (st.st_mtime_ns, st.st_size)
+                        else:
+                            watched_stamps.pop(norm, None)
+                    except OSError:
+                        watched_stamps.pop(norm, None)
+                count = len(watched_stamps)
+                max_mtime_ns = max(
+                    (mtime for mtime, _ in watched_stamps.values()), default=0
+                )
+                if stamps is not None:
+                    stamps.update(watched_stamps)
+                return (count, max_mtime_ns)
+
+        count = 0
+        max_mtime_ns = 0
+        scanned: dict[str, tuple[int, int]] = {}
         stack = [str(self._aspects_path)]
         while stack:
             current = stack.pop()
@@ -2855,12 +2935,15 @@ class FilesystemStorage(StorageAdapter):
                             count += 1
                             st = entry.stat(follow_symlinks=False)
                             mtime_ns = st.st_mtime_ns
-                            if stamps is not None:
-                                stamps[entry.path] = (mtime_ns, st.st_size)
+                            scanned[entry.path] = (mtime_ns, st.st_size)
                             if mtime_ns > max_mtime_ns:
                                 max_mtime_ns = mtime_ns
                     except OSError:
                         continue
+        if watcher is not None:
+            self._watcher_stamps = scanned
+        if stamps is not None:
+            stamps.update(scanned)
         return (count, max_mtime_ns)
 
     def _fingerprint_reuse_ms(self) -> float:
@@ -3091,12 +3174,18 @@ class FilesystemStorage(StorageAdapter):
         )
 
     def _record_stamp(self, path: Path) -> tuple[int, int] | None:
+        spath = str(path)
+        watched = getattr(self, "_watcher_stamps", None)
         try:
             st = path.stat()
         except OSError:
-            self._stamps.pop(str(path), None)
+            self._stamps.pop(spath, None)
+            if watched is not None:
+                watched.pop(spath, None)
             return None
-        self._stamps[str(path)] = stamp = (st.st_mtime_ns, st.st_size)
+        self._stamps[spath] = stamp = (st.st_mtime_ns, st.st_size)
+        if watched is not None and path.name.endswith(".md") and not path.name.startswith("spec-"):
+            watched[spath] = stamp
         return stamp
 
     @implements("COM-922", note="copy-on-write: the batch is applied to copies")

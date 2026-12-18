@@ -5569,3 +5569,370 @@ def test_card_header_fields_confirmed_source_open_markers_for_source_card(
         tmp_path, storage, src_open, versions=[]
     )
     assert header_open_source["confirmed_source_open_markers"] == []
+
+
+@verifies("COM-3094")
+def test_inbox_incoming_stream_one_door(tmp_path: Path) -> None:
+    """inbox() exposes Decisions and Incoming streams with own counters from
+    the single sources queue before analysis (one-door rule)."""
+    from src.agents.questions import QuestionList
+    from src.mcp.journal_tools import inbox
+    from src.storage.filesystem import shared_storage
+
+    storage = _make_storage(tmp_path)
+    # Seed one owner decision so the Decisions counter is independent.
+    ql = QuestionList(tmp_path)
+    ql.ask(
+        agent="analyst",
+        question="Approve schema change for SRC-101?",
+        source="SRC-101",
+        audience="owner",
+        options=["approve", "reject"],
+    )
+
+    # Seed raw signals across channels directly in the sources aspect (one door).
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-101",
+            title="Invoice PDF fails to export",
+            status=ElementStatus.DRAFT,
+            attributes={
+                "channel": "email",
+                "sender": "customer@example.com",
+                "time": "2026-10-14T10:05:00Z",
+                "short_text": "Invoice PDF fails to export",
+                "attachments": [
+                    {
+                        "name": "trace.pdf",
+                        "url": "/files/trace.pdf",
+                        "content_type": "application/pdf",
+                    }
+                ],
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-102",
+            title="Checkout timeout spike",
+            status=ElementStatus.DRAFT,
+            attributes={
+                "channel": "slack",
+                "sender": "@alice",
+                "time": "2026-10-14T10:04:00Z",
+                "attachments": ["stack.log"],
+                "incoming_state": "in_analysis",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-103",
+            title="Updated tax calculation rules",
+            status=ElementStatus.REVIEWED,
+            attributes={
+                "channel": "document",
+                "sender": "pm",
+                "time": "2026-10-14T09:50:00Z",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="implementation",
+            element_type="code_artifact",
+            id="CODE-103",
+            title="Tax calculator",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-103"],
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-104",
+            title="Already tracked screen remark",
+            status=ElementStatus.DEPRECATED,
+            attributes={
+                "channel": "screen",
+                "sender": "owner",
+                "time": "2026-10-14T09:40:00Z",
+                "merged_into": "SRC-101",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-105",
+            title="Staging probe noise",
+            status=ElementStatus.DEPRECATED,
+            attributes={
+                "channel": "log_detector",
+                "sender": "detector",
+                "time": "2026-10-14T09:30:00Z",
+                "decline_reason": "Transient staging probe noise",
+            },
+        )
+    )
+
+    feed = inbox(tmp_path)
+    assert feed["open_count_owner"] == 1
+    assert len(feed["questions"]) == 1
+    assert feed["incoming_count"] == 1
+
+    by_id = {row["id"]: row for row in feed["incoming"]}
+    assert set(by_id) == {"SRC-101", "SRC-102", "SRC-103", "SRC-104", "SRC-105"}
+
+    assert by_id["SRC-101"]["channel"] == "email"
+    assert by_id["SRC-101"]["sender"] == "customer@example.com"
+    assert by_id["SRC-101"]["time"] == "2026-10-14T10:05:00Z"
+    assert by_id["SRC-101"]["short_text"] == "Invoice PDF fails to export"
+    assert by_id["SRC-101"]["attachments"] == [
+        {
+            "name": "trace.pdf",
+            "url": "/files/trace.pdf",
+            "content_type": "application/pdf",
+        }
+    ]
+    assert by_id["SRC-101"]["state"] == "new"
+
+    assert by_id["SRC-102"]["state"] == "in_analysis"
+    assert by_id["SRC-102"]["attachments"] == [{"name": "stack.log"}]
+
+    assert by_id["SRC-103"]["state"] == "turned_into_changes"
+    assert by_id["SRC-103"]["changed_elements"] == ["CODE-103"]
+
+    assert by_id["SRC-104"]["state"] == "merged"
+    assert by_id["SRC-104"]["merged_into"] == "SRC-101"
+
+    assert by_id["SRC-105"]["state"] == "declined"
+    assert by_id["SRC-105"]["decline_reason"] == "Transient staging probe noise"
+
+    # One-door rule: adding a draft source directly to storage immediately
+    # appears in inbox().incoming without any second queue.
+    shared_storage(tmp_path).write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-106",
+            title="Tracker bug from Jira",
+            status=ElementStatus.DRAFT,
+            attributes={
+                "channel": "jira",
+                "sender": "bob",
+                "time": "2026-10-14T10:10:00Z",
+            },
+        )
+    )
+    updated = inbox(tmp_path)
+    assert updated["incoming_count"] == 2
+    assert any(
+        r["id"] == "SRC-106" and r["channel"] == "jira" and r["state"] == "new"
+        for r in updated["incoming"]
+    )
+
+
+@verifies("COM-3095")
+def test_incoming_signal_triage_and_relation_hint(tmp_path: Path) -> None:
+    """triage_incoming_signal handles accept, merge, decline, and ask_sender
+    via the same channel; suggest_related_sources produces the 'looks like
+    SRC-…' hint from model relations."""
+    from src.mcp.journal_tools import (
+        inbox,
+        suggest_related_sources,
+        triage_incoming_signal,
+    )
+    from src.storage.models import RelationshipEntry
+
+    storage = _make_storage(tmp_path)
+    storage.write_element(
+        Element(
+            aspect="implementation",
+            element_type="code_artifact",
+            id="CODE-99",
+            title="Billing exporter",
+            status=ElementStatus.REVIEWED,
+        )
+    )
+    # Existing open source linked to CODE-99 (different wording from SRC-201).
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-200",
+            title="Quarterly ledger pipeline",
+            status=ElementStatus.REVIEWED,
+            relationships={
+                "violates": [RelationshipEntry(target="CODE-99", role="violates")]
+            },
+            attributes={"channel": "jira", "sender": "ops"},
+        )
+    )
+    # New signal with zero text overlap with SRC-200, but shares model relation CODE-99.
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-201",
+            title="Broken download button",
+            status=ElementStatus.DRAFT,
+            relationships={
+                "violates": [RelationshipEntry(target="CODE-99", role="violates")]
+            },
+            attributes={
+                "channel": "slack",
+                "sender": "@alice",
+                "time": "2026-10-14T11:00:00Z",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-202",
+            title="Duplicate billing report",
+            status=ElementStatus.DRAFT,
+            relationships={
+                "violates": [RelationshipEntry(target="CODE-99", role="violates")]
+            },
+            attributes={
+                "channel": "jira",
+                "sender": "bob",
+                "time": "2026-10-14T11:01:00Z",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-203",
+            title="Transient probe alert",
+            status=ElementStatus.DRAFT,
+            attributes={
+                "channel": "log_detector",
+                "sender": "detector",
+                "time": "2026-10-14T11:02:00Z",
+            },
+        )
+    )
+    storage.write_element(
+        Element(
+            aspect="sources",
+            element_type="source",
+            id="SRC-204",
+            title="PDF attachment missing",
+            status=ElementStatus.DRAFT,
+            attributes={
+                "channel": "email",
+                "sender": "customer@example.com",
+                "subject": "Export broken",
+                "message_id": "<orig-204@example.com>",
+                "time": "2026-10-14T11:03:00Z",
+            },
+        )
+    )
+
+    # Configure e-mail channel with local outbox_dir for same-channel ask_sender verification.
+    outbox_dir = tmp_path / "email_outbox"
+    (tmp_path / "local.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "channels": [
+                    {
+                        "type": "email",
+                        "kind": "chat",
+                        "enabled": True,
+                        "config": {
+                            "project_address": "inbox@spec.example",
+                            "from_address": "inbox@spec.example",
+                            "outbox_dir": str(outbox_dir),
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Model-relation duplicate hint ('looks like SRC-200') without text overlap.
+    hint = suggest_related_sources(tmp_path, "SRC-201")
+    assert hint["looks_like"] == "SRC-200"
+    assert hint["hint"] == "looks like SRC-200"
+    assert "SRC-200" in hint["related_sources"]
+    top = next(s for s in hint["suggestions"] if s["source_id"] == "SRC-200")
+    assert "model_relations" in top["reasons"]
+    assert "CODE-99" in top["shared_elements"]
+
+    before = inbox(tmp_path)
+    assert before["incoming_count"] == 4
+    row_201 = next(r for r in before["incoming"] if r["id"] == "SRC-201")
+    assert row_201["looks_like"] == "SRC-200"
+
+    # 2. Accept: new -> in_analysis
+    res_accept = triage_incoming_signal(tmp_path, "SRC-201", "accept")
+    assert res_accept["status"] == "ok"
+    assert res_accept["state"] == "in_analysis"
+
+    # 3. Merge into open source SRC-200
+    res_merge = triage_incoming_signal(
+        tmp_path, "SRC-202", "merge", target_source_id="SRC-200"
+    )
+    assert res_merge["status"] == "ok"
+    assert res_merge["state"] == "merged"
+    assert res_merge["merged_into"] == "SRC-200"
+    merged_target = storage.read_element("SRC-200")
+    assert merged_target is not None
+    assert "SRC-202" in merged_target.attributes.get("incoming_triage", {}).get(
+        "merged_signals", []
+    )
+
+    # 4. Decline with reason
+    res_decline = triage_incoming_signal(
+        tmp_path, "SRC-203", "decline", reason="Duplicate staging alert"
+    )
+    assert res_decline["status"] == "ok"
+    assert res_decline["state"] == "declined"
+    assert res_decline["decline_reason"] == "Duplicate staging alert"
+
+    # 5. Ask sender via the same channel (email)
+    res_ask = triage_incoming_signal(
+        tmp_path,
+        "SRC-204",
+        "ask_sender",
+        question="Which invoice ID failed to export?",
+    )
+    assert res_ask["status"] == "ok"
+    assert res_ask["channel"] == "email"
+    assert res_ask["sender"] == "customer@example.com"
+    assert res_ask["sent"] is True
+    assert res_ask["state"] == "new"
+
+    sent_files = list(outbox_dir.glob("*.eml"))
+    assert len(sent_files) == 1
+    raw_reply = sent_files[0].read_text(encoding="utf-8")
+    assert "To: customer@example.com" in raw_reply
+    assert "In-Reply-To: <orig-204@example.com>" in raw_reply
+    assert "X-Spec-Editor-Signal: SRC-204" in raw_reply
+    assert "Which invoice ID failed to export?" in raw_reply
+
+    # Feed reflects all updated states and remaining active count (only SRC-204 is still 'new').
+    after = inbox(tmp_path)
+    assert after["incoming_count"] == 1
+    after_by_id = {r["id"]: r for r in after["incoming"]}
+    assert after_by_id["SRC-201"]["state"] == "in_analysis"
+    assert after_by_id["SRC-202"]["state"] == "merged"
+    assert after_by_id["SRC-202"]["merged_into"] == "SRC-200"
+    assert after_by_id["SRC-203"]["state"] == "declined"
+    assert after_by_id["SRC-203"]["decline_reason"] == "Duplicate staging alert"
+    assert after_by_id["SRC-204"]["state"] == "new"

@@ -488,6 +488,18 @@ def _inbox_sync(project_path: str, **kwargs: Any) -> dict:
     return inbox(project_path, **kwargs)
 
 
+def _triage_incoming_signal_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.journal_tools import triage_incoming_signal
+
+    return triage_incoming_signal(project_path, **kwargs)
+
+
+def _suggest_related_sources_sync(project_path: str, **kwargs: Any) -> dict:
+    from src.mcp.journal_tools import suggest_related_sources
+
+    return suggest_related_sources(project_path, **kwargs)
+
+
 @implements("COM-516")
 async def _delivery_board_async(project_path: str, **kwargs: Any) -> dict:
     """"""
@@ -851,23 +863,30 @@ def _bounded_startup_call(
     return box.get("value")
 
 
-@implements("COM-308", note=").")
+@implements("COM-308", "COM-3106", note=").")
 def _start_plugin_services(
-    project_path: Path | None, storage: Any, transport: str, writable: bool
+    project_path: Path | None,
+    storage: Any,
+    transport: str,
+    writable: bool,
+    *,
+    engine_process: bool = False,
 ) -> None:
     """Call every plugin's ``register_services()`` (unconditionally, not
-    just in writable HTTP mode) and start whatever services it returns.
+    just in writable HTTP or engine-process mode) and start whatever services
+    it returns.
 
     A plugin decides for itself, from ``ServiceContext``'s ``writable``/
-    ``transport``/``storage``, whether it has anything to actually start —
-    e.g. a plugin's own background services may only start in writable
-    HTTP mode, but ``register_services`` is still called in every
-    other mode too, because a plugin may need the call itself as a hook
-    (e.g. to record this project-server's writability for its own
-    ``is_project_writable`` bookkeeping) even when it starts nothing. A
-    plugin whose ``register_services()``/a service's ``start()`` raises is
-    skipped (logged) so one broken service can't prevent the others — or
-    the server itself — from starting.
+    ``transport``/``storage``/``engine_process``, whether it has anything to
+    actually start — background engine services start only in engine-process
+    mode (``engine_process=True`` or ``transport == "engine"``), while
+    ``register_services`` is still called in every other mode too, because a
+    plugin may need the call itself as a hook (e.g. to record this
+    project-server's writability for its own ``is_project_writable``
+    bookkeeping) even when it starts nothing. A plugin whose
+    ``register_services()``/a service's ``start()`` raises is skipped
+    (logged) so one broken service can't prevent the others — or the
+    server itself — from starting.
     """
     if project_path is None:
         return
@@ -877,23 +896,25 @@ def _start_plugin_services(
     log = _server_attr("logger", logger)
     loader = _server_attr("_load_local_yaml_dict", _load_local_yaml_dict)
     config = loader(project_path)
+    is_engine = bool(engine_process or transport == "engine")
     ctx = ServiceContext(
         project_path=Path(project_path),
         storage=storage,
         transport=transport,
         writable=writable,
         config=config,
+        engine_process=is_engine,
     )
 
-    # Only actually START a returned service in writable HTTP mode with a
-    # loaded project + storage — register_services() itself is still
+    # Only actually START a returned service in writable HTTP or engine-process
+    # mode with a loaded project + storage — register_services() itself is still
     # called above this check for every plugin regardless (see the
     # docstring's "called for every plugin after core startup" note): a
     # plugin may want the call as a hook even when it starts nothing.
     # A green-copy stand process (SPEC_EDITOR_COPY=green) runs no engine
     # sweep, Ops tick, in-server workers or promotion (
     may_start = (
-        transport == "http"
+        (transport == "http" or is_engine)
         and writable
         and storage is not None
         and not _is_green_copy()

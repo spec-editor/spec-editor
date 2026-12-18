@@ -313,63 +313,6 @@ def _validate_mermaid_syntax(code: str, diagram_type: str) -> str:
     return ""  # OK
 
 
-def _build_tree(
-    files: list[Path], max_depth: int = 3, max_items: int = 200
-) -> list[str]:
-    """Build a text tree from a list of file paths."""
-    lines: list[str] = []
-    tree: dict[str, Any] = {}
-    for f in files:
-        parts = str(f).replace("\\", "/").split("/")
-        current = tree
-        for i, part in enumerate(parts):
-            if i == len(parts) - 1:
-                current.setdefault("__files__", []).append(part)
-            else:
-                if part not in current:
-                    current[part] = {}
-                current = current[part]
-
-    _render_tree(tree, lines, "", max_depth, max_items)
-    return lines
-
-
-def _render_tree(
-    node: dict,
-    lines: list[str],
-    prefix: str,
-    max_depth: int,
-    max_items: int,
-    depth: int = 0,
-) -> None:
-    """Recursive tree rendering helper."""
-    if depth > max_depth or len(lines) >= max_items:
-        return
-
-    entries = sorted(
-        [(k, v) for k, v in node.items() if k != "__files__"],
-        key=lambda x: (isinstance(x[1], dict), x[0]),
-    )
-    file_parts = sorted(node.get("__files__", []))
-
-    for i, (name, sub) in enumerate(entries):
-        is_last = i == len(entries) - 1 and not file_parts
-        connector = "└── " if is_last else "├── "
-        lines.append(f"{prefix}{connector}{name}/")
-        if isinstance(sub, dict):
-            new_prefix = prefix + ("    " if is_last else "│   ")
-            _render_tree(sub, lines, new_prefix, max_depth, max_items, depth + 1)
-        if len(lines) >= max_items:
-            return
-
-    for i, name in enumerate(file_parts):
-        is_last = i == len(file_parts) - 1
-        connector = "└── " if is_last else "├── "
-        lines.append(f"{prefix}{connector}{name}")
-        if len(lines) >= max_items:
-            return
-
-
 # =============================================================================
 # is_run_active — check if spec-editor run is in progress
 # =============================================================================

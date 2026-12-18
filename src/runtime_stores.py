@@ -68,6 +68,11 @@ def ensure_store_version(path: str | Path, version: int) -> None:
     key = (os.getpid(), str(path), version)
     if key in _verified:
         return
+    from src.legacy_db import _NAMES as _LEGACY_DB_NAMES, migrated
+
+    if path.name in _LEGACY_DB_NAMES and path.parent.name == "runtime" and migrated(path.parent.parent):
+        _verified.add(key)
+        return
     if not path.exists():
         _create_empty(path, version)
     else:
@@ -193,6 +198,10 @@ def _deployed_revision(project_path: Path) -> str:
     The live journal is opened read-only: the stand build never runs its schema
     statements on the live installation's journal.
     """
+    from src.legacy_db import migrated
+
+    if migrated(project_path):
+        return ""
     path = project_path / _JOURNAL_REL
     if not path.is_file():
         return ""

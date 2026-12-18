@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
 
 from src.mcp import control_contour as cc
 from src.tracing import implements_module, verifies
 
 implements_module(
-    "COM-773.agents_start_full_system", note="the running check is per project."
+    "COM-773.agents_start_full_system",
+    "COM-3110",
+    "COM-3110.adopt_engine_process",
+    "COM-3115",
+    "COM-3115.launch_se_server_control_contour",
+    note="the running check is per project.",
 )
 
 
@@ -155,3 +165,228 @@ def test_ui_log_path_and_wait_for_ui(monkeypatch, tmp_path):
     assert ok is False
     assert "did not listen on port 3080" in detail
     assert str(log_path) in detail
+
+
+@verifies("COM-3110", "COM-3110.adopt_engine_process")
+def test_adopt_engine_process_and_duplicate_refusal(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    live: set[int] = set()
+    monkeypatch.setattr(cc, "_alive", lambda pid: pid in live)
+
+    assert cc.adopt_engine_process(proj)["engine_process"] == "not running"
+
+    spawned: list[str] = []
+
+    def fake_spawn(p: str) -> int:
+        spawned.append(p)
+        pid = 60_000 + len(spawned)
+        live.add(pid)
+        return pid
+
+    started = cc.start_engine_process(proj, spawn=fake_spawn)
+    assert started["status"] == "ok"
+    assert started["engine_process"] == "started"
+    engine_pid = started["pid"]
+
+    adopted = cc.adopt_engine_process(proj)
+    assert adopted == {
+        "status": "ok",
+        "engine_process": "adopted",
+        "pid": engine_pid,
+        "project": str(proj.resolve()),
+    }
+
+    refused = cc.start_engine_process(proj, spawn=fake_spawn)
+    assert refused["status"] == "refused"
+    assert refused["refusal"]["reason"] == "engine_process_already_running"
+    assert refused["pid"] == engine_pid
+    assert len(spawned) == 1
+
+    # Once the old engine exits, a new one can be started cleanly.
+    live.discard(engine_pid)
+    assert cc.adopt_engine_process(proj)["engine_process"] == "not running"
+    restarted = cc.start_engine_process(proj, spawn=fake_spawn)
+    assert restarted["status"] == "ok"
+    assert restarted["engine_process"] == "started"
+    assert restarted["pid"] != engine_pid
+    assert len(spawned) == 2
+
+
+@verifies("COM-3110", "COM-3110.adopt_engine_process")
+def test_ensure_control_contour_restart_adopts_engine_pid(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    live = {71_001}
+    monkeypatch.setattr(cc, "_alive", lambda pid: pid in live)
+    started = cc.start_engine_process(proj, spawn=lambda _p: 71_001)
+    assert started["status"] == "ok" and started["pid"] == 71_001
+
+    launched_envs: list[dict[str, str]] = []
+
+    class _FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    def fake_popen(argv, **kw):
+        pid = 80_000 + len(launched_envs) + 1
+        live.add(pid)
+        launched_envs.append(dict(kw.get("env") or {}))
+        return _FakeProc(pid)
+
+    monkeypatch.setattr(cc.subprocess, "Popen", fake_popen)
+
+    assert cc.ensure_control_contour(proj, port=41_010) == "started"
+    assert launched_envs[0]["SPEC_EDITOR_ENGINE_PID"] == "71001"
+
+    # Simulate MCP server stopping while the engine process stays alive.
+    live.discard(80_001)
+    assert cc.ensure_control_contour(proj, port=41_010) == "restarted"
+    assert launched_envs[1]["SPEC_EDITOR_ENGINE_PID"] == "71001"
+    assert cc.engine_process_pid(proj) == 71_001
+    assert cc.adopt_engine_process(proj)["pid"] == 71_001
+
+
+@verifies("COM-3115", "COM-3115.launch_se_server_control_contour")
+def test_se_server_backend_switch(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("SPEC_EDITOR_CONTROL_CONTOUR_BACKEND", raising=False)
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+
+    fake_bin = tmp_path / "bin" / "se-server"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("SPEC_EDITOR_SE_SERVER_BIN", str(fake_bin))
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    resolved = str(proj.resolve())
+
+    # 1. Default backend is python when local.yaml has no setting.
+    assert cc.control_contour_backend(proj) == "python"
+
+    # 2. local.yaml switches the control contour to se-server.
+    (proj / "local.yaml").write_text(
+        "control_contour_backend: se-server\n", encoding="utf-8"
+    )
+    assert cc.control_contour_backend(proj) == "se-server"
+    assert cc.control_contour_backend(proj, backend="python") == "python"
+    assert cc.control_contour_backend(proj, backend="rust") == "se-server"
+
+    with pytest.raises(ValueError, match="unknown control contour backend"):
+        cc.control_contour_backend(proj, backend="invalid-backend")
+
+    live: set[int] = set()
+    monkeypatch.setattr(cc, "_alive", lambda pid: pid in live)
+    launches: list[tuple[list[str], dict]] = []
+
+    class _FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    def fake_popen(argv, **kw):
+        pid = 91_000 + len(launches) + 1
+        live.add(pid)
+        launches.append((list(argv), dict(kw)))
+        return _FakeProc(pid)
+
+    monkeypatch.setattr(cc.subprocess, "Popen", fake_popen)
+
+    # ensure_control_contour picks se-server from local.yaml and records supervisor state.
+    assert cc.ensure_control_contour(proj, port=41_088) == "started"
+    argv, kw = launches[-1]
+    assert argv == [
+        str(fake_bin),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "41088",
+        "--project",
+        resolved,
+    ]
+    assert kw["start_new_session"] is True
+    assert kw["stdin"] == cc.subprocess.DEVNULL
+    assert kw["stderr"] == cc.subprocess.STDOUT
+    assert kw["env"]["SPEC_EDITOR_PROJECT"] == resolved
+    assert kw["env"]["SPEC_EDITOR_PROJECT_PATH"] == resolved
+    assert kw["env"]["SPEC_EDITOR_CONTROL_PORT"] == "41088"
+    assert kw["env"]["SPEC_EDITOR_NO_LIVE_UI"] == "1"
+    record = json.loads(cc.supervisor_file(proj).read_text(encoding="utf-8"))
+    assert record == {
+        "pid": 91_001,
+        "project": resolved,
+        "port": 41_088,
+        "backend": "se-server",
+    }
+
+    # wait_for_control_contour verifies readiness once se-server answers /capabilities.
+    answers = iter([False, True])
+    monkeypatch.setattr(cc, "_port_answers", lambda port: next(answers, True))
+    monkeypatch.setattr(cc, "served_project", lambda port: resolved)
+    ok, detail = cc.wait_for_control_contour(
+        proj, port=41_088, timeout=2.0, poll_interval=0.0
+    )
+    assert (ok, detail) == (True, "ready")
+
+    # Explicit backend="python" overrides local.yaml on restart.
+    live.discard(91_001)
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+    assert cc.ensure_control_contour(proj, port=41_088, backend="python") == "restarted"
+    py_argv, _ = launches[-1]
+    assert py_argv[:4] == [sys.executable, "-m", "src.main", "mcp"]
+    py_record = json.loads(cc.supervisor_file(proj).read_text(encoding="utf-8"))
+    assert py_record["backend"] == "python"
+
+    # launch_se_server_control_contour(..., wait_ready=True) checks readiness directly.
+    monkeypatch.setattr(cc, "_port_answers", lambda port: True)
+    monkeypatch.setattr(cc, "served_project", lambda port: resolved)
+    proc = cc.launch_se_server_control_contour(
+        proj, port=41_089, wait_ready=True, timeout=1.0, poll_interval=0.0
+    )
+    assert proc.pid == 91_003
+
+    # Missing binary raises FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="se-server binary not found"):
+        cc.se_server_binary(tmp_path / "does-not-exist")
+
+    # 3. CLI `spec-editor agents start --backend se-server` wires ensure_control_contour
+    #    and wait_for_control_contour before launching workers.
+    from src.cli import commands_agents as ca
+
+    runner = CliRunner()
+    worker_calls: list[tuple[str, str]] = []
+
+    def fake_call(command: str, path: str, **args):
+        worker_calls.append((command, path))
+        return {"status": "ok"}
+
+    with (
+        patch.object(ca, "_open_core_mode", return_value=False),
+        patch.object(ca, "_require_plugin", return_value=None),
+        patch.object(ca, "require_usable_model_pool", return_value=None),
+        patch("src.tracing.bind_from_args_or_env", return_value=None),
+        patch("src.providers.role_readiness.read_readiness", return_value={}),
+        patch("src.providers.role_readiness.roles_not_ready", return_value={}),
+        patch.object(ca, "_call", side_effect=fake_call),
+        patch(
+            "src.mcp.control_contour.ensure_control_contour", return_value="started"
+        ) as ensure_mock,
+        patch(
+            "src.mcp.control_contour.wait_for_control_contour",
+            return_value=(True, "ready"),
+        ) as wait_mock,
+    ):
+        res = runner.invoke(
+            ca.agents_group,
+            ["start", "-p", str(proj), "--backend", "se-server"],
+        )
+    assert res.exit_code == 0, res.output
+    ensure_mock.assert_called_once_with(proj.resolve(), backend="se-server")
+    wait_mock.assert_called_once_with(proj.resolve())
+    assert worker_calls == [("worker_start", str(proj))]

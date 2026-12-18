@@ -20,6 +20,8 @@ from src.mcp.duplication_report import (
     duplication_scan_tool,
     impact_report_tool,
 )
+from src.mcp.methodology_wizard import propose_start_methodology_tool
+from src.mcp.module_library_catalog import search_module_library_tool
 from src.mcp.server_constants import (
     _PLUGIN_TOOL_CLASSES,
     _READ_ONLY_BLOCKED_TOOLS,
@@ -47,6 +49,8 @@ from src.mcp.server_helpers import (
     _git_diff_sync,
     _git_history_sync,
     _inbox_sync,
+    _suggest_related_sources_sync,
+    _triage_incoming_signal_sync,
     _is_read_tool,
     _is_run_active_sync,
     _journal_query_sync,
@@ -107,6 +111,8 @@ implements_module(
     "COM-2974",
     "COM-3059",
     "CON-215",
+    "WID-168",
+    "WID-169",
     note="Transport-agnostic MCPHandler extracted from src/mcp/server.py.",
 )
 
@@ -408,6 +414,14 @@ class MCPHandler:
         handlers["duplication_report"] = lambda module_id="", **kw: (
             duplication_report_tool(str(pp), module_id=module_id, storage=storage)
         )
+        handlers["search_module_library"] = lambda **kw: search_module_library_tool(
+            str(pp), storage=storage, methodology=methodology, **kw
+        )
+        handlers["propose_start_methodology"] = (
+            lambda **kw: propose_start_methodology_tool(
+                str(pp), **{k: v for k, v in kw.items() if k != "project_path"}
+            )
+        )
         handlers["generate_diagram"] = (
             lambda aspect="", diagram_type="graph", node_path="", relation_scope="", engine="template", format="mermaid", **kw: (
                 _generate_diagram_sync(
@@ -468,6 +482,12 @@ class MCPHandler:
             str(pp), storage, **kw
         )
         handlers["inbox"] = lambda **kw: _inbox_sync(str(pp), **kw)
+        handlers["triage_incoming_signal"] = lambda **kw: (
+            _triage_incoming_signal_sync(str(pp), **kw)
+        )
+        handlers["suggest_related_sources"] = lambda **kw: (
+            _suggest_related_sources_sync(str(pp), **kw)
+        )
         handlers["prerequisites_get"] = lambda **kw: _prerequisites_get_sync(
             str(pp), **kw
         )

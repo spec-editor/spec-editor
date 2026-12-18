@@ -22,6 +22,7 @@ import http.client
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -195,25 +196,58 @@ def _reraise(error: dict[str, Any]) -> None:
     raise exc
 
 
+_POST_TLS = threading.local()
+
+
 def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        conn.request(
-            "POST",
-            "/mcp",
-            body,
-            {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-            },
-        )
-        response = conn.getresponse()
-        raw = response.read().decode("utf-8")
-        if response.status != 200:
-            raise RemoteStorageError(f"HTTP {response.status}")
-    finally:
-        conn.close()
-    return reply_from_body(raw)
+    pool: dict[int, http.client.HTTPConnection] | None = getattr(
+        _POST_TLS, "conns", None
+    )
+    if pool is None:
+        pool = {}
+        _POST_TLS.conns = pool
+
+    for attempt in range(2):
+        conn = pool.get(port)
+        reused = conn is not None
+        if conn is None:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+            pool[port] = conn
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                with contextlib.suppress(OSError):
+                    conn.sock.settimeout(timeout)
+        try:
+            conn.request(
+                "POST",
+                "/mcp",
+                body,
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Connection": "keep-alive",
+                },
+            )
+            response = conn.getresponse()
+            raw = response.read().decode("utf-8")
+            will_close = response.will_close
+            status = response.status
+        except (http.client.HTTPException, OSError):
+            pool.pop(port, None)
+            with contextlib.suppress(Exception):
+                conn.close()
+            if reused and attempt == 0:
+                continue
+            raise
+        if will_close:
+            pool.pop(port, None)
+            with contextlib.suppress(Exception):
+                conn.close()
+        if status != 200:
+            raise RemoteStorageError(f"HTTP {status}")
+        return reply_from_body(raw)
+    raise RemoteStorageError("unreachable")
 
 
 def reply_from_body(raw: str) -> dict[str, Any]:
@@ -257,6 +291,8 @@ class RemoteStorage(StorageAdapter):
         self._port = port
         self._retry_s = retry_s
         self._token = token_path(project_path).read_text(encoding="utf-8").strip()
+        self._list_all_lock = threading.Lock()
+        self._list_all_cache: tuple[str, list[ElementSummary]] | None = None
 
     @property
     def project_path(self) -> Path:
@@ -320,10 +356,14 @@ class RemoteStorage(StorageAdapter):
             actor=actor,
             run_id=run_id,
         )
+        with self._list_all_lock:
+            self._list_all_cache = None
         return WriteResult.model_validate(value)
 
     def delete_element(self, element_id: str) -> None:
         self._call("delete_element", element_id=element_id)
+        with self._list_all_lock:
+            self._list_all_cache = None
 
     def allocate_id(self, prefix: str) -> str:
         return str(self._call("allocate_id", prefix=prefix))
@@ -339,6 +379,21 @@ class RemoteStorage(StorageAdapter):
         ]
 
     def list_all(self, offset: int = 0, limit: int = 0) -> list[ElementSummary]:
+        if offset == 0 and limit == 0:
+            rev = self.current_revision()
+            with self._list_all_lock:
+                if (
+                    self._list_all_cache is not None
+                    and self._list_all_cache[0] == rev
+                ):
+                    return list(self._list_all_cache[1])
+            items = [
+                ElementSummary.model_validate(s)
+                for s in self._call("list_all", offset=0, limit=0)
+            ]
+            with self._list_all_lock:
+                self._list_all_cache = (rev, items)
+                return list(items)
         return [
             ElementSummary.model_validate(s)
             for s in self._call("list_all", offset=offset, limit=limit)

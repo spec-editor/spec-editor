@@ -103,7 +103,8 @@ def changeset_get(
     return changeset.model_dump(mode="json")
 
 
-def changeset_get_schema() -> dict[str, Any]:
+def changeset_get_schema(scope_kinds: Any = None) -> dict[str, Any]:
+    kinds = VALID_SCOPE_KINDS if scope_kinds is None else scope_kinds
     return {
         "name": "changeset_get",
         "description": (
@@ -123,7 +124,7 @@ def changeset_get_schema() -> dict[str, Any]:
                 "project_path": _PROJECT_PATH_PROPERTY,
                 "scope_kind": {
                     "type": "string",
-                    "description": f"One of: {sorted(VALID_SCOPE_KINDS)}.",
+                    "description": f"One of: {sorted(kinds)}.",
                 },
                 "scope_id": {
                     "type": "string",

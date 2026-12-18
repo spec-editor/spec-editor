@@ -110,7 +110,8 @@ def attach_run_log(
             calls = [
                 e.payload
                 for e in JournalReader(project_path).iter_events(
-                    kinds=["llm/call-finished"], since_ts=hot_window_since()
+                    kinds=["llm/call-finished"],
+                    since_ts=hot_window_since(project_path=project_path),
                 )
                 if _in_run(e, run_id, run_start, run_end)
             ]

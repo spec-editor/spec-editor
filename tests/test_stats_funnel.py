@@ -678,9 +678,10 @@ def test_first_run_step_journal_events(
         ctx = ServiceContext(
             project_path=proj,
             storage=storage,
-            transport="http",
+            transport="engine",
             writable=True,
             config={},
+            engine_process=True,
         )
         started_any = False
         for plugin in get_plugins():

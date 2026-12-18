@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.tracing import implements, implements_module
 
-implements_module("COM-569")
+implements_module("COM-569", "COM-3117", "COM-3117.unify_trace_event_store")
 
 
 if TYPE_CHECKING:
@@ -91,21 +91,60 @@ def set_trace(
         return {"error": "ttl is required for trace levels below info"}
 
     expires_ms = int(time.time() * 1000 + ttl * 1000) if ttl else None
-    conn = _connect_and_ensure_table(project_path)
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO host_trace_config "
-                "(element_address, host, level, flag, ttl_expires_ms) VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(element_address, host) DO UPDATE SET "
-                "level = excluded.level, flag = excluded.flag, "
-                "ttl_expires_ms = excluded.ttl_expires_ms",
-                (element, host, level, int(bool(flag)), expires_ms),
-            )
-    except sqlite3.Error as exc:
-        raise TraceStorageUnavailableError(f"tracestorage unavailable: {exc}") from exc
-    finally:
-        conn.close()
+    from src.journal.store import canonical_store_path, is_unified_store
+
+    if is_unified_store(project_path):
+        db_path = canonical_store_path(project_path)
+        try:
+            conn = sqlite3.connect(db_path)
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO elements (name) VALUES (?)", (element,)
+                )
+                elem_id = conn.execute(
+                    "SELECT id FROM elements WHERE name = ?", (element,)
+                ).fetchone()[0]
+                conn.execute("INSERT OR IGNORE INTO hosts (name) VALUES (?)", (host,))
+                host_id = conn.execute(
+                    "SELECT id FROM hosts WHERE name = ?", (host,)
+                ).fetchone()[0]
+                conn.execute(
+                    "INSERT INTO observation_config "
+                    "(element, host, level, flag, expires_ms) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(element, host) DO UPDATE SET "
+                    "level = excluded.level, flag = excluded.flag, "
+                    "expires_ms = excluded.expires_ms",
+                    (elem_id, host_id, _LEVELS.index(level), int(bool(flag)), expires_ms),
+                )
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+    else:
+        conn = _connect_and_ensure_table(project_path)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO host_trace_config "
+                    "(element_address, host, level, flag, ttl_expires_ms) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(element_address, host) DO UPDATE SET "
+                    "level = excluded.level, flag = excluded.flag, "
+                    "ttl_expires_ms = excluded.ttl_expires_ms",
+                    (element, host, level, int(bool(flag)), expires_ms),
+                )
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        finally:
+            conn.close()
     from src.tracing import invalidate_op_event_trace, note_trace_override
 
     invalidate_op_event_trace(element)  # COM-2589: only the covered elements' entries
@@ -131,6 +170,51 @@ def get_trace(project_path: str | Path, *, element: str, host: str) -> dict[str,
 
     """
     empty = {"element": element, "host": host, "level": None, "flag": None}
+    from src.journal.store import canonical_store_path, is_unified_store
+
+    if is_unified_store(project_path):
+        db_path = canonical_store_path(project_path)
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0)
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        try:
+            row = conn.execute(
+                "SELECT c.level, c.flag, c.expires_ms "
+                "FROM observation_config c "
+                "JOIN elements e ON e.id = c.element "
+                "JOIN hosts h ON h.id = c.host "
+                "WHERE e.name = ? AND h.name = ? "
+                "AND (c.expires_ms IS NULL OR c.expires_ms > ?)",
+                (element, host, int(time.time() * 1000)),
+            ).fetchone()
+            if row is None:
+                return empty
+            level_idx, flag, expires_ms = row
+            found = {
+                "element": element,
+                "host": host,
+                "level": _LEVELS[int(level_idx)],
+                "flag": bool(flag),
+            }
+            if expires_ms is not None:
+                found["ttl_expires_ms"] = expires_ms
+            return found
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return empty
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+
     db_path = _db_path(project_path)
     if not db_path.is_file():
         return empty
@@ -183,6 +267,54 @@ def list_trace(
 
 
     """
+    from src.journal.store import canonical_store_path, is_unified_store
+
+    if is_unified_store(project_path):
+        db_path = canonical_store_path(project_path)
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0)
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        try:
+            query = (
+                "SELECT e.name, h.name, c.level, c.flag, c.expires_ms "
+                "FROM observation_config c "
+                "JOIN elements e ON e.id = c.element "
+                "JOIN hosts h ON h.id = c.host "
+                "WHERE (c.expires_ms IS NULL OR c.expires_ms > ?)"
+            )
+            params: list[Any] = [int(time.time() * 1000)]
+            if host is not None:
+                query += " AND h.name = ?"
+                params.append(host)
+            rows = conn.execute(
+                query + " ORDER BY e.name, h.name", params
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return []
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        except sqlite3.Error as exc:
+            raise TraceStorageUnavailableError(
+                f"tracestorage unavailable: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+        return [
+            {
+                "element": elem,
+                "host": row_host,
+                "level": _LEVELS[int(level_idx)],
+                "flag": bool(flag),
+                "ttl_expires_ms": expires_ms,
+            }
+            for elem, row_host, level_idx, flag, expires_ms in rows
+        ]
+
     db_path = _db_path(project_path)
     if not db_path.is_file():
         return []

@@ -18,7 +18,15 @@ from src.journal.native_streams import source_policy as _native_source_policy
 from src.tracing import implements, implements_module
 
 implements_module(
-    "COM-556", "COM-602", "COM-842", "COM-1058", "COM-2136", "COM-1008", "COM-2180"
+    "COM-556",
+    "COM-602",
+    "COM-842",
+    "COM-1058",
+    "COM-2136",
+    "COM-1008",
+    "COM-2180",
+    "COM-3117",
+    "COM-3117.unify_trace_event_store",
 )
 
 
@@ -29,12 +37,15 @@ except ImportError:
 
 
 import atexit
+import compression.zstd as _zstd
 import contextvars
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -60,6 +71,253 @@ def op_db_path(project_path: str | Path) -> Path:
     from src.runtime_stores import store_root
 
     return store_root(project_path) / "runtime" / "op_events.db"
+
+
+def _is_migrated(project_path: str | Path) -> bool:
+    from src.legacy_db import migrated
+    from src.runtime_stores import store_root
+
+    return migrated(store_root(project_path)) or migrated(project_path)
+
+
+def projection_db_path(project_path: str | Path) -> Path:
+    """Location for folded SQLite projection caches (avoids legacy ``events.db`` after migration)."""
+    from src.runtime_stores import store_root
+
+    if _is_migrated(project_path):
+        return store_root(project_path) / "runtime" / "projections_cache.db"
+    return db_path(project_path)
+
+
+@contextmanager
+@implements("COM-2690", note="read committed projection snapshots without legacy DB access after migration.")
+def projection_read_snapshot(
+    project_path: str | Path,
+) -> Iterator[sqlite3.Connection | None]:
+    """Read committed WAL pages of the projection cache store without locks."""
+    if not _is_migrated(project_path):
+        with read_snapshot(project_path) as conn:
+            yield conn
+        return
+    path = projection_db_path(project_path)
+    if not path.is_file():
+        yield None
+        return
+    conn = sqlite3.connect(
+        path.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        timeout=_BUSY_TIMEOUT_S,
+        isolation_level=None,
+    )
+    try:
+        conn.execute("PRAGMA mmap_size = 0")
+        conn.execute("BEGIN")
+        yield conn
+    finally:
+        conn.rollback()
+        conn.close()
+
+
+def projection_connect(
+    project_path: str | Path, *, create: bool = True
+) -> sqlite3.Connection | None:
+    """Open this thread's connection to the projection cache store."""
+    if not _is_migrated(project_path):
+        return connect(project_path, create=create)
+    path = projection_db_path(project_path)
+    if not create and not path.is_file():
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = open_journal_connection(path)
+    if not create or getattr(conn, "schema_ready", False):
+        _rearm_busy(conn)
+        return conn
+    _rearm_busy(conn)
+    conn.execute("PRAGMA journal_mode = WAL")
+    _rearm_busy(conn)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS journal_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    _rearm_busy(conn)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS journal_projections "
+        "(slot TEXT PRIMARY KEY, data TEXT NOT NULL)"
+    )
+    _rearm_busy(conn)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS projection_rows (key TEXT NOT NULL, "
+        "section TEXT NOT NULL, row_key TEXT NOT NULL, data TEXT NOT NULL, "
+        "PRIMARY KEY (key, section, row_key)) WITHOUT ROWID"
+    )
+    _rearm_busy(conn)
+    from src.journal.projections import card_rows
+
+    card_rows.ensure_tables(conn)
+    conn.schema_ready = True  # type: ignore[attr-defined]
+    return conn
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+def canonical_store_path(project_path: str | Path) -> Path:
+    """Canonical unified trace and journal event store shared by Python and Rust se-server."""
+    from src.runtime_stores import store_root
+
+    return store_root(project_path) / "runtime" / "tracestorage" / "events.sqlite"
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+def is_unified_store(project_path: str | Path) -> bool:
+    """True when the project uses the unified ``runtime/tracestorage/events.sqlite`` store."""
+    return canonical_store_path(project_path).is_file()
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+def query_unified_op_events(
+    project_path: str | Path,
+    *,
+    element: str | None = None,
+    operation: str | None = None,
+    outcome: str | None = None,
+    run_id: str | None = None,
+    level: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    exclude_events: list[str] | None = None,
+    event: str | None = None,
+    signature: str | None = None,
+    limit: int = 200,
+    cursor: int | None = None,
+) -> dict[str, Any]:
+    """Query operation/trace events from the canonical unified store via ``se-server``."""
+    from src.runtime_stores import store_root
+    from src.storage import remote
+
+    root = store_root(project_path).resolve()
+    args: dict[str, Any] = {"limit": limit}
+    for key, val in (
+        ("element", element),
+        ("operation", operation),
+        ("outcome", outcome),
+        ("run_id", run_id),
+        ("level", level),
+        ("since", since),
+        ("until", until),
+        ("exclude_events", exclude_events),
+        ("event", event),
+        ("signature", signature),
+        ("cursor", cursor),
+    ):
+        if val is not None:
+            args[key] = val
+
+    record_path = root / "runtime" / "mcp-http.json"
+    if record_path.is_file():
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        port = int(record["port"])
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": "op_query",
+                        "project_path": str(root),
+                        "args": args,
+                    },
+                },
+            }
+        ).encode("utf-8")
+        reply = remote._post(port, body, timeout=5.0)
+        if reply.get("status") == "ok" and isinstance(reply.get("value"), dict):
+            return reply["value"]
+        raise RuntimeError(reply.get("message") or "se-server op_query failed")
+
+    from spec_editor_core_bridge import tracestorage as _ts
+
+    return _ts.query_runtime(root, **args)
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+def _post_system_command(
+    project_path: str | Path,
+    command: str,
+    args: dict[str, Any],
+    *,
+    timeout: float = 5.0,
+) -> dict[str, Any] | None:
+    """Post a `spec_editor_system` command to running `se-server` if `mcp-http.json` exists."""
+    from src.runtime_stores import store_root
+    from src.storage import remote
+
+    root = store_root(project_path).resolve()
+    record_path = root / "runtime" / "mcp-http.json"
+    if not record_path.is_file():
+        return None
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    port = int(record["port"])
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": command,
+                    "project_path": str(root),
+                    "args": args,
+                },
+            },
+        }
+    ).encode("utf-8")
+    reply = remote._post(port, body, timeout=timeout)
+    if reply.get("status") == "ok":
+        return reply
+    raise RuntimeError(reply.get("message") or f"se-server {command} failed")
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+def summarize_unified_op_events(
+    project_path: str | Path,
+    *,
+    element: str | None = None,
+    run_id: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    bin_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Summarize operation/trace events from the canonical unified store via ``se-server``."""
+    args: dict[str, Any] = {"bin_seconds": bin_seconds}
+    for key, val in (
+        ("element", element),
+        ("run_id", run_id),
+        ("since", since),
+        ("until", until),
+    ):
+        if val is not None:
+            args[key] = val
+
+    reply = _post_system_command(project_path, "op_summarize", args)
+    if reply is not None and isinstance(reply.get("value"), dict):
+        raw = reply["value"]
+        pairs = raw.get("outcome_pairs")
+        outcomes = (
+            {k: v for k, v in pairs}
+            if isinstance(pairs, list)
+            else raw.get("outcomes") or {}
+        )
+        return {
+            "bin_seconds": raw.get("bin_seconds", bin_seconds),
+            "event_count": raw.get("event_count", 0),
+            "outcomes": outcomes,
+            "bins": raw.get("bins", []),
+        }
+
+    from spec_editor_core_bridge import tracestorage as _ts
+
+    return _ts.summarize_runtime(project_path, **args)
 
 
 # The one schema of an operation event; the writer and every reader
@@ -1317,6 +1575,12 @@ ARCHIVE_BATCH_MAX_S = (
 JOURNAL_HOT_MAX_BYTES = 200 * 1024 * 1024
 #: The byte bound never shortens the journal's hot window below this (COM-1400).
 JOURNAL_HOT_MIN_HOURS = 24
+#: Default zstd compression level for closed monthly archive files (COM-3111).
+ARCHIVE_ZSTD_LEVEL = 19
+_ARCHIVE_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_ARCHIVE_STEMS = ("journal_archive", "events_archive")
+_ARCHIVE_CHUNK_BYTES = 1024 * 1024
+_UNSET = object()
 
 # Bytes of the rows each archive governs: never the pages of the file they share (COM-1388).
 _JOURNAL_ROW_BYTES = "COALESCE(SUM(LENGTH(CAST(data AS BLOB))), 0)"
@@ -1334,6 +1598,7 @@ _OP_ROW_BYTES = (
     "COM-1388",
     "COM-1400",
     "COM-1833",
+    "COM-3111",
     storage_level=True,
 )
 def _archive_journal_events(
@@ -1363,10 +1628,11 @@ def _archive_journal_events(
     if not live.is_file() or not journal_writes_quiet(project_path):
         return 0
     from src.journal import continuity
+    from src.utils.timeutil import _iso
 
     now = datetime.now(UTC)
-    floor = (now - timedelta(hours=JOURNAL_HOT_MIN_HOURS)).isoformat()
-    cutoff = min((now - timedelta(days=days)).isoformat(), floor)
+    floor = _iso(now - timedelta(hours=JOURNAL_HOT_MIN_HOURS))
+    cutoff = min(_iso(now - timedelta(days=days)), floor)
     conn = open_journal_connection(live)
     moved = 0
     floor_hit = False
@@ -1436,6 +1702,10 @@ def _archive_journal_events(
         _rearm_busy(conn)
     if floor_hit:
         _journal_archive_floor(project_path, rows_left, governed)
+    try:
+        rollover_monthly_archives(project_path, targets=("journal_archive",))
+    except Exception as exc:
+        report_error_once("rollover_monthly_archives", exc)
     return moved
 
 
@@ -1871,6 +2141,7 @@ def count_released_build_events(
     "COM-944",
     "COM-1058",
     "COM-1062",
+    "COM-3111",
     "MOD-004.archive_hot_events",
 )
 def archive_hot_events(project_path: str | Path, hours: float = HOT_EVENT_HOURS) -> int:
@@ -1947,6 +2218,10 @@ def archive_hot_events(project_path: str | Path, hours: float = HOT_EVENT_HOURS)
             conn.execute("DETACH DATABASE arch")
         if first_run:
             conn.execute("VACUUM")
+        try:
+            rollover_monthly_archives(project_path, targets=("events_archive",))
+        except Exception as exc:
+            report_error_once("rollover_monthly_archives", exc)
         _mark_archive_run(project_path)
         return moved
     finally:
@@ -1957,6 +2232,315 @@ def archive_hot_events(project_path: str | Path, hours: float = HOT_EVENT_HOURS)
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         finally:
             conn.close()
+
+
+def _month_index(month: str) -> int:
+    year, mon = int(month[:4]), int(month[5:7])
+    return year * 12 + (mon - 1)
+
+
+def _next_month(month: str) -> str:
+    idx = _month_index(month) + 1
+    return f"{idx // 12:04d}-{idx % 12 + 1:02d}"
+
+
+def _month_is_expired(month: str, current_month: str, retention_months: int) -> bool:
+    return _month_index(month) < _month_index(current_month) - retention_months
+
+
+def monthly_archive_path(
+    project_path: str | Path,
+    stem: str,
+    month: str,
+    *,
+    compressed: bool = True,
+) -> Path:
+    """Path of a monthly archive file (``<stem>-YYYY-MM.db[.zst]``) in ``runtime/``."""
+    base = (
+        db_path(project_path).parent
+        if stem == "journal_archive"
+        else op_db_path(project_path).parent
+    )
+    suffix = ".db.zst" if compressed else ".db"
+    return base / f"{stem}-{month}{suffix}"
+
+
+def list_monthly_archives(
+    project_path: str | Path, stem: str = "journal_archive"
+) -> list[tuple[str, Path]]:
+    """Sorted ``(YYYY-MM, path)`` list of monthly archive files for ``stem``."""
+    base = (
+        db_path(project_path).parent
+        if stem == "journal_archive"
+        else op_db_path(project_path).parent
+    )
+    if not base.is_dir():
+        return []
+    prefix = f"{stem}-"
+    found: list[tuple[str, Path]] = []
+    for path in base.iterdir():
+        name = path.name
+        if not name.startswith(prefix):
+            continue
+        if name.endswith(".db.zst"):
+            month = name[len(prefix) : -len(".db.zst")]
+        elif name.endswith(".db"):
+            month = name[len(prefix) : -len(".db")]
+        else:
+            continue
+        if _ARCHIVE_MONTH_RE.match(month):
+            found.append((month, path))
+    found.sort(key=lambda item: (item[0], item[1].name))
+    return found
+
+
+@implements("COM-3111")
+def archive_retention_months(project_path: str | Path) -> int | None:
+    """Optional closed-month archive retention in months from local settings (``None`` = unlimited)."""
+    from src.config.settings_model import (
+        ARCHIVE_RETENTION_MONTHS_SETTING,
+        read_setting_origin,
+    )
+
+    raw = read_setting_origin(project_path, ARCHIVE_RETENTION_MONTHS_SETTING)["value"]
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return None
+    try:
+        months = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return months if months >= 1 else None
+
+
+def _compress_zstd(
+    src: Path, dst: Path, *, level: int = ARCHIVE_ZSTD_LEVEL
+) -> None:
+    tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with src.open("rb") as fin, _zstd.open(tmp, "wb", level=level) as fout:
+            while True:
+                chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
+                if not chunk:
+                    break
+                fout.write(chunk)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _decompress_zstd(src: Path, dst: Path) -> None:
+    with _zstd.open(src, "rb") as fin, dst.open("wb") as fout:
+        while True:
+            chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
+            if not chunk:
+                break
+            fout.write(chunk)
+
+
+def _unlink_sqlite_with_sidecars(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _ensure_monthly_journal_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS journal_events ("
+        "seq INTEGER PRIMARY KEY, ts TEXT NOT NULL, data TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS journal_events_ts ON journal_events (ts)"
+    )
+    conn.execute(_KIND_INDEX_SQL)
+    conn.execute(_ACCOUNT_CALLS_INDEX_SQL)
+    from src.journal.created_events import CREATED_INDEX_SQL
+
+    conn.execute(CREATED_INDEX_SQL)
+
+
+def _ensure_monthly_op_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS op_events (seq INTEGER PRIMARY KEY, "
+        + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
+        + ")"
+    )
+    have = {r[1] for r in conn.execute("PRAGMA table_info(op_events)")}
+    for name, decl in OP_EVENT_COLUMNS:
+        if name not in have:
+            conn.execute(
+                f"ALTER TABLE op_events ADD COLUMN {name} "
+                f"{decl.replace(' NOT NULL', '')}"
+            )
+
+
+def _extract_closed_month(
+    archive_path: Path, stem: str, month: str, *, level: int
+) -> None:
+    zst_path = archive_path.with_name(f"{stem}-{month}.db.zst")
+    tmp_db = archive_path.with_name(f".{stem}-{month}.{uuid.uuid4().hex}.tmp.db")
+    start = f"{month}-01"
+    end = f"{_next_month(month)}-01"
+    try:
+        if zst_path.is_file():
+            _decompress_zstd(zst_path, tmp_db)
+        with closing(sqlite3.connect(tmp_db, timeout=_BUSY_TIMEOUT_S)) as out:
+            if stem == "journal_archive":
+                _ensure_monthly_journal_schema(out)
+            else:
+                _ensure_monthly_op_schema(out)
+            out.execute("ATTACH DATABASE ? AS src", [str(archive_path)])
+            try:
+                if stem == "journal_archive":
+                    out.execute(
+                        "INSERT OR IGNORE INTO main.journal_events (seq, ts, data) "
+                        "SELECT seq, ts, data FROM src.journal_events "
+                        "WHERE ts >= ? AND ts < ?",
+                        [start, end],
+                    )
+                else:
+                    src_cols = [
+                        r[1] for r in out.execute("PRAGMA src.table_info(op_events)")
+                    ]
+                    valid = {"seq", *OP_EVENT_FIELDS}
+                    cols = [c for c in src_cols if c in valid]
+                    col_list = ", ".join(cols)
+                    out.execute(
+                        f"INSERT OR IGNORE INTO main.op_events ({col_list}) "
+                        f"SELECT {col_list} FROM src.op_events "
+                        "WHERE ts >= ? AND ts < ?",
+                        [start, end],
+                    )
+                out.commit()
+            finally:
+                out.execute("DETACH DATABASE src")
+        _compress_zstd(tmp_db, zst_path, level=level)
+    finally:
+        _unlink_sqlite_with_sidecars(tmp_db)
+
+
+def _rollover_single_archive(
+    project_path: str | Path,
+    stem: str,
+    current_month: str,
+    *,
+    level: int,
+    retention_months: int | None,
+) -> tuple[list[str], list[str]]:
+    archive_path = (
+        db_path(project_path).with_name("journal_archive.db")
+        if stem == "journal_archive"
+        else op_db_path(project_path).with_name("events_archive.db")
+    )
+    table = "journal_events" if stem == "journal_archive" else "op_events"
+    rolled: set[str] = set()
+    pruned: set[str] = set()
+
+    if archive_path.is_file():
+        with closing(sqlite3.connect(archive_path, timeout=_BUSY_TIMEOUT_S)) as conn:
+            has_table = (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    [table],
+                ).fetchone()
+                is not None
+            )
+            if has_table:
+                rows = conn.execute(
+                    f"SELECT DISTINCT substr(ts, 1, 7) FROM {table} "
+                    "WHERE ts >= '0001-01-01' AND ts < ? ORDER BY 1",
+                    [f"{current_month}-01"],
+                ).fetchall()
+                closed_months = [
+                    r[0]
+                    for r in rows
+                    if isinstance(r[0], str)
+                    and _ARCHIVE_MONTH_RE.match(r[0])
+                    and r[0] < current_month
+                ]
+                deleted_any = False
+                for month in closed_months:
+                    start = f"{month}-01"
+                    end = f"{_next_month(month)}-01"
+                    if retention_months is not None and _month_is_expired(
+                        month, current_month, retention_months
+                    ):
+                        pruned.add(month)
+                    else:
+                        _extract_closed_month(archive_path, stem, month, level=level)
+                        rolled.add(month)
+                    conn.execute(
+                        f"DELETE FROM {table} WHERE ts >= ? AND ts < ?",
+                        [start, end],
+                    )
+                    conn.commit()
+                    deleted_any = True
+                if deleted_any:
+                    conn.execute("VACUUM")
+
+    # Compress any stray uncompressed closed-month .db files and enforce retention.
+    for month, path in list_monthly_archives(project_path, stem):
+        if month >= current_month:
+            continue
+        if retention_months is not None and _month_is_expired(
+            month, current_month, retention_months
+        ):
+            _unlink_sqlite_with_sidecars(path)
+            pruned.add(month)
+        elif path.name.endswith(".db"):
+            zst_path = path.with_name(f"{stem}-{month}.db.zst")
+            _compress_zstd(path, zst_path, level=level)
+            _unlink_sqlite_with_sidecars(path)
+            rolled.add(month)
+
+    return sorted(rolled), sorted(pruned)
+
+
+@implements("COM-3111", "COM-3111.rollover_monthly_archives")
+def rollover_monthly_archives(
+    project_path: str | Path,
+    *,
+    now: datetime | None = None,
+    level: int = ARCHIVE_ZSTD_LEVEL,
+    retention_months: int | None | object = _UNSET,
+    targets: tuple[str, ...] = _ARCHIVE_STEMS,
+) -> dict[str, Any]:
+    """Roll journal and operation-event archives over by calendar month.
+
+    Closed calendar months (strictly before ``now``'s ``YYYY-MM``) are split
+    into standalone monthly SQLite archives and compressed with zstd (level 19
+    by default) as ``<stem>-YYYY-MM.db.zst``. Closed months are kept
+    indefinitely by default; when ``journal.archive.retention_months`` is set
+    in local configuration (or passed via ``retention_months``), closed months
+    older than that many months are pruned.
+    """
+    current_dt = datetime.now(UTC) if now is None else now
+    current_month = current_dt.strftime("%Y-%m")
+    retention: int | None = (
+        archive_retention_months(project_path)
+        if retention_months is _UNSET
+        else retention_months  # type: ignore[assignment]
+    )
+    rolled_map: dict[str, list[str]] = {}
+    pruned_map: dict[str, list[str]] = {}
+    for stem in targets:
+        rolled, pruned = _rollover_single_archive(
+            project_path,
+            stem,
+            current_month,
+            level=level,
+            retention_months=retention,
+        )
+        rolled_map[stem] = rolled
+        pruned_map[stem] = pruned
+    return {
+        "current_month": current_month,
+        "level": level,
+        "retention_months": retention,
+        "rolled": rolled_map,
+        "pruned": pruned_map,
+    }
 
 
 def archive_marker_path(project_path: str | Path) -> Path:
@@ -2091,16 +2675,19 @@ DEAD_OP_OBJECTS: tuple[str, ...] = ("op_events", "op_events_run", "op_events_ele
 
 @implements("MOD-004", "COM-842", "COM-2740", "COM-2740.drop_dead_op_tables")
 def drop_dead_op_tables(project_path: str | Path) -> list[str]:
-    """Drop ``op_events``, ``op_events_run`` and ``op_events_element`` from ``runtime/events.db``.
+    """Archive unarchived dead ``op_events`` rows, drop dead op objects, and compact ``runtime/events.db``.
 
     Operation events live in ``runtime/op_events.db`` (COM-1058); the copies in
-    the journal store are dead. Returns the names dropped; a re-run finds none
-    and changes nothing.
+    the journal store are dead. Any rows in ``events.db:op_events`` absent from
+    ``runtime/events_archive.db`` are copied there before dropping ``op_events``,
+    ``op_events_run`` and ``op_events_element``, and ``runtime/events.db`` is
+    compacted. Returns the names dropped; a re-run finds none and changes nothing.
     """
     path = db_path(project_path)
     if not path.is_file():
         return []
     conn = open_journal_connection(path)
+    attached = False
     try:
         found = {
             (kind, name)
@@ -2112,8 +2699,58 @@ def drop_dead_op_tables(project_path: str | Path) -> list[str]:
         }
         if not found:
             return []
+        has_rows = (
+            ("table", "op_events") in found
+            and conn.execute("SELECT 1 FROM op_events LIMIT 1").fetchone() is not None
+        )
+        insert_sql: str | None = None
+        insert_params: list[Any] = []
+        if has_rows:
+            archive = path.with_name("events_archive.db")
+            conn.execute("ATTACH DATABASE ? AS arch", [str(archive)])
+            attached = True
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS arch.op_events (seq INTEGER PRIMARY KEY, "
+                + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
+                + ")"
+            )
+            arch_have = {
+                r[1] for r in conn.execute("PRAGMA arch.table_info(op_events)")
+            }
+            for name, decl in OP_EVENT_COLUMNS:
+                if name not in arch_have:
+                    conn.execute(
+                        f"ALTER TABLE arch.op_events ADD COLUMN {name} "
+                        f"{decl.replace(' NOT NULL', '')}"
+                    )
+            src_cols = {
+                r[1] for r in conn.execute("PRAGMA main.table_info(op_events)")
+            }
+            target_cols: list[str] = []
+            select_exprs: list[str] = []
+            if "seq" in src_cols:
+                target_cols.append("seq")
+                select_exprs.append("seq")
+            for name, decl in OP_EVENT_COLUMNS:
+                if name in src_cols:
+                    target_cols.append(name)
+                    if "NOT NULL" in decl:
+                        select_exprs.append(f"COALESCE({name}, ?)")
+                        insert_params.append(_EMPTY_DEFAULTS.get(name, ""))
+                    else:
+                        select_exprs.append(name)
+                elif "NOT NULL" in decl:
+                    target_cols.append(name)
+                    select_exprs.append("?")
+                    insert_params.append(_EMPTY_DEFAULTS.get(name, ""))
+            insert_sql = (
+                f"INSERT OR IGNORE INTO arch.op_events ({', '.join(target_cols)}) "
+                f"SELECT {', '.join(select_exprs)} FROM main.op_events"
+            )
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if insert_sql is not None:
+                conn.execute(insert_sql, insert_params)
             for (
                 name
             ) in DEAD_OP_OBJECTS:  # the indexes first: the table drop removes the rest
@@ -2125,8 +2762,17 @@ def drop_dead_op_tables(project_path: str | Path) -> list[str]:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+        if attached:
+            conn.execute("DETACH DATABASE arch")
+            attached = False
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return sorted({name for _, name in found})
     finally:
+        if attached:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.execute("DETACH DATABASE arch")
         conn.close()
 
 
@@ -2297,14 +2943,7 @@ def spill_event(project_path: str | Path, event: JournalEvent) -> None:
 _draining = threading.local()
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
+from src.utils.fs import pid_alive as _pid_alive  # noqa: E402
 
 
 def owner_path(project_path: str | Path) -> Path:
@@ -2635,8 +3274,10 @@ def drain_journal_spill(project_path: str | Path) -> int:
 def _spill_id_stored(project_path: str | Path, event: JournalEvent) -> bool:
     """Whether an event with this spill id is already in the store (COM-1146)."""
     spill_id = event.payload.get("spill_id")
+    if not spill_id or _is_migrated(project_path):
+        return False
     conn = connect(project_path, create=False)
-    if conn is None or not spill_id:
+    if conn is None:
         return False
     try:
         return (
@@ -2746,6 +3387,12 @@ def seqs_for_elements(project_path: str | Path, elements: Iterable[str]) -> set[
     targets = sorted({element for element in elements if element})
     if not targets:
         return set()
+    if is_unified_store(project_path):
+        reply = _post_system_command(
+            project_path, "subject_sequences", {"elements": targets}
+        )
+        if reply is not None and isinstance(reply.get("value"), list):
+            return {int(seq) for seq in reply["value"]}
     if _native_receiver is not None and _native_receiver.enabled(project_path):
         from spec_editor_core_bridge.tracestorage import request
 
@@ -2886,11 +3533,88 @@ def _archive_ready(conn: sqlite3.Connection, schema: str = "main") -> bool:
     )
 
 
+def _month_overlaps_window(
+    month: str, since_ts: str | None, until_ts: str | None
+) -> bool:
+    if since_ts is not None and since_ts >= _next_month(month):
+        return False
+    if until_ts is not None and until_ts < f"{month}-01":
+        return False
+    return True
+
+
+@implements("COM-3112", "COM-3112.read_compressed_archive")
+def read_compressed_archive(
+    archive_path: str | Path,
+    *,
+    min_seq: int | None = None,
+    since_ts: str | None = None,
+    until_ts: str | None = None,
+    kinds: Iterable[str] | None = None,
+    seqs: Iterable[int] | None = None,
+    tail: int | None = None,
+    head: int | None = None,
+    run_id: str | None = None,
+    agent: str | None = None,
+    element: str | None = None,
+    as_dicts: bool = False,
+    before_seq: int | None = None,
+) -> list[JournalEvent] | list[dict[str, Any]]:
+    """Decompress a monthly zstd SQLite archive on demand and query matching events.
+
+    Accepts either a zstd-compressed ``.db.zst`` archive (decompressed into a
+    private temporary directory and removed on exit) or an uncompressed ``.db``
+    monthly archive opened read-only. Returns matching rows in ``seq`` order.
+    """
+    path = Path(archive_path)
+    if not path.is_file():
+        return []
+    if head is not None and head <= 0 or tail is not None and tail <= 0:
+        return []
+    kinds_list = list(kinds) if kinds is not None else None
+    seqs_list = list(seqs) if seqs is not None else None
+    if kinds_list is not None and not kinds_list:
+        return []
+    if seqs_list is not None and not seqs_list:
+        return []
+
+    def _query(db_file: Path) -> list[JournalEvent] | list[dict[str, Any]]:
+        with closing(
+            sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as cold:
+            if not _archive_ready(cold):
+                return []
+            return _select_events(
+                cold,
+                min_seq,
+                since_ts,
+                until_ts,
+                kinds_list,
+                seqs_list,
+                tail,
+                head,
+                run_id,
+                agent,
+                as_dicts,
+                element,
+                before_seq=before_seq,
+                use_element_index=False,
+            )
+
+    if path.name.endswith(".zst"):
+        with tempfile.TemporaryDirectory(prefix="se-zst-archive-") as tmp_dir:
+            tmp_db = Path(tmp_dir) / "archive.db"
+            _decompress_zstd(path, tmp_db)
+            return _query(tmp_db)
+    return _query(path)
+
+
 @implements(
     "COM-1402",
     "COM-2136",
     "COM-2137",
     "COM-2690",
+    "COM-3112",
     note="archive reads do not initialize the live database.",
 )
 def load_archived_events(
@@ -2910,79 +3634,125 @@ def load_archived_events(
 ) -> list[JournalEvent]:
     """Archived events of a range, whenever the archive holds rows in it.
 
-    ``runtime/journal_archive.db`` is opened read-only and its events of the
-    range below the first live ``seq`` are returned in ``seq`` order,
-    independent of the live store's MIN(ts); with no archive, none.
-
-
-
-
+    ``runtime/journal_archive.db`` and any closed monthly zstd archives
+    (``runtime/journal_archive-YYYY-MM.db.zst``) are queried read-only on
+    demand and their events of the range below the first live ``seq`` are
+    returned in ``seq`` order, independent of the live store's MIN(ts); with
+    no archive, none.
     """
     if _native_receiver is not None and _native_receiver.enabled(project_path):
         # The normalized native store already includes cold history.
         return []
+    if head is not None and head <= 0 or tail is not None and tail <= 0:
+        return []
+    kinds_list = list(kinds) if kinds is not None else None
+    seqs_list = list(seqs) if seqs is not None else None
+    if kinds_list is not None and not kinds_list:
+        return []
+    if seqs_list is not None and not seqs_list:
+        return []
     archive = db_path(project_path).with_name("journal_archive.db")
-    if not archive.is_file():
+    monthly = [
+        (month, path)
+        for month, path in list_monthly_archives(project_path, "journal_archive")
+        if _month_overlaps_window(month, since_ts, until_ts)
+    ]
+    if not archive.is_file() and not monthly:
         return []
     conn = connect(project_path, create=False)
-    if conn is None:
-        with closing(
-            sqlite3.connect(archive.resolve().as_uri() + "?mode=ro", uri=True)
-        ) as cold:
-            if not _archive_ready(cold):
-                return []
-            return _select_events(
-                cold,
-                min_seq,
-                since_ts,
-                until_ts,
-                list(kinds) if kinds is not None else None,
-                seqs,
-                tail,
-                head,
-                run_id,
-                agent,
-                as_dicts,
-                element,
-            )
-    first = (
-        conn.execute("SELECT MIN(seq) FROM journal_events").fetchone() if conn else None
-    )
-    first_seq = first[0] if first else None
-    # The archive is consulted whenever it holds rows of the range, whatever
-    # the live store's MIN(ts); only rows already live are dropped below.
-    if first_seq is not None and min_seq is not None and min_seq >= first_seq:
-        return []
-    caller_transaction = conn.in_transaction
-    if not any(row[1] == "jread" for row in conn.execute("PRAGMA database_list")):
-        conn.execute(
-            "ATTACH DATABASE ? AS jread", [archive.resolve().as_uri() + "?mode=ro"]
-        )
-    try:
-        if not _archive_ready(conn, "jread"):
+    first_seq: int | None = None
+    if conn is not None:
+        first = conn.execute("SELECT MIN(seq) FROM journal_events").fetchone()
+        first_seq = first[0] if first else None
+        # The archive is consulted whenever it holds rows of the range, whatever
+        # the live store's MIN(ts); only rows already live are dropped below.
+        if first_seq is not None and min_seq is not None and min_seq >= first_seq:
             return []
-        events = _select_events(
-            conn,
-            min_seq,
-            since_ts,
-            until_ts,
-            list(kinds) if kinds is not None else None,
-            seqs,
-            tail,
-            head,
-            run_id,
-            agent,
-            as_dicts,
-            element,
-            schema="jread",
+    active_events: list[Any] = []
+    if archive.is_file():
+        if conn is None:
+            with closing(
+                sqlite3.connect(archive.resolve().as_uri() + "?mode=ro", uri=True)
+            ) as cold:
+                if _archive_ready(cold):
+                    active_events = _select_events(
+                        cold,
+                        min_seq,
+                        since_ts,
+                        until_ts,
+                        kinds_list,
+                        seqs_list,
+                        tail,
+                        head,
+                        run_id,
+                        agent,
+                        as_dicts,
+                        element,
+                        use_element_index=False,
+                    )
+        else:
+            caller_transaction = conn.in_transaction
+            if not any(
+                row[1] == "jread" for row in conn.execute("PRAGMA database_list")
+            ):
+                conn.execute(
+                    "ATTACH DATABASE ? AS jread",
+                    [archive.resolve().as_uri() + "?mode=ro"],
+                )
+            try:
+                if _archive_ready(conn, "jread"):
+                    active_events = _select_events(
+                        conn,
+                        min_seq,
+                        since_ts,
+                        until_ts,
+                        kinds_list,
+                        seqs_list,
+                        tail,
+                        head,
+                        run_id,
+                        agent,
+                        as_dicts,
+                        element,
+                        schema="jread",
+                        before_seq=first_seq,
+                    )
+            finally:
+                # An atomic rebuild may read cold rows inside its write transaction.
+                # SQLite permits detaching only after that transaction has ended.
+                if not caller_transaction:
+                    conn.execute("DETACH DATABASE jread")
+    if not monthly:
+        return active_events
+    by_seq: dict[int, Any] = {
+        (e["seq"] if as_dicts else e.seq): e for e in active_events
+    }
+    wanted_seqs = set(seqs_list) if seqs_list is not None else None
+    for _month, path in monthly:
+        if wanted_seqs is not None and wanted_seqs.issubset(by_seq):
+            break
+        chunk = read_compressed_archive(
+            path,
+            min_seq=min_seq,
+            since_ts=since_ts,
+            until_ts=until_ts,
+            kinds=kinds_list,
+            seqs=seqs_list,
+            tail=tail,
+            head=head,
+            run_id=run_id,
+            agent=agent,
+            element=element,
+            as_dicts=as_dicts,
             before_seq=first_seq,
         )
-    finally:
-        # An atomic rebuild may read cold rows inside its write transaction.
-        # SQLite permits detaching only after that transaction has ended.
-        if not caller_transaction:
-            conn.execute("DETACH DATABASE jread")
-    return events
+        for event in chunk:
+            seq = event["seq"] if as_dicts else event.seq
+            by_seq.setdefault(seq, event)
+    events = [by_seq[seq] for seq in sorted(by_seq)]
+    if tail is not None:
+        return events[-tail:]
+    return events[:head] if head is not None else events
 
 
 @implements("COM-2868")
@@ -3071,6 +3841,7 @@ def _select_events(
     *,
     schema: str = "main",
     before_seq: int | None = None,
+    use_element_index: bool = True,
 ) -> list[Any]:
     where: list[str] = []
     args: list[Any] = []
@@ -3105,7 +3876,7 @@ def _select_events(
     if element is not None:
         where.append(
             "seq IN (SELECT seq FROM journal_event_elements WHERE element_id = ?)"
-            if schema == "main"
+            if schema == "main" and use_element_index
             else "EXISTS (SELECT 1 FROM json_each(data, '$.elements') WHERE value = ?)"
         )
         args.append(element)
@@ -3136,10 +3907,34 @@ def _select_events(
     return events
 
 
+@implements("COM-1402")
+def oldest_live_ts(project_path: str | Path) -> str | None:
+    """Oldest ``ts`` in the live ``journal_events`` table, or ``None`` if absent/empty."""
+    if _native_receiver is not None and _native_receiver.enabled(project_path):
+        return None
+    conn = connect(project_path, create=False)
+    if conn is None:
+        return None
+    caller_transaction = conn.in_transaction
+    try:
+        row = conn.execute("SELECT MIN(ts) FROM journal_events").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        if not caller_transaction:
+            conn.close()
+    return row[0] if row and row[0] else None
+
+
 def last_seq(project_path: str | Path) -> int:
     """Highest stored ``seq`` (0 if empty), without loading any event."""
     if _native_receiver is not None and _native_receiver.enabled(project_path):
-        return _native_receiver.continuity(project_path)["last_seq"]
+        try:
+            return _native_receiver.continuity(project_path)["last_seq"]
+        except RuntimeError:
+            from spec_editor_core_bridge.journal import store_last_seq
+
+            return store_last_seq(project_path)
     conn = connect(project_path, create=False)
     if conn is None:
         return 0

@@ -625,3 +625,131 @@ def test_journal_connection_uses_wal_normal_synchronous(tmp_path):
         assert op_conn.execute("PRAGMA synchronous").fetchone()[0] == 0
     finally:
         op_conn.close()
+
+
+@verifies("COM-3111", "COM-3111.rollover_monthly_archives")
+def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
+    """Calendar-month rollover, zstd level 19 compression, unlimited default and retention pruning."""
+    import compression.zstd as zstd
+
+    import src.journal.store as store
+    from src.config.settings_model import (
+        ARCHIVE_RETENTION_MONTHS_SETTING,
+        SettingRefusedError,
+        apply_setting,
+        read_setting_origin,
+    )
+
+    project = tmp_path / "monthly"
+    assert store.ARCHIVE_ZSTD_LEVEL == 19
+    assert read_setting_origin(project, ARCHIVE_RETENTION_MONTHS_SETTING) == {
+        "path": ARCHIVE_RETENTION_MONTHS_SETTING,
+        "value": None,
+        "origin": "default",
+    }
+    for bad in (0, -2, "nope", True):
+        with pytest.raises(SettingRefusedError):
+            apply_setting(project, ARCHIVE_RETENTION_MONTHS_SETTING, bad)
+
+    # Seed 3 closed calendar months + 1 current hot row in both stores.
+    months = ("2025-08", "2025-09", "2025-10")
+    for month in months:
+        ts = f"{month}-15T12:00:00+00:00"
+        _journal(project, 3, ts)
+        _insert(project, ts, 4)
+    now_ts = datetime.now(UTC).isoformat()
+    _journal(project, 1, now_ts)
+    _insert(project, now_ts, 1)
+
+    levels_used: list[int] = []
+    real_compress = store._compress_zstd
+
+    def spy_compress(src, dst, *, level=store.ARCHIVE_ZSTD_LEVEL):
+        levels_used.append(level)
+        return real_compress(src, dst, level=level)
+
+    monkeypatch.setattr(store, "_compress_zstd", spy_compress)
+
+    assert archive_hot_events(project) == 12
+    assert levels_used and all(lvl == 19 for lvl in levels_used)
+
+    # All 3 closed months rolled over and compressed with zstd; kept indefinitely by default.
+    runtime_dir = project / "runtime"
+    for month in months:
+        j_zst = store.monthly_archive_path(project, "journal_archive", month)
+        op_zst = store.monthly_archive_path(project, "events_archive", month)
+        assert j_zst.is_file()
+        assert op_zst.is_file()
+        assert j_zst.read_bytes()[:4] == b"\x28\xb5\x2f\xfd"
+        assert op_zst.read_bytes()[:4] == b"\x28\xb5\x2f\xfd"
+
+        j_out = tmp_path / f"check_j_{month}.db"
+        j_out.write_bytes(zstd.decompress(j_zst.read_bytes()))
+        j_conn = sqlite3.connect(j_out)
+        try:
+            assert (
+                j_conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 3
+            )
+        finally:
+            j_conn.close()
+
+        op_out = tmp_path / f"check_op_{month}.db"
+        op_out.write_bytes(zstd.decompress(op_zst.read_bytes()))
+        op_conn = sqlite3.connect(op_out)
+        try:
+            assert op_conn.execute("SELECT COUNT(*) FROM op_events").fetchone()[0] == 4
+        finally:
+            op_conn.close()
+
+    # Closed-month rows were removed from the active archive files.
+    for archive_name, table in (
+        ("journal_archive.db", "journal_events"),
+        ("events_archive.db", "op_events"),
+    ):
+        conn = sqlite3.connect(runtime_dir / archive_name)
+        try:
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+        finally:
+            conn.close()
+
+    # Late-arriving rows for an already-closed month merge into its existing .db.zst.
+    _journal(project, 2, "2025-10-20T09:00:00+00:00")
+    _journal(project, 1, now_ts)  # keep MAX(seq) hot so both 2025-10 rows move
+    _insert(project, "2025-10-20T09:00:00+00:00", 2)
+    assert archive_hot_events(project) == 2
+    j_oct = tmp_path / "check_j_2025-10_merged.db"
+    j_oct.write_bytes(
+        zstd.decompress(
+            store.monthly_archive_path(project, "journal_archive", "2025-10").read_bytes()
+        )
+    )
+    with sqlite3.connect(j_oct) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 5
+
+    # Configured retention in local.yaml prunes closed months older than N months.
+    applied = apply_setting(project, ARCHIVE_RETENTION_MONTHS_SETTING, 2)
+    assert applied["value"] == 2 and applied["origin"] == "local.yaml"
+    res = store.rollover_monthly_archives(
+        project, now=datetime(2025, 11, 15, tzinfo=UTC)
+    )
+    assert res["retention_months"] == 2
+    assert res["level"] == 19
+    assert res["pruned"]["journal_archive"] == ["2025-08"]
+    assert res["pruned"]["events_archive"] == ["2025-08"]
+    assert not store.monthly_archive_path(project, "journal_archive", "2025-08").exists()
+    assert not store.monthly_archive_path(project, "events_archive", "2025-08").exists()
+    for kept in ("2025-09", "2025-10"):
+        assert store.monthly_archive_path(project, "journal_archive", kept).is_file()
+        assert store.monthly_archive_path(project, "events_archive", kept).is_file()
+
+    # Tightening retention to 1 month prunes 2025-09 and keeps 2025-10.
+    apply_setting(project, ARCHIVE_RETENTION_MONTHS_SETTING, 1)
+    res2 = store.rollover_monthly_archives(
+        project, now=datetime(2025, 11, 15, tzinfo=UTC)
+    )
+    assert res2["pruned"]["journal_archive"] == ["2025-09"]
+    assert res2["pruned"]["events_archive"] == ["2025-09"]
+    assert not store.monthly_archive_path(project, "journal_archive", "2025-09").exists()
+    assert not store.monthly_archive_path(project, "events_archive", "2025-09").exists()
+    assert store.monthly_archive_path(project, "journal_archive", "2025-10").is_file()
+    assert store.monthly_archive_path(project, "events_archive", "2025-10").is_file()

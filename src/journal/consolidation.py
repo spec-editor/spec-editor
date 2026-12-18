@@ -492,6 +492,11 @@ def pending_reason(project_path: str | Path) -> str:
 
 
 def is_consolidated(project_path: str | Path) -> bool:
+    from src.legacy_db import migrated
+    from src.runtime_stores import store_root
+
+    if migrated(store_root(project_path)) or migrated(project_path):
+        return True
     conn = store.connect(project_path, create=False)
     return conn is not None and conn.execute(
         "SELECT value FROM journal_meta WHERE key='store_consolidated'"

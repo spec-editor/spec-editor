@@ -673,22 +673,33 @@ def test_direct_debug_event_under_module_level_stored_until_ttl(
     (modules / "MOD-9990.md").write_text("---\nid: MOD-9990\n---\n")
     (modules / "COM-9990.md").write_text("---\nid: COM-9990\nparent: MOD-9990\n---\n")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SPEC_EDITOR_HOST", "default")
     monkeypatch.setattr(tracing, "get_trace", _REAL_GET_TRACE)
     monkeypatch.setattr(tracing, "_model_trace_cache", {})
     monkeypatch.setattr(tracing, "_host_trace_cache", {})
+    monkeypatch.setattr(tracing, "_op_trace_levels", {})
+    monkeypatch.setattr(tracing, "_ancestor_chain_cache", {})
     monkeypatch.setattr(tracing, "_TRACE_CONFIG_POLL_INTERVAL_S", 0.0)
 
+    def _own_events():
+        return [
+            name
+            for name, fields in op_events
+            if name == "cache/miss" and fields.get("element_id") == "COM-9990"
+        ]
+
+    tracing._element_and_ancestors("COM-9990")
     set_trace(tmp_path, element="MOD-9990", host="default", level="debug", ttl=0.3)
     tracing.emit_op_event(
         "cache/miss", "debug", "m", element_id="COM-9990", operation="op"
     )
-    assert [name for name, _ in op_events] == ["cache/miss"]
+    assert _own_events() == ["cache/miss"]
 
     time.sleep(0.4)
     tracing.emit_op_event(
         "cache/miss", "debug", "m", element_id="COM-9990", operation="op"
     )
-    assert len(op_events) == 1
+    assert len(_own_events()) == 1
 
 
 @verifies("COM-547.emit_op_event", note="a recorded event carries the HOST-* id")

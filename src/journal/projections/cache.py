@@ -497,7 +497,7 @@ def drop_superseded_projection_versions(
     """
     own = not isinstance(project_path, sqlite3.Connection)
     conn: sqlite3.Connection | None = (
-        store.connect(project_path, create=False)
+        store.projection_connect(project_path, create=False)
         if not isinstance(project_path, sqlite3.Connection)
         else project_path
     )
@@ -530,7 +530,7 @@ def migrate_projection_tables(project_path: str | Path) -> dict[str, int]:
 
 
     """
-    conn = store.connect(project_path, create=False)
+    conn = store.projection_connect(project_path, create=False)
     if conn is None:
         return {"built": 0, "dropped": 0}
     built = 0
@@ -571,7 +571,7 @@ def read_projection_rows(
     project_path: str | Path, key: str, section: str, row_keys: Iterable[str]
 ) -> dict[str, Any]:
     """Only the named rows of ``section`` of a large projection, by query."""
-    conn = store.connect(project_path, create=False)
+    conn = store.projection_connect(project_path, create=False)
     if conn is None:
         return {}
     wanted = list(row_keys)
@@ -636,7 +636,7 @@ class ProjectionCache:
             return live
         if self.stored_last_seq(projection.key) <= live[1]:
             return live
-        with store.read_snapshot(self._project_path) as conn:
+        with store.projection_read_snapshot(self._project_path) as conn:
             if conn is None:
                 return live
             stored = self._load(projection, conn=conn)
@@ -735,7 +735,7 @@ class ProjectionCache:
 
 
         """
-        with store.read_snapshot(self._project_path) as conn:
+        with store.projection_read_snapshot(self._project_path) as conn:
             if conn is None:
                 return projection.initial()
             with _fold_mode(False):
@@ -834,7 +834,7 @@ class ProjectionCache:
         if rebuild and cold_since_ts is None and cold_min_seq is None:
             # COM-1046: a rebuild from scratch starts at the hot-window
             # boundary (the archive edge), never at the first event ever.
-            cold_since_ts = hot_window_since()
+            cold_since_ts = hot_window_since(project_path=self._project_path)
         if rebuild:
             # COM-990: no snapshot — fold the hot window only.
             events = (
@@ -1077,7 +1077,7 @@ class ProjectionCache:
         self, slot: str, *, conn: sqlite3.Connection | None = None
     ) -> str | None:
         if conn is None:
-            conn = store.connect(self._project_path, create=False)
+            conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return None
         if slot in LARGE_PROJECTION_KEYS:
@@ -1098,7 +1098,7 @@ class ProjectionCache:
         row once and stays within 3x the blue's CPU.
         """
         if conn is None:
-            conn = store.connect(self._project_path, create=False)
+            conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return None
         if slot in LARGE_PROJECTION_KEYS:
@@ -1147,7 +1147,7 @@ class ProjectionCache:
     @implements("COM-2221")
     def stored_last_seq(self, key: str) -> int:
         """``last_seq`` of the stored rows of ``key`` (0 when none)."""
-        conn = store.connect(self._project_path, create=False)
+        conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return 0
         if key not in LARGE_PROJECTION_KEYS:
@@ -1176,7 +1176,7 @@ class ProjectionCache:
         projection and encodes it to text only to test for presence (18 of the
         39 s of a restore on a copy of the live journal).
         """
-        conn = store.connect(self._project_path, create=False)
+        conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return False
         if (
@@ -1199,7 +1199,7 @@ class ProjectionCache:
     def stored_meta(self, key: str) -> tuple[int, Any]:
         """``last_seq`` and state version of the stored rows of ``key``, from the
         meta row alone; ``(0, None)`` when there is none."""
-        conn = store.connect(self._project_path, create=False)
+        conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return 0, None
         row = conn.execute(
@@ -1224,7 +1224,7 @@ class ProjectionCache:
         """
         if key not in LARGE_PROJECTION_KEYS:
             return self.slot_exists(self._cache_path(key)), 0, None
-        conn = store.connect(self._project_path, create=False)
+        conn = store.projection_connect(self._project_path, create=False)
         if conn is None:
             return False, 0, None
         row = conn.execute(
@@ -1428,7 +1428,7 @@ class ProjectionCache:
             else:
                 prepared = self._serialize_rows(key, state)
                 new_hashes = {(t[1], t[2]): hash(t[3]) for t in prepared}
-        conn = store.connect(self._project_path)
+        conn = store.projection_connect(self._project_path)
         assert conn is not None
         conn.execute("BEGIN IMMEDIATE")
         self._transaction_started = time.monotonic()
@@ -1617,7 +1617,7 @@ class ProjectionCache:
 
 
         """
-        conn = store.connect(self._project_path)
+        conn = store.projection_connect(self._project_path)
         assert conn is not None
         conn.execute("BEGIN IMMEDIATE")
         began = time.monotonic()

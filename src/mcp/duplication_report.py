@@ -75,11 +75,7 @@ _STOPWORDS = frozenset(
 )
 
 
-def _norm_rel(raw: str) -> str:
-    cleaned = str(raw or "").strip().replace("\\", "/")
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
+from src.code_index.impact import _normalize_rel_path as _norm_rel  # noqa: E402
 
 
 def _format_pct(share: float) -> str:

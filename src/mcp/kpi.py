@@ -417,11 +417,6 @@ def _read_previous_store(project_path: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _read_previous_kpis(project_path: Any) -> dict[str, dict[str, Any]]:
-    kpis = _read_previous_store(project_path).get("kpis")
-    return kpis if isinstance(kpis, dict) else {}
-
-
 def _projection_samples(project_path: Any) -> dict[str, list[dict[str, Any]]]:
     from src.journal.projections import ProjectionGetError, load_projection
 

@@ -12,6 +12,8 @@ implements_module(
     "COM-3059",
     "COM-3066",
     "CON-215",
+    "WID-168",
+    "WID-169",
     note="MCP server constants extracted from src/mcp/server.py.",
 )
 
@@ -37,6 +39,8 @@ _READ_TOOLS = frozenset(
         "list_questions",
         "get_question",
         "search_elements",
+        "search_module_library",
+        "propose_start_methodology",
         "find_related",
         "get_methodology",
         "run_metrics",
@@ -75,6 +79,7 @@ _READ_TOOLS = frozenset(
         "element_events",
         "runtime_summary",
         "inbox",
+        "suggest_related_sources",
         "prerequisites_get",
         "delivery_board",
         "query_runtime",
@@ -110,6 +115,7 @@ _WRITE_TOOLS = frozenset(
         "set_trace",
         "set_view_layout",
         "duplication_scan",
+        "triage_incoming_signal",
     }
 )
 
@@ -135,6 +141,7 @@ _READ_ONLY_BLOCKED_TOOLS = frozenset(
         "remove_relationship",
         "sync_code_locations",
         "set_view_layout",
+        "triage_incoming_signal",
     }
 )
 
@@ -155,6 +162,8 @@ _READ_ONLY_TOOLS = frozenset(
         "stale_code_paths",
         "impact_report",
         "duplication_report",
+        "search_module_library",
+        "propose_start_methodology",
         "export_srs",
         "verify_traceability",
         "verify_implements",
@@ -186,6 +195,7 @@ _READ_ONLY_TOOLS = frozenset(
         "element_events",
         "runtime_summary",
         "inbox",
+        "suggest_related_sources",
         "prerequisites_get",
         "delivery_board",
         "query_runtime",

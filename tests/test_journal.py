@@ -3365,3 +3365,115 @@ def test_card_rows_fast_path_skips_projections_for_non_card_events_and_advances_
         assert [t[0] for t in sliced["tasks"]] == ["P-FP::T1"]
     finally:
         conn.close()
+
+
+@verifies("COM-2740")
+def test_op_tables_archive_and_compact(tmp_path):
+    """COM-2740.drop_dead_op_tables archives unarchived dead op_events rows to
+    runtime/events_archive.db, drops the dead table and its indexes, compacts
+    runtime/events.db, and leaves everything unchanged on a second run."""
+    import sqlite3
+    from contextlib import closing
+
+    from src.journal.store import OP_EVENT_COLUMNS, db_path, drop_dead_op_tables
+
+    dead = ["op_events", "op_events_element", "op_events_run"]
+    (tmp_path / "project.yaml").write_text("key: t-proj\n")
+    JournalWriter(tmp_path).append("run/start", {"label": "kept"}, run_id="P")
+
+    path = db_path(tmp_path)
+    archive = path.with_name("events_archive.db")
+    op_table_ddl = (
+        "CREATE TABLE op_events (seq INTEGER PRIMARY KEY, "
+        + ", ".join(f"{n} {t}" for n, t in OP_EVENT_COLUMNS)
+        + ")"
+    )
+
+    # Pre-seed events_archive.db with seq=1 so we can verify existing rows are kept untouched.
+    with closing(sqlite3.connect(archive)) as arch, arch:
+        arch.execute(op_table_ddl)
+        arch.execute(
+            "INSERT INTO op_events (seq, ts, element_id, operation, event, level, message, run_id, payload, host) "
+            "VALUES (1, '2026-10-08T00:00:00Z', 'COM-1', 'op/a', 'ev/a', 'info', 'already-archived', 'P1', '{}', 'h1')"
+        )
+
+    # Populate dead op_events and its two indexes in runtime/events.db with both
+    # an already-archived seq=1 and many unarchived rows so compaction visibly shrinks the DB.
+    bulk_payload = '{"blob":"' + ("x" * 2048) + '"}'
+    with closing(sqlite3.connect(path)) as c:
+        with c:
+            c.execute(op_table_ddl)
+            c.execute("CREATE INDEX op_events_element ON op_events (element_id, seq)")
+            c.execute("CREATE INDEX op_events_run ON op_events (run_id, seq)")
+            c.execute(
+                "INSERT INTO op_events (seq, ts, element_id, operation, event, level, message, run_id, payload, host) "
+                "VALUES (1, '2026-10-08T00:00:00Z', 'COM-1', 'op/a', 'ev/a', 'info', 'stale-duplicate', 'P1', '{}', 'h1')"
+            )
+            c.executemany(
+                "INSERT INTO op_events (seq, ts, element_id, operation, event, level, message, run_id, payload, host) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        seq,
+                        f"2026-10-09T00:{seq // 60:02d}:{seq % 60:02d}Z",
+                        f"COM-{seq}",
+                        "op/dead",
+                        "ev/dead",
+                        "info",
+                        f"dead-row-{seq}",
+                        "P2",
+                        bulk_payload,
+                        "h1",
+                    )
+                    for seq in range(2, 202)
+                ],
+            )
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def db_stats() -> tuple[int, int, int, list[tuple]]:
+        with closing(sqlite3.connect(path)) as c:
+            version = c.execute("PRAGMA schema_version").fetchone()[0]
+            pages = c.execute("PRAGMA page_count").fetchone()[0]
+            freelist = c.execute("PRAGMA freelist_count").fetchone()[0]
+            objects = c.execute(
+                "SELECT type, name, sql FROM sqlite_master ORDER BY name"
+            ).fetchall()
+        return version, pages, freelist, objects
+
+    def archive_rows() -> list[tuple]:
+        with closing(sqlite3.connect(archive)) as c:
+            return c.execute(
+                "SELECT seq, element_id, message, run_id FROM op_events ORDER BY seq"
+            ).fetchall()
+
+    size_before = path.stat().st_size
+    _, pages_before, _, _ = db_stats()
+
+    assert drop_dead_op_tables(tmp_path) == dead
+
+    # All unarchived rows moved to events_archive.db; existing seq=1 left untouched.
+    rows = archive_rows()
+    assert len(rows) == 201
+    assert rows[0] == (1, "COM-1", "already-archived", "P1")
+    assert rows[1] == (2, "COM-2", "dead-row-2", "P2")
+    assert rows[-1] == (201, "COM-201", "dead-row-201", "P2")
+
+    # Dead objects are gone, journal_events is intact, and events.db is compacted.
+    version_after, pages_after, freelist_after, objects_after = db_stats()
+    object_names = {name for _kind, name, _sql in objects_after}
+    assert object_names.isdisjoint(dead)
+    assert "journal_events" in object_names
+    assert [
+        e.payload["label"]
+        for e in JournalReader(tmp_path).iter_events(kinds=["run/start"])
+    ] == ["kept"]
+    assert pages_after < pages_before
+    assert freelist_after == 0
+    assert path.stat().st_size < size_before
+
+    # Second run changes nothing.
+    size_after = path.stat().st_size
+    assert drop_dead_op_tables(tmp_path) == []
+    assert db_stats() == (version_after, pages_after, freelist_after, objects_after)
+    assert archive_rows() == rows
+    assert path.stat().st_size == size_after

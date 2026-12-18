@@ -179,14 +179,7 @@ def _name_port_holder(exc: Exception, port: int) -> Exception:
     )
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
+from src.utils.fs import pid_alive as _pid_alive  # noqa: E402
 
 
 @implements("COM-2374")
@@ -348,6 +341,7 @@ def run_http_server(
 
     if (
         project_path is not None
+        and os.environ.get("SPEC_EDITOR_UPSTREAM_INTERNAL") != "1"
         and not _server_attr("_is_green_copy", _is_green_copy)()
     ):
         from src.storage.atomic_write import atomic_write_text
@@ -536,7 +530,10 @@ def _restore_projections(project_path: Path, projections: dict) -> None:
                 # No snapshot: cold fold of the hot window only.
                 # by the writer only after running, beyond the first sweep.
                 cache.get(
-                    projection, reader, cold_since_ts=hot_window_since(), save=False
+                    projection,
+                    reader,
+                    cold_since_ts=hot_window_since(project_path=project_path),
+                    save=False,
                 )
                 info = cache.last_restore
             else:
@@ -819,7 +816,9 @@ def _warmup_steps(project_path: Path, handler: Any = None) -> dict[str, Any]:
     "COM-1148",
     "COM-2246",
     "COM-2794.report_foreign_environment",
-    note=").; a file the release step refuses is refused here too.; resident duty remedies, reports and escalation proposals.; the control server owns the events.db writer;; the record holds the address while we serve.",
+    "COM-3108",
+    "COM-3108.serve_mcp_requests_only",
+    note=").; a file the release step refuses is refused here too.; resident duty remedies, reports and escalation proposals.; the control server owns the events.db writer;; the record holds the address while we serve.; request-only MCP server without in-process engine sweep, ops tick, duty loop, or journal archive.",
 )
 def mcp_server(
     path: str | None = None,
@@ -858,9 +857,10 @@ def mcp_server(
 
         port = project_ports(project_path)["mcp"]
     elif port is not None and transport == "http" and project_path is not None:
-        from src.config.project_registry import record_project_port, registry_home
+        if os.environ.get("SPEC_EDITOR_UPSTREAM_INTERNAL") != "1":
+            from src.config.project_registry import record_project_port, registry_home
 
-        record_project_port(registry_home(), key, "mcp", port)  # COM-2056: as given
+            record_project_port(registry_home(), key, "mcp", port)  # COM-2056: as given
     if project_path is not None:
         # COM-1371: bind before ANY emit of this process (the start-up phases
         # bind too, but the first journal writes happen earlier) — SRC-BUG-513.
@@ -1026,17 +1026,11 @@ def mcp_server(
         daemon=True,
     ).start()
 
-    if transport == "http" and project_path is not None and not is_green():
-        from src.agents.operator_on_duty import start_duty_loop
-
-        start_duty_loop(project_path)
-
     obs_marks_stop = threading.Event()
     if project_path is not None:
         from src.journal.store import (
             claim_journal_writer,
             drain_journal_spill,
-            run_hourly_archive,
             take_store_ownership,
         )
 
@@ -1093,44 +1087,9 @@ def mcp_server(
                 name="observation-marks",
                 daemon=True,
             ).start()
-        if transport == "http" and not is_green():
-
-            @implements("COM-1677", note="duty cycle every CADENCE_S.")
-            def _duty_loop() -> None:
-                """"""
-                from src.agents.duty_runtime import CADENCE_S
-                from src.agents.operator_on_duty import (
-                    build_duty_agent,
-                    run_duty_proposals,
-                )
-                from src.agents.questions import QuestionList
-
-                while True:
-                    time.sleep(CADENCE_S)
-                    try:
-                        run_duty_proposals(
-                            QuestionList(project_path),
-                            build_duty_agent(project_path),
-                        )
-                    except Exception:
-                        _server_attr("logger", logger).warning(
-                            "duty_cycle_failed", exc_info=True
-                        )
-
-            threading.Thread(
-                target=hold_fn(project_path, _duty_loop),
-                name="operator-on-duty",
-                daemon=True,
-            ).start()
         from src.mcp.loop_down import start_loop_down_watch
 
         start_loop_down_watch(str(project_path))
-        threading.Thread(
-            target=hold_fn(project_path, run_hourly_archive),
-            args=(str(project_path),),
-            name="archive-hot-events",
-            daemon=True,
-        ).start()
 
     auto_restart = _server_attr("run_with_auto_restart", run_with_auto_restart)
     record_url = _server_attr("_record_engine_url", _record_engine_url)

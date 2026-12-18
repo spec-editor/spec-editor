@@ -375,7 +375,7 @@ def build_card_rows(project_path: str | Path, batch: int = 200) -> int:
     """
     from src.journal import store
 
-    conn = store.connect(project_path, create=False)
+    conn = store.projection_connect(project_path, create=False)
     if conn is None:
         return 0
     try:
@@ -415,7 +415,7 @@ def report_card_rows_lag(
 
     project = str(project_path)
     now = time.monotonic() if now is None else now
-    conn = store.connect(project_path, create=False)
+    conn = store.projection_connect(project_path, create=False)
     if conn is None:
         return None
     try:

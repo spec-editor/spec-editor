@@ -471,9 +471,7 @@ def _post_promotion_restart_pending(project_path: str | Path | None) -> bool:
     return request is not None and is_control_loop_release(request.reason)
 
 
-def is_supervised() -> bool:
-    """True inside a process the supervisor started."""
-    return os.environ.get(ENV_SUPERVISED) == "1"
+from src.mcp.restart import is_supervised  # noqa: E402, F401 — canonical helper
 
 
 @implements("COM-2753.name_port_holder", note="a clean Linux install has no lsof")
@@ -594,6 +592,22 @@ def release_leftover_port(
     return f"{text} (stopped)"
 
 
+def _explicit_port(command: list[str]) -> int | None:
+    """Return an explicit ``--port`` integer from ``command`` if present."""
+    for idx, tok in enumerate(command):
+        if tok == "--port" and idx + 1 < len(command):
+            try:
+                return int(command[idx + 1])
+            except ValueError:
+                return None
+        if tok.startswith("--port="):
+            try:
+                return int(tok.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
 @implements("COM-170", note=".")
 def run_supervisor(
     argv: list[str],
@@ -637,7 +651,11 @@ def run_supervisor(
     while True:
         env = child_env(base_env, previous_exit_code=previous_exit_code)
         if release_port and project_path is not None:
-            mcp_port = project_ports(project_path).get("mcp")
+            mcp_port = _explicit_port(command) or (
+                None
+                if env.get("SPEC_EDITOR_UPSTREAM_INTERNAL") == "1"
+                else project_ports(project_path).get("mcp")
+            )
             leftover = (
                 release_leftover_port(project_path, mcp_port) if mcp_port else None
             )
@@ -912,14 +930,7 @@ def respawn_execution_loop(
         delay = min(delay * 2, 15.0)
 
 
-def _pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
+from src.utils.fs import pid_alive as _pid_exists  # noqa: E402
 
 
 @implements("MOD-011.recover_loop_after_failed_respawn", "COM-1688")

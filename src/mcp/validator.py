@@ -2206,6 +2206,127 @@ def validate(
     return report
 
 
+@implements("COM-3092")
+class PostMigrationValidationResult(BaseModel):
+    """Structured outcome of post-migration model validation."""
+
+    passed: bool = False
+    report: ValidationReport = Field(default_factory=ValidationReport)
+    broken_references: list[ValidationError] = Field(default_factory=list)
+    schema_violations: list[ValidationError] = Field(default_factory=list)
+    missing_elements: list[str] = Field(default_factory=list)
+
+
+def _is_broken_reference_entry(entry: ValidationError) -> bool:
+    msg = entry.message.lower()
+    if "broken" not in msg:
+        return False
+    field = entry.field or ""
+    return (
+        field in {"parent", "children"}
+        or field.startswith("relationships.")
+        or "reference" in msg
+    )
+
+
+@implements("COM-3092")
+def validate_post_migration(
+    storage: StorageAdapter,
+    methodology: Methodology,
+    *,
+    migrated_ids: Collection[str] | None = None,
+    expected_relations: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+    report: ValidationReport | None = None,
+) -> PostMigrationValidationResult:
+    """Validate a model after methodology element migration without mutating storage.
+
+    Runs ``validate(..., fix=False)`` (or inspects a pre-computed ``report``),
+    separating broken references (including dangling relationship/children
+    warnings that ``validate`` does not treat as hard errors) from schema
+    violations, and optionally verifying that all migrated elements and their
+    expected relationships remain intact.
+    """
+    validation_report = (
+        report
+        if report is not None
+        else validate(storage, methodology, fix=False)
+    )
+
+    broken_references: list[ValidationError] = []
+    schema_violations: list[ValidationError] = []
+
+    for err in validation_report.errors:
+        if _is_broken_reference_entry(err):
+            broken_references.append(err)
+        else:
+            schema_violations.append(err)
+
+    for warn in validation_report.warnings:
+        if _is_broken_reference_entry(warn):
+            broken_references.append(
+                ValidationError(
+                    element_id=warn.element_id,
+                    field=warn.field,
+                    message=warn.message,
+                    severity="error",
+                )
+            )
+
+    missing_elements: list[str] = []
+    tracked_ids: set[str] = set(migrated_ids or ())
+    if expected_relations:
+        tracked_ids.update(expected_relations.keys())
+
+    if tracked_ids:
+        current_by_id = {e.id: e for e in load_all_elements(storage)}
+        for eid in sorted(tracked_ids):
+            if eid not in current_by_id:
+                missing_elements.append(eid)
+                broken_references.append(
+                    ValidationError(
+                        element_id=eid,
+                        field="id",
+                        severity="error",
+                        message=f"Post-migration check: migrated element '{eid}' is missing from storage",
+                    )
+                )
+        for eid, rel_map in sorted((expected_relations or {}).items()):
+            element = current_by_id.get(eid)
+            if element is None:
+                continue
+            for rel_type, targets in sorted(rel_map.items()):
+                present = {
+                    entry.target for entry in element.relationships.get(rel_type, [])
+                }
+                for target in sorted(targets):
+                    if target not in present:
+                        broken_references.append(
+                            ValidationError(
+                                element_id=eid,
+                                field=f"relationships.{rel_type}",
+                                severity="error",
+                                message=(
+                                    f"Post-migration check: relationship "
+                                    f"'{rel_type}' -> '{target}' was not preserved"
+                                ),
+                            )
+                        )
+
+    passed = (
+        validation_report.passed
+        and not broken_references
+        and not schema_violations
+        and not missing_elements
+    )
+    return PostMigrationValidationResult(
+        passed=passed,
+        report=validation_report,
+        broken_references=broken_references,
+        schema_violations=schema_violations,
+        missing_elements=missing_elements,
+    )
+
+
 # Reviewed storage-read seams; policy remains in the functions above.
 _native_source_policy(
     _check_planner_prompt_cost,

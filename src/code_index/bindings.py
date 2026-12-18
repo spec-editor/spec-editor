@@ -28,7 +28,7 @@ from src.code_index.markers import (
 )
 from src.tracing import implements, implements_module
 
-implements_module("COM-1033", "MOD-005.code_bindings")
+implements_module("COM-1033", "MOD-005.code_bindings", "COM-3101", "COM-3100")
 
 
 _LANGUAGES = {
@@ -62,6 +62,8 @@ class Binding:
 _HELD: dict[str, tuple[tuple, dict[str, list[Binding]]]] = {}
 #: (project key, file path) -> ((mtime_ns, size), that file's bindings)
 _HELD_FILES: dict[tuple[str, str], tuple[tuple[int, int], list[Binding]]] = {}
+#: project key -> (native generation, built Binding index)
+_NATIVE_HELD: dict[str, tuple[int, dict[str, list[Binding]]]] = {}
 
 
 def _signature(tree: ast.Module | None, line: int) -> tuple[tuple[str, ...], str]:
@@ -140,6 +142,133 @@ _REFRESH_MIN_S = 1.0
 _REFRESHED_AT: dict[str, float] = {}
 _REFRESHING: set[str] = set()
 _REFRESH_LOCK = threading.Lock()
+#: project key -> (ProjectWatcher, [(resolved_code_root, resolved_base), ...], file_types)
+_WATCHERS: dict[str, tuple[Any, list[tuple[Path, Path]], set[str]]] = {}
+
+
+@implements("COM-3101", "COM-3101.watch_project_changes_native")
+def watch_project_changes_native(project_path: str | Path) -> Any:
+    """Start or return the native notify-crate watcher for a project's code roots."""
+    root = Path(project_path).resolve()
+    key = str(root)
+    with _REFRESH_LOCK:
+        existing = _WATCHERS.get(key)
+        if existing is not None and existing[0].is_active():
+            return existing[0]
+    try:
+        import spec_editor_core
+    except ImportError:
+        return None
+    factory = getattr(spec_editor_core, "watch_project_changes_native", None)
+    if factory is None:
+        return None
+    code_roots = [r.resolve() for r in resolve_code_roots(root)]
+    root_bases = [
+        (cr, root if cr.is_relative_to(root) else cr) for cr in code_roots
+    ]
+    types = set(code_file_types(root))
+    existing_roots = [str(cr) for cr in code_roots if cr.exists()]
+    if not existing_roots:
+        return None
+    try:
+        watcher = factory(existing_roots)
+    except Exception:
+        return None
+    with _REFRESH_LOCK:
+        existing = _WATCHERS.get(key)
+        if existing is not None and existing[0].is_active():
+            try:
+                watcher.close()
+            except Exception:
+                pass
+            return existing[0]
+        _WATCHERS[key] = (watcher, root_bases, types)
+    return watcher
+
+
+@implements("COM-3101")
+def stop_project_watcher(project_path: str | Path) -> None:
+    """Stop and discard the native watcher for ``project_path`` if active."""
+    key = str(Path(project_path).resolve())
+    with _REFRESH_LOCK:
+        entry = _WATCHERS.pop(key, None)
+    if entry is not None:
+        try:
+            entry[0].close()
+        except Exception:
+            pass
+
+
+def _resolve_watched_base(
+    path: Path, root_bases: list[tuple[Path, Path]]
+) -> Path | None:
+    for code_root, base in root_bases:
+        if path.is_relative_to(code_root):
+            return base
+    return None
+
+
+@implements("COM-3101")
+def _apply_watched_changes(
+    key: str,
+    changed: list[str],
+    deleted: list[str],
+    root_bases: list[tuple[Path, Path]],
+    types: set[str],
+) -> dict[str, list[Binding]]:
+    """Incrementally re-parse only files reported by the native watcher."""
+    from src.agents.evidence.ignored_paths import is_ignored
+
+    root = Path(key)
+    dirty = False
+
+    for raw in deleted:
+        spath = str(Path(raw).resolve())
+        if _HELD_FILES.pop((key, spath), None) is not None:
+            dirty = True
+
+    for raw in changed:
+        path = Path(raw).resolve()
+        if path.suffix not in types:
+            continue
+        base = _resolve_watched_base(path, root_bases)
+        if base is None:
+            continue
+        scope = root if path.is_relative_to(root) else base
+        rel_parts = path.relative_to(scope)
+        if any(is_ignored(Path(*rel_parts.parts[: i + 1])) for i in range(len(rel_parts.parts))):
+            continue
+        spath = str(path)
+        try:
+            st = path.stat()
+        except OSError:
+            if _HELD_FILES.pop((key, spath), None) is not None:
+                dirty = True
+            continue
+        if not path.is_file():
+            continue
+        sig = (st.st_mtime_ns, st.st_size)
+        cached = _HELD_FILES.get((key, spath))
+        if cached and cached[0] == sig:
+            continue
+        rows = _file_bindings(path, base)
+        _HELD_FILES[(key, spath)] = (sig, rows)
+        dirty = True
+
+    held = _HELD.get(key)
+    if not dirty and held is not None:
+        return held[1]
+
+    index: dict[str, list[Binding]] = {}
+    sigs = []
+    for (proj_key, spath), ((mtime, size), rows) in sorted(_HELD_FILES.items()):
+        if proj_key != key:
+            continue
+        sigs.append((spath, mtime, size))
+        for b in rows:
+            index.setdefault(b.element_id, []).append(b)
+    _HELD[key] = (tuple(sigs), index)
+    return index
 
 
 def _background_refresh(key: str) -> None:
@@ -150,13 +279,13 @@ def _background_refresh(key: str) -> None:
             _REFRESHING.discard(key)
 
 
-@implements("COM-2590")
+@implements("COM-2590", "COM-3101")
 def held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     """Element id -> bindings served from the held index, on every path.
 
     No settings load and no file walk on the caller's path: the index is built
-    on the first call, then refreshed by ``refresh_held_index`` (a change
-    notification) or by one background walk at most once per ``_REFRESH_MIN_S``.
+    on the first call, then updated from the native notify watcher (COM-3101)
+    or by ``refresh_held_index`` without walking the directory tree.
     """
     key = str(Path(project_path).resolve())
     if key in _SWEEP:
@@ -164,6 +293,17 @@ def held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     held = _HELD.get(key)
     if held is None:
         return refresh_held_index(project_path)
+    watcher_entry = _WATCHERS.get(key)
+    if watcher_entry is not None and watcher_entry[0].is_active():
+        watcher, root_bases, types = watcher_entry
+        events = watcher.drain()
+        if events.get("overflow"):
+            return refresh_held_index(project_path)
+        changed = events.get("changed") or []
+        deleted = events.get("deleted") or []
+        if changed or deleted:
+            return _apply_watched_changes(key, changed, deleted, root_bases, types)
+        return held[1]
     if time.monotonic() - _REFRESHED_AT.get(key, 0.0) >= _REFRESH_MIN_S:
         with _REFRESH_LOCK:
             start = key not in _REFRESHING
@@ -175,11 +315,12 @@ def held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     return held[1]
 
 
-@implements("COM-2590")
+@implements("COM-2590", "COM-3101")
 def refresh_held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     """Re-walk the project; only files whose mtime or size changed are parsed again."""
     key = str(Path(project_path).resolve())
     _REFRESHED_AT[key] = time.monotonic()
+    watch_project_changes_native(project_path)
     files = _files(project_path)
     sigs = []
     for p, _ in files:
@@ -205,6 +346,106 @@ def refresh_held_index(project_path: str | Path) -> dict[str, list[Binding]]:
         del _HELD_FILES[stale]
     _HELD[key] = (stats, index)
     return index
+
+
+def _native_code_index_config(
+    project_path: str | Path,
+) -> tuple[str, list[tuple[str, str]], list[str], list[str], list[str]]:
+    from src.agents.evidence.ignored_paths import (
+        IGNORED_DIRECTORIES,
+        IGNORED_DIRECTORY_SUFFIXES,
+    )
+
+    root = Path(project_path).resolve()
+    code_roots = [r.resolve() for r in resolve_code_roots(root)]
+    root_bases = [
+        (str(cr), str(root if cr.is_relative_to(root) else cr)) for cr in code_roots
+    ]
+    types = sorted(code_file_types(root))
+    ignored_dirs = sorted(IGNORED_DIRECTORIES)
+    ignored_suffixes = sorted(IGNORED_DIRECTORY_SUFFIXES)
+    return str(root), root_bases, types, ignored_dirs, ignored_suffixes
+
+
+def _rows_to_bindings(
+    raw: Mapping[str, list[tuple[str, str, int, str, tuple[str, ...], str]]],
+) -> dict[str, list[Binding]]:
+    return {
+        eid: [
+            Binding(
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                inputs=tuple(row[4]),
+                output=row[5],
+            )
+            for row in rows
+        ]
+        for eid, rows in raw.items()
+    }
+
+
+@implements("COM-3100", "COM-3100.build_code_index_native")
+def build_code_index_native(project_path: str | Path) -> dict[str, list[Binding]]:
+    """Build the project's code binding index via the Rust native parser outside the GIL."""
+    import spec_editor_core
+
+    key, root_bases, types, ignored_dirs, ignored_suffixes = _native_code_index_config(
+        project_path
+    )
+    gen, raw = spec_editor_core.build_code_index_native(
+        key, root_bases, types, ignored_dirs, ignored_suffixes
+    )
+    index = _rows_to_bindings(raw)
+    _NATIVE_HELD[key] = (gen, index)
+    return index
+
+
+@implements("COM-3100", "COM-3100.held_index_native")
+def held_index_native(project_path: str | Path) -> dict[str, list[Binding]]:
+    """Return the held code binding index backed by the Rust native code index."""
+    key = str(Path(project_path).resolve())
+    if key in _SWEEP:
+        return _SWEEP[key]
+    import spec_editor_core
+
+    cached = _NATIVE_HELD.get(key)
+    if cached is not None:
+        gen, raw = spec_editor_core.held_index_native(key, known_generation=cached[0])
+        if raw is None:
+            return cached[1]
+        index = _rows_to_bindings(raw)
+        _NATIVE_HELD[key] = (gen, index)
+        return index
+
+    _, root_bases, types, ignored_dirs, ignored_suffixes = _native_code_index_config(
+        project_path
+    )
+    gen, raw = spec_editor_core.held_index_native(
+        key, root_bases, types, ignored_dirs, ignored_suffixes, None
+    )
+    index = _rows_to_bindings(raw or {})
+    _NATIVE_HELD[key] = (gen, index)
+    return index
+
+
+@implements("COM-3100")
+def clear_native_code_index(project_path: str | Path | None = None) -> None:
+    """Stop the native code-index watcher and clear cached native state."""
+    if project_path is None:
+        _NATIVE_HELD.clear()
+        key = None
+    else:
+        key = str(Path(project_path).resolve())
+        _NATIVE_HELD.pop(key, None)
+    try:
+        import spec_editor_core
+    except ImportError:
+        return
+    cleaner = getattr(spec_editor_core, "clear_code_index_native", None)
+    if cleaner is not None:
+        cleaner(key)
 
 
 def element_bindings(

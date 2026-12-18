@@ -21,15 +21,42 @@ CONTRACT_CATEGORIES: tuple[str, ...] = (
     "json_rpc",
     "storage",
     "journal",
+    "traces",
     "queue",
+    "slot",
+    "done_gate",
 )
+
+SE_SERVER_CATEGORIES: tuple[str, ...] = (
+    "http",
+    "json_rpc",
+    "storage",
+    "journal",
+    "traces",
+)
+
+SE_LOOP_CATEGORIES: tuple[str, ...] = (
+    "queue",
+    "slot",
+    "done_gate",
+)
+
+PHASE_CONTRACT_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "se-server": SE_SERVER_CATEGORIES,
+    "phase1": SE_SERVER_CATEGORIES,
+    "se-loop": SE_LOOP_CATEGORIES,
+    "phase2": SE_LOOP_CATEGORIES,
+}
 
 DEFAULT_CONTRACT_SUITE: dict[str, tuple[str, ...]] = {
     "http": ("tests/test_mcp_server.py",),
     "json_rpc": ("tests/test_mcp_server.py",),
     "storage": ("tests/test_remote_storage.py",),
     "journal": ("tests/test_journal.py",),
+    "traces": ("tests/test_trace_level.py",),
     "queue": ("tests/test_contribution_queue.py",),
+    "slot": ("tests/test_worker_manager_after_restart.py",),
+    "done_gate": ("tests/test_record_criterion_result.py",),
 }
 
 DEFAULT_CUTOVER_LIMITS: dict[str, float] = {
@@ -207,8 +234,19 @@ def evaluate_phase_cutover(
     if not isinstance(benchmark_result, Mapping) or not benchmark_result:
         return False
 
-    if benchmark_result.get("real_data") is False:
+    effective_limits = dict(DEFAULT_CUTOVER_LIMITS)
+    phase = str(benchmark_result.get("phase") or "").strip().lower()
+    if phase in PHASE_CUTOVER_LIMITS:
+        effective_limits.update(PHASE_CUTOVER_LIMITS[phase])
+    if limits:
+        effective_limits.update(limits)
+
+    if phase in ("se-server", "phase1"):
+        if benchmark_result.get("real_data") is not True:
+            return False
+    elif benchmark_result.get("real_data") is False:
         return False
+
     if benchmark_result.get("concurrency_passed") is False:
         return False
 
@@ -223,12 +261,15 @@ def evaluate_phase_cutover(
         if rate is None or rate < 1.0:
             return False
 
-    effective_limits = dict(DEFAULT_CUTOVER_LIMITS)
-    phase = str(benchmark_result.get("phase") or "").strip().lower()
-    if phase in PHASE_CUTOVER_LIMITS:
-        effective_limits.update(PHASE_CUTOVER_LIMITS[phase])
-    if limits:
-        effective_limits.update(limits)
+    if phase in PHASE_CONTRACT_CATEGORIES and "parity_categories" in benchmark_result:
+        raw_categories = benchmark_result.get("parity_categories")
+        if isinstance(raw_categories, (str, bytes)) or not isinstance(
+            raw_categories, (Sequence, set, frozenset)
+        ):
+            return False
+        verified = {str(item).strip() for item in raw_categories}
+        if not set(PHASE_CONTRACT_CATEGORIES[phase]).issubset(verified):
+            return False
 
     rss_mb = _finite_number(benchmark_result.get("rss_mb"))
     if rss_mb is None or rss_mb <= 0.0 or rss_mb >= effective_limits["max_rss_mb"]:
@@ -252,7 +293,10 @@ def evaluate_phase_cutover(
         if base_p90_val is None or p90_ms > base_p90_val * (1.0 + tolerance):
             return False
 
-    cores_raw = benchmark_result.get("concurrency_cores", benchmark_result.get("cores"))
+    cores_raw = benchmark_result.get(
+        "concurrency_cores",
+        benchmark_result.get("cores", benchmark_result.get("slots")),
+    )
     cores = _finite_number(cores_raw)
     if (
         cores is None
@@ -262,7 +306,7 @@ def evaluate_phase_cutover(
         return False
 
     max_cpu_pct = effective_limits.get("max_cpu_pct")
-    if max_cpu_pct is not None and "cpu_pct" in benchmark_result:
+    if max_cpu_pct is not None:
         cpu_pct = _finite_number(benchmark_result.get("cpu_pct"))
         if cpu_pct is None or cpu_pct < 0.0 or cpu_pct >= max_cpu_pct:
             return False
