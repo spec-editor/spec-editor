@@ -538,6 +538,7 @@ impl ProjectState {
         } else {
             serde_json::from_value(args.clone()).map_err(|e| e.to_string())?
         };
+        let is_tail = query.tail.is_some();
         let requested_cap = query
             .head
             .or(query.tail)
@@ -550,16 +551,28 @@ impl ProjectState {
         let mut snap = self
             .journal_writer
             .snapshot(query, "1970-01-01T00:00:00.000Z".to_owned())?;
-        let mut out = Vec::new();
-        while out.len() < max_events {
-            let page = snap.read_page(512)?;
-            if page.is_empty() {
-                break;
+        let mut out = if is_tail {
+            // Tail snapshots execute a single descending LIMIT query inside SQLite
+            // where the page size passed to `read_page` overrides `q.tail`.
+            snap.read_page(max_events.clamp(1, 2048))?
+        } else {
+            let mut acc = Vec::new();
+            while acc.len() < max_events {
+                let want = (max_events - acc.len()).min(512);
+                let page = snap.read_page(want)?;
+                if page.is_empty() {
+                    break;
+                }
+                acc.extend(page);
             }
-            out.extend(page);
-        }
+            acc
+        };
         if out.len() > max_events {
-            out.truncate(max_events);
+            if is_tail {
+                out.drain(..out.len() - max_events);
+            } else {
+                out.truncate(max_events);
+            }
         }
         Ok(out)
     }
@@ -575,6 +588,7 @@ pub struct ServerState {
     upstream_url: RwLock<Option<String>>,
     http_client: HttpProxyClient,
     tools_list_cache: tokio::sync::Mutex<Option<(Instant, String)>>,
+    read_proxy_cache: tokio::sync::Mutex<HashMap<String, (Instant, Duration, String)>>,
 }
 
 impl Default for ServerState {
@@ -609,6 +623,7 @@ impl ServerState {
             upstream_url: RwLock::new(normalize_upstream_url(upstream_url)),
             http_client: Client::builder(TokioExecutor::new()).build_http(),
             tools_list_cache: tokio::sync::Mutex::new(None),
+            read_proxy_cache: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -634,6 +649,10 @@ impl ServerState {
 
     pub fn upstream_url(&self) -> Option<String> {
         self.upstream_url.read().ok().and_then(|g| g.clone())
+    }
+
+    pub async fn invalidate_read_proxy_cache(&self) {
+        self.read_proxy_cache.lock().await.clear();
     }
 }
 
@@ -1492,12 +1511,21 @@ pub async fn handle_storage_call_with_state(
     server: Arc<ServerState>,
     req: StorageCallRequest,
 ) -> StorageCallResponse {
-    tokio::task::spawn_blocking(move || match server.project(&req.project_path) {
+    let mutates = matches!(
+        req.op.as_str(),
+        "write_element" | "delete_element" | "allocate_id"
+    );
+    let srv = server.clone();
+    let resp = tokio::task::spawn_blocking(move || match srv.project(&req.project_path) {
         Ok(project) => execute_storage_call(&project, &req),
         Err(e) => StorageCallResponse::remote_error(format!("project load failed: {e}")),
     })
     .await
-    .unwrap_or_else(|e| StorageCallResponse::remote_error(format!("worker join error: {e}")))
+    .unwrap_or_else(|e| StorageCallResponse::remote_error(format!("worker join error: {e}")));
+    if mutates && resp.status == "ok" {
+        server.invalidate_read_proxy_cache().await;
+    }
+    resp
 }
 
 #[derive(Deserialize)]
@@ -1725,13 +1753,46 @@ fn valid_optional_project_path(args: &Map<String, Value>) -> bool {
         .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| !s.is_empty()))
 }
 
+fn optional_str_or_null(args: &Map<String, Value>, key: &str) -> bool {
+    args.get(key)
+        .is_none_or(|v| v.is_null() || v.as_str().is_some())
+}
+
+fn optional_str_array_or_null(args: &Map<String, Value>, key: &str) -> bool {
+    args.get(key).is_none_or(|v| {
+        v.is_null()
+            || v.as_array()
+                .is_some_and(|arr| arr.iter().all(|item| item.as_str().is_some()))
+    })
+}
+
+fn optional_i64_or_null(args: &Map<String, Value>, key: &str) -> bool {
+    args.get(key)
+        .is_none_or(|v| v.is_null() || v.as_i64().is_some())
+}
+
+fn is_valid_journal_kind(kind: &str) -> bool {
+    let Some((ns, name)) = kind.split_once('/') else {
+        return false;
+    };
+    let valid_segment = |seg: &str| -> bool {
+        let bytes = seg.as_bytes();
+        !bytes.is_empty()
+            && bytes[0].is_ascii_lowercase()
+            && bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    };
+    valid_segment(ns) && valid_segment(name)
+}
+
 fn is_eligible_native_read_call(name: &str, arguments: Option<&Value>) -> bool {
     let args = match arguments {
         Some(Value::Object(m)) => m,
         None => {
             return matches!(
                 name,
-                "element_attributes" | "list_all_elements" | "get_project_info"
+                "element_attributes" | "list_all_elements" | "get_project_info" | "journal_query"
             );
         }
         _ => return false,
@@ -1779,11 +1840,7 @@ fn is_eligible_native_read_call(name: &str, arguments: Option<&Value>) -> bool {
         }
         "element_attributes" => {
             only_allowed_keys(args, &["project_path", "element_ids"])
-                && args.get("element_ids").is_none_or(|v| {
-                    v.is_null()
-                        || v.as_array()
-                            .is_some_and(|arr| arr.iter().all(|item| item.as_str().is_some()))
-                })
+                && optional_str_array_or_null(args, "element_ids")
         }
         "search_elements" => {
             only_allowed_keys(
@@ -1793,17 +1850,42 @@ fn is_eligible_native_read_call(name: &str, arguments: Option<&Value>) -> bool {
                 .get("query")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty())
-                && args
-                    .get("aspect")
-                    .is_none_or(|v| v.is_null() || v.as_str().is_some())
-                && args
-                    .get("status")
-                    .is_none_or(|v| v.is_null() || v.as_str().is_some())
+                && optional_str_or_null(args, "aspect")
+                && optional_str_or_null(args, "status")
                 && args
                     .get("limit")
                     .is_none_or(|v| v.is_null() || v.as_u64().is_some())
         }
         "get_project_info" => only_allowed_keys(args, &["project_path"]),
+        "journal_query" => {
+            only_allowed_keys(
+                args,
+                &[
+                    "project_path",
+                    "kinds",
+                    "run_id",
+                    "agent",
+                    "element",
+                    "elements",
+                    "since_ts",
+                    "until_ts",
+                    "min_seq",
+                    "limit",
+                    "order",
+                    "fields",
+                ],
+            ) && optional_str_array_or_null(args, "kinds")
+                && optional_str_array_or_null(args, "elements")
+                && optional_str_or_null(args, "run_id")
+                && optional_str_or_null(args, "agent")
+                && optional_str_or_null(args, "element")
+                && optional_str_or_null(args, "since_ts")
+                && optional_str_or_null(args, "until_ts")
+                && optional_str_or_null(args, "order")
+                && optional_str_or_null(args, "fields")
+                && optional_i64_or_null(args, "min_seq")
+                && optional_i64_or_null(args, "limit")
+        }
         _ => false,
     }
 }
@@ -2438,6 +2520,260 @@ fn execute_get_project_info(project: &ProjectState, guard: &ModelIndex) -> Value
     })
 }
 
+/// Native `journal_query` fast-path backed by `tracestorage`, matching `src/mcp/journal_tools.py`.
+fn execute_native_journal_query(
+    project: &ProjectState,
+    args: &Map<String, Value>,
+    has_upstream: bool,
+) -> Option<Value> {
+    const DEFAULT_LIMIT: usize = 200;
+    const MAX_LIMIT: usize = 2000;
+    const SUMMARY_BUDGET_BYTES: usize = 400_000;
+    const SUMMARY_PAYLOAD_KEYS: &[&str] = &[
+        "label",
+        "task_id",
+        "session_id",
+        "model",
+        "cost_usd",
+        "outcome",
+        "status",
+        "reason",
+        "loop_pid",
+        "pid",
+        "loop_alive",
+        "message",
+        "text",
+        "tool",
+        "verdict",
+        "result",
+        "decision",
+        "failed_ac",
+    ];
+
+    let fields = args
+        .get("fields")
+        .and_then(Value::as_str)
+        .unwrap_or("full");
+    if !matches!(fields, "full" | "summary") {
+        return Some(json!({"error": "fields must be full or summary"}));
+    }
+
+    let kinds: Option<Vec<String>> = match args.get("kinds").and_then(Value::as_array) {
+        Some(arr) if !arr.is_empty() => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let kind = item.as_str().unwrap_or("");
+                if !is_valid_journal_kind(kind) {
+                    return Some(json!({
+                        "error": format!("Invalid kind '{kind}': must match '<namespace>/<name>'")
+                    }));
+                }
+                out.push(kind.to_owned());
+            }
+            Some(out)
+        }
+        _ => None,
+    };
+
+    let order = match args.get("order").and_then(Value::as_str) {
+        Some("asc") => "asc",
+        _ => "desc",
+    };
+    let limit_n = match args.get("limit").and_then(Value::as_i64) {
+        Some(0) | None => DEFAULT_LIMIT,
+        Some(n) => n.clamp(1, MAX_LIMIT as i64) as usize,
+    };
+    let min_seq = args.get("min_seq").and_then(Value::as_i64);
+    let run_id = args.get("run_id").and_then(Value::as_str);
+    let agent = args.get("agent").and_then(Value::as_str);
+    let since_ts = args.get("since_ts").and_then(Value::as_str);
+    let until_ts = args.get("until_ts").and_then(Value::as_str);
+
+    let last_seq = match project.journal_head() {
+        Ok(seq) => seq,
+        Err(e) => return Some(json!({"error": e})),
+    };
+    if last_seq == 0 {
+        return Some(json!({
+            "events": [],
+            "count": 0,
+            "last_seq": 0,
+            "truncated": false,
+        }));
+    }
+
+    let mut target_elements: BTreeSet<String> = BTreeSet::new();
+    if let Some(arr) = args.get("elements").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str()
+                && !s.is_empty()
+            {
+                target_elements.insert(s.to_owned());
+            }
+        }
+    }
+    if let Some(s) = args.get("element").and_then(Value::as_str)
+        && !s.is_empty()
+    {
+        target_elements.insert(s.to_owned());
+    }
+
+    let build_base_query = || {
+        let mut q = Map::new();
+        if let Some(ref k) = kinds {
+            q.insert("kinds".to_owned(), json!(k));
+        }
+        if let Some(v) = run_id {
+            q.insert("run_id".to_owned(), Value::String(v.to_owned()));
+        }
+        if let Some(v) = agent {
+            q.insert("agent".to_owned(), Value::String(v.to_owned()));
+        }
+        if let Some(v) = since_ts {
+            q.insert("since_ts".to_owned(), Value::String(v.to_owned()));
+        }
+        if let Some(v) = until_ts {
+            q.insert("until_ts".to_owned(), Value::String(v.to_owned()));
+        }
+        if let Some(v) = min_seq {
+            q.insert("min_seq".to_owned(), json!(v));
+        }
+        q
+    };
+
+    let matched = if !target_elements.is_empty() {
+        let elems_vec: Vec<String> = target_elements.iter().cloned().collect();
+        let mut seqs = match project.subject_sequences(&json!({"elements": elems_vec})) {
+            Ok(s) => s,
+            Err(e) => return Some(json!({"error": e})),
+        };
+        if let Some(ms) = min_seq {
+            seqs.retain(|&s| s >= ms);
+        }
+        seqs.sort_unstable();
+        seqs.dedup();
+        if seqs.is_empty() {
+            return Some(json!({
+                "events": [],
+                "count": 0,
+                "last_seq": last_seq,
+                "truncated": false,
+            }));
+        }
+        let mut collected: Vec<Value> = Vec::new();
+        let mut seen_seqs: HashSet<i64> = HashSet::new();
+        for chunk in seqs.chunks(500) {
+            let mut q = build_base_query();
+            q.insert("seqs".to_owned(), json!(chunk));
+            let rows = match project.journal_query(&Value::Object(q)) {
+                Ok(r) => r,
+                Err(e) => return Some(json!({"error": e})),
+            };
+            for ev in rows {
+                let touches = ev
+                    .get("elements")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .any(|el| target_elements.contains(el))
+                    });
+                let seq = ev.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                if touches && seen_seqs.insert(seq) {
+                    collected.push(ev);
+                }
+            }
+        }
+        collected.sort_by_key(|ev| ev.get("seq").and_then(Value::as_i64).unwrap_or(0));
+        collected
+    } else {
+        let mut q = build_base_query();
+        let window_key = if order == "asc" { "head" } else { "tail" };
+        q.insert(window_key.to_owned(), json!(limit_n + 1));
+        match project.journal_query(&Value::Object(q)) {
+            Ok(rows) => rows,
+            Err(e) => return Some(json!({"error": e})),
+        }
+    };
+
+    let total = matched.len();
+    let mut truncated = total > limit_n;
+    let mut selected: Vec<Value> = if order == "desc" {
+        let start = total.saturating_sub(limit_n);
+        matched[start..].iter().cloned().rev().collect()
+    } else {
+        matched.into_iter().take(limit_n).collect()
+    };
+
+    if fields == "summary" {
+        for ev in &selected {
+            let is_run_start = ev.get("kind").and_then(Value::as_str) == Some("run/start");
+            let payload = ev.get("payload").and_then(Value::as_object);
+            let missing_alive = payload.is_some_and(|p| p.get("loop_alive").is_none_or(Value::is_null));
+            let has_loop_pid = payload
+                .and_then(|p| p.get("loop_pid"))
+                .is_some_and(|v| v.as_i64().is_some());
+            if is_run_start && missing_alive && has_loop_pid && has_upstream {
+                return None;
+            }
+        }
+
+        let mut projected = Vec::with_capacity(selected.len());
+        let mut used_bytes = 0usize;
+        for ev in selected {
+            let Some(ev_obj) = ev.as_object() else {
+                continue;
+            };
+            let mut out_obj = Map::new();
+            for (k, v) in ev_obj {
+                if k != "payload" && !v.is_null() {
+                    out_obj.insert(k.clone(), v.clone());
+                }
+            }
+            let mut summary_payload = Map::new();
+            if let Some(payload) = ev_obj.get("payload").and_then(Value::as_object) {
+                for (pk, pv) in payload {
+                    if !SUMMARY_PAYLOAD_KEYS.contains(&pk.as_str()) {
+                        continue;
+                    }
+                    let kept = match pv {
+                        Value::String(s) => {
+                            let clipped: String = s.chars().take(300).collect();
+                            Some(Value::String(clipped))
+                        }
+                        Value::Number(_) | Value::Bool(_) => Some(pv.clone()),
+                        Value::Array(_) if pk == "failed_ac" => Some(pv.clone()),
+                        _ => None,
+                    };
+                    if let Some(val) = kept {
+                        summary_payload.insert(pk.clone(), val);
+                    }
+                }
+            }
+            out_obj.insert("payload".to_owned(), Value::Object(summary_payload));
+            let item = Value::Object(out_obj);
+            let serialized = serde_json::to_string(&item).unwrap_or_default();
+            // Account conservatively for non-ASCII `\uXXXX` expansion (up to +5 bytes/char).
+            let non_ascii = serialized.chars().filter(|c| !c.is_ascii()).count();
+            let item_budget = serialized.len() + non_ascii * 5 + 2;
+            if used_bytes + item_budget > SUMMARY_BUDGET_BYTES {
+                truncated = true;
+                break;
+            }
+            used_bytes += item_budget;
+            projected.push(item);
+        }
+        selected = projected;
+    }
+
+    Some(json!({
+        "events": selected,
+        "count": selected.len(),
+        "last_seq": last_seq,
+        "truncated": truncated,
+    }))
+}
+
 fn execute_native_read_tool(
     project: &ProjectState,
     name: &str,
@@ -2446,6 +2782,9 @@ fn execute_native_read_tool(
 ) -> Option<Value> {
     let empty_map = Map::new();
     let args = arguments.as_object().unwrap_or(&empty_map);
+    if name == "journal_query" {
+        return execute_native_journal_query(project, args, has_upstream);
+    }
     project.ensure_fresh_index();
     let guard = match project.index.read() {
         Ok(g) => g,
@@ -2646,6 +2985,141 @@ fn system_rpc_raw_structured(id: &Value, structured_json: &str) -> Response {
         .into_response()
 }
 
+fn jsonrpc_cached_result_response(id: &Value, cached_result: &str) -> Response {
+    let id_bytes = serde_json::to_vec(id).unwrap_or_else(|_| b"null".to_vec());
+    let mut out = Vec::with_capacity(cached_result.len() + id_bytes.len() + 48);
+    out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    out.extend_from_slice(&id_bytes);
+    out.extend_from_slice(b",\"result\":");
+    out.extend_from_slice(cached_result.as_bytes());
+    out.extend_from_slice(b"}");
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        out,
+    )
+        .into_response()
+}
+
+fn write_canonical_json(val: &Value, out: &mut String) {
+    match val {
+        Value::Object(map) => {
+            out.push('{');
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_unstable();
+            for (idx, k) in keys.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                if let Ok(ks) = serde_json::to_string(k) {
+                    out.push_str(&ks);
+                }
+                out.push(':');
+                write_canonical_json(&map[k], out);
+            }
+            out.push('}');
+        }
+        Value::Array(arr) => {
+            out.push('[');
+            for (idx, item) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        _ => {
+            if let Ok(s) = serde_json::to_string(val) {
+                out.push_str(&s);
+            }
+        }
+    }
+}
+
+fn read_proxy_cache_ttl(tool_name: &str) -> Option<Duration> {
+    match tool_name {
+        "pipeline_status" | "breakpoints_list" | "kpi_values" | "gate_status" => {
+            Some(Duration::from_secs(2))
+        }
+        "get_methodology" => Some(Duration::from_secs(30)),
+        _ => None,
+    }
+}
+
+fn is_known_read_only_proxy_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "read_element"
+            | "list_aspect"
+            | "list_all_elements"
+            | "element_attributes"
+            | "search_elements"
+            | "get_project_info"
+            | "journal_query"
+            | "pipeline_status"
+            | "breakpoints_list"
+            | "kpi_values"
+            | "gate_status"
+            | "get_methodology"
+            | "list_questions"
+            | "get_question"
+            | "search_module_library"
+            | "propose_start_methodology"
+            | "find_related"
+            | "run_metrics"
+            | "coverage_divergence"
+            | "stale_code_paths"
+            | "code_bindings"
+            | "impact_report"
+            | "duplication_report"
+            | "git_history"
+            | "git_diff"
+            | "git_branches"
+            | "get_file_tree"
+            | "verify_traceability"
+            | "verify_implements"
+            | "generate_diagram"
+            | "list_diagram_types"
+            | "analyze_image"
+            | "is_run_active"
+            | "duty_summary_get"
+            | "tool_usage"
+            | "usage_sums_get"
+            | "read_operator_kpis"
+            | "projection_get"
+            | "list_hosts"
+            | "registry_get"
+            | "agent_health"
+            | "changeset_get"
+            | "element_at"
+            | "element_versions"
+            | "check_version_chain"
+            | "tree"
+            | "load_card"
+            | "element_view"
+            | "element_events"
+            | "runtime_summary"
+            | "inbox"
+            | "suggest_related_sources"
+            | "prerequisites_get"
+            | "delivery_board"
+            | "query_runtime"
+            | "summarize_runtime"
+            | "query_slowest_operations"
+            | "query_overlap"
+            | "trace_run"
+            | "run_transcript_get"
+            | "get_trace"
+            | "list_trace"
+            | "get_view_layout"
+            | "profile_list"
+            | "profile_get"
+            | "profile_summary"
+            | "run_validate"
+    )
+}
+
 async fn mcp_handler(
     State(server): State<Arc<ServerState>>,
     headers: HeaderMap,
@@ -2662,19 +3136,7 @@ async fn mcp_handler(
         if let Some((ts, ref cached_result)) = *guard
             && ts.elapsed() < TOOLS_LIST_CACHE_TTL
         {
-            let id_bytes = serde_json::to_vec(&id).unwrap_or_else(|_| b"null".to_vec());
-            let mut out = Vec::with_capacity(cached_result.len() + id_bytes.len() + 48);
-            out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
-            out.extend_from_slice(&id_bytes);
-            out.extend_from_slice(b",\"result\":");
-            out.extend_from_slice(cached_result.as_bytes());
-            out.extend_from_slice(b"}");
-            return (
-                StatusCode::OK,
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
-                out,
-            )
-                .into_response();
+            return jsonrpc_cached_result_response(&id, cached_result);
         }
         let resp =
             proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body)).await;
@@ -2709,6 +3171,71 @@ async fn mcp_handler(
         && !is_native_system_tool_call(val)
         && server.upstream_url().is_some()
     {
+        if val.get("method").and_then(Value::as_str) == Some("tools/call") {
+            let params = val.get("params");
+            let tool_name = params
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(ttl) = read_proxy_cache_ttl(tool_name) {
+                let id = val.get("id").cloned().unwrap_or(Value::Null);
+                let empty_args = Value::Object(Map::new());
+                let args_val = params.and_then(|p| p.get("arguments")).unwrap_or(&empty_args);
+                let mut cache_key = String::with_capacity(tool_name.len() + 64);
+                cache_key.push_str(tool_name);
+                cache_key.push(':');
+                write_canonical_json(args_val, &mut cache_key);
+                {
+                    let guard = server.read_proxy_cache.lock().await;
+                    if let Some((ts, entry_ttl, cached_result)) = guard.get(&cache_key)
+                        && ts.elapsed() < *entry_ttl
+                    {
+                        return jsonrpc_cached_result_response(&id, cached_result);
+                    }
+                }
+                let resp =
+                    proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body))
+                        .await;
+                let status = resp.status();
+                let resp_headers = resp.headers().clone();
+                if status == StatusCode::OK
+                    && let Ok(collected) = resp.into_body().collect().await
+                {
+                    let bytes = collected.to_bytes();
+                    if let Ok(rpc) = serde_json::from_slice::<Value>(&bytes)
+                        && rpc.get("error").is_none()
+                        && let Some(result_val) = rpc.get("result")
+                        && result_val.get("isError").and_then(Value::as_bool) != Some(true)
+                        && let Ok(result_json) = serde_json::to_string(result_val)
+                    {
+                        let mut guard = server.read_proxy_cache.lock().await;
+                        if guard.len() >= 256 {
+                            guard.retain(|_, (ts, entry_ttl, _)| ts.elapsed() < *entry_ttl);
+                        }
+                        guard.insert(cache_key, (Instant::now(), ttl, result_json));
+                    }
+                    let mut out = Response::new(Body::from(bytes));
+                    *out.status_mut() = status;
+                    *out.headers_mut() = resp_headers;
+                    return out;
+                }
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "status": "error",
+                        "error": "upstream_read_proxy_failed",
+                    })),
+                )
+                    .into_response();
+            }
+            let mutating = !is_known_read_only_proxy_tool(tool_name);
+            let resp =
+                proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body)).await;
+            if mutating {
+                server.invalidate_read_proxy_cache().await;
+            }
+            return resp;
+        }
         return proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body)).await;
     }
 
@@ -2935,6 +3462,7 @@ async fn mcp_handler(
                 return system_rpc_response(&id, is_error, &resp);
             }
 
+            let srv_for_inval = server.clone();
             let reply_value = match command {
                 "projection_fold" => {
                     let res = tokio::task::spawn_blocking(move || {
@@ -3067,6 +3595,9 @@ async fn mcp_handler(
             };
 
             let is_error = reply_value.get("status").and_then(Value::as_str) != Some("ok");
+            if !is_error && matches!(command, "append_operations" | "append_journal") {
+                srv_for_inval.invalidate_read_proxy_cache().await;
+            }
             system_rpc_response(&id, is_error, &reply_value)
         }
         other => (
@@ -4085,6 +4616,373 @@ mod tests {
         );
         // None of list_all_elements summary, get_project_info, op_summarize, subject_sequences, append_journal hit upstream.
         assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        se_task.abort();
+        up_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn native_journal_query_fast_path() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = temp_project("native-journal-query");
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = upstream_calls.clone();
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move || {
+                let c = calls_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": {"isError": false, "content": []}}))
+                }
+            }),
+        );
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream_app).await;
+        });
+
+        let server = Arc::new(ServerState::new_with_upstream(
+            Some(root.clone()),
+            Some(format!("http://{up_addr}")),
+        ));
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(server)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let rpc_post = |body_val: Value| {
+            let cli = client.clone();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body_val.to_string()))
+                    .unwrap();
+                let r = cli.request(req).await.unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let b = r.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&b).unwrap()
+            }
+        };
+
+        // 1. Missing journal/ returns empty result cleanly without upstream.
+        let empty = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "journal_query", "arguments": {}}
+        }))
+        .await;
+        assert_eq!(empty["result"]["isError"], false);
+        let empty_val: Value =
+            serde_json::from_str(empty["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(empty_val["count"], 0);
+        assert_eq!(empty_val["last_seq"], 0);
+        assert_eq!(empty_val["truncated"], false);
+
+        // 2. Invalid kind returns error natively.
+        let bad_kind = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {"kinds": ["BadKind"]}
+            }
+        }))
+        .await;
+        assert_eq!(bad_kind["result"]["isError"], true);
+
+        // 3. Append events and verify desc/asc order, limit/truncated, summary clipping, and elements filter.
+        let long_msg = "x".repeat(350);
+        for (idx, (kind, els, payload)) in [
+            ("loop/heartbeat", json!(["COM-1"]), json!({"pid": 111, "bulk": {"nested": true}})),
+            ("agent/task", json!(["COM-2"]), json!({"task_id": "COM-2", "message": long_msg, "failed_ac": ["AC-1"], "prompt": "secret prompt"})),
+            ("agent/task", json!(["COM-3"]), json!({"task_id": "COM-3", "status": "done"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = rpc_post(json!({
+                "jsonrpc": "2.0",
+                "id": 10 + idx,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": "append_journal",
+                        "project_path": root.to_string_lossy(),
+                        "args": {
+                            "ts": format!("2026-12-18T10:00:0{idx}Z"),
+                            "kind": kind,
+                            "elements": els,
+                            "payload": payload,
+                        }
+                    }
+                }
+            }))
+            .await;
+            assert_eq!(res["result"]["isError"], false);
+        }
+
+        let desc_res = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {"limit": 2, "order": "desc", "fields": "summary"}
+            }
+        }))
+        .await;
+        let desc_val: Value =
+            serde_json::from_str(desc_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(desc_val["count"], 2);
+        assert_eq!(desc_val["truncated"], true);
+        assert_eq!(desc_val["last_seq"], 3);
+        assert_eq!(desc_val["events"][0]["seq"], 3);
+        assert_eq!(desc_val["events"][1]["seq"], 2);
+        assert_eq!(
+            desc_val["events"][1]["payload"]["message"].as_str().unwrap().len(),
+            300
+        );
+        assert_eq!(desc_val["events"][1]["payload"]["failed_ac"], json!(["AC-1"]));
+        assert!(desc_val["events"][1]["payload"].get("prompt").is_none());
+
+        let elem_res = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {"elements": ["COM-1", "COM-3"], "order": "asc"}
+            }
+        }))
+        .await;
+        let elem_val: Value =
+            serde_json::from_str(elem_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(elem_val["count"], 2);
+        assert_eq!(elem_val["events"][0]["seq"], 1);
+        assert_eq!(elem_val["events"][1]["seq"], 3);
+        assert_eq!(elem_val["events"][0]["payload"]["bulk"]["nested"], true);
+
+        // 4. Append 12 more events (total 15) to verify `tail` pagination does not truncate to oldest slice.
+        for idx in 3..15 {
+            let res = rpc_post(json!({
+                "jsonrpc": "2.0",
+                "id": 30 + idx,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": "append_journal",
+                        "project_path": root.to_string_lossy(),
+                        "args": {
+                            "ts": format!("2026-12-18T10:01:{idx:02}Z"),
+                            "kind": "agent/task",
+                            "elements": ["COM-4"],
+                            "payload": {"task_id": format!("TASK-{idx}"), "status": "done"}
+                        }
+                    }
+                }
+            }))
+            .await;
+            assert_eq!(res["result"]["isError"], false);
+        }
+        let tail_mcp = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {"limit": 3, "order": "desc", "fields": "summary"}
+            }
+        }))
+        .await;
+        let tail_val: Value =
+            serde_json::from_str(tail_mcp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tail_val["last_seq"], 15);
+        assert_eq!(tail_val["truncated"], true);
+        let tail_seqs: Vec<i64> = tail_val["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(tail_seqs, vec![15, 14, 13]);
+
+        let sys_tail = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "journal_query",
+                    "project_path": root.to_string_lossy(),
+                    "args": {"tail": 3}
+                }
+            }
+        }))
+        .await;
+        let sys_seqs: Vec<i64> = sys_tail["result"]["structuredContent"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(sys_seqs, vec![13, 14, 15]);
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 0);
+
+        se_task.abort();
+        up_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn read_proxy_cache_caches_polls_and_invalidates_on_write() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = temp_project("read-proxy-cache");
+        let upstream_calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = upstream_calls.clone();
+        let upstream_app = Router::new().route(
+            "/mcp",
+            post(move |_headers: HeaderMap, body: Bytes| {
+                let c = calls_ref.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    let req: Value = serde_json::from_slice(&body).unwrap();
+                    let id = req["id"].clone();
+                    let tool = req["params"]["name"].as_str().unwrap_or("");
+                    if tool == "gate_status" {
+                        return Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"isError": true, "content": [{"type": "text", "text": "err"}]}
+                        }));
+                    }
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"isError": false, "content": [{"type": "text", "text": format!("{tool}:{n}")}]}
+                    }))
+                }
+            }),
+        );
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(up_listener, upstream_app).await;
+        });
+
+        let server = Arc::new(ServerState::new_with_upstream(
+            Some(root.clone()),
+            Some(format!("http://{up_addr}")),
+        ));
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(server)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let rpc_post = |body_val: Value| {
+            let cli = client.clone();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body_val.to_string()))
+                    .unwrap();
+                let r = cli.request(req).await.unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let b = r.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&b).unwrap()
+            }
+        };
+
+        // 1. Two pipeline_status calls hit upstream once; second returns new id.
+        let p1 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "pipeline_status", "arguments": {"project_path": "/tmp/p", "a": 1}}
+        }))
+        .await;
+        assert_eq!(p1["result"]["content"][0]["text"], "pipeline_status:1");
+        let p2 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "pipeline_status", "arguments": {"a": 1, "project_path": "/tmp/p"}}
+        }))
+        .await;
+        assert_eq!(p2["id"], 2);
+        assert_eq!(p2["result"]["content"][0]["text"], "pipeline_status:1");
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Known non-cached read-only tool passes through without invalidating cache.
+        let ro = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "projection_get", "arguments": {}}
+        }))
+        .await;
+        assert_eq!(ro["result"]["content"][0]["text"], "projection_get:2");
+        let p3 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "pipeline_status", "arguments": {"project_path": "/tmp/p", "a": 1}}
+        }))
+        .await;
+        assert_eq!(p3["result"]["content"][0]["text"], "pipeline_status:1");
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 2);
+
+        // 3. Error responses are not cached.
+        let _ = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "gate_status", "arguments": {}}
+        }))
+        .await;
+        let _ = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "gate_status", "arguments": {}}
+        }))
+        .await;
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 4);
+
+        // 4. Write tool call clears cache; subsequent pipeline_status hits upstream.
+        let _ = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "write_element", "arguments": {}}
+        }))
+        .await;
+        let p4 = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {"name": "pipeline_status", "arguments": {"project_path": "/tmp/p", "a": 1}}
+        }))
+        .await;
+        assert_eq!(p4["result"]["content"][0]["text"], "pipeline_status:6");
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), 6);
 
         se_task.abort();
         up_task.abort();
