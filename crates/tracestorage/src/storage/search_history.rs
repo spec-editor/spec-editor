@@ -53,6 +53,7 @@ impl Store {
     ) -> Result<Report> {
         let source =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        super::configure_wal_safety(&source)?;
         let mut report: Report = self
             .conn
             .cached_query_row(

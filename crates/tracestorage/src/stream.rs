@@ -270,12 +270,11 @@ impl JournalIndex {
                 .conn
                 .pragma_update(None, "cache_size", -12288)
                 .map_err(|e| e.to_string())?;
-            // Bound mapped address space to the early journal region. Release
-            // the mapping with the snapshot, before pooling the connection.
-            // Unsupported platforms retain SQLite's ordinary read fallback.
+            // Keep mmap disabled: concurrent WAL checkpoints/truncations across
+            // processes trigger SIGBUS in SQLite getPageMMap on Linux and macOS.
             store
                 .conn
-                .execute_batch("PRAGMA mmap_size=268435456")
+                .execute_batch("PRAGMA mmap_size=0")
                 .map_err(|e| e.to_string())?;
         }
         store

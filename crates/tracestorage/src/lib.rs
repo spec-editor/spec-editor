@@ -114,6 +114,7 @@ fn connection(path: &Path) -> Result<Option<Connection>> {
     .map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_secs(2))
         .map_err(|e| e.to_string())?;
+    storage::configure_wal_safety(&conn)?;
     Ok(Some(conn))
 }
 pub fn hot_window_since() -> String {

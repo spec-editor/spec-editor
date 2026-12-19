@@ -167,8 +167,26 @@ pub struct Store {
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+/// Resolve the project's runtime directory under `.spec-editor/runtime`,
+/// falling back to legacy top-level `<root>/runtime` when `.spec-editor/runtime`
+/// does not yet exist and `<root>/runtime` is an existing directory.
+///
+/// @implements COM-3155
+/// @implements COM-3155.resolve_native_runtime_dir
+pub fn resolve_native_runtime_dir(root: &Path) -> PathBuf {
+    let consolidated = root.join(".spec-editor").join("runtime");
+    let legacy = root.join("runtime");
+    if !consolidated.exists() && legacy.is_dir() {
+        return legacy;
+    }
+    consolidated
+}
+/// @implements COM-3155
+/// @implements COM-3155.resolve_native_runtime_dir
 pub fn path(root: &Path) -> PathBuf {
-    root.join("runtime/tracestorage/events.sqlite")
+    resolve_native_runtime_dir(root)
+        .join("tracestorage")
+        .join("events.sqlite")
 }
 pub fn level(s: &str) -> i64 {
     match s.to_ascii_lowercase().as_str() {
@@ -184,9 +202,32 @@ pub fn epoch(ts: &str) -> i64 {
         .map(|v| v.timestamp_millis())
         .unwrap_or(0)
 }
+/// Pin WAL/SHM persistence and disable SQLite data mmap to avoid SIGBUS on external or cross-connection closes.
+pub(crate) fn configure_wal_safety(conn: &Connection) -> Result<()> {
+    let mut persist: std::ffi::c_int = 1;
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            &mut persist as *mut std::ffi::c_int as *mut std::ffi::c_void,
+        )
+    };
+    if rc != rusqlite::ffi::SQLITE_OK && rc != rusqlite::ffi::SQLITE_NOTFOUND {
+        return Err(format!("sqlite3_file_control(SQLITE_FCNTL_PERSIST_WAL) failed: {rc}"));
+    }
+    conn.execute_batch("PRAGMA mmap_size=0;").map_err(err)?;
+    Ok(())
+}
+
 impl Store {
     pub fn create(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root.join("runtime/tracestorage/blobs")).map_err(err)?;
+        std::fs::create_dir_all(
+            resolve_native_runtime_dir(root)
+                .join("tracestorage")
+                .join("blobs"),
+        )
+        .map_err(err)?;
         let fresh = !path(root).exists();
         let conn = Connection::open(path(root)).map_err(err)?;
         conn.set_prepared_statement_cache_capacity(64);
@@ -203,6 +244,7 @@ impl Store {
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA wal_autocheckpoint=10000;",
         )
         .map_err(err)?;
+        configure_wal_safety(&conn)?;
         let old_import_index: Option<String> = conn
             .cached_query_row(
                 "SELECT sql FROM sqlite_master WHERE name='imported_row'",
@@ -318,6 +360,7 @@ impl Store {
             "PRAGMA foreign_keys=ON;PRAGMA synchronous=NORMAL;PRAGMA wal_autocheckpoint=10000;",
         )
         .map_err(err)?;
+        configure_wal_safety(&conn)?;
         let salt = conn
             .cached_query_row("SELECT value FROM store_meta WHERE key='salt'", [], |r| {
                 r.get(0)
@@ -355,6 +398,7 @@ impl Store {
         .map_err(err)?;
         c.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(err)?;
+        configure_wal_safety(&c)?;
         Ok(c)
     }
     /// Independent read-only scan connection. No initialization or migration writes.
@@ -966,6 +1010,126 @@ mod tests {
         );
         assert_eq!(s.redacted, 2);
         drop(s);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn resolve_native_runtime_dir_prefers_consolidated_with_legacy_fallback() {
+        let base = std::env::temp_dir().join(format!(
+            "trace-runtime-dir-{}-{}",
+            std::process::id(),
+            crate::next_generation()
+        ));
+        let fresh = base.join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        assert_eq!(
+            resolve_native_runtime_dir(&fresh),
+            fresh.join(".spec-editor").join("runtime")
+        );
+        assert_eq!(
+            path(&fresh),
+            fresh
+                .join(".spec-editor")
+                .join("runtime")
+                .join("tracestorage")
+                .join("events.sqlite")
+        );
+
+        let legacy = base.join("legacy");
+        std::fs::create_dir_all(legacy.join("runtime")).unwrap();
+        assert_eq!(resolve_native_runtime_dir(&legacy), legacy.join("runtime"));
+        assert_eq!(
+            path(&legacy),
+            legacy
+                .join("runtime")
+                .join("tracestorage")
+                .join("events.sqlite")
+        );
+
+        let both = base.join("both");
+        std::fs::create_dir_all(both.join("runtime")).unwrap();
+        std::fs::create_dir_all(both.join(".spec-editor").join("runtime")).unwrap();
+        assert_eq!(
+            resolve_native_runtime_dir(&both),
+            both.join(".spec-editor").join("runtime")
+        );
+        assert_eq!(
+            path(&both),
+            both.join(".spec-editor")
+                .join("runtime")
+                .join("tracestorage")
+                .join("events.sqlite")
+        );
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn wal_safety_sets_persist_wal_and_disables_mmap() {
+        let root = std::env::temp_dir().join(format!(
+            "trace-wal-safety-{}-{}",
+            std::process::id(),
+            crate::next_generation()
+        ));
+        let store = Store::create(&root).unwrap();
+        store.finish_migration().unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "mmap_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(store);
+
+        let opened = Store::open(&root).unwrap();
+        assert_eq!(
+            opened
+                .conn
+                .pragma_query_value(None, "mmap_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let mut persist: std::ffi::c_int = -1;
+        let rc = unsafe {
+            rusqlite::ffi::sqlite3_file_control(
+                opened.conn.handle(),
+                c"main".as_ptr(),
+                rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+                &mut persist as *mut std::ffi::c_int as *mut std::ffi::c_void,
+            )
+        };
+        assert_eq!(rc, rusqlite::ffi::SQLITE_OK);
+        assert_eq!(persist, 1);
+
+        let ro = Store::readonly(&root).unwrap();
+        assert_eq!(
+            ro.pragma_query_value(None, "mmap_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let mut ro_persist: std::ffi::c_int = -1;
+        let ro_rc = unsafe {
+            rusqlite::ffi::sqlite3_file_control(
+                ro.handle(),
+                c"main".as_ptr(),
+                rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+                &mut ro_persist as *mut std::ffi::c_int as *mut std::ffi::c_void,
+            )
+        };
+        assert_eq!(ro_rc, rusqlite::ffi::SQLITE_OK);
+        assert_eq!(ro_persist, 1);
+
+        // Keep -wal and -shm on disk across last connection close.
+        opened
+            .conn
+            .execute_batch("CREATE TABLE IF NOT EXISTS _t(x); INSERT INTO _t VALUES(1);")
+            .unwrap();
+        drop(ro);
+        drop(opened);
+        let wal = path(&root).with_file_name("events.sqlite-wal");
+        let shm = path(&root).with_file_name("events.sqlite-shm");
+        assert!(wal.is_file());
+        assert!(shm.is_file());
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -11,7 +11,10 @@ from datetime import UTC
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from src.tracing import implements
+from src.config.project_runtime_paths import DOT_SPEC_EDITOR_DIR, project_runtime_dir
+from src.tracing import implements, implements_module
+
+implements_module("COM-3153")
 
 _NAMES = frozenset(
     {"events.db", "op_events.db", "journal_archive.db", "events_archive.db"}
@@ -24,8 +27,9 @@ class LegacyDatabaseReadError(RuntimeError):
     """An obsolete database was accessed after native migration started."""
 
 
+@implements("COM-3153")
 def migrated(project):
-    return (Path(project) / "runtime/tracestorage/events.sqlite").exists()
+    return (project_runtime_dir(project) / "tracestorage" / "events.sqlite").exists()
 
 
 def _module():
@@ -63,7 +67,11 @@ def check(value, module=None):
         or path.parent.name != "runtime"
     ):
         return
-    root = path.parent.parent
+    root = (
+        path.parent.parent.parent
+        if path.parent.parent.name == DOT_SPEC_EDITOR_DIR
+        else path.parent.parent
+    )
     if not migrated(root):
         return
     module = module or _module()
@@ -225,7 +233,8 @@ def copy_store(project, dest):
     project, dest = Path(project), Path(dest)
     for suffix in ("", "-wal", "-shm"):
         (dest / "runtime" / f"op_events.db{suffix}").unlink(missing_ok=True)
-    if migrated(project):
+    is_migrated = migrated(project)
+    if is_migrated:
         relative = Path("runtime/tracestorage/events.sqlite")
     else:
         relative = Path("runtime/events.db")
@@ -249,9 +258,9 @@ def copy_store(project, dest):
             with closing(sqlite3.connect(source_uri, uri=True)) as source:
                 with closing(sqlite3.connect(target)) as destination:
                     source.backup(destination)
-        if _has_op_objects(live):
+        if not is_migrated and _has_op_objects(live):
             _strip_op_objects(target)
-    if migrated(project):
+    if is_migrated:
         for relative in (Path("runtime/tracestorage/blobs"),):
             source = project / relative
             if source.is_dir():
@@ -259,4 +268,15 @@ def copy_store(project, dest):
                 dest_blobs.parent.mkdir(parents=True, exist_ok=True)
                 if not _cow_clone_dir(source, dest_blobs):
                     shutil.copytree(source, dest_blobs, dirs_exist_ok=True)
+        proj_cache = project / "runtime" / "projections_cache.db"
+        if proj_cache.is_file():
+            dest_cache = dest / "runtime" / "projections_cache.db"
+            dest_cache.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{dest_cache}{suffix}").unlink(missing_ok=True)
+            with closing(
+                sqlite3.connect(proj_cache.resolve().as_uri() + "?mode=ro", uri=True)
+            ) as source:
+                with closing(sqlite3.connect(dest_cache)) as destination:
+                    source.backup(destination)
     return target
