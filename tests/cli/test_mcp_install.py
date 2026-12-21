@@ -1029,7 +1029,9 @@ def test_mcp_install_remove_subprocess_clean_exit(env):
     assert proc.stderr == "", proc.stderr
     assert "codex: removed" in proc.stdout, proc.stdout
 
-    op_db = env / "runtime" / "op_events.db"
+    from src.config.project_runtime_paths import project_runtime_dir
+
+    op_db = project_runtime_dir(env) / "op_events.db"
     assert op_db.is_file(), "expected op_events.db to be created by CLI tracing"
     with sqlite3.connect(op_db) as conn:
         rows = conn.execute(

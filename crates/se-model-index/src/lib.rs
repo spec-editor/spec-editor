@@ -1167,10 +1167,7 @@ fn scan_comment_body(comment: &str, base_line: usize, out: &mut Vec<(String, usi
             cursor += 1;
         }
         let line = base_line + bytes[..tag_start].iter().filter(|&&b| b == b'\n').count();
-        loop {
-            let Some(len) = match_element_id(bytes, cursor) else {
-                break;
-            };
+        while let Some(len) = match_element_id(bytes, cursor) {
             let id = &comment[cursor..cursor + len];
             if !id.starts_with("SRC-") {
                 out.push((id.to_owned(), line, "comment".to_owned()));
@@ -1443,14 +1440,13 @@ fn extract_phase1_def(line: &str) -> Option<(usize, String)> {
         }
         let r = r.trim_start_matches(['&', '*']);
         let mut last_ident = None;
-        while let Some((name, after)) = take_ident(r) {
+        if let Some((name, after)) = take_ident(r) {
             last_ident = Some(name.to_owned());
-            if let Some(tail) = after.strip_prefix("::") {
-                if let Some((next, _)) = take_ident(tail) {
-                    last_ident = Some(next.to_owned());
-                }
+            if let Some(tail) = after.strip_prefix("::")
+                && let Some((next, _)) = take_ident(tail)
+            {
+                last_ident = Some(next.to_owned());
             }
-            break;
         }
         return last_ident.map(|name| (indent, name));
     }
@@ -1475,10 +1471,9 @@ fn extract_phase1_def(line: &str) -> Option<(usize, String)> {
     ] {
         if let Some(rest) = s.strip_prefix(kw)
             && rest.starts_with(|c: char| c.is_ascii_whitespace())
+            && let Some((name, _)) = take_ident(rest.trim_start())
         {
-            if let Some((name, _)) = take_ident(rest.trim_start()) {
-                return Some((indent, name.to_owned()));
-            }
+            return Some((indent, name.to_owned()));
         }
     }
 

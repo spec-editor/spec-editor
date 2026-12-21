@@ -165,8 +165,8 @@ def test_new_project_from_zero_ui_command_free_port(installation, tmp_path):
     with _socket() as occupied:
         occupied.listen()
         for _ in range(2):
-            runtime = project / "runtime"
-            runtime.mkdir(exist_ok=True)
+            runtime = project / ".spec-editor" / "runtime"
+            runtime.mkdir(parents=True, exist_ok=True)
             (runtime / "mcp-http.json").write_text(
                 json.dumps({"port": occupied.getsockname()[1]})
             )
@@ -208,9 +208,7 @@ def test_new_project_from_zero_ui_command_free_port(installation, tmp_path):
                         _get(f"http://127.0.0.1:{ui_port}/capabilities")
                     )
                     assert capabilities["project"]["path"] == str(project)
-                    record = json.loads(
-                        (project / "runtime" / "mcp-http.json").read_text()
-                    )
+                    record = json.loads((runtime / "mcp-http.json").read_text())
                     assert record["port"] != occupied.getsockname()[1]
                     request = urllib.request.Request(
                         f"http://127.0.0.1:{ui_port}/api/mcp",
