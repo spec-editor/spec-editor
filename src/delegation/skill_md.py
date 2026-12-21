@@ -162,6 +162,12 @@ class Skill(BaseModel):
     #: Phrases that make this skill relevant to a task; carried into the
     #: level-2 disclosure list alongside the other metadata (COM-051).
     triggers: list[str] = Field(default_factory=list)
+    #: Human-curated protection guard: pinned skills are never overwritten or
+    #: archived (COM-3169).
+    pinned: bool = False
+    #: Recoverable archive flag: archived skills stay on disk for restoration
+    #: (COM-3169).
+    archived: bool = False
 
 
 def parse_skill_md(text: str) -> Skill:
@@ -181,6 +187,8 @@ def parse_skill_md(text: str) -> Skill:
         name=front["name"],
         description=_resolve_skill_text(front["name"], front.get("description", "")),
         triggers=list(front.get("triggers") or []),
+        pinned=bool(front.get("pinned", False)),
+        archived=bool(front.get("archived", False)),
         tools=list(metadata.get("tools") or []),
         requiresOwnerConfirmation=bool(
             metadata.get("requires_owner_confirmation", False)
@@ -257,5 +265,9 @@ def render_skill_md(skill: Skill) -> str:
             "requires_owner_confirmation": skill.requires_owner_confirmation,
         },
     }
+    if skill.pinned:
+        front_matter["pinned"] = True
+    if skill.archived:
+        front_matter["archived"] = True
     post = frontmatter.Post(content=skill.prompt.strip("\n") + "\n", **front_matter)
     return frontmatter.dumps(post) + "\n"

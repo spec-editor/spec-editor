@@ -408,7 +408,16 @@ def test_source_import_openspec_cli_json_and_dry_run(tmp_path, monkeypatch):
 
     dry_text = runner.invoke(
         cli,
-        ["source", "import", "-p", p, "--format", "openspec", str(openspec_dir), "--dry-run"],
+        [
+            "source",
+            "import",
+            "-p",
+            p,
+            "--format",
+            "openspec",
+            str(openspec_dir),
+            "--dry-run",
+        ],
     )
     assert dry_text.exit_code == 0, dry_text.output
     assert "Dry run" in dry_text.output

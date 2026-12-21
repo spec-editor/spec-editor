@@ -117,11 +117,13 @@ class RequirementsModule(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _check_unique_entries(self) -> "RequirementsModule":
+    def _check_unique_entries(self) -> RequirementsModule:
         elem_ids = [el.id for el in self.elements]
         dup_ids = sorted({eid for eid in elem_ids if elem_ids.count(eid) > 1})
         if dup_ids:
-            raise ValueError(f"Duplicate element id(s) in module '{self.id}': {dup_ids}")
+            raise ValueError(
+                f"Duplicate element id(s) in module '{self.id}': {dup_ids}"
+            )
 
         code_paths = [ref.path for ref in self.reference_code]
         dup_paths = sorted({p for p in code_paths if code_paths.count(p) > 1})
@@ -276,8 +278,10 @@ def load_requirements_module(
             f"Requirements module manifest must be a YAML mapping: {manifest_path}"
         )
 
-    if "version" in data and data["version"] is not None and not isinstance(
-        data["version"], str
+    if (
+        "version" in data
+        and data["version"] is not None
+        and not isinstance(data["version"], str)
     ):
         data = dict(data)
         data["version"] = str(data["version"])

@@ -852,12 +852,8 @@ def agents_start(
             return None
         _finish(_call("worker_start", path, role=role))
         return None
-    control_backend = (
-        None if (backend and backend.lower() == "se-loop") else backend
-    )
-    loop_backend = (
-        None if (backend and backend.lower() == "se-server") else backend
-    )
+    control_backend = None if (backend and backend.lower() == "se-loop") else backend
+    loop_backend = None if (backend and backend.lower() == "se-server") else backend
     if blocked:
         from src.agents.registry import AgentRegistry
 

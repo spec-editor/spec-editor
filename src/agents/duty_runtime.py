@@ -31,6 +31,7 @@ implements_module(
     "COM-3034",
     "COM-3036",
     "COM-3037",
+    "COM-3167",
 )
 
 
@@ -44,6 +45,7 @@ TRIGGER_EVENTS = frozenset(
         "loop/stopped",
         "delivery/blue-revision-promoted",
         "dispatch/skipped",
+        "kpi/deviation",
     }
 )
 APPLY_MIN_AGREEMENT = 0.9
@@ -71,6 +73,7 @@ ACTION_CLASSES = (
             "terminate-plan",
             "human-answer-retry",
             "restart-loop",
+            "restore-dead-role",
             "kill-orphans",
             "disk-reclaim",
             "stop-stale-stand-loops",
@@ -79,6 +82,7 @@ ACTION_CLASSES = (
             "gate-advisory",
             "accept_minor_at_round_limit",
             "acknowledge_notice",
+            "duty_limit_pause",
             "acceptance_failure",
             "failed_plan_no_remedy",
             "promotion_remedy",
@@ -92,6 +96,8 @@ RESTART_HELD_S = 300
 RESTART_HEARTBEAT_S = 300
 STALE_STAND_LOOP_S = 600
 REFUSED_CHECKS_HOLD = 2
+LEARNING_DORMANCY_MIN_TASKS = 20
+LEARNING_DORMANCY_WINDOW_S = 86400
 
 Emit = Callable[[str, dict[str, Any]], None]
 
@@ -153,6 +159,31 @@ def report_loop_down_incident(
         },
     )
     return True
+
+
+@implements("COM-3167")
+def check_learning_dormancy(proj: dict[str, Any], emit: Emit) -> dict[str, Any] | None:
+    """Detect when learning is enabled and >= 20 coding/tester tasks complete in 24h
+    with 0 learning/rule-injected events; emit a duty/finding when dormant."""
+    learning = proj.get("learning")
+    if not isinstance(learning, dict) or not learning.get("enabled"):
+        return None
+    completed_tasks = int(learning.get("completed_coding_tester_tasks_24h", 0) or 0)
+    rule_injections = int(learning.get("rule_injections_24h", 0) or 0)
+    if completed_tasks < LEARNING_DORMANCY_MIN_TASKS or rule_injections > 0:
+        return None
+    finding = {
+        "check": "learning-dormancy",
+        "subject": "learning",
+        "evidence": {
+            "completed_coding_tester_tasks_24h": completed_tasks,
+            "rule_injections_24h": rule_injections,
+            "window_hours": 24,
+            "threshold": LEARNING_DORMANCY_MIN_TASKS,
+        },
+    }
+    emit("duty/finding", finding)
+    return finding
 
 
 @implements("COM-1678")
@@ -217,6 +248,10 @@ def detect_duty_findings(proj: dict[str, Any], emit: Emit) -> list[dict[str, Any
         found("spend-above-limit", "cost", cost)
     for role in proj.get("default_provider_roles", []):
         found("default-provider-fallback", role, {"role": role})
+    # (7) learning loop dormancy
+    dormancy = check_learning_dormancy(proj, emit)
+    if dormancy is not None:
+        out.append(dormancy)
     return out
 
 
@@ -347,6 +382,20 @@ def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
             and bool(state.get("current_build"))
             and state.get("stale_drain_file") is True
         )
+    if cls == "restore-dead-role":
+        return (
+            state.get("running") is False
+            and state.get("operator_stopped") is False
+            and not state.get("provider_pause")
+            and state.get("pool_usable") is True
+            and (
+                bool(state.get("open_dead_role_question"))
+                or (
+                    bool(state.get("has_prior_stop"))
+                    and int(state.get("waiting", 0) or 0) > 0
+                )
+            )
+        )
     if cls == "kill-orphans":
         return (
             state.get("age_seconds", 0) > ORPHAN_MIN_AGE_S
@@ -399,6 +448,12 @@ def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
             state.get("status") == "open"
             and state.get("audience") == "team"
             and state.get("decision") in {"replan", "park"}
+        )
+    if cls == "duty_limit_pause":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"replan", "park", "reset limit & retry"}
         )
     if cls == "failed_plan_no_remedy":
         return (
@@ -465,6 +520,14 @@ def has_task_or_plan_effect(after_state: Any) -> bool:
         return True
     queued = after_state.get("queued")
     return isinstance(queued, int) and queued > 0
+
+
+@implements("COM-2354")
+def normalize_no_effect_state(state: Any) -> Any:
+    """Drop volatile snapshot keys before storing or comparing no-effect state."""
+    if isinstance(state, dict):
+        return {k: v for k, v in state.items() if k != "fault_at"}
+    return state
 
 
 @implements(
@@ -573,6 +636,13 @@ def apply_duty_action(
         element_id or (b.get("element_id") if isinstance(b, dict) else None) or subject
     )
     element_key = f"{cls}|{target_element}"
+    b_norm = normalize_no_effect_state(b)
+    if (
+        no_effect is not None
+        and key in no_effect
+        and normalize_no_effect_state(no_effect[key]) == b_norm
+    ):
+        return "no-effect"
     if (
         element_limit is not None
         and element_counts is not None
@@ -604,8 +674,6 @@ def apply_duty_action(
                 f"reached (cause: {limit_cause}); what should be done?"
             )
         return "element-limit"
-    if no_effect is not None and key in no_effect and no_effect[key] == b:
-        return "no-effect"
     if (
         ceiling is not None
         and applied_counts is not None
@@ -662,7 +730,7 @@ def apply_duty_action(
     if effect_check is not None:
         if not had_effect:
             if no_effect is not None:
-                no_effect[key] = b
+                no_effect[key] = b_norm
             emit(
                 "duty/finding",
                 {
@@ -677,10 +745,21 @@ def apply_duty_action(
             )
             return "no-effect"
         if no_effect is not None:
+            if normalize_no_effect_state(a) == b_norm:
+                no_effect[key] = b_norm
+                emit(
+                    "duty/finding",
+                    {
+                        "check": "no-effect-action",
+                        "subject": subject,
+                        "evidence": {"class": cls, "action_id": action_id},
+                    },
+                )
+                return "no-effect"
             no_effect.pop(key, None)
     elif no_effect is not None:
-        if a == b:
-            no_effect[key] = b
+        if normalize_no_effect_state(a) == b_norm:
+            no_effect[key] = b_norm
             emit(
                 "duty/finding",
                 {

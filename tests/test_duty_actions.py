@@ -97,6 +97,11 @@ BOUNDS = {
         "audience": "team",
         "decision": "replan",
     },
+    "duty_limit_pause": {
+        "status": "open",
+        "audience": "team",
+        "decision": "replan",
+    },
     "replan-superseded-element": {
         "element_id": "COM-101",
         "superseded_plan": True,

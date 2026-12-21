@@ -42,6 +42,7 @@ from src.storage.models import (
     SelfViolatesRefusedError,
     StatusChangeActorMissingError,
     WriteResult,
+    coerce_iso_timestamp,
     content_fingerprint,
     element_to_summary,
     is_non_element_id,
@@ -247,13 +248,17 @@ def _fast_parse_file(
                             RelationshipEntry.model_construct(
                                 role=entry.get("role", rel_type),
                                 target=entry.get("target", ""),
-                                linked_at=entry.get("linked_at"),
+                                linked_at=coerce_iso_timestamp(entry.get("linked_at")),
                                 source_version=entry.get("source_version"),
                                 target_version=entry.get("target_version"),
                                 confirmed_by=entry.get("confirmed_by"),
-                                confirmed_at=entry.get("confirmed_at"),
+                                confirmed_at=coerce_iso_timestamp(
+                                    entry.get("confirmed_at")
+                                ),
                                 state=entry.get("state"),
-                                resolved_at=entry.get("resolved_at"),
+                                resolved_at=coerce_iso_timestamp(
+                                    entry.get("resolved_at")
+                                ),
                                 resolved_by=entry.get("resolved_by"),
                             )
                         )
@@ -3184,7 +3189,11 @@ class FilesystemStorage(StorageAdapter):
                 watched.pop(spath, None)
             return None
         self._stamps[spath] = stamp = (st.st_mtime_ns, st.st_size)
-        if watched is not None and path.name.endswith(".md") and not path.name.startswith("spec-"):
+        if (
+            watched is not None
+            and path.name.endswith(".md")
+            and not path.name.startswith("spec-")
+        ):
             watched[spath] = stamp
         return stamp
 

@@ -91,7 +91,7 @@ impl Drop for Ticket {
 }
 impl Ticket {
     pub(super) fn acquire(root: &Path, deadline: Instant) -> Result<Self> {
-        let dir = root.join("runtime/tracestorage/writer-queue");
+        let dir = super::resolve_native_runtime_dir(root).join("tracestorage/writer-queue");
         std::fs::create_dir_all(&dir).map_err(err)?;
         let mut gate = File::options()
             .read(true)

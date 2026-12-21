@@ -1,6 +1,3 @@
-[build]
-rustc-wrapper = "sccache"
-
 [env]
 # libsqlite3-sys enables this by default. SQLite's implementation then puts
 # every connection's page cache in one mutex-protected eviction group. Our

@@ -555,3 +555,74 @@ async def test_write_element_partial_status_keeps_other_fields(tmp_path: Path):
     assert after.attributes == before.attributes
     assert after.relationships == before.relationships
     assert path.exists()
+
+
+def test_relationship_entry_coerces_yaml_datetime_and_date_timestamps():
+    """RelationshipEntry validates and serializes unquoted YAML datetime/date values."""
+    from datetime import UTC, date, datetime
+
+    from src.storage.models import RelationshipEntry
+
+    entry = RelationshipEntry(
+        role="violates",
+        target="COM-031",
+        linked_at=datetime(2026, 12, 18, 10, 0, tzinfo=UTC),
+        confirmed_at=date(2026, 12, 18),
+        resolved_at=datetime(2026, 12, 18, 11, 0, tzinfo=UTC),
+    )
+    assert entry.linked_at == "2026-12-18T10:00:00+00:00"
+    assert entry.confirmed_at == "2026-12-18"
+    assert entry.resolved_at == "2026-12-18T11:00:00+00:00"
+
+
+def test_unquoted_yaml_linked_at_loads_as_str_via_parser_and_filesystem_summary(
+    tmp_path: Path, recwarn
+):
+    """Unquoted YAML ISO timestamps load cleanly as str in both read_element and list_all."""
+    (tmp_path / "methodology.yaml").write_text(_METHODOLOGY_YAML, encoding="utf-8")
+    elem_dir = tmp_path / "aspects" / "data_entities"
+    elem_dir.mkdir(parents=True)
+    elem_file = elem_dir / "ENT-001.md"
+    elem_file.write_text(
+        "---\n"
+        "id: ENT-001\n"
+        "aspect: data_entities\n"
+        "element_type: entity\n"
+        "title: Unquoted Timestamp\n"
+        "relationships:\n"
+        "  violates:\n"
+        "    - role: violates\n"
+        "      target: COM-031\n"
+        "      linked_at: 2026-12-18T10:00:00+00:00\n"
+        "      confirmed_at: 2026-12-18\n"
+        "      resolved_at: 2026-12-18T11:00:00+00:00\n"
+        "---\n"
+        "Body text.\n",
+        encoding="utf-8",
+    )
+
+    storage = FilesystemStorage(tmp_path)
+    element = storage.read_element("ENT-001")
+    entry = element.relationships["violates"][0]
+    assert isinstance(entry.linked_at, str)
+    assert entry.linked_at == "2026-12-18T10:00:00+00:00"
+    assert entry.confirmed_at == "2026-12-18"
+    assert entry.resolved_at == "2026-12-18T11:00:00+00:00"
+
+    # Re-validate / serialize round-trip (as RemoteStorage does)
+    dumped = element.model_dump()
+    assert (
+        dumped["relationships"]["violates"][0]["linked_at"]
+        == "2026-12-18T10:00:00+00:00"
+    )
+
+    summaries = storage.list_all()
+    summary = next(s for s in summaries if s.id == "ENT-001")
+    summary_entry = summary.relationships["violates"][0]
+    assert isinstance(summary_entry.linked_at, str)
+    assert summary_entry.linked_at == "2026-12-18T10:00:00+00:00"
+    assert summary_entry.confirmed_at == "2026-12-18"
+    assert summary_entry.resolved_at == "2026-12-18T11:00:00+00:00"
+    assert not [
+        w for w in recwarn if "PydanticSerializationUnexpectedValue" in str(w.message)
+    ]

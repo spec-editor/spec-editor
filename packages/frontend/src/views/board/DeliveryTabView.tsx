@@ -25,6 +25,7 @@ import { useSelection } from "@/shell/selection";
 import { DeliveryBoard } from "./DeliveryBoard";
 import { DeliveryBurndown } from "./DeliveryBurndown";
 import { DeliveryFeatures } from "./DeliveryFeatures";
+import { QUEUES_INCOMING_VIEW_ID } from "./QueuesIncomingPanel";
 import { DELIVERY_SOURCE_KIND_TABS, type FeatureFilters } from "./featureRows";
 
 const HISTORY_KEY = "deliverySelected";
@@ -41,6 +42,8 @@ export function renderDeliveryBurndown(observationWindow: string) {
 // @implements CON-173.filter_delivery_sources
 // @implements WID-165
 // @implements WID-165.render_delivery_burndown
+// @implements WID-171
+// @implements WID-171.render_queues_incoming_panel
 export function DeliveryTabView(props: ViewComponentProps) {
   const { selectedId, onSelect, window: observationWindow } = props;
   const tabs = useViewTabs("delivery");
@@ -131,7 +134,8 @@ export function DeliveryTabView(props: ViewComponentProps) {
 
   return (
     <div data-spec-id="WID-084" data-testid="view-delivery">
-      <div role="tablist" aria-label="Delivery tabs" data-spec-id="CON-173" data-testid="delivery-tabs" style={{ display: "flex", gap: 4, marginBottom: 8, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+        <div role="tablist" aria-label="Delivery tabs" data-spec-id="CON-173" data-testid="delivery-tabs" style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {tabList.map((t) => (
             <button
               key={t.id}
@@ -147,6 +151,16 @@ export function DeliveryTabView(props: ViewComponentProps) {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="toolbar-btn"
+          title="Open the Queues & Incoming summary panel."
+          onClick={() => props.setViewMode?.(QUEUES_INCOMING_VIEW_ID)}
+          data-testid="delivery-open-queues-incoming"
+        >
+          Queues &amp; Incoming
+        </button>
+      </div>
       {/* CON-172: the breadcrumb shows on every tab, so a Features title click opens the feature's path. */}
       {selectedId && (
         <nav aria-label="Delivery" data-testid="delivery-breadcrumb" style={{ display: "flex", gap: 8, alignItems: "center" }}>

@@ -39,6 +39,9 @@ implements_module(
 #: take up newer stored checkpoints (COM-2759).
 _LIVE: dict[tuple[str, str], tuple[dict[str, Any], int]] = {}
 _READ_VIEWS: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any], int]] = {}
+#: Tracks ``(state_obj, rows_seq)`` for large projections so ``take_up_stored_state``
+#: can adopt meta-only checkpoints without re-reading/decoding thousands of unchanged rows.
+_LIVE_ROWS_SEQ: dict[tuple[str, str], tuple[dict[str, Any], int]] = {}
 _LIVE_LOCK = threading.Lock()
 # (project, key) -> (meta row text, {(section, row_key): hash(row text)}) of the rows of a
 # large projection as this process last read or wrote them (operator 20.11, SRC-BUG-1718).
@@ -479,7 +482,33 @@ LARGE_PROJECTION_KEYS = frozenset(
         "delivery_state",
     }
 )
+_HOT_WINDOW_KEYS = frozenset({"task_records", "run_metrics"})
 _META_SECTION = ""
+
+
+@implements("COM-2221")
+def _cold_hot_window_keys(
+    conn: sqlite3.Connection, key: str, cutoff_json: str
+) -> tuple[set[str], set[str]]:
+    """Task and plan keys in ``projection_rows`` older than ``cutoff_json``."""
+    old_tasks: set[str] = set()
+    cur = conn.execute(
+        "SELECT row_key FROM projection_rows "
+        "WHERE key = 'task_records' AND section = 'task_last_ts' AND data < ?",
+        (cutoff_json,),
+    )
+    while batch := cur.fetchmany(READ_BATCH_ROWS):
+        old_tasks.update(row[0] for row in batch)
+    old_plans: set[str] = set()
+    if key == "task_records" and old_tasks:
+        cur = conn.execute(
+            "SELECT row_key FROM projection_rows "
+            "WHERE key = 'task_records' AND section = 'plan_last_ts' AND data < ?",
+            (cutoff_json,),
+        )
+        while batch := cur.fetchmany(READ_BATCH_ROWS):
+            old_plans.update(row[0] for row in batch)
+    return old_tasks, old_plans
 
 
 @implements(
@@ -639,9 +668,62 @@ class ProjectionCache:
         with store.projection_read_snapshot(self._project_path) as conn:
             if conn is None:
                 return live
+            stored_rows_seq: int | None = None
+            if projection.key in LARGE_PROJECTION_KEYS:
+                meta_row = conn.execute(
+                    "SELECT data FROM projection_rows WHERE key = ? AND section = ? "
+                    "AND row_key = ''",
+                    (projection.key, _META_SECTION),
+                ).fetchone()
+                if meta_row is not None:
+                    try:
+                        meta = json.loads(meta_row[0])
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        meta = None
+                    if isinstance(meta, dict):
+                        stored_seq = meta.get("last_seq")
+                        stored_state = meta.get("state")
+                        raw_rows_seq = meta.get("rows_seq")
+                        if isinstance(raw_rows_seq, int):
+                            stored_rows_seq = raw_rows_seq
+                        sections = meta.get("sections")
+                        live_sections = [
+                            k for k, v in live[0].items() if isinstance(v, dict)
+                        ]
+                        tracked = _LIVE_ROWS_SEQ.get(live_key)
+                        rows_unchanged = (
+                            isinstance(stored_state, dict)
+                            and stored_state.get("version") == live[0].get("version")
+                            and sections == live_sections
+                            and (
+                                (
+                                    stored_state.get("seq") is not None
+                                    and stored_state.get("seq") == live[0].get("seq")
+                                )
+                                or (
+                                    stored_rows_seq is not None
+                                    and tracked is not None
+                                    and tracked[0] is live[0]
+                                    and tracked[1] == stored_rows_seq
+                                )
+                            )
+                        )
+                        if (
+                            isinstance(stored_seq, int)
+                            and stored_seq > live[1]
+                            and isinstance(stored_state, dict)
+                            and rows_unchanged
+                        ):
+                            updated = {**live[0], **stored_state}
+                            _LIVE[live_key] = (updated, stored_seq)
+                            if stored_rows_seq is not None:
+                                _LIVE_ROWS_SEQ[live_key] = (updated, stored_rows_seq)
+                            return updated, stored_seq
             stored = self._load(projection, conn=conn)
         if stored[1] > live[1]:
             _LIVE[live_key] = stored
+            if stored_rows_seq is not None:
+                _LIVE_ROWS_SEQ[live_key] = (stored[0], stored_rows_seq)
             return stored
         return live
 
@@ -1263,6 +1345,11 @@ class ProjectionCache:
         for section in record.get("sections", ()):
             state[section] = {}
         hashes: dict[tuple[str, str], int] = {}
+        old_tasks: set[str] = set()
+        old_plans: set[str] = set()
+        if key in _HOT_WINDOW_KEYS:
+            cutoff_json = json.dumps(hot_window_since())
+            old_tasks, old_plans = _cold_hot_window_keys(conn, key, cutoff_json)
         cursor = conn.execute(
             "SELECT section, row_key, data FROM projection_rows "
             "WHERE key = ? AND section != ?",
@@ -1270,6 +1357,16 @@ class ProjectionCache:
         )
         while batch := cursor.fetchmany(READ_BATCH_ROWS):
             for section, row_key, data in batch:
+                if (
+                    old_tasks
+                    and section in ("task_records", "task_last_ts")
+                    and row_key in old_tasks
+                ) or (
+                    old_plans
+                    and section in ("plan_index", "plan_last_ts")
+                    and row_key in old_plans
+                ):
+                    continue
                 state[section][row_key] = json.loads(data)
                 hashes[(section, row_key)] = hash(data)
         if snapshot is not None:
@@ -1393,7 +1490,7 @@ class ProjectionCache:
         new_values: dict[tuple[str, str], Any] | None = None
         meta_text = ""
         if large:
-            meta_text = _meta_text(key, state, last_seq)
+            meta_text = _meta_text(key, state, last_seq, rows_seq=last_seq)
             with _ROW_SNAPSHOTS_LOCK:
                 snap = _ROW_SNAPSHOTS.get(snap_key)
                 held = _ROW_VALUES.get(snap_key)
@@ -1419,6 +1516,18 @@ class ProjectionCache:
                     for (s, rk), v in current.items()
                     if (s, rk) not in old_values or old_values[(s, rk)] != v
                 ]
+                if not removed and not changed:
+                    try:
+                        prev_meta = json.loads(old_meta)
+                        prev_rows_seq = prev_meta.get(
+                            "rows_seq", prev_meta.get("last_seq")
+                        )
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        prev_rows_seq = None
+                    if isinstance(prev_rows_seq, int):
+                        meta_text = _meta_text(
+                            key, state, last_seq, rows_seq=prev_rows_seq
+                        )
                 new_hashes = {k: h for k, h in old_hashes.items() if k in current}
                 new_values = {k: v for k, v in old_values.items() if k in current}
                 for t in changed:
@@ -1595,12 +1704,41 @@ class ProjectionCache:
         """
         self._foreign.pop(key, None)
         rows = prepared if prepared is not None else self._serialize_rows(key, state)
-        conn.execute("DELETE FROM projection_rows WHERE key = ?", (key,))
+        if key == "task_records":
+            cutoff_json = json.dumps(hot_window_since())
+            conn.execute(
+                "DELETE FROM projection_rows WHERE key = 'task_records' "
+                "AND NOT ("
+                "(section IN ('task_records', 'task_last_ts') AND row_key IN ("
+                "SELECT row_key FROM projection_rows "
+                "WHERE key = 'task_records' AND section = 'task_last_ts' AND data < ?"
+                ")) OR "
+                "(section IN ('plan_index', 'plan_last_ts') AND row_key IN ("
+                "SELECT row_key FROM projection_rows "
+                "WHERE key = 'task_records' AND section = 'plan_last_ts' AND data < ?"
+                ")))",
+                (cutoff_json, cutoff_json),
+            )
+        elif key == "run_metrics":
+            cutoff_json = json.dumps(hot_window_since())
+            conn.execute(
+                "DELETE FROM projection_rows WHERE key = 'run_metrics' "
+                "AND NOT ("
+                "section = 'task_records' AND row_key IN ("
+                "SELECT row_key FROM projection_rows "
+                "WHERE key = 'task_records' AND section = 'task_last_ts' AND data < ?"
+                "))",
+                (cutoff_json,),
+            )
+        else:
+            conn.execute("DELETE FROM projection_rows WHERE key = ?", (key,))
         conn.execute(
-            "INSERT INTO projection_rows VALUES (?, ?, '', ?)",
+            "INSERT OR REPLACE INTO projection_rows VALUES (?, ?, '', ?)",
             (key, _META_SECTION, _meta_text(key, state, last_seq)),
         )
-        conn.executemany("INSERT INTO projection_rows VALUES (?, ?, ?, ?)", rows)
+        conn.executemany(
+            "INSERT OR REPLACE INTO projection_rows VALUES (?, ?, ?, ?)", rows
+        )
         if key not in JSON_SLOT_KEPT_KEYS:
             conn.execute("DELETE FROM journal_projections WHERE slot = ?", (key,))
 
@@ -1636,7 +1774,13 @@ class ProjectionCache:
             ):
                 conn.rollback()
                 return False
-            new_meta = _meta_text(key, state, last_seq)
+            prev_rows_seq = stored.get("rows_seq", stored["last_seq"])
+            new_meta = _meta_text(
+                key,
+                state,
+                last_seq,
+                rows_seq=prev_rows_seq if isinstance(prev_rows_seq, int) else last_seq,
+            )
             conn.execute(
                 "UPDATE projection_rows SET data = ? WHERE key = ? AND section = ? "
                 "AND row_key = ''",
@@ -1678,11 +1822,24 @@ def _row_values(state: dict[str, Any]) -> dict[tuple[str, str], Any]:
     }
 
 
-def _meta_text(key: str, state: dict[str, Any], last_seq: int) -> str:
+def _meta_text(
+    key: str,
+    state: dict[str, Any],
+    last_seq: int,
+    *,
+    rows_seq: int | None = None,
+) -> str:
     """The meta row of a large projection: its scalars and section names."""
     meta = {k: v for k, v in state.items() if not isinstance(v, dict)}
     sections = [k for k, v in state.items() if isinstance(v, dict)]
-    record = {"key": key, "last_seq": last_seq, "state": meta, "sections": sections}
+    record: dict[str, Any] = {
+        "key": key,
+        "last_seq": last_seq,
+        "state": meta,
+        "sections": sections,
+    }
+    if rows_seq is not None:
+        record["rows_seq"] = rows_seq
     return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
 
 

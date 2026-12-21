@@ -656,9 +656,12 @@ def test_report_validation_failure(bound_project):
     )
     assert "storage offline" in payload["failed"] and payload["run_at"]
     reports = [
-        q for q in QuestionList(bound_project).list_open() if q.audience == "owner"
+        q
+        for q in QuestionList(bound_project).list_open()
+        if q.audience == "team" and q.source == "validation-failure"
     ]
     assert len(reports) == 1 and "storage offline" in reports[0].question
+    assert reports[0].category == "technical"
     records = list(
         JournalReader(bound_project).iter_events(kinds=[CONTINUOUS_VALIDATION_KIND])
     )

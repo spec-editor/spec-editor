@@ -1389,41 +1389,354 @@ def test_single_parsed_copy(tmp_path: Path) -> None:
 
 @verifies("COM-1758", "COM-2221", note="#AC-2")
 def test_rule_reads_rows_only(bound_project, monkeypatch):
-    """A reader selects indexed projection rows without loading the whole state."""
-    from src.journal.projections import get_projection, save_projection
+    """drop_superseded_projection_versions leaves current row tables; on a
+    project-sized seeded journal, stalled_plan, _rule_plan_needs_deploy and
+    _rule_blocked_element read rows through read_projection_rows, no slower
+    than before COM-2221."""
+    import asyncio
+    import shutil
+    import statistics
+    import time
+
+    from src.config._data_path import data_path
+    from src.extensions.symbols import PluginUnavailableError, plugin_symbol
+    from src.journal import projections as projections_mod
+    from src.journal import seq_cache
+    from src.journal.projections import cache as cache_mod
+    from src.journal.projections import (
+        drop_superseded_projection_versions,
+        get_merged_projections,
+        get_projection,
+        migrate_projection_tables,
+        read_projection_rows,
+        save_projection,
+    )
     from src.journal.projections.cache import ProjectionCache
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    (bound_project / "aspects").mkdir(parents=True, exist_ok=True)
+    shutil.copy(
+        data_path("methodologies/waterfall.yaml"),
+        bound_project / "methodology.yaml",
+    )
+    (bound_project / "local.yaml").write_text(
+        "delivery:\n  engine:\n    auto: false\n  workers:\n    auto_start: false\n",
+        encoding="utf-8",
+    )
+    storage = FilesystemStorage(bound_project)
+    for eid, status in (
+        ("MOD-001", ElementStatus.REVIEWED),
+        ("MOD-002", ElementStatus.REVIEWED),
+        ("MOD-003", ElementStatus.BLOCKED),
+    ):
+        storage.write_element(
+            Element(
+                id=eid,
+                aspect="modules",
+                element_type="module",
+                title=f"Module {eid}",
+                content=f"Spec for {eid}",
+                status=status,
+            )
+        )
 
     writer = JournalWriter(bound_project)
-    for task_id in ("T1", "T2", "T3"):
-        writer.append("run/start", {"task_id": task_id, "attempt": 1, "role": "coder"})
-    # A reader never writes (COM-2690): the projection writer stores the rows.
-    state = save_projection(bound_project, "task_records")
-    assert set(state["task_records"]) == {"T1", "T2", "T3"}
+    # Seed a project-sized journal: hundreds of historical elements, tasks and
+    # closed plans alongside one stalled plan, one plan needing deploy and one
+    # blocked element.
+    for n in range(400):
+        writer.append(
+            "run/start",
+            {
+                "task_id": f"T{n}",
+                "attempt": 1,
+                "role": "coder",
+                "plan_id": f"P-{n}",
+                "coding_mode": "shared_session",
+            },
+        )
+        writer.append(
+            "element/changed",
+            {"element_id": f"E{n}", "action": "update", "after_hash": f"h{n}"},
+            elements=[f"E{n}"],
+        )
+    writer.append(
+        "plan/applied",
+        {
+            "plan_id": "PLAN-STALLED",
+            "revision": 0,
+            "element_ids": ["MOD-001"],
+            "tasks": [
+                {
+                    "id": "T1",
+                    "role": "coder",
+                    "element_ids": ["MOD-001"],
+                    "goal": "Implement MOD-001",
+                    "ac_ref": "MOD-001#AC-1",
+                    "path": "src/mod_001.py",
+                }
+            ],
+        },
+        elements=["MOD-001"],
+    )
+    writer.append(
+        "gate/decision",
+        {"gate": "plan", "plan_id": "PLAN-STALLED", "decision": "approved"},
+        elements=["MOD-001"],
+    )
+    writer.append(
+        "plan/applied",
+        {
+            "plan_id": "PLAN-DEPLOY",
+            "revision": 0,
+            "element_ids": ["MOD-002"],
+            "tasks": [
+                {
+                    "id": "T1",
+                    "role": "coder",
+                    "element_ids": ["MOD-002"],
+                    "goal": "Implement MOD-002",
+                    "ac_ref": "MOD-002#AC-1",
+                    "path": "src/mod_002.py",
+                }
+            ],
+        },
+        elements=["MOD-002"],
+    )
+    writer.append(
+        "task/done",
+        {
+            "task_id": "PLAN-DEPLOY::T1",
+            "plan_id": "PLAN-DEPLOY",
+            "attempt": 1,
+            "role": "coder",
+        },
+        elements=["MOD-002"],
+    )
+    writer.append(
+        "plan/applied",
+        {
+            "plan_id": "PLAN-BLOCKED",
+            "revision": 0,
+            "element_ids": ["MOD-003"],
+            "tasks": [
+                {
+                    "id": "T1",
+                    "role": "coder",
+                    "element_ids": ["MOD-003"],
+                    "goal": "Implement MOD-003",
+                    "ac_ref": "MOD-003#AC-1",
+                    "path": "src/mod_003.py",
+                }
+            ],
+        },
+        elements=["MOD-003"],
+    )
+    writer.append(
+        "element/changed",
+        {"element_id": "MOD-003", "status": "blocked", "action": "updated"},
+        elements=["MOD-003"],
+    )
 
-    # An unrelated broken row must never be decoded by this bounded read.
+    # A reader never writes (COM-2690): the projection writer stores the rows.
+    # Save all three and sync task_records to the journal head after any
+    # first-save missing-slot events have been journalled.
+    from src.tracing import drain_op_events
+
+    for key in ("run_metrics", "element_versions", "task_records"):
+        save_projection(bound_project, key)
+    drain_op_events(60)
+    state = save_projection(bound_project, "task_records")
+    assert {"T1", "T2", "T3"} <= set(state["task_records"])
+
+    # drop_superseded_projection_versions removes superseded version slots and
+    # leaves only the current indexed row tables.
     conn = store.connect(bound_project)
-    conn.execute(
-        "UPDATE projection_rows SET data = ? "
-        "WHERE key = ? AND section = ? AND row_key = ?",
-        ("invalid JSON", "task_records", "task_records", "T2"),
+    assert conn is not None
+    conn.executemany(
+        "INSERT OR REPLACE INTO journal_projections VALUES (?, '{}')",
+        [
+            ("task_records.v0",),
+            ("run_metrics.vNone",),
+            ("element_versions.v0",),
+        ],
     )
     conn.commit()
+    assert drop_superseded_projection_versions(bound_project) == 3
+    remaining_slots = {
+        r[0] for r in conn.execute("SELECT slot FROM journal_projections")
+    }
+    converted = cache_mod.LARGE_PROJECTION_KEYS - cache_mod.JSON_SLOT_KEPT_KEYS
+    assert not {s for s in remaining_slots if s.split(".v")[0] in converted}
 
-    def forbid_full_read(*args, **kwargs):
-        pytest.fail("a row query loaded the full projection or journal")
+    # Bounded read_projection_rows / get_projection(row_keys=...) never decodes
+    # an unrelated broken row or loads the whole projection.
+    saved_t2 = conn.execute(
+        "SELECT data FROM projection_rows "
+        "WHERE key = 'task_records' AND section = 'task_records' AND row_key = 'T2'"
+    ).fetchone()[0]
+    conn.execute(
+        "UPDATE projection_rows SET data = ? "
+        "WHERE key = 'task_records' AND section = 'task_records' AND row_key = 'T2'",
+        ("invalid JSON",),
+    )
+    conn.commit()
+    try:
+        with pytest.MonkeyPatch.context() as scoped:
 
-    monkeypatch.setattr(ProjectionCache, "get", forbid_full_read)
-    monkeypatch.setattr(ProjectionCache, "_slot_text", forbid_full_read)
-    monkeypatch.setattr(JournalReader, "iter_events", forbid_full_read)
-    assert get_projection(
-        bound_project,
-        "task_records",
-        section="task_records",
-        row_keys=["T1", "T3", "missing"],
-    ) == {"task_records": {key: state["task_records"][key] for key in ("T1", "T3")}}
-    assert get_projection(
-        bound_project, "task_records", section="task_records", row_keys=[]
-    ) == {"task_records": {}}
+            def forbid_full_read(*args, **kwargs):
+                pytest.fail("a row query loaded the full projection or journal")
+
+            scoped.setattr(ProjectionCache, "get", forbid_full_read)
+            scoped.setattr(ProjectionCache, "_slot_text", forbid_full_read)
+            scoped.setattr(JournalReader, "iter_events", forbid_full_read)
+            expected_rows = {key: state["task_records"][key] for key in ("T1", "T3")}
+            assert (
+                read_projection_rows(
+                    bound_project,
+                    "task_records",
+                    "task_records",
+                    ["T1", "T3", "missing"],
+                )
+                == expected_rows
+            )
+            assert get_projection(
+                bound_project,
+                "task_records",
+                section="task_records",
+                row_keys=["T1", "T3", "missing"],
+            ) == {"task_records": expected_rows}
+            assert get_projection(
+                bound_project, "task_records", section="task_records", row_keys=[]
+            ) == {"task_records": {}}
+    finally:
+        conn.execute(
+            "UPDATE projection_rows SET data = ? "
+            "WHERE key = 'task_records' AND section = 'task_records' AND row_key = 'T2'",
+            (saved_t2,),
+        )
+        conn.commit()
+
+    # Exercise the three engine rules when the delivery engine extension is present.
+    try:
+        DeliveryEngine = plugin_symbol("pipeline.engine", "DeliveryEngine")
+    except PluginUnavailableError:
+        return
+    if "delivery_state" not in get_merged_projections():
+        return
+
+    def _clear_live() -> None:
+        cache_mod._LIVE.clear()
+        cache_mod._READ_VIEWS.clear()
+        with cache_mod._ROW_SNAPSHOTS_LOCK:
+            cache_mod._ROW_SNAPSHOTS.clear()
+            cache_mod._ROW_VALUES.clear()
+            cache_mod._ROW_PENDING.clear()
+        seq_cache.invalidate(bound_project)
+
+    engine = DeliveryEngine(bound_project, storage)
+    engine.cycle = 1
+    # Avoid background/queue pushes mutating the journal mid-measurement.
+    monkeypatch.setattr(engine, "_push_task", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(engine, "_journal_rule", lambda *a, **k: None)
+
+    async def _run_three_rules(sync_between: bool) -> float:
+        total = 0.0
+        for rule in (
+            engine.stalled_plan,
+            engine._rule_plan_needs_deploy,
+            engine._rule_blocked_element,
+        ):
+            if sync_between:
+                save_projection(bound_project, "delivery_state")
+            _clear_live()
+            started = time.perf_counter()
+            await rule({}, [])
+            total += time.perf_counter() - started
+        return total
+
+    # Before COM-2221 baseline: single JSON slot per projection.
+    with pytest.MonkeyPatch.context() as blue:
+        blue.setattr(cache_mod, "LARGE_PROJECTION_KEYS", frozenset())
+        blue.setattr(projections_mod, "LARGE_PROJECTION_KEYS", frozenset())
+        save_projection(bound_project, "delivery_state")
+        asyncio.run(_run_three_rules(sync_between=False))  # warm imports/page cache
+        blue_samples = [
+            asyncio.run(_run_three_rules(sync_between=False)) for _ in range(3)
+        ]
+
+    # With COM-2221: indexed projection_rows tables, superseded versions dropped.
+    save_projection(bound_project, "delivery_state")
+    migrate_projection_tables(bound_project)
+    drop_superseded_projection_versions(bound_project)
+    asyncio.run(_run_three_rules(sync_between=True))  # warm
+
+    rule_row_calls: dict[str, list[tuple[str, str, list[str]]]] = {}
+    real_read_rows = cache_mod.read_projection_rows
+    real_assemble = ProjectionCache._assemble_rows
+
+    def _forbid_delivery_assemble(c, key, *, snapshot=None):
+        if key == "delivery_state":
+            pytest.fail("engine rule assembled the full delivery_state projection")
+        return real_assemble(c, key, snapshot=snapshot)
+
+    green_samples: list[float] = []
+    for round_idx in range(3):
+        round_total = 0.0
+        for rule_name, rule in (
+            ("stalled_plan", engine.stalled_plan),
+            ("_rule_plan_needs_deploy", engine._rule_plan_needs_deploy),
+            ("_rule_blocked_element", engine._rule_blocked_element),
+        ):
+            drain_op_events(60)
+            save_projection(bound_project, "delivery_state")
+            drain_op_events(60)
+            save_projection(bound_project, "delivery_state")
+            _clear_live()
+            calls: list[tuple[str, str, list[str]]] = []
+
+            def spy_rows(
+                project_path,
+                key,
+                section,
+                row_keys,
+                *,
+                _calls=calls,
+            ):
+                wanted = list(row_keys)
+                _calls.append((key, section, wanted))
+                return real_read_rows(project_path, key, section, wanted)
+
+            with pytest.MonkeyPatch.context() as scoped:
+                scoped.setattr(
+                    ProjectionCache,
+                    "_assemble_rows",
+                    staticmethod(_forbid_delivery_assemble),
+                )
+                scoped.setattr(projections_mod, "read_projection_rows", spy_rows)
+                scoped.setattr(cache_mod, "read_projection_rows", spy_rows)
+                started = time.perf_counter()
+                asyncio.run(rule({}, []))
+                round_total += time.perf_counter() - started
+            if round_idx == 0:
+                rule_row_calls[rule_name] = calls
+        green_samples.append(round_total)
+
+    for rule_name in (
+        "stalled_plan",
+        "_rule_plan_needs_deploy",
+        "_rule_blocked_element",
+    ):
+        assert rule_row_calls.get(rule_name), (
+            f"{rule_name} did not read rows through read_projection_rows: "
+            f"{rule_row_calls}"
+        )
+
+    assert statistics.median(green_samples) <= statistics.median(blue_samples) + 0.15, (
+        green_samples,
+        blue_samples,
+    )
 
 
 @verifies("COM-2225", "COM-2221")
@@ -2389,7 +2702,7 @@ def test_delivery_state_rebuild_keeps_archived_plans(bound_project):
         "reconcile/plan_unmoved", {"plan_id": "PLAN-NEW", "reason": "new"}
     )
     store.archive_hot_events(bound_project)
-    live_db = bound_project / "runtime" / "events.db"
+    live_db = store.db_path(bound_project)
     archive_db = live_db.with_name("journal_archive.db")
     with sqlite3.connect(live_db) as live:
         assert not any(
@@ -3477,3 +3790,143 @@ def test_op_tables_archive_and_compact(tmp_path):
     assert db_stats() == (version_after, pages_after, freelist_after, objects_after)
     assert archive_rows() == rows
     assert path.stat().st_size == size_after
+
+
+def test_journal_archive_kpis_unified_store_skips_legacy_dbs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """journal_archive_kpis uses continuity count on unified store instead of events.db."""
+    (tmp_path / "runtime" / "tracestorage").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "runtime" / "tracestorage" / "events.sqlite").write_bytes(b"")
+
+    def _forbid_connect(*args, **kwargs):
+        raise AssertionError("connect must not be called when unified store is active")
+
+    monkeypatch.setattr(store, "connect", _forbid_connect)
+
+    class _FakeReceiver:
+        @staticmethod
+        def enabled(_project_path):
+            return True
+
+        @staticmethod
+        def continuity(_project_path):
+            return {"count": 42, "last_seq": 100}
+
+    monkeypatch.setattr(store, "_native_receiver", _FakeReceiver)
+    result = store.journal_archive_kpis(tmp_path)
+    assert result["journal_live_rows"] == 42
+    assert result["journal_archive_rows_in_hot_window"] == 0
+
+
+def test_append_op_events_isolates_non_leaf_owner_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Non-leaf MOD-* and COM-* op records do not poison valid leaf records in the same batch."""
+    committed: list[dict] = []
+
+    class _FakeReceiver:
+        @staticmethod
+        def enabled(_project_path):
+            return True
+
+        @staticmethod
+        def append_operations(_project_path, records):
+            for rec in records:
+                if rec["element_id"] in {"MOD-005", "COM-693"}:
+                    raise RuntimeError("operation owner must be a known model leaf")
+            committed.extend(records)
+
+    monkeypatch.setattr(store, "_native_receiver", _FakeReceiver)
+    monkeypatch.setattr(
+        store,
+        "report_error_once",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("unexpected report_error_once")
+        ),
+    )
+
+    store.append_op_events(
+        tmp_path,
+        [
+            {
+                "element_id": "MOD-005",
+                "operation": "split_unknown_fields",
+                "event": "op/finished",
+            },
+            {"element_id": "COM-1000", "operation": "leaf_a", "event": "op/finished"},
+            {"element_id": "COM-693", "operation": "non_leaf", "event": "op/finished"},
+            {"element_id": "COM-1001", "operation": "leaf_b", "event": "op/finished"},
+        ],
+    )
+    assert [rec["element_id"] for rec in committed] == ["COM-1000", "COM-1001"]
+
+
+@verifies("COM-3153")
+def test_journal_and_legacy_db_use_project_runtime_dir(tmp_path):
+    from src import legacy_db
+
+    # Fresh project defaults to consolidated .spec-editor/runtime.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    assert store.db_path(fresh) == fresh / ".spec-editor" / "runtime" / "events.db"
+    assert (
+        store.op_db_path(fresh) == fresh / ".spec-editor" / "runtime" / "op_events.db"
+    )
+    assert (
+        store.projection_db_path(fresh)
+        == fresh / ".spec-editor" / "runtime" / "events.db"
+    )
+    assert legacy_db.migrated(fresh) is False
+
+    # Legacy project with top-level runtime/ falls back when .spec-editor/runtime is absent.
+    legacy = tmp_path / "legacy"
+    (legacy / "runtime").mkdir(parents=True)
+    assert store.db_path(legacy) == legacy / "runtime" / "events.db"
+    assert store.op_db_path(legacy) == legacy / "runtime" / "op_events.db"
+    assert store.projection_db_path(legacy) == legacy / "runtime" / "events.db"
+    assert legacy_db.migrated(legacy) is False
+
+    (legacy / "runtime" / "tracestorage").mkdir(parents=True)
+    (legacy / "runtime" / "tracestorage" / "events.sqlite").write_bytes(b"")
+    assert legacy_db.migrated(legacy) is True
+    assert (
+        store.projection_db_path(legacy) == legacy / "runtime" / "projections_cache.db"
+    )
+    assert (
+        store.canonical_store_path(legacy)
+        == legacy / "runtime" / "tracestorage" / "events.sqlite"
+    )
+
+    # Consolidated .spec-editor/runtime takes precedence over legacy runtime/.
+    consolidated = tmp_path / "consolidated"
+    (consolidated / "runtime" / "tracestorage").mkdir(parents=True)
+    (consolidated / "runtime" / "tracestorage" / "events.sqlite").write_bytes(b"")
+    (consolidated / ".spec-editor" / "runtime").mkdir(parents=True)
+    assert (
+        store.db_path(consolidated)
+        == consolidated / ".spec-editor" / "runtime" / "events.db"
+    )
+    assert (
+        store.op_db_path(consolidated)
+        == consolidated / ".spec-editor" / "runtime" / "op_events.db"
+    )
+    assert legacy_db.migrated(consolidated) is False
+    assert (
+        store.projection_db_path(consolidated)
+        == consolidated / ".spec-editor" / "runtime" / "events.db"
+    )
+
+    (consolidated / ".spec-editor" / "runtime" / "tracestorage").mkdir(parents=True)
+    (
+        consolidated / ".spec-editor" / "runtime" / "tracestorage" / "events.sqlite"
+    ).write_bytes(b"")
+    assert legacy_db.migrated(consolidated) is True
+    assert (
+        store.projection_db_path(consolidated)
+        == consolidated / ".spec-editor" / "runtime" / "projections_cache.db"
+    )
+    assert (
+        store.canonical_store_path(consolidated)
+        == consolidated / ".spec-editor" / "runtime" / "tracestorage" / "events.sqlite"
+    )

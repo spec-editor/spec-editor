@@ -86,7 +86,12 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "golang": "go",
 }
 
-_MANIFEST_NAMES = ("module.yaml", "requirements_module.yaml", "module.yml", "module.json")
+_MANIFEST_NAMES = (
+    "module.yaml",
+    "requirements_module.yaml",
+    "module.yml",
+    "module.json",
+)
 
 
 def _normalize_language(raw: str) -> str:
@@ -466,7 +471,7 @@ def _inspect_open_project(
                 methodology = None
 
     store = storage
-    if store is None and root is not None and (root / "aspects").is_dir():
+    if store is None and root is not None and (root / "methodology.yaml").is_file():
         try:
             store = shared_storage(root)
         except Exception:
@@ -501,7 +506,9 @@ def _inspect_open_project(
         local_yaml = root / "local.yaml"
         if local_yaml.is_file():
             try:
-                local_data = yaml.safe_load(local_yaml.read_text(encoding="utf-8")) or {}
+                local_data = (
+                    yaml.safe_load(local_yaml.read_text(encoding="utf-8")) or {}
+                )
                 if isinstance(local_data, dict):
                     code_cfg = local_data.get("code")
                     if isinstance(code_cfg, dict):
@@ -715,7 +722,9 @@ def score_module_project_fit(
     if module_langs and proj_langs:
         matched_langs = sorted(module_langs & proj_langs)
         if matched_langs:
-            reasons.append(f"Reference code matches project stack ({', '.join(matched_langs)})")
+            reasons.append(
+                f"Reference code matches project stack ({', '.join(matched_langs)})"
+            )
         else:
             reasons.append(
                 f"Reference code uses {', '.join(sorted(module_langs))} "
@@ -792,7 +801,9 @@ def _module_semantic_chunks(module: RequirementsModule) -> list[str]:
                 chunks.append(f"{prefix}\n{item['text']}")
         else:
             ref_summary = " ".join(
-                part for part in (ref.path, ref.language, ref.description, code_body) if part
+                part
+                for part in (ref.path, ref.language, ref.description, code_body)
+                if part
             )
             if ref_summary:
                 chunks.append(ref_summary)

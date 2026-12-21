@@ -10,4 +10,4 @@ implements_module("REQ-464")
 @click.group(name="source")
 @implements("COM-596", "COM-598")
 def source_group() -> None:
-    """Requirement sources: add, import, sync, listen, list."""
+    """Requirement sources: add, list, import, sync."""

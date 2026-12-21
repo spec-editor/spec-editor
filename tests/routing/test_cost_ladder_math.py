@@ -12,8 +12,10 @@ from data.routing_calibrator import (
     Step,
     StepStats,
     aggregate_class,
+    form_candidate_ladders,
     ladder_expected_cost,
     ladder_success_probability,
+    optimize_ladder_points,
     select_ladder,
     smoothed_success_probability,
 )
@@ -403,3 +405,65 @@ def test_com097_select_ladder_degrades_to_max_probability_when_none_clears(
     assert choice.ladder_key == "C"
     assert choice.degraded is True
     assert [record.kind for record in choice.journal] == [ROUTING_DEGRADED]
+
+
+def test_optimize_ladder_points_prunes_low_roi_helium_high():
+    steps = [
+        Step(key="gemini-helium/medium", cost_usd=0.15),
+        Step(key="gemini-helium/high", cost_usd=1.20),
+        Step(key="gemini-neon/medium", cost_usd=0.40),
+        Step(key="gemini-carbon/high", cost_usd=4.40),
+    ]
+    assert len(form_candidate_ladders(steps)) == 15
+
+    aggregates = _aggregates(
+        **{
+            "gemini-helium/medium": StepStats(
+                successes=11, trials=20, cost_attempts=20, cost_usd_total=3.0
+            ),
+            "gemini-helium/high": StepStats(
+                successes=4, trials=20, cost_attempts=20, cost_usd_total=24.0
+            ),
+            "gemini-neon/medium": StepStats(
+                successes=11, trials=20, cost_attempts=20, cost_usd_total=8.0
+            ),
+            "gemini-carbon/high": StepStats(
+                successes=19, trials=20, cost_attempts=20, cost_usd_total=88.0
+            ),
+        }
+    )
+
+    choice = optimize_ladder_points(steps, aggregates, threshold=0.9)
+    assert not choice.degraded
+    assert "gemini-helium/high" not in choice.ladder_key
+    assert "gemini-helium/medium" in choice.ladder_key
+
+
+def test_optimize_ladder_points_prunes_weak_helium_medium():
+    steps = [
+        Step(key="gemini-helium/medium", cost_usd=0.40),
+        Step(key="gemini-helium/high", cost_usd=0.35),
+        Step(key="gemini-neon/medium", cost_usd=0.60),
+        Step(key="gemini-carbon/high", cost_usd=4.40),
+    ]
+    aggregates = _aggregates(
+        **{
+            "gemini-helium/medium": StepStats(
+                successes=0, trials=20, cost_attempts=20, cost_usd_total=8.0
+            ),
+            "gemini-helium/high": StepStats(
+                successes=16, trials=20, cost_attempts=20, cost_usd_total=7.0
+            ),
+            "gemini-neon/medium": StepStats(
+                successes=12, trials=20, cost_attempts=20, cost_usd_total=12.0
+            ),
+            "gemini-carbon/high": StepStats(
+                successes=19, trials=20, cost_attempts=20, cost_usd_total=88.0
+            ),
+        }
+    )
+
+    choice = optimize_ladder_points(steps, aggregates, threshold=0.9)
+    assert not choice.degraded
+    assert choice.ladder_key.startswith("gemini-helium/high")
+    assert "gemini-helium/medium" not in choice.ladder_key

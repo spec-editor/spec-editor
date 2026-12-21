@@ -17,7 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from src import tracing
-from src.journal.store import connect_op_store, op_db_path
+from src.journal.store import (
+    connect_op_store,
+    is_unified_store,
+    op_db_path,
+    query_unified_op_events,
+)
 from src.tracing import EVENT_ORIGINS, implements, implements_module
 
 implements_module("COM-2628")
@@ -56,9 +61,11 @@ def _connect(project_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def _fingerprint(address: str, payload: str | None) -> str:
+def _fingerprint(address: str, payload: Any) -> str:
     stamped = None
-    if payload and "code_fingerprint" in payload:
+    if isinstance(payload, dict):
+        stamped = payload.get("code_fingerprint")
+    elif payload and "code_fingerprint" in payload:
         try:
             stamped = json.loads(payload).get("code_fingerprint")
         except (ValueError, AttributeError):
@@ -70,6 +77,73 @@ def _fingerprint(address: str, payload: str | None) -> str:
     if base is not None and base // outcomes < len(tracing._code_index):
         return tracing._code_index[base // outcomes]
     return ""
+
+
+def _record_mark_batch(
+    conn: sqlite3.Connection,
+    batch: list[
+        tuple[int, str, str, str | None, str | None, Any, str | None, str | None]
+    ],
+    cursor: int,
+) -> tuple[int, int]:
+    recorded = 0
+    for seq, ts, element_id, operation, outcome, payload, run_id, origin in batch:
+        cursor = seq
+        if not operation or outcome not in tracing._ARMED_OUTCOMES:
+            continue
+        if origin not in EVENT_ORIGINS:
+            continue
+        fingerprint = _fingerprint(f"{element_id}.{operation}", payload)
+        recorded += conn.execute(
+            "INSERT OR IGNORE INTO observation_marks VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                element_id,
+                operation,
+                outcome,
+                fingerprint,
+                origin,
+                ts,
+                run_id,
+            ),
+        ).rowcount
+    conn.execute(
+        "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "
+        "ON CONFLICT(name) DO UPDATE SET seq = MAX(mark_cursor.seq, excluded.seq)",
+        (_CURSOR, cursor),
+    )
+    conn.commit()
+    return cursor, recorded
+
+
+def _fetch_unified_events_after(
+    project_path: str | Path,
+    cursor: int,
+    max_events: int | None,
+) -> list[dict[str, Any]]:
+    collected: dict[int, dict[str, Any]] = {}
+    page_cursor: int | None = None
+    while True:
+        res = query_unified_op_events(
+            project_path,
+            limit=2000,
+            cursor=page_cursor,
+        )
+        page = res.get("events") or []
+        if not page:
+            break
+        for ev in page:
+            seq = int(ev["seq"])
+            if seq > cursor:
+                collected[seq] = ev
+        oldest_seq = int(page[0]["seq"])
+        next_cursor = res.get("next_cursor")
+        if oldest_seq <= cursor or next_cursor is None:
+            break
+        page_cursor = int(next_cursor)
+    ordered = [collected[seq] for seq in sorted(collected)]
+    if max_events is not None:
+        return ordered[:max_events]
+    return ordered
 
 
 @implements("COM-2628.record_observation_marks", "COM-2628", silent=True)
@@ -93,59 +167,47 @@ def record_observation_marks(
             "SELECT seq FROM mark_cursor WHERE name = ?", (_CURSOR,)
         ).fetchone()
         cursor = row[0] if row else 0
-        op_conn = connect_op_store(project_path, create=False)
-        if op_conn is not None:
-            try:
-                query = (
-                    "SELECT seq, ts, element_id, operation, outcome, payload, run_id, origin "
-                    "FROM op_events WHERE seq > ? ORDER BY seq"
+        if is_unified_store(project_path):
+            events = _fetch_unified_events_after(project_path, cursor, max_events)
+            total_read = len(events)
+            batch = [
+                (
+                    int(ev["seq"]),
+                    str(ev["ts"]),
+                    str(ev["element_id"]),
+                    ev.get("operation"),
+                    ev.get("outcome"),
+                    ev.get("payload"),
+                    ev.get("run_id"),
+                    ev.get("origin"),
                 )
-                params: tuple[Any, ...] = (cursor,)
-                if max_events is not None:
-                    query += " LIMIT ?"
-                    params = (cursor, max_events)
-                op_cur = op_conn.execute(query, params)
-                while True:
-                    batch = op_cur.fetchmany(_FETCH_BATCH_SIZE)
-                    if not batch:
-                        break
-                    total_read += len(batch)
-                    for (
-                        seq,
-                        ts,
-                        element_id,
-                        operation,
-                        outcome,
-                        payload,
-                        run_id,
-                        origin,
-                    ) in batch:
-                        cursor = seq
-                        if not operation or outcome not in tracing._ARMED_OUTCOMES:
-                            continue
-                        if origin not in EVENT_ORIGINS:
-                            continue
-                        fingerprint = _fingerprint(f"{element_id}.{operation}", payload)
-                        recorded += conn.execute(
-                            "INSERT OR IGNORE INTO observation_marks VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (
-                                element_id,
-                                operation,
-                                outcome,
-                                fingerprint,
-                                origin,
-                                ts,
-                                run_id,
-                            ),
-                        ).rowcount
-                    conn.execute(
-                        "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "
-                        "ON CONFLICT(name) DO UPDATE SET seq = MAX(mark_cursor.seq, excluded.seq)",
-                        (_CURSOR, cursor),
+                for ev in events
+            ]
+            if batch:
+                cursor, batch_recorded = _record_mark_batch(conn, batch, cursor)
+                recorded += batch_recorded
+        else:
+            op_conn = connect_op_store(project_path, create=False)
+            if op_conn is not None:
+                try:
+                    query = (
+                        "SELECT seq, ts, element_id, operation, outcome, payload, run_id, origin "
+                        "FROM op_events WHERE seq > ? ORDER BY seq"
                     )
-                    conn.commit()
-            finally:
-                op_conn.close()
+                    params: tuple[Any, ...] = (cursor,)
+                    if max_events is not None:
+                        query += " LIMIT ?"
+                        params = (cursor, max_events)
+                    op_cur = op_conn.execute(query, params)
+                    while True:
+                        batch = op_cur.fetchmany(_FETCH_BATCH_SIZE)
+                        if not batch:
+                            break
+                        total_read += len(batch)
+                        cursor, batch_recorded = _record_mark_batch(conn, batch, cursor)
+                        recorded += batch_recorded
+                finally:
+                    op_conn.close()
         if total_read == 0:
             conn.execute(
                 "INSERT INTO mark_cursor (name, seq) VALUES (?, ?) "

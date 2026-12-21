@@ -909,14 +909,37 @@ def init(
             _check_methodology_name_or_exit(methodology)
 
     # ── Create directory structure ──
+    from src.config.project_runtime_paths import DOT_SPEC_EDITOR_DIR
+
     project_path.mkdir(parents=True, exist_ok=True)
     directories = ["aspects"]
     if not has_existing_code:
-        directories.extend(["source", "sources_raw", "logs", "tests"])
+        directories.extend(["source", "sources_raw", "tests"])
     for name in directories:
         directory = project_path / name
         if _init_path_available(directory):
             directory.mkdir()
+
+    # Create ephemeral runtime, logs, and cache strictly under .spec-editor/
+    # (never top-level runtime/ or logs/). On re-init of an unmigrated legacy
+    # project whose top-level runtime/ already exists, keep legacy layout so
+    # fallback continues reading the existing store until migration runs.
+    dot_root = project_path / DOT_SPEC_EDITOR_DIR
+    legacy_reinit = (
+        is_reinit
+        and (project_path / "runtime").is_dir()
+        and not (dot_root / "runtime").exists()
+    )
+    if not legacy_reinit:
+        if dot_root.is_symlink() or (dot_root.exists() and not dot_root.is_dir()):
+            _init_path_available(dot_root)
+        else:
+            for sub in ("runtime", "logs", "cache"):
+                target = dot_root / sub
+                if target.is_symlink() or (target.exists() and not target.is_dir()):
+                    _init_path_available(target)
+                elif not target.exists():
+                    target.mkdir(parents=True, exist_ok=True)
 
     # ── Write methodology.yaml (generated, or copied from the catalog) ──
     methodology_path = project_path / "methodology.yaml"
@@ -1109,10 +1132,10 @@ def init(
         _offer_vscode_install()
 
     if not is_reinit:
-        target = folder or path
+        quick_start_target = folder or path
         quick_start = (
-            f"cd {target} && spec-editor ui"
-            if target and Path(target) != Path(".")
+            f"cd {quick_start_target} && spec-editor ui"
+            if quick_start_target and Path(quick_start_target) != Path(".")
             else "spec-editor ui"
         )
         console.print("\n[bold]Quick start:[/bold]")
@@ -1612,6 +1635,7 @@ def scaffold_test_host(project_path: Path) -> None:
 
 
 @implements(
+    "DSC-005",
     "COM-2257.write_ignore_rules",
     "MOD-002.write_ignore_rules",
     "COM-1323",

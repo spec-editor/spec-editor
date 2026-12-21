@@ -697,9 +697,7 @@ def import_openspec_changes(
                     relationships=relationships,
                     attributes={"source_file": rel_change_dir},
                 )
-                storage.write_element(
-                    source_el, id_prefix="SRC", dedupe_by_title=False
-                )
+                storage.write_element(source_el, id_prefix="SRC", dedupe_by_title=False)
                 touched.append(source_el.id)
 
     return touched

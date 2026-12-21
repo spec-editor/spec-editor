@@ -1771,3 +1771,150 @@ class TestMigrateMovesNoElementFiles:
             cli, ["migrate", "-p", str(tmp_path), "--dry-run", "--relayout-elements"]
         )
         assert flagged.exit_code != 0
+
+
+@verifies("COM-3156")
+def test_migrate_runtime_and_logs_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+    import json
+    import os
+
+    from src.cli.commands_migrate import (
+        RuntimeDirsMigrationRefusedError,
+        migrate_runtime_dirs,
+    )
+    from src.mcp.control_contour import engine_process_file, supervisor_file
+
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "loop-state"))
+
+    # 1. Idle project: dry-run previews without moving, real run moves cleanly, second run skips.
+    idle = tmp_path / "idle"
+    (idle / "runtime" / "sub").mkdir(parents=True)
+    (idle / "runtime" / "events.db").write_bytes(b"sqlite-bytes")
+    (idle / "runtime" / "sub" / "state.json").write_text(
+        '{"ok": true}', encoding="utf-8"
+    )
+    (idle / "logs").mkdir(parents=True)
+    (idle / "logs" / "server.log").write_text("started\n", encoding="utf-8")
+    # Stale PID record and unlocked lock file must NOT block migration.
+    (idle / "runtime" / "mcp-http.json").write_text(
+        json.dumps({"pid": 99999999, "port": 18080}), encoding="utf-8"
+    )
+    (idle / "runtime" / "stale.lock").write_text("", encoding="utf-8")
+
+    preview = migrate_runtime_dirs(idle, dry_run=True)
+    assert preview == {"runtime": "would_move", "logs": "would_move"}
+    assert (idle / "runtime" / "events.db").is_file()
+    assert not (idle / ".spec-editor" / "runtime").exists()
+
+    moved = migrate_runtime_dirs(idle, dry_run=False)
+    assert moved == {"runtime": "moved", "logs": "moved"}
+    assert not (idle / "runtime").exists()
+    assert not (idle / "logs").exists()
+    assert (
+        idle / ".spec-editor" / "runtime" / "events.db"
+    ).read_bytes() == b"sqlite-bytes"
+    assert (idle / ".spec-editor" / "runtime" / "sub" / "state.json").read_text(
+        encoding="utf-8"
+    ) == '{"ok": true}'
+    assert (idle / ".spec-editor" / "logs" / "server.log").read_text(
+        encoding="utf-8"
+    ) == "started\n"
+
+    # Idempotent second run.
+    assert migrate_runtime_dirs(idle, dry_run=False) == {
+        "runtime": "skipped",
+        "logs": "skipped",
+    }
+
+    # 2. Active MCP HTTP server PID refuses migration and leaves files untouched.
+    active_mcp = tmp_path / "active_mcp"
+    (active_mcp / "runtime").mkdir(parents=True)
+    (active_mcp / "logs").mkdir(parents=True)
+    (active_mcp / "project.yaml").write_text("key: sample-active\n", encoding="utf-8")
+    (active_mcp / "runtime" / "mcp-http.json").write_text(
+        json.dumps({"pid": os.getpid(), "port": 18081}), encoding="utf-8"
+    )
+    (active_mcp / "logs" / "mcp.log").write_text("live\n", encoding="utf-8")
+    with pytest.raises(RuntimeDirsMigrationRefusedError) as exc_mcp:
+        migrate_runtime_dirs(active_mcp)
+    assert "active MCP HTTP server" in str(exc_mcp.value)
+    assert "spec-editor stop" in str(exc_mcp.value)
+    assert (active_mcp / "runtime" / "mcp-http.json").is_file()
+    assert not (active_mcp / ".spec-editor" / "runtime").exists()
+
+    # 3. Active engine process record refuses migration.
+    active_engine = tmp_path / "active_engine"
+    (active_engine / "runtime").mkdir(parents=True)
+    eng_file = engine_process_file(active_engine)
+    eng_file.parent.mkdir(parents=True, exist_ok=True)
+    eng_file.write_text(
+        json.dumps({"pid": os.getpid(), "project": str(active_engine.resolve())}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeDirsMigrationRefusedError) as exc_eng:
+        migrate_runtime_dirs(active_engine)
+    assert "active engine process" in str(exc_eng.value)
+    assert (active_engine / "runtime").is_dir()
+
+    # 4. Active supervisor record refuses migration.
+    active_sup = tmp_path / "active_sup"
+    (active_sup / "logs").mkdir(parents=True)
+    sup_file = supervisor_file(active_sup)
+    sup_file.parent.mkdir(parents=True, exist_ok=True)
+    sup_file.write_text(
+        json.dumps(
+            {"pid": os.getpid(), "project": str(active_sup.resolve()), "port": 18082}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeDirsMigrationRefusedError) as exc_sup:
+        migrate_runtime_dirs(active_sup)
+    assert "active control contour supervisor" in str(exc_sup.value)
+    assert (active_sup / "logs").is_dir()
+
+    # 5. Active flock on a lock file refuses migration.
+    locked = tmp_path / "locked"
+    (locked / "runtime").mkdir(parents=True)
+    lock_file = locked / "runtime" / "server.lock"
+    lock_file.write_text("", encoding="utf-8")
+    with lock_file.open("a+b") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with pytest.raises(RuntimeDirsMigrationRefusedError) as exc_lock:
+                migrate_runtime_dirs(locked)
+            assert "active lock held" in str(exc_lock.value)
+            assert (locked / "runtime").is_dir()
+            assert not (locked / ".spec-editor" / "runtime").exists()
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    # 6. CLI `migrate` invokes migrate_runtime_dirs on an idle project and fails on active one.
+    runner = CliRunner()
+    cli_idle = tmp_path / "cli_idle"
+    (cli_idle / "runtime").mkdir(parents=True)
+    (cli_idle / "project.yaml").write_text("key: sample-idle\n", encoding="utf-8")
+    (cli_idle / "runtime" / "data.bin").write_bytes(b"abc")
+    (cli_idle / "logs").mkdir(parents=True)
+    (cli_idle / "logs" / "app.log").write_text("ok\n", encoding="utf-8")
+
+    res_dry = runner.invoke(cli, ["migrate", "-p", str(cli_idle), "--dry-run"])
+    assert res_dry.exit_code == 0, res_dry.output
+    assert "would_move" in res_dry.output
+    assert (cli_idle / "runtime" / "data.bin").is_file()
+
+    res_apply = runner.invoke(cli, ["migrate", "-p", str(cli_idle), "--yes"])
+    assert res_apply.exit_code == 0, res_apply.output
+    assert not (cli_idle / "runtime").exists()
+    assert not (cli_idle / "logs").exists()
+    assert (cli_idle / ".spec-editor" / "runtime" / "data.bin").read_bytes() == b"abc"
+    assert (cli_idle / ".spec-editor" / "logs" / "app.log").read_text(
+        encoding="utf-8"
+    ) == "ok\n"
+
+    res_refused = runner.invoke(cli, ["migrate", "-p", str(active_mcp), "--yes"])
+    assert res_refused.exit_code != 0
+    assert "active MCP HTTP server" in res_refused.output
+    assert (active_mcp / "runtime" / "mcp-http.json").is_file()

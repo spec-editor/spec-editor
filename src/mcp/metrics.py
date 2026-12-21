@@ -1291,7 +1291,9 @@ def _normalize_event(ev: Any) -> tuple[str, Mapping[str, Any], list[str]]:
         if not isinstance(payload, Mapping):
             payload = ev
         raw_elements = ev.get("elements")
-        elements = [str(e) for e in raw_elements] if isinstance(raw_elements, list) else []
+        elements = (
+            [str(e) for e in raw_elements] if isinstance(raw_elements, list) else []
+        )
         if ev.get("element") and str(ev["element"]) not in elements:
             elements.insert(0, str(ev["element"]))
         return kind, payload, elements
@@ -1335,9 +1337,7 @@ def collect_mismatch_signals(
 ) -> MismatchSignals:
     """Collect ontology mismatch signals from specification elements and journal events."""
     elements = [
-        el
-        for el in load_all_elements(storage)
-        if el.status != ElementStatus.DEPRECATED
+        el for el in load_all_elements(storage) if el.status != ElementStatus.DEPRECATED
     ]
 
     type_to_aspects: dict[str, list[str]] = {}
@@ -1353,8 +1353,8 @@ def collect_mismatch_signals(
 
     for element in elements:
         aspect_counts[element.aspect] += 1
-        aspect_def = get_aspect(methodology, element.aspect)
-        if aspect_def is None:
+        elem_aspect_def = get_aspect(methodology, element.aspect)
+        if elem_aspect_def is None:
             foreign_type_placements.append(
                 {
                     "element_id": element.id,
@@ -1364,7 +1364,9 @@ def collect_mismatch_signals(
                     "reason": "unknown_aspect",
                 }
             )
-        elif get_element_type(methodology, element.aspect, element.element_type) is None:
+        elif (
+            get_element_type(methodology, element.aspect, element.element_type) is None
+        ):
             foreign_aspects = [
                 a
                 for a in type_to_aspects.get(element.element_type, [])
@@ -1381,14 +1383,17 @@ def collect_mismatch_signals(
             )
 
         valid_rels = (
-            {rt.name for rt in aspect_def.relationship_types}
-            if aspect_def is not None
+            {rt.name for rt in elem_aspect_def.relationship_types}
+            if elem_aspect_def is not None
             else set()
         )
         for rel_type, entries in element.relationships.items():
             if rel_type == "derived_from":
                 continue
-            if rel_type not in valid_rels and get_relationship_type(methodology, rel_type) is None:
+            if (
+                rel_type not in valid_rels
+                and get_relationship_type(methodology, rel_type) is None
+            ):
                 unknown_relations.append(
                     {
                         "element_id": element.id,
@@ -1400,7 +1405,8 @@ def collect_mismatch_signals(
 
         if element.aspect == "sources" or element.id.startswith("SRC-"):
             attrs = element.attributes or {}
-            analysis = attrs.get("analysis") if isinstance(attrs.get("analysis"), Mapping) else {}
+            raw_analysis = attrs.get("analysis")
+            analysis = raw_analysis if isinstance(raw_analysis, Mapping) else {}
             missing_type = str(
                 attrs.get("missing_type") or analysis.get("missing_type") or ""
             ).strip()
@@ -1509,8 +1515,7 @@ def compute_methodology_fit(
     counts = signals.signal_counts
     effective_weights = {**DEFAULT_METHODOLOGY_FIT_WEIGHTS, **(weights or {})}
     penalty = sum(
-        count * float(effective_weights.get(key, 0.1))
-        for key, count in counts.items()
+        count * float(effective_weights.get(key, 0.1)) for key, count in counts.items()
     )
     score = round(1.0 / (1.0 + max(0.0, penalty)), 4)
 
@@ -1524,7 +1529,9 @@ def compute_methodology_fit(
     if counts["empty_topics"]:
         reasons.append(f"{counts['empty_topics']} empty topic(s)")
     if counts["missing_type_stalls"]:
-        reasons.append(f"{counts['missing_type_stalls']} missing-type analysis stall(s)")
+        reasons.append(
+            f"{counts['missing_type_stalls']} missing-type analysis stall(s)"
+        )
 
     return MethodologyFitReport(
         score=score,

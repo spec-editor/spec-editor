@@ -343,8 +343,11 @@ def _server_start_and_sweep(project: Path) -> dict:
     from src.mcp import gc_maintain
 
     cache_module._LIVE.clear()  # nothing survives a restart but the store
+    cache_module._READ_VIEWS.clear()
     with cache_module._ROW_SNAPSHOTS_LOCK:
         cache_module._ROW_SNAPSHOTS.clear()
+        cache_module._ROW_VALUES.clear()
+        cache_module._ROW_PENDING.clear()
     seq_cache.invalidate(project)
     try:
         with gc_maintain.report_startup_phase(project, "journal_fold"):
@@ -827,13 +830,20 @@ def test_restore_rows_read_once(tmp_path, monkeypatch):
 @verifies(
     "COM-609",
     "COM-990",
-    note="only the hot window of the large projections is loaded at start.",
+    "COM-2221",
+    note="only the hot window of task_records and run_metrics is loaded at start; old rows stay in tables for on-demand reads.",
 )
 def test_old_rows_not_loaded_at_start(tmp_path, monkeypatch):
-    """Cold reads use the hot window; subsequent reads fold only the tail.
-
-    An old event's row is not in the restored state.
-    """
+    """Cold reads use the hot window; restored snapshots keep old rows out of
+    hot state for both ``task_records`` and ``run_metrics`` while reading old
+    rows from their tables on demand after ``drop_superseded_projection_versions``."""
+    from src.journal import seq_cache
+    from src.journal.projections import cache as cache_module
+    from src.journal.projections import (
+        drop_superseded_projection_versions,
+        read_projection_rows,
+        rebuild_projection_tables,
+    )
     from src.journal.reader import hot_window_since
 
     store.append_event(
@@ -846,8 +856,23 @@ def test_old_rows_not_loaded_at_start(tmp_path, monkeypatch):
             payload={"element_id": "COM-OLD", "action": "updated"},
         ),
     )
+    store.append_event(
+        tmp_path,
+        JournalEvent(
+            seq=2,
+            ts="2020-01-01T00:00:00.000Z",
+            kind="task/done",
+            payload={
+                "task_id": "PLAN-OLD::T-old",
+                "attempt": 1,
+                "plan_id": "PLAN-OLD",
+                "role": "coder",
+            },
+        ),
+    )
     old_seq = JournalReader(tmp_path).last_seq()
     _append(tmp_path, 5)
+    _task_done(tmp_path, "PLAN-NEW", ["T-new"])
     seen: list[tuple[str | None, int | None]] = []
     real = JournalReader.iter_events
 
@@ -867,6 +892,60 @@ def test_old_rows_not_loaded_at_start(tmp_path, monkeypatch):
     ), seen
     for key in ("task_records", "run_metrics", "element_versions"):
         assert "COM-OLD" not in json.dumps(get_projection(tmp_path, key), default=str)
+    for key in ("task_records", "run_metrics"):
+        hot_state = get_projection(tmp_path, key)
+        assert "PLAN-NEW::T-new" in hot_state["task_records"], key
+        assert "PLAN-OLD::T-old" not in hot_state["task_records"], key
+
+    # Warm restart with both old and hot rows persisted in projection_rows:
+    # superseded slots are dropped, only hot rows are loaded at start, and old
+    # rows stay in their tables and are read on demand for both projections.
+    monkeypatch.setattr(JournalReader, "iter_events", real)
+    for key in ("task_records", "run_metrics"):
+        rebuild_projection_tables(tmp_path, key)
+    conn = store.connect(tmp_path)
+    assert conn is not None
+    conn.executemany(
+        "INSERT OR REPLACE INTO journal_projections VALUES (?, '{}')",
+        [("task_records.v0",), ("run_metrics.vNone",)],
+    )
+    conn.commit()
+    assert drop_superseded_projection_versions(tmp_path) == 2
+
+    cache_module._LIVE.clear()
+    cache_module._READ_VIEWS.clear()
+    with cache_module._ROW_SNAPSHOTS_LOCK:
+        cache_module._ROW_SNAPSHOTS.clear()
+        cache_module._ROW_VALUES.clear()
+        cache_module._ROW_PENDING.clear()
+    seq_cache.invalidate(tmp_path)
+
+    restore_projections_on_start(tmp_path)
+    for key in ("task_records", "run_metrics"):
+        state = get_projection(tmp_path, key)
+        assert "PLAN-NEW::T-new" in state["task_records"], (
+            key,
+            list(state["task_records"]),
+        )
+        assert "PLAN-OLD::T-old" not in state["task_records"], key
+        assert "PLAN-OLD::T-old" not in json.dumps(state, default=str), key
+
+    run_projection_writer(tmp_path, once=True)
+
+    for key in ("task_records", "run_metrics"):
+        row = conn.execute(
+            "SELECT data FROM projection_rows "
+            "WHERE key = ? AND section = 'task_records' AND row_key = 'PLAN-OLD::T-old'",
+            (key,),
+        ).fetchone()
+        assert row is not None, f"old row missing from {key} table"
+        expected = json.loads(row[0])
+        assert read_projection_rows(
+            tmp_path, key, "task_records", ["PLAN-OLD::T-old"]
+        ) == {"PLAN-OLD::T-old": expected}, key
+        assert get_projection(
+            tmp_path, key, section="task_records", row_keys=["PLAN-OLD::T-old"]
+        ) == {"task_records": {"PLAN-OLD::T-old": expected}}, key
 
 
 @verifies(
@@ -908,16 +987,25 @@ def test_restore_rows_query_count(tmp_path):
 
 
 @verifies(
-    "COM-2221", note="real start entry: only the hot window of task_records is loaded."
+    "COM-2221",
+    note="real start entry: old task_records and run_metrics rows are not loaded at start and are read from their tables on demand.",
 )
-def test_old_rows_not_loaded_at_start_real_entry(tmp_path):
-    """@implements pytest -q tests/test_restore_projections_on_start.py -k old_rows_not_loaded_at_start_real_entry
-
-    Through the start-up fold the server entry point runs (``journal_fold``
-    phase) and one engine sweep: a task older than the hot window is not in
-    the hot state, a recent one is, and the old row is read from its table on
+def test_old_rows_not_loaded_at_start_real_entry(tmp_path, monkeypatch):
+    """Through the real server start entry point (``server._run_startup_phases``)
+    and one engine sweep: superseded versions are removed, ``task_records`` and
+    ``run_metrics`` rows older than the hot window are not loaded into hot state,
+    recent rows are loaded, and the old rows stay in their tables and are read on
     demand by ``read_projection_rows``."""
-    from src.journal.projections import read_projection_rows
+    import gc
+
+    from src.journal import projections, seq_cache
+    from src.journal.projections import cache as cache_module
+    from src.journal.projections import (
+        drop_superseded_projection_versions,
+        read_projection_rows,
+        rebuild_projection_tables,
+    )
+    from src.mcp import restart, server
 
     store.append_event(
         tmp_path,
@@ -934,28 +1022,95 @@ def test_old_rows_not_loaded_at_start_real_entry(tmp_path):
         ),
     )
     _task_done(tmp_path, "PLAN-NEW", ["T-new"])
-    state = _server_start_and_sweep(tmp_path)
 
-    assert "PLAN-NEW::T-new" in state["task_records"], list(state["task_records"])
-    assert "PLAN-OLD::T-old" not in state["task_records"]
-    assert "PLAN-OLD::T-old" not in json.dumps(state, default=str)
-
-    # COM-2724: the large projections are saved by the writer's first round,
-    # which the server starts only after the first sweep and running.
-    from src.journal.projections import run_projection_writer
-
-    run_projection_writer(tmp_path, once=True)
-
-    # on demand: a row stored in the table is read by query, not from the hot state
+    # Seed full projection_rows tables (containing both the old row outside the
+    # hot window and the recent hot row) plus superseded JSON slots.
+    for key in ("task_records", "run_metrics"):
+        rebuild_projection_tables(tmp_path, key)
     conn = store.connect(tmp_path)
     assert conn is not None
-    section, row_key, data = conn.execute(
-        "SELECT section, row_key, data FROM projection_rows "
-        "WHERE key = 'task_records' AND section != '' AND row_key = 'PLAN-NEW::T-new'"
-    ).fetchone()
-    assert read_projection_rows(tmp_path, "task_records", section, [row_key]) == {
-        row_key: json.loads(data)
-    }
+    conn.executemany(
+        "INSERT OR REPLACE INTO journal_projections VALUES (?, '{}')",
+        [("task_records.v0",), ("run_metrics.vNone",)],
+    )
+    conn.commit()
+    assert drop_superseded_projection_versions(tmp_path) == 2
+
+    # Fresh server process state before invoking the real start entry point.
+    cache_module._LIVE.clear()
+    cache_module._READ_VIEWS.clear()
+    with cache_module._ROW_SNAPSHOTS_LOCK:
+        cache_module._ROW_SNAPSHOTS.clear()
+        cache_module._ROW_VALUES.clear()
+        cache_module._ROW_PENDING.clear()
+    seq_cache.invalidate(tmp_path)
+
+    sweep_states: dict[str, dict] = {}
+    writers: list[tuple] = []
+    real_steps = server._warmup_steps
+    real_start = projections.start_projection_writer
+
+    def first_sweep() -> None:
+        with seq_cache.sweep_seq_reads():
+            for key in ("task_records", "run_metrics"):
+                sweep_states[key] = get_projection(tmp_path, key)
+
+    def steps(*args, **kwargs):
+        result = real_steps(*args, **kwargs)
+        result[restart.WARMUP_BUILD_INDEXES] = lambda: None
+        result[restart.WARMUP_FIRST_SWEEP] = first_sweep
+        return result
+
+    def start(project):
+        writers.append(real_start(project))
+        return writers[-1]
+
+    monkeypatch.setattr(server, "_warmup_steps", steps)
+    monkeypatch.setattr(projections, "start_projection_writer", start)
+    monkeypatch.setattr(restart, "watch_starting_overrun", lambda *a: None)
+
+    try:
+        server._run_startup_phases(tmp_path)
+    finally:
+        gc.unfreeze()
+        for thread, stop in writers:
+            stop.set()
+            thread.join(10)
+
+    assert set(sweep_states) == {"task_records", "run_metrics"}
+    for key, state in sweep_states.items():
+        assert "PLAN-NEW::T-new" in state["task_records"], (
+            key,
+            list(state["task_records"]),
+        )
+        assert "PLAN-OLD::T-old" not in state["task_records"], key
+        assert "PLAN-OLD::T-old" not in json.dumps(state, default=str), key
+
+    # A writer round after start (even with another recent tail event) must keep
+    # the old rows in projection_rows without loading them into hot state.
+    _task_done(tmp_path, "PLAN-NEW", ["T-tail"])
+    run_projection_writer(tmp_path, once=True)
+
+    for key in ("task_records", "run_metrics"):
+        hot_state = get_projection(tmp_path, key)
+        assert "PLAN-NEW::T-new" in hot_state["task_records"], key
+        assert "PLAN-NEW::T-tail" in hot_state["task_records"], key
+        assert "PLAN-OLD::T-old" not in hot_state["task_records"], key
+
+        # On demand: the old row outside the hot window is read from its table.
+        row = conn.execute(
+            "SELECT data FROM projection_rows "
+            "WHERE key = ? AND section = 'task_records' AND row_key = 'PLAN-OLD::T-old'",
+            (key,),
+        ).fetchone()
+        assert row is not None, f"old row missing from {key} projection_rows"
+        expected = json.loads(row[0])
+        assert read_projection_rows(
+            tmp_path, key, "task_records", ["PLAN-OLD::T-old"]
+        ) == {"PLAN-OLD::T-old": expected}, key
+        assert get_projection(
+            tmp_path, key, section="task_records", row_keys=["PLAN-OLD::T-old"]
+        ) == {"task_records": {"PLAN-OLD::T-old": expected}}, key
 
 
 @verifies("COM-2724", note="restore_to_journal_head persists every cursor;")

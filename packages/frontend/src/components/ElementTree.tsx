@@ -155,9 +155,17 @@ export function ElementTree({
   const [showArchive, setShowArchive] = useState(() =>
     typeof window === "undefined" ? false : !!readTreeFilterStateFromUrl(window).showArchive,
   );
+  // WID-061 (URL persistence): the URL wins over `localStorage` for the
+  // text filter when both are present — a deep link (e.g. the Orphans
+  // card, once it's written its own filter into the URL) must reproduce
+  // that exact filter rather than whatever this browser had saved before.
+  const [filter, setFilter] = useState(() => {
+    if (typeof window === "undefined") return loadTreeFilter();
+    return readTreeFilterStateFromUrl(window).filter || loadTreeFilter();
+  });
   const els = useMemo(
-    () => visibleTreeElements(allEls, { showArchive }),
-    [allEls, showArchive],
+    () => visibleTreeElements(allEls, { showArchive, query: filter }),
+    [allEls, showArchive, filter],
   );
   // @implements COM-1306.place_under_hidden_parent
   const forestEls = useMemo(
@@ -180,14 +188,6 @@ export function ElementTree({
   // Roots collapsed by default, as in the VS Code extension; whatever
   // was previously expanded is restored from `localStorage`.
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => loadExpandedNodes());
-  // WID-061 (URL persistence): the URL wins over `localStorage` for the
-  // text filter when both are present — a deep link (e.g. the Orphans
-  // card, once it's written its own filter into the URL) must reproduce
-  // that exact filter rather than whatever this browser had saved before.
-  const [filter, setFilter] = useState(() => {
-    if (typeof window === "undefined") return loadTreeFilter();
-    return readTreeFilterStateFromUrl(window).filter || loadTreeFilter();
-  });
   const [onlyThisAspect, setOnlyThisAspect] = useState(() =>
     typeof window === "undefined" ? false : readTreeFilterStateFromUrl(window).aspect !== null,
   );

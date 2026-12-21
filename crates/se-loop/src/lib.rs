@@ -1262,10 +1262,54 @@ async fn supervise_resident_slots_inner(
 /// permit governance, duplicate-loop prevention, git worktree prep, done-gate
 /// orchestration, startup Redis reconnect backoff, resident slot respawn, and graceful drain.
 ///
+fn read_revision_marker(marker: &Path) -> Option<String> {
+    let raw = fs::read_to_string(marker).ok()?;
+    let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+    let rev = parsed.get("revision").and_then(Value::as_str)?.trim();
+    (!rev.is_empty()).then(|| rev.to_owned())
+}
+
+fn resolve_startup_build_revision(project: &Path) -> String {
+    if let Ok(rev) = std::env::var("SPEC_EDITOR_BUILD_REVISION") {
+        let trimmed = rev.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if let Ok(blue_root) = std::env::var("SPEC_EDITOR_BLUE_ROOT") {
+        let trimmed = blue_root.trim();
+        if !trimmed.is_empty()
+            && let Some(rev) = read_revision_marker(&Path::new(trimmed).join(".blue-revision.json"))
+        {
+            return rev;
+        }
+    }
+    if let (Ok(home), Some(name)) = (std::env::var("HOME"), project.file_name()) {
+        let marker = Path::new(&home)
+            .join(".spec-editor")
+            .join("builds")
+            .join(name)
+            .join("current")
+            .join(".blue-revision.json");
+        if let Some(rev) = read_revision_marker(&marker) {
+            return rev;
+        }
+    }
+    if let Some(rev) = read_revision_marker(&project.join(".blue").join(".blue-revision.json")) {
+        return rev;
+    }
+    String::new()
+}
+
 /// Emit one `loop/*` lifecycle event (`loop/started`, `loop/heartbeat`, `loop/stopped`)
 /// into `se-server` via `<project>/runtime/mcp-http.json`. Best-effort with short
 /// timeouts so queue polling and shutdown never hang when the MCP server is restarting.
-async fn emit_loop_journal_event(project: &Path, kind: &str, pid: u32) -> Result<()> {
+async fn emit_loop_journal_event(
+    project: &Path,
+    kind: &str,
+    pid: u32,
+    revision: &str,
+) -> Result<()> {
     let record_path = project.join("runtime").join("mcp-http.json");
     let Ok(raw) = fs::read_to_string(&record_path) else {
         return Ok(());
@@ -1274,6 +1318,10 @@ async fn emit_loop_journal_event(project: &Path, kind: &str, pid: u32) -> Result
     let Some(port) = parsed.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) else {
         return Ok(());
     };
+    let mut payload = json!({ "pid": pid });
+    if !revision.is_empty() {
+        payload["revision"] = Value::String(revision.to_owned());
+    }
     let body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1287,7 +1335,7 @@ async fn emit_loop_journal_event(project: &Path, kind: &str, pid: u32) -> Result
                     "ts": Utc::now().to_rfc3339(),
                     "kind": kind,
                     "elements": ["COM-941"],
-                    "payload": { "pid": pid },
+                    "payload": payload,
                 }
             }
         }
@@ -1328,7 +1376,8 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
     ensure_queue_dirs(&queue_dir)?;
     let lock = ProjectLoopLock::acquire(&project, &state_dir, max_slots)?;
     let loop_pid = std::process::id();
-    let _ = emit_loop_journal_event(&project, "loop/started", loop_pid).await;
+    let startup_revision = resolve_startup_build_revision(&project);
+    let _ = emit_loop_journal_event(&project, "loop/started", loop_pid, &startup_revision).await;
     let mut last_journal_beat = std::time::Instant::now();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1389,8 +1438,9 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
         if last_journal_beat.elapsed() >= Duration::from_secs(30) {
             last_journal_beat = std::time::Instant::now();
             let proj_hb = project.clone();
+            let rev_hb = startup_revision.clone();
             tokio::spawn(async move {
-                let _ = emit_loop_journal_event(&proj_hb, "loop/heartbeat", loop_pid).await;
+                let _ = emit_loop_journal_event(&proj_hb, "loop/heartbeat", loop_pid, &rev_hb).await;
             });
         }
 
@@ -1488,7 +1538,7 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
         let _ = handle.await;
     }
     while join_set.join_next().await.is_some() {}
-    let _ = emit_loop_journal_event(&project, "loop/stopped", loop_pid).await;
+    let _ = emit_loop_journal_event(&project, "loop/stopped", loop_pid, &startup_revision).await;
     drop(lock);
     Ok(())
 }
@@ -1835,7 +1885,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn emit_loop_journal_event_posts_append_journal_rpc() {
         let project = temp_dir("hb");
         let rt_dir = project.join("runtime");
@@ -1846,22 +1896,64 @@ mod tests {
 
         let srv = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if expected_total.is_none()
+                    && let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&raw[..hdr_end]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(hdr_end + 4 + content_len);
+                }
+                if let Some(total) = expected_total
+                    && raw.len() >= total
+                {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&raw).into_owned();
             let _ = sock
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .await;
             req
         });
 
-        emit_loop_journal_event(&project, "loop/started", 98765)
+        emit_loop_journal_event(&project, "loop/started", 98765, "rev-abc123")
             .await
             .expect("emit loop event");
         let received = srv.await.unwrap();
         assert!(received.contains("\"command\":\"append_journal\""), "{received}");
         assert!(received.contains("\"kind\":\"loop/started\""), "{received}");
         assert!(received.contains("\"pid\":98765"), "{received}");
+        assert!(received.contains("\"revision\":\"rev-abc123\""), "{received}");
+
+        // Also verify resolve_startup_build_revision reads .blue/.blue-revision.json.
+        let blue_dir = project.join(".blue");
+        fs::create_dir_all(&blue_dir).unwrap();
+        fs::write(
+            blue_dir.join(".blue-revision.json"),
+            r#"{"revision":"deadbeef42"}"#,
+        )
+        .unwrap();
+        if std::env::var("SPEC_EDITOR_BUILD_REVISION").unwrap_or_default().is_empty() {
+            assert_eq!(resolve_startup_build_revision(&project), "deadbeef42");
+        }
 
         let _ = fs::remove_dir_all(&project);
     }

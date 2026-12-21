@@ -455,7 +455,9 @@ def _apply_changes(
                 raise ValueError("remove_relationship_type requires 'name'")
             found = False
             candidates = (
-                [_require_aspect(proposed, ch.aspect)] if ch.aspect else proposed.aspects
+                [_require_aspect(proposed, ch.aspect)]
+                if ch.aspect
+                else proposed.aspects
             )
             for aspect in candidates:
                 before_len = len(aspect.relationship_types)
@@ -479,7 +481,9 @@ def _apply_changes(
                 )
             found = False
             candidates = (
-                [_require_aspect(proposed, ch.aspect)] if ch.aspect else proposed.aspects
+                [_require_aspect(proposed, ch.aspect)]
+                if ch.aspect
+                else proposed.aspects
             )
             for aspect in candidates:
                 for rt in aspect.relationship_types:
@@ -581,19 +585,37 @@ def _build_change_maps(
     rel_renames: dict[str, str] = {}
 
     for ch in changes or ():
-        if ch.kind == "rename_aspect" and (ch.old_name or ch.aspect) and (ch.new_name or ch.name):
+        if (
+            ch.kind == "rename_aspect"
+            and (ch.old_name or ch.aspect)
+            and (ch.new_name or ch.name)
+        ):
             old_a = ch.old_name or ch.aspect or ""
             new_a = ch.new_name or ch.name or ""
             aspect_renames[old_a] = new_a
-        elif ch.kind == "rename_element_type" and ch.aspect and (ch.old_name or ch.name) and ch.new_name:
+        elif (
+            ch.kind == "rename_element_type"
+            and ch.aspect
+            and (ch.old_name or ch.name)
+            and ch.new_name
+        ):
             old_t = ch.old_name or ch.name or ""
             type_renames[(ch.aspect, old_t)] = ch.new_name
-        elif ch.kind == "move_element_type" and (ch.from_aspect or ch.aspect) and ch.to_aspect and (ch.name or ch.old_name):
+        elif (
+            ch.kind == "move_element_type"
+            and (ch.from_aspect or ch.aspect)
+            and ch.to_aspect
+            and (ch.name or ch.old_name)
+        ):
             src_a = ch.from_aspect or ch.aspect or ""
             old_t = ch.name or ch.old_name or ""
             new_t = ch.new_name or old_t
             type_moves[(src_a, old_t)] = (ch.to_aspect, new_t)
-        elif ch.kind == "rename_relationship_type" and (ch.old_name or ch.name) and ch.new_name:
+        elif (
+            ch.kind == "rename_relationship_type"
+            and (ch.old_name or ch.name)
+            and ch.new_name
+        ):
             old_r = ch.old_name or ch.name or ""
             rel_renames[old_r] = ch.new_name
 
@@ -616,9 +638,7 @@ def compute_methodology_impact(
     reverse_rel_renames = {new: old for old, new in rel_renames.items()}
 
     elements: list[Element] = [
-        el
-        for el in load_all_elements(storage)
-        if el.status != ElementStatus.DEPRECATED
+        el for el in load_all_elements(storage) if el.status != ElementStatus.DEPRECATED
     ]
     proposed_type_aspects = _element_type_to_aspects(proposed)
     required_rels = _all_required_relationships(proposed)
@@ -874,9 +894,7 @@ def propose_methodology_change(
 
     proposed, diff = _apply_changes(current, parsed_changes)
     impact = (
-        compute_methodology_impact(
-            current, proposed, storage, changes=parsed_changes
-        )
+        compute_methodology_impact(current, proposed, storage, changes=parsed_changes)
         if storage is not None
         else MethodologyImpactReport()
     )

@@ -31,7 +31,12 @@ test("VS Code applies MCP updates to an expanded tree with bounded reloads @tree
   const report = await runMode(executable, root, false, { treeOnly: true });
   const screenshot = path.join(root, "without-plugin/tree-incremental-update.png");
   if (fs.existsSync(screenshot)) await testInfo.attach("expanded native spec tree", { path: screenshot, contentType: "image/png" });
+  const failureScreenshot = path.join(root, "without-plugin/tree-incremental-failure.png");
+  if (fs.existsSync(failureScreenshot)) await testInfo.attach("native tree failure", { path: failureScreenshot, contentType: "image/png" });
   await testInfo.attach("tree journal", { body: JSON.stringify(report, null, 2), contentType: "application/json" });
   expect(report.failures, "native tree scenario must pass without console errors").toEqual([]);
+  expect(report.consoleErrors ?? [], "native tree scenario must produce no console errors").toEqual([]);
   expect(report.treeIncrementalUpdate).toBe("passed");
+  expect(fs.existsSync(screenshot), "tree incremental update screenshot must be written").toBe(true);
+  expect(fs.statSync(screenshot).size, "tree incremental update screenshot must be non-empty").toBeGreaterThan(0);
 });

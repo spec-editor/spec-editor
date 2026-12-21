@@ -118,7 +118,10 @@ def test_pull_filters_unrelated_recipients_and_accepts_forwarded(tmp_path):
     items = asyncio.run(pull_email_signals(ch))
 
     assert len(items) == 2
-    assert [i.message_id for i in items] == ["<dir-2@example.com>", "<fwd-3@example.com>"]
+    assert [i.message_id for i in items] == [
+        "<dir-2@example.com>",
+        "<fwd-3@example.com>",
+    ]
     assert items[0].attachments == ["trace.log"]
     assert items[0].raw["forwarded"] is False
     assert items[1].sender == "client@example.org"
@@ -224,7 +227,9 @@ def test_imap_pull_and_smtp_push_via_mocks(tmp_path):
     )
     ch = EmailChatChannel(cfg, project_path=str(tmp_path))
 
-    with patch("src.channels.backends.email_chat.imaplib.IMAP4_SSL", return_value=mock_imap):
+    with patch(
+        "src.channels.backends.email_chat.imaplib.IMAP4_SSL", return_value=mock_imap
+    ):
         items = asyncio.run(pull_email_signals(ch))
 
     assert len(items) == 1

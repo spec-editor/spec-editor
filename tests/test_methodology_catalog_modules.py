@@ -153,7 +153,9 @@ def test_industry_methodology_modules_and_paid_metadata(tmp_path: Path):
 
     # Bundled waterfall versions (COM-1313) remain discoverable and loadable alongside modules.
     all_entries = describe_catalog(manager)
-    waterfall_entries = [e for e in all_entries if e.title == "waterfall" and e.error is None]
+    waterfall_entries = [
+        e for e in all_entries if e.title == "waterfall" and e.error is None
+    ]
     assert {e.language for e in waterfall_entries} >= {"en", "ru"}
     assert all(not e.is_module and not e.paid for e in waterfall_entries)
 
@@ -201,7 +203,9 @@ def test_industry_methodology_modules_and_paid_metadata(tmp_path: Path):
     assert [m.module_id for m in internal_only] == ["internal_systems"]
 
     # Loading free modules succeeds even with empty entitlements.
-    loaded_games = load_industry_methodology_module(manager, "games", entitlements=set())
+    loaded_games = load_industry_methodology_module(
+        manager, "games", entitlements=set()
+    )
     assert loaded_games.name == "games"
     assert loaded_games.module is not None
     assert loaded_games.module.paid is False

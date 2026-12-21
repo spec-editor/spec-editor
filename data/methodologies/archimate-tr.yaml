@@ -1,0 +1,43 @@
+base: archimate.yaml
+language: tr
+texts:
+  description: ArchiMate 3.2 (The Open Group) tabanlı kurumsal mimari metodolojisi.
+    Motivasyon, Strateji, İş, Uygulama ve Teknoloji katmanlarını spec-editor değişmez
+    çekirdeğiyle (kaynaklar, uygulama ve metrikler) birlikte kapsar. İş aktörleri
+    iş rollerine atanır, roller süreçleri ve etkinlikleri yürütür; bağlantılar ArchiMate
+    3.2 assignment, realization, serving, triggering, flow ve access ilişkilerini,
+    BPMN 2.0 ve RACI semantiğini kullanır.
+  aspects.motivation.title: Motivasyon Katmanı
+  aspects.motivation.description: Paydaşlar, etkenler, değerlendirmeler, hedefler,
+    çıktılar, ilkeler, gereksinimler ve kısıtlar.
+  aspects.strategy.title: Strateji Katmanı
+  aspects.strategy.description: Kaynaklar, yetenekler, değer akışları ve eylem planları.
+  aspects.business.title: İş Katmanı
+  aspects.business.description: Aktörler, roller, süreçler, BPMN 2.0 etkinlikleri,
+    geçitler, olaylar, hizmetler, nesneler ve RACI.
+  aspects.application.title: Uygulama Katmanı
+  aspects.application.description: Bileşenler, arayüzler, işlevler, süreçler, olaylar,
+    hizmetler ve veri nesneleri.
+  aspects.technology.title: Teknoloji Katmanı
+  aspects.technology.description: Düğümler, cihazlar, sistem yazılımları, ağlar, hizmetler
+    ve yapıtlar.
+  aspects.sources.title: Kaynak Gereksinimler
+  aspects.sources.description: İzlenebilirlik çapası görevi gören harici kaynaklardan
+    çıkarılmış orijinal gereksinimler.
+  aspects.implementation.title: Uygulama (Kod)
+  aspects.implementation.description: 'Gereksinimlerden koda izlenebilirlik: kod yapıtları,
+    API uç noktaları, testler ve ana bilgisayarlar.'
+  aspects.metrics.title: İş Metrikleri ve Olaylar
+  aspects.metrics.description: Göstergeler, olaylar, panolar, uyarılar ve temel performans
+    göstergeleri (KPI).
+  roles.enterprise_architect.title: Kurumsal Mimar
+  roles.business_architect.title: İş Mimarı
+  roles.application_architect.title: Uygulama Mimarı
+  roles.technology_architect.title: Teknoloji Mimarı
+  roles.process_owner.title: Süreç Sahibi
+  roles.analyst.title: Analist
+  roles.traceability_auditor.title: İzlenebilirlik Denetçisi
+  roles.project_manager.title: Proje Yöneticisi
+  roles.developer.title: Geliştirici
+  roles.tester.title: Test Uzmanı
+  roles.devops.title: DevOps

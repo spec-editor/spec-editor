@@ -374,7 +374,11 @@ class _PluginCommandsGroup(click.Group):
         from src.cli.registry import REDUNDANT, classify
 
         spec = classify(name or "")
-        if spec is not None and spec.kind == REDUNDANT:
+        if (
+            spec is not None
+            and spec.kind == REDUNDANT
+            and not ctx.meta.get("json_output")
+        ):
             click.echo(
                 f"'{name}' is deprecated; use `{spec.replacement}` instead.", err=True
             )
@@ -646,3 +650,20 @@ configure_contribution_cli(cli)
 from src.cli.commands_bonus import configure_bonus_cli  # noqa: E402
 
 configure_bonus_cli(cli)
+
+from src.cli.commands_ops import ops_group  # noqa: E402
+
+cli.add_command(ops_group)
+for _ops_name in (
+    "adaptation",
+    "context",
+    "element",
+    "gate",
+    "log",
+    "memory",
+    "profile",
+    "stats",
+    "trace",
+):
+    if _ops_name in cli.commands:
+        ops_group.add_command(cli.commands[_ops_name], name=_ops_name)

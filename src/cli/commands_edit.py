@@ -22,7 +22,12 @@ def element_group() -> None:
 
 @cli.group(name="questions")
 def questions_group() -> None:
-    """Manage asynchronous agent questions (questions.jsonl)."""
+    """Manage open agent questions."""
+
+
+def _compact(text: str, limit: int) -> str:
+    collapsed = " ".join(text.split())
+    return f"{collapsed[: limit - 3]}..." if len(collapsed) > limit else collapsed
 
 
 @questions_group.command(name="list")
@@ -34,8 +39,9 @@ def questions_group() -> None:
     type=click.Path(exists=True),
     help="Project path",
 )
+@click.option("--full", is_flag=True, help="Show full question text and options")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def questions_list(path: str, json_output: bool) -> None:
+def questions_list(path: str, full: bool, json_output: bool) -> None:
     """Show open questions."""
 
     open_qs = QuestionList(Path(path).resolve()).list_open()
@@ -64,9 +70,11 @@ def questions_list(path: str, json_output: bool) -> None:
     table.add_column("Question", style="white")
     table.add_column("Options", style="dim")
     for q in open_qs:
-        table.add_row(
-            q.id, q.agent, q.question, ", ".join(q.options) if q.options else "-"
-        )
+        options_text = ", ".join(q.options) if q.options else "-"
+        q_text = q.question if full else _compact(q.question, 100)
+        if not full and q.options:
+            options_text = _compact(options_text, 40)
+        table.add_row(q.id, q.agent, q_text, options_text)
     console.print(table)
 
 

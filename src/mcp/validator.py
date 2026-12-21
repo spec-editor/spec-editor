@@ -2247,9 +2247,7 @@ def validate_post_migration(
     expected relationships remain intact.
     """
     validation_report = (
-        report
-        if report is not None
-        else validate(storage, methodology, fix=False)
+        report if report is not None else validate(storage, methodology, fix=False)
     )
 
     broken_references: list[ValidationError] = []

@@ -44,6 +44,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from src.config.project_runtime_paths import project_logs_dir
 from src.tracing import implements, implements_module
 
 implements_module(
@@ -53,6 +54,7 @@ implements_module(
     "COM-3110.adopt_engine_process",
     "COM-3115",
     "COM-3115.launch_se_server_control_contour",
+    "COM-3154",
 )
 
 
@@ -87,9 +89,10 @@ def engine_process_file(project: str | Path) -> Path:
     return Path(base).expanduser() / "engine-process" / f"{key}.json"
 
 
+@implements("COM-3154")
 def engine_process_log_path(project: str | Path) -> Path:
     """Log file where the separate engine process writes stdout/stderr."""
-    return Path(project).resolve() / "logs" / "engine-process.log"
+    return project_logs_dir(Path(project).resolve()) / "engine-process.log"
 
 
 @contextmanager

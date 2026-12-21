@@ -12,12 +12,13 @@ itself when the ``ttl`` expires (COM-569 ``get_trace``).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.mcp.runtime_tools import runtime_trace
 from src.storage.trace_config import set_trace
-from src.tracing import implements, implements_module
+from src.tracing import emit_op_event, implements, implements_module
 
 implements_module("COM-572")
 
@@ -101,6 +102,26 @@ def trace_till_debug(
             target.attributes["trace_evidence"] = evidence
             storage.write_element(target, dedupe_by_title=False)
             result["attached_to"] = attach_to
+            try:
+                emit_op_event(
+                    "trace/evidence-attached",
+                    "info",
+                    "trace/evidence-attached",
+                    {
+                        "bug_id": attach_to,
+                        "element": element,
+                        "host": host,
+                        "trace_id": trace_id,
+                        "operation_count": len(result["operations"]),
+                        "evidence_missing": bool(missing),
+                    },
+                    project_path=project_path,
+                    elements=[attach_to],
+                    element_id="COM-572",
+                    operation="trace_till_debug",
+                )
+            except Exception:
+                pass
         except Exception as exc:
             result["attach_error"] = str(exc)
     return result
@@ -111,20 +132,42 @@ FAILURE_TRACE_TTL = 900.0
 FAILURE_TRACE_HOST = "dev"
 
 
+def _resolve_failure_host(project_path: str | Path, host: str | None) -> str:
+    if host:
+        return host
+    env_host = os.environ.get("SPEC_EDITOR_HOST")
+    if env_host:
+        return env_host
+    try:
+        from src.journal.store import default_host
+
+        return default_host(Path(project_path)) or FAILURE_TRACE_HOST
+    except Exception:
+        return FAILURE_TRACE_HOST
+
+
 @implements("COM-572", "COM-572.trace_till_debug")
 def raise_debug_on_failure(
-    project_path: str | Path, element_id: str, trace_id: str | None = None
-) -> None:
+    project_path: str | Path,
+    element_id: str,
+    trace_id: str | None = None,
+    *,
+    host: str | None = None,
+    storage: StorageAdapter | None = None,
+    attach_to: str | None = None,
+) -> dict[str, Any]:
     """Raise ``element_id`` to debug with a ``ttl`` after a blocked task or a
     failed verify, so the reproduction leaves a ``runtime_trace``.
 
 
 
     """
-    trace_till_debug(
+    return trace_till_debug(
         project_path,
         element=element_id,
-        host=FAILURE_TRACE_HOST,
+        host=_resolve_failure_host(project_path, host),
         ttl=FAILURE_TRACE_TTL,
         trace_id=trace_id,
+        storage=storage,
+        attach_to=attach_to,
     )

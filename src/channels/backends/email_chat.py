@@ -44,7 +44,13 @@ import smtplib
 import uuid
 from datetime import UTC, datetime
 from email.message import EmailMessage, Message
-from email.utils import format_datetime, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
+from email.utils import (
+    format_datetime,
+    getaddresses,
+    make_msgid,
+    parseaddr,
+    parsedate_to_datetime,
+)
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +76,11 @@ def _extract_all_addrs(msg: Message, header_names: tuple[str, ...]) -> set[str]:
     raw_values: list[str] = []
     for header in header_names:
         raw_values.extend(msg.get_all(header, []))
-    return {addr.strip().lower() for _, addr in getaddresses(raw_values) if addr and addr.strip()}
+    return {
+        addr.strip().lower()
+        for _, addr in getaddresses(raw_values)
+        if addr and addr.strip()
+    }
 
 
 def _normalize_msgid(value: str | None) -> str:
@@ -113,7 +123,10 @@ def _extract_body_and_attachments(msg: Message) -> tuple[str, list[str]]:
                 continue
             ctype = (part.get_content_type() or "").lower()
             try:
-                payload = part.get_content()
+                get_content = getattr(part, "get_content", None)
+                if not callable(get_content):
+                    raise AttributeError("get_content")
+                payload = get_content()
             except Exception:
                 raw_bytes = part.get_payload(decode=True)
                 charset = part.get_content_charset() or "utf-8"
@@ -130,7 +143,10 @@ def _extract_body_and_attachments(msg: Message) -> tuple[str, list[str]]:
     else:
         ctype = (msg.get_content_type() or "").lower()
         try:
-            payload = msg.get_content()
+            get_content = getattr(msg, "get_content", None)
+            if not callable(get_content):
+                raise AttributeError("get_content")
+            payload = get_content()
         except Exception:
             raw_bytes = msg.get_payload(decode=True)
             charset = msg.get_content_charset() or "utf-8"
@@ -177,7 +193,11 @@ def _is_forwarded(msg: Message, subject: str, forwarding_addresses: set[str]) ->
     subj_lower = subject.strip().lower()
     if subj_lower.startswith(("fwd:", "fw:")):
         return True
-    if msg.get("X-Forwarded-To") or msg.get("Resent-From") or msg.get("X-Forwarded-For"):
+    if (
+        msg.get("X-Forwarded-To")
+        or msg.get("Resent-From")
+        or msg.get("X-Forwarded-For")
+    ):
         return True
     if forwarding_addresses:
         senders = _extract_all_addrs(msg, ("From", "Sender", "Resent-From"))
@@ -209,8 +229,7 @@ class EmailChatChannel(ChatChannel):
             str(cfg.get("project_address") or cfg.get("address") or "")
         )
         self._from_address = (
-            _normalize_addr(str(cfg.get("from_address") or ""))
-            or self._project_address
+            _normalize_addr(str(cfg.get("from_address") or "")) or self._project_address
         )
         self._forwarding_addresses: set[str] = {
             _normalize_addr(str(a))
@@ -334,17 +353,32 @@ class EmailChatChannel(ChatChannel):
 
     # ── Message filtering & parsing ─────────────────────────────────
 
-    def _matches_project_address_or_forwarding(self, msg: Message, subject: str) -> bool:
+    def _matches_project_address_or_forwarding(
+        self, msg: Message, subject: str
+    ) -> bool:
         if not self._project_address and not self._forwarding_addresses:
             return True
         recipients = _extract_all_addrs(
             msg,
-            ("To", "Cc", "Delivered-To", "X-Forwarded-To", "X-Original-To", "Envelope-To"),
+            (
+                "To",
+                "Cc",
+                "Delivered-To",
+                "X-Forwarded-To",
+                "X-Original-To",
+                "Envelope-To",
+            ),
         )
         if self._project_address and self._project_address in recipients:
             return True
-        if self._accept_forwarded and _is_forwarded(msg, subject, self._forwarding_addresses):
-            if not self._project_address or not recipients or self._project_address in recipients:
+        if self._accept_forwarded and _is_forwarded(
+            msg, subject, self._forwarding_addresses
+        ):
+            if (
+                not self._project_address
+                or not recipients
+                or self._project_address in recipients
+            ):
                 return True
             if self._forwarding_addresses:
                 senders = _extract_all_addrs(msg, ("From", "Sender", "Resent-From"))
@@ -354,7 +388,9 @@ class EmailChatChannel(ChatChannel):
 
     def parse_raw_message(self, raw_bytes: bytes) -> ChatItem | None:
         """Parse raw RFC-822 bytes into a ``ChatItem``, or ``None`` if ignored/duplicate."""
-        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw_bytes)
+        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(
+            raw_bytes
+        )
         subject = str(msg.get("Subject") or "").strip()
 
         if not self._matches_project_address_or_forwarding(msg, subject):
@@ -398,7 +434,11 @@ class EmailChatChannel(ChatChannel):
             thread_id = None
 
         text = f"{subject}\n\n{body}".strip() if subject and body else (subject or body)
-        chat_id = self._project_address or _normalize_addr(str(msg.get("To") or "")) or "email"
+        chat_id = (
+            self._project_address
+            or _normalize_addr(str(msg.get("To") or ""))
+            or "email"
+        )
 
         signal_payload = {
             "channel": self._config.channel_id,
@@ -442,7 +482,12 @@ class EmailChatChannel(ChatChannel):
             self._msgid_to_signal[msg_id] = correlated_signal_id
             thread_rec = self._signal_threads.setdefault(
                 correlated_signal_id,
-                {"sender": sender, "subject": subject, "message_id": msg_id, "references": []},
+                {
+                    "sender": sender,
+                    "subject": subject,
+                    "message_id": msg_id,
+                    "references": [],
+                },
             )
             refs_list = list(thread_rec.get("references", []))
             if msg_id not in refs_list:
@@ -495,7 +540,9 @@ class EmailChatChannel(ChatChannel):
 
         return raw_messages
 
-    def _build_reply_message(self, event: LifecycleEvent) -> tuple[EmailMessage, str, str] | None:
+    def _build_reply_message(
+        self, event: LifecycleEvent
+    ) -> tuple[EmailMessage, str, str] | None:
         meta = event.metadata or {}
         signal_id = str(meta.get("signal_id") or event.element_id or "").strip()
         thread_info = self._signal_threads.get(signal_id, {})
@@ -535,7 +582,9 @@ class EmailChatChannel(ChatChannel):
             refs.append(in_reply_to)
 
         domain = from_addr.split("@", 1)[1] if "@" in from_addr else "localhost"
-        outbound_id = make_msgid(idstring=f"spec-{uuid.uuid4().hex[:12]}", domain=domain)
+        outbound_id = make_msgid(
+            idstring=f"spec-{uuid.uuid4().hex[:12]}", domain=domain
+        )
 
         msg = EmailMessage()
         msg["From"] = from_addr
@@ -566,7 +615,9 @@ class EmailChatChannel(ChatChannel):
 
         if self._outbox_dir is not None:
             self._outbox_dir.mkdir(parents=True, exist_ok=True)
-            safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(msg["Message-ID"] or uuid.uuid4().hex))
+            safe_id = re.sub(
+                r"[^a-zA-Z0-9._-]", "_", str(msg["Message-ID"] or uuid.uuid4().hex)
+            )
             out_path = self._outbox_dir / f"{safe_id}.eml"
             out_path.write_bytes(msg.as_bytes())
             return True
@@ -645,9 +696,7 @@ async def pull_email_signals(channel: EmailChatChannel) -> list[ChatItem]:
 
 
 @implements("COM-3096.push_email_reply")
-async def push_email_reply(
-    channel: EmailChatChannel, event: LifecycleEvent
-) -> bool:
+async def push_email_reply(channel: EmailChatChannel, event: LifecycleEvent) -> bool:
     """Send an owner question back to the sender via e-mail and record correlation."""
     built = channel._build_reply_message(event)
     if built is None:

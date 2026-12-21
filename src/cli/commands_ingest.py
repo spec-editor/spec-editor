@@ -21,7 +21,7 @@ implements_module("COM-1321", note="the help lists exactly the registry's client
 cli.add_command(source_group)
 
 
-@source_group.command(name="listen")
+@source_group.command(name="listen", hidden=True)
 @click.option(
     "--path",
     "-p",
@@ -634,7 +634,9 @@ def _report_count(report: Any, names: tuple[str, ...]) -> int:
     return int(value)
 
 
-def _report_list_and_count(report: Any, names: tuple[str, ...]) -> tuple[list[str], int]:
+def _report_list_and_count(
+    report: Any, names: tuple[str, ...]
+) -> tuple[list[str], int]:
     value = _report_attr(report, names, [])
     if isinstance(value, (list, tuple, set)):
         items = [str(item) for item in value]
@@ -651,10 +653,7 @@ def _normalize_skipped(raw: Any) -> list[dict[str, str]]:
     for entry in raw:
         if isinstance(entry, dict):
             item = str(
-                entry.get("item")
-                or entry.get("path")
-                or entry.get("name")
-                or ""
+                entry.get("item") or entry.get("path") or entry.get("name") or ""
             )
             reason = str(entry.get("reason") or "")
             result.append({"item": item, "reason": reason})
@@ -678,7 +677,9 @@ def _normalize_openspec_report(report: Any, *, dry_run: bool) -> dict[str, Any]:
     requirements_read = _report_count(report, ("requirements_read", "requirements"))
     scenarios_read = _report_count(report, ("scenarios_read", "scenarios"))
 
-    created_names = ("would_create", "created") if dry_run else ("created", "would_create")
+    created_names = (
+        ("would_create", "created") if dry_run else ("created", "would_create")
+    )
     created_items, created_count = _report_list_and_count(report, created_names)
     if dry_run and created_count == 0:
         created_items, created_count = _report_list_and_count(report, ("created",))
@@ -744,7 +745,9 @@ def import_openspec_cli(
             soft_wrap=True,
         )
     else:
-        console.print(f"Imported {openspec_dir} (OpenSpec).", markup=False, soft_wrap=True)
+        console.print(
+            f"Imported {openspec_dir} (OpenSpec).", markup=False, soft_wrap=True
+        )
 
     console.print(
         f"  read: {counts['capabilities_read']} capabilities, "
@@ -782,7 +785,9 @@ def import_openspec_cli(
     for entry in payload["skipped"]:
         item = entry["item"]
         reason = entry["reason"]
-        line = f"    - {item}: {reason}" if item and reason else f"    - {item or reason}"
+        line = (
+            f"    - {item}: {reason}" if item and reason else f"    - {item or reason}"
+        )
         console.print(line, markup=False, soft_wrap=True)
 
     return payload
@@ -941,7 +946,7 @@ def source_list(path: str, as_json: bool) -> None:
     console.print(table)
 
 
-@source_group.command(name="cleanup")
+@source_group.command(name="cleanup", hidden=True)
 @click.option(
     "--path",
     "-p",

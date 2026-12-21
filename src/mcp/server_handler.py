@@ -49,8 +49,6 @@ from src.mcp.server_helpers import (
     _git_diff_sync,
     _git_history_sync,
     _inbox_sync,
-    _suggest_related_sources_sync,
-    _triage_incoming_signal_sync,
     _is_read_tool,
     _is_run_active_sync,
     _journal_query_sync,
@@ -71,10 +69,12 @@ from src.mcp.server_helpers import (
     _runtime_summary_sync,
     _server_attr,
     _set_trace_sync,
+    _suggest_related_sources_sync,
     _summarize_runtime_sync,
     _tool_usage_sync,
     _trace_run_sync,
     _tree_sync,
+    _triage_incoming_signal_sync,
     _usage_sums_get_sync,
     _view_layout_sync,
     anchor_reengineer_record,
@@ -417,8 +417,8 @@ class MCPHandler:
         handlers["search_module_library"] = lambda **kw: search_module_library_tool(
             str(pp), storage=storage, methodology=methodology, **kw
         )
-        handlers["propose_start_methodology"] = (
-            lambda **kw: propose_start_methodology_tool(
+        handlers["propose_start_methodology"] = lambda **kw: (
+            propose_start_methodology_tool(
                 str(pp), **{k: v for k, v in kw.items() if k != "project_path"}
             )
         )
@@ -482,8 +482,8 @@ class MCPHandler:
             str(pp), storage, **kw
         )
         handlers["inbox"] = lambda **kw: _inbox_sync(str(pp), **kw)
-        handlers["triage_incoming_signal"] = lambda **kw: (
-            _triage_incoming_signal_sync(str(pp), **kw)
+        handlers["triage_incoming_signal"] = lambda **kw: _triage_incoming_signal_sync(
+            str(pp), **kw
         )
         handlers["suggest_related_sources"] = lambda **kw: (
             _suggest_related_sources_sync(str(pp), **kw)

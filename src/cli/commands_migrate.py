@@ -31,8 +31,12 @@ Every step is idempotent: running the command again should report SKIP
 for everything already done.
 """
 
+import contextlib
 import copy
+import errno
+import fcntl
 import json
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -52,11 +56,13 @@ from src.config.methodology import (
     get_element_type,
     load_methodology,
 )
+from src.config.project_runtime_paths import DOT_SPEC_EDITOR_DIR
 from src.journal.native_streams import iter_events as _native_journal_iter
 from src.journal.native_streams import source_policy as _native_source_policy
 from src.storage.filesystem import shared_storage
 from src.storage.relationships import content_fingerprint
 from src.tracing import emit_op_event, implements
+from src.utils.fs import pid_alive
 
 EmitFn = Callable[[str, str], None]
 
@@ -2293,6 +2299,265 @@ def _migrate_agents_config(project_path: Path, *, dry_run: bool, emit: EmitFn) -
         emit("WOULD" if dry_run else "OK", f"agents.yaml: v1 {result}")
 
 
+class RuntimeDirsMigrationRefusedError(RuntimeError):
+    """Raised when legacy runtime/logs migration is blocked by active processes, locks, or conflicts."""
+
+
+def _is_flock_held(lock_path: Path) -> bool:
+    """Return True if ``lock_path`` currently has an active POSIX ``flock``."""
+    if not lock_path.is_file():
+        return False
+    try:
+        fd = os.open(lock_path, os.O_RDWR)
+    except OSError:
+        try:
+            fd = os.open(lock_path, os.O_RDONLY)
+        except OSError:
+            return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN):
+            return True
+        return False
+    else:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _read_pid_from_file(path: Path) -> int | None:
+    """Extract a positive integer PID from a plain text or JSON ``.pid`` file."""
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    if raw.isdigit():
+        pid = int(raw)
+        return pid if pid > 0 else None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        parsed_pid = data.get("pid")
+        if (
+            isinstance(parsed_pid, int)
+            and not isinstance(parsed_pid, bool)
+            and parsed_pid > 0
+        ):
+            return parsed_pid
+    return None
+
+
+def _find_active_runtime_blockers(project_path: Path) -> list[str]:
+    """Return human-readable descriptions of active server, MCP, engine processes or locks."""
+    from src.mcp.control_contour import (
+        engine_process_file,
+        engine_process_pid,
+        supervisor_pid,
+    )
+
+    root = project_path.resolve()
+    blockers: list[str] = []
+
+    for record_path in (
+        root / "runtime" / "mcp-http.json",
+        root / DOT_SPEC_EDITOR_DIR / "runtime" / "mcp-http.json",
+    ):
+        if not record_path.is_file():
+            continue
+        try:
+            data = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            pid = data.get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid_alive(pid):
+                port = data.get("port")
+                port_info = f", port {port}" if isinstance(port, int) else ""
+                rel = record_path.relative_to(root)
+                blockers.append(
+                    f"active MCP HTTP server (pid {pid}{port_info}, record {rel})"
+                )
+
+    sup_pid = supervisor_pid(root)
+    if sup_pid is not None:
+        blockers.append(f"active control contour supervisor (pid {sup_pid})")
+
+    eng_pid = engine_process_pid(root)
+    if eng_pid is not None:
+        blockers.append(f"active engine process (pid {eng_pid})")
+
+    for runtime_root in (root / "runtime", root / DOT_SPEC_EDITOR_DIR / "runtime"):
+        if not runtime_root.is_dir():
+            continue
+        for pid_file in sorted(runtime_root.rglob("*.pid")):
+            pid = _read_pid_from_file(pid_file)
+            if pid is not None and pid_alive(pid):
+                rel = pid_file.relative_to(root)
+                blockers.append(f"active process recorded in {rel} (pid {pid})")
+
+    candidate_locks: list[tuple[Path, str]] = [
+        (engine_process_file(root).with_suffix(".lock"), "engine process lock"),
+        (
+            root / DOT_SPEC_EDITOR_DIR / "storage.lock",
+            f"{DOT_SPEC_EDITOR_DIR}/storage.lock",
+        ),
+    ]
+    for search_root in (
+        root / "runtime",
+        root / "logs",
+        root / DOT_SPEC_EDITOR_DIR / "runtime",
+        root / DOT_SPEC_EDITOR_DIR / "logs",
+    ):
+        if not search_root.is_dir():
+            continue
+        for path in sorted(search_root.rglob("*")):
+            if path.is_file() and (path.name == ".lock" or path.suffix == ".lock"):
+                candidate_locks.append((path, str(path.relative_to(root))))
+
+    seen_locks: set[Path] = set()
+    for lock_path, label in candidate_locks:
+        try:
+            resolved_lock = lock_path.resolve()
+        except OSError:
+            resolved_lock = lock_path
+        if resolved_lock in seen_locks:
+            continue
+        seen_locks.add(resolved_lock)
+        if _is_flock_held(lock_path):
+            blockers.append(f"active lock held on {label}")
+
+    return blockers
+
+
+def _find_merge_conflicts(src: Path, dst: Path) -> list[str]:
+    """Return relative paths that would collide when merging ``src`` into ``dst``."""
+    conflicts: list[str] = []
+    for item in sorted(src.rglob("*")):
+        rel = item.relative_to(src)
+        target = dst / rel
+        if not target.exists():
+            continue
+        if item.is_dir() and target.is_dir():
+            continue
+        conflicts.append(str(rel))
+    return conflicts
+
+
+def _merge_directory(src: Path, dst: Path) -> None:
+    """Move all entries from ``src`` into ``dst`` without overwriting existing files."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src.iterdir()):
+        target = dst / item.name
+        if item.is_dir() and target.is_dir():
+            _merge_directory(item, target)
+        else:
+            shutil.move(str(item), str(target))
+    src.rmdir()
+
+
+@implements("COM-3156")
+def migrate_runtime_dirs(
+    project_path: Path, *, dry_run: bool = False
+) -> dict[str, str]:
+    """Safely move legacy top-level ``runtime/`` and ``logs/`` into ``.spec-editor/``.
+
+    Refuses with :class:`RuntimeDirsMigrationRefusedError` if any active
+    server, MCP, or engine process or lock exists for ``project_path``, or if
+    merging into an existing target directory would overwrite files.
+    """
+    root = Path(project_path).resolve()
+    pairs = (
+        ("runtime", root / "runtime", root / DOT_SPEC_EDITOR_DIR / "runtime"),
+        ("logs", root / "logs", root / DOT_SPEC_EDITOR_DIR / "logs"),
+    )
+
+    if not any(src.exists() for _, src, _ in pairs):
+        return {"runtime": "skipped", "logs": "skipped"}
+
+    blockers = _find_active_runtime_blockers(root)
+    if blockers:
+        detail = "; ".join(blockers)
+        raise RuntimeDirsMigrationRefusedError(
+            f"Cannot migrate legacy runtime/logs directories for {root} while active "
+            f"processes or locks exist: {detail}. Stop the running server, MCP, and "
+            "engine processes (e.g. `spec-editor stop`) and re-run `spec-editor migrate`."
+        )
+
+    plan: list[tuple[str, Path, Path, str]] = []
+    for name, src, dst in pairs:
+        if not src.exists():
+            plan.append((name, src, dst, "skipped"))
+            continue
+        if not src.is_dir():
+            raise RuntimeDirsMigrationRefusedError(
+                f"Cannot migrate legacy {name} path {src}: expected a directory. "
+                "Remove or rename it manually and re-run `spec-editor migrate`."
+            )
+        if dst.exists():
+            if not dst.is_dir():
+                raise RuntimeDirsMigrationRefusedError(
+                    f"Cannot migrate legacy {name} directory into {dst}: target exists "
+                    "and is not a directory. Resolve it manually and re-run `spec-editor migrate`."
+                )
+            conflicts = _find_merge_conflicts(src, dst)
+            if conflicts:
+                sample = ", ".join(conflicts[:5])
+                more = f" (+{len(conflicts) - 5} more)" if len(conflicts) > 5 else ""
+                raise RuntimeDirsMigrationRefusedError(
+                    f"Cannot merge legacy {name}/ into {dst}: conflicting files exist "
+                    f"({sample}{more}). Reconcile them manually and re-run `spec-editor migrate`."
+                )
+            plan.append((name, src, dst, "merge"))
+        else:
+            plan.append((name, src, dst, "move"))
+
+    result: dict[str, str] = {}
+    for name, src, dst, action in plan:
+        if action == "skipped":
+            result[name] = "skipped"
+        elif action == "move":
+            if dry_run:
+                result[name] = "would_move"
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                result[name] = "moved"
+        elif action == "merge":
+            if dry_run:
+                result[name] = "would_merge"
+            else:
+                _merge_directory(src, dst)
+                result[name] = "merged"
+
+    return result
+
+
+@implements("COM-3156")
+def _migrate_runtime_dirs(project_path: Path, *, dry_run: bool, emit: EmitFn) -> None:
+    """Step: move legacy top-level ``runtime/`` and ``logs/`` into ``.spec-editor/`` (COM-3156)."""
+    try:
+        result = migrate_runtime_dirs(project_path, dry_run=dry_run)
+    except RuntimeDirsMigrationRefusedError as exc:
+        emit("FAIL", f"runtime dirs — {exc}")
+        return
+
+    if all(status == "skipped" for status in result.values()):
+        emit("SKIP", "runtime dirs — no legacy runtime/ or logs/ directories")
+        return
+
+    summary = ", ".join(
+        f"{name}: {status}" for name, status in result.items() if status != "skipped"
+    )
+    emit("WOULD" if dry_run else "OK", f"runtime dirs — {summary}")
+
+
 @cli.command(name="migrate")
 @click.option(
     "--path",
@@ -2326,6 +2591,7 @@ def _migrate_agents_config(project_path: Path, *, dry_run: bool, emit: EmitFn) -
             "journal-store",
             "journal-store-rollback",
             "decision-records",
+            "runtime-dirs",
         ]
     ),
 )
@@ -2338,6 +2604,7 @@ def _migrate_agents_config(project_path: Path, *, dry_run: bool, emit: EmitFn) -
     "COM-1240",
     "COM-2042",
     "COM-1809",
+    "COM-3156",
     note="source roots belong to the supplied code tree.; model data changes only on explicit migration.; explicit maintenance with a reversible result.; one unwrapped line per step, so a long; explicit one-off, never a startup migration.; deliberately explicit, never a startup migration.",
 )
 def migrate_cmd(
@@ -2447,6 +2714,25 @@ def migrate_cmd(
         )
         return
 
+    if target == "runtime-dirs":
+        try:
+            result = migrate_runtime_dirs(project_path, dry_run=dry_run)
+        except RuntimeDirsMigrationRefusedError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if all(status == "skipped" for status in result.values()):
+            console.print(
+                "SKIP  runtime dirs — no legacy runtime/ or logs/ directories"
+            )
+        else:
+            tag = "WOULD" if dry_run else "OK"
+            summary = ", ".join(
+                f"{name}: {status}"
+                for name, status in result.items()
+                if status != "skipped"
+            )
+            console.print(f"{tag:<5} runtime dirs — {summary}")
+        return
+
     if target == "live-steps":
         from src.cli.migrate_live_steps import migrate_live_steps
 
@@ -2524,6 +2810,7 @@ def migrate_cmd(
     _migrate_drop_op_tables(project_path, dry_run=dry_run, emit=emit)
     _migrate_project_identity(project_path, dry_run=dry_run, emit=emit)
     _migrate_agents_config(project_path, dry_run=dry_run, emit=emit)
+    _migrate_runtime_dirs(project_path, dry_run=dry_run, emit=emit)
 
     console.print()
     console.print(

@@ -4,21 +4,21 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
 from typing import Any
 
+from src.config.project_runtime_paths import project_cache_dir
 from src.tracing import implements, implements_module
 
-implements_module("COM-393")
+implements_module("COM-393", "COM-3152")
 
 
 #: An index whose last successful build is older than this is stale.
 STALE_AFTER_SECONDS = 24 * 3600
 
 
-@implements("COM-393")
+@implements("COM-393", "COM-3152")
 def code_index_status(project_path: str, now: float | None = None) -> dict[str, Any]:
-    """Read ``.spec-editor/index_status.json`` and the index files.
+    """Read ``.spec-editor/cache/index_status.json`` and the index files.
 
     Returns the last successful build time and age, chunk count, embeddings
     file size, the building flag with progress, the last build result and a
@@ -29,7 +29,7 @@ def code_index_status(project_path: str, now: float | None = None) -> dict[str, 
     if not project_path:
         return {"status": "error", "message": "project_path is required"}
     now = time.time() if now is None else now
-    root = Path(project_path) / ".spec-editor"
+    root = project_cache_dir(project_path)
     try:
         raw = json.loads((root / "index_status.json").read_text("utf-8"))
     except FileNotFoundError:

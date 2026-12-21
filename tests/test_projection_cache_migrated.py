@@ -11,7 +11,9 @@ from src.journal.projections.cache import ProjectionCache
 from src.runtime_stores import _deployed_revision, ensure_store_version
 
 
-def test_projection_cache_uses_projections_cache_db_after_migration(tmp_path: Path) -> None:
+def test_projection_cache_uses_projections_cache_db_after_migration(
+    tmp_path: Path,
+) -> None:
     proj = tmp_path / "proj"
     rt = proj / "runtime"
     (rt / "tracestorage").mkdir(parents=True)
@@ -25,15 +27,18 @@ def test_projection_cache_uses_projections_cache_db_after_migration(tmp_path: Pa
     assert is_consolidated(proj) is True
     ensure_store_version(rt / "op_events.db", 1)
     assert _deployed_revision(proj) == ""
-    assert store._spill_id_stored(
-        proj,
-        JournalEvent(
-            seq=1,
-            ts="2026-12-18T00:00:00Z",
-            kind="op/finished",
-            payload={"spill_id": "test-spill-1"},
-        ),
-    ) is False
+    assert (
+        store._spill_id_stored(
+            proj,
+            JournalEvent(
+                seq=1,
+                ts="2026-12-18T00:00:00Z",
+                kind="op/finished",
+                payload={"spill_id": "test-spill-1"},
+            ),
+        )
+        is False
+    )
     assert store.projection_db_path(proj) == rt / "projections_cache.db"
     with store.projection_read_snapshot(proj) as snap:
         assert snap is None

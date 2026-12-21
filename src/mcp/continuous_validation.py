@@ -469,8 +469,8 @@ def report_validation_failure(
         "validation",
         f"Model validation could not run: {cause}",
         ["investigate the failure", "ignore"],
-        audience="owner",
-        category="product",
+        audience="team",
+        category="technical",
         source="validation-failure",
         context={
             "kind": "validation_failure",

@@ -56,8 +56,10 @@ fn def_re() -> &'static Regex {
     })
 }
 
+/// @implements COM-3162
 const DEFAULT_FILE_TYPES: &[&str] = &[
-    ".py", ".ts", ".tsx", ".js", ".mjs", ".astro", ".md", ".mdx", ".css", ".html", ".yaml", ".rs",
+    ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".astro", ".md", ".mdx", ".css", ".html", ".yaml",
+    ".rs", ".go",
 ];
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
@@ -600,8 +602,19 @@ fn scan_jsx_markers(text: &str) -> Vec<MarkerRow> {
     found
 }
 
+/// @implements COM-3162
 pub(crate) fn scan_markers_core(text: &str, path: &str) -> Vec<MarkerRow> {
     if path_suffix(Path::new(path)).as_deref() != Some(".py") {
+        if se_model_index::is_phase1_extension(path) {
+            return se_model_index::scan_phase1_markers(text, path)
+                .into_iter()
+                .map(|(element_id, line, form)| MarkerRow {
+                    element_id,
+                    line,
+                    form,
+                })
+                .collect();
+        }
         return scan_jsx_markers(text);
     }
     if !has_py_marker_token(text) {
@@ -613,10 +626,15 @@ pub(crate) fn scan_markers_core(text: &str, path: &str) -> Vec<MarkerRow> {
     }
 }
 
+/// @implements COM-3162
 pub(crate) fn resolve_marker_symbol_core(text: &str, line: usize) -> Option<String> {
     let parsed = parse_python_once(text);
     let lines = split_python_lines(text);
-    resolve_symbol_with_parsed(parsed.as_ref(), &lines, line)
+    if parsed.is_some() {
+        return resolve_symbol_with_parsed(parsed.as_ref(), &lines, line);
+    }
+    resolve_symbol_lines(&lines, line)
+        .or_else(|| se_model_index::resolve_phase1_symbol(text, line))
 }
 
 fn read_text_lossy(path: &Path) -> Result<String, String> {

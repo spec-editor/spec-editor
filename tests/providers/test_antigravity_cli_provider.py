@@ -658,6 +658,7 @@ def test_cli_account_login_and_logout_gemini_never_touch_tokens(
     from click.testing import CliRunner
 
     from src.cli import commands_chatgpt
+    from src.providers.subscriptions import get_subscription_adapter
 
     def forbidden(*_a, **_k):
         raise AssertionError("ChatGPT OAuth must not run for gemini-subscription")
@@ -665,18 +666,33 @@ def test_cli_account_login_and_logout_gemini_never_touch_tokens(
     monkeypatch.setattr(commands_chatgpt, "login", forbidden)
     monkeypatch.setattr(commands_chatgpt, "logout", forbidden)
 
+    adapter = get_subscription_adapter(GEMINI_SUBSCRIPTION)
+    assert adapter is not None
+    seen: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        adapter,
+        "run_cli_login",
+        lambda *, no_browser=False: seen.append(("login", no_browser)) or 0,
+    )
+    monkeypatch.setattr(
+        adapter,
+        "run_cli_logout",
+        lambda: seen.append(("logout", False)) or 0,
+    )
+
     runner = CliRunner()
     res_in = runner.invoke(
-        commands_chatgpt.account_group, ["login", "--provider", GEMINI_SUBSCRIPTION]
+        commands_chatgpt.account_group,
+        ["login", "--provider", GEMINI_SUBSCRIPTION, "--no-browser"],
     )
     assert res_in.exit_code == 0, res_in.output
-    assert "agy" in res_in.output and "never handles its tokens" in res_in.output
+    assert seen == [("login", True)]
 
     res_out = runner.invoke(
         commands_chatgpt.account_group, ["logout", "--provider", GEMINI_SUBSCRIPTION]
     )
     assert res_out.exit_code == 0, res_out.output
-    assert "/logout" in res_out.output
+    assert seen == [("login", True), ("logout", False)]
 
 
 def test_cli_account_status_models_probe_gemini(
@@ -716,9 +732,18 @@ def test_cli_account_status_models_probe_gemini(
     )
 
     runner = CliRunner()
-    st = runner.invoke(
+    st_human = runner.invoke(
         commands_chatgpt.account_group,
         ["status", "--provider", GEMINI_SUBSCRIPTION, "-p", str(tmp_path)],
+    )
+    assert st_human.exit_code == 0, st_human.output
+    assert "Provider: gemini-subscription" in st_human.output
+    assert "Status:   connected (cli 1.5.24)" in st_human.output
+    assert "Gemini Models:" in st_human.output
+
+    st = runner.invoke(
+        commands_chatgpt.account_group,
+        ["status", "--provider", GEMINI_SUBSCRIPTION, "-p", str(tmp_path), "--json"],
     )
     assert st.exit_code == 0, st.output
     st_data = json.loads(st.output)
@@ -1092,3 +1117,109 @@ def test_journal_fields_route_change_reason() -> None:
         assert "trigger" not in fields
         assert "vision_required" not in fields
         assert fields["rung_reason"] == "pinned"
+
+
+def test_cli_account_status_defaults_to_project_provider_and_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """account status without --provider/--account reads llm.provider and active account from project config."""
+    from click.testing import CliRunner
+
+    from src.cli import commands_chatgpt
+    from src.providers.antigravity_adapter import AntigravitySubscriptionAdapter
+    from src.providers.subscriptions import get_subscription_adapter
+
+    adapter = get_subscription_adapter(GEMINI_SUBSCRIPTION)
+    assert isinstance(adapter, AntigravitySubscriptionAdapter)
+    adapter.clear_status_cache()
+    (tmp_path / "local.yaml").write_text(
+        "llm:\n"
+        "  provider: gemini-subscription\n"
+        "  models:\n"
+        "    - account_id: parked-codex\n"
+        "      provider: chatgpt-subscription\n"
+        "      model: gpt-6.1-sol\n"
+        "      disabled_until: '2099-01-01T00:00:00+00:00'\n"
+        "    - account_id: my-gemini\n"
+        "      provider: gemini-subscription\n"
+        "      model: gemini-4-neon\n",
+        encoding="utf-8",
+    )
+    usage = parse_usage_report((FIXTURES / "usage.json").read_text())
+    monkeypatch.setattr(adapter, "cli_status", lambda: (True, "1.6.0"))
+    monkeypatch.setattr(adapter, "fetch_usage", lambda: usage)
+
+    runner = CliRunner()
+    res = runner.invoke(
+        commands_chatgpt.account_group,
+        ["status", "-p", str(tmp_path), "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.output)
+    assert data["active_account"] == "my-gemini"
+    assert data["connected"] is True
+    assert data["quota"][0]["name"] == "Gemini Models"
+
+    # account login clears parked cooldowns for the resolved account.
+    limits_file = tmp_path / ".spec-editor" / "provider_account_limits.json"
+    limits_file.parent.mkdir(parents=True, exist_ok=True)
+    limits_file.write_text(
+        json.dumps(
+            {
+                "my-gemini": "2099-01-01T00:00:00+00:00",
+                "my-gemini@coding": "2099-01-01T00:00:00+00:00",
+                "other-acct": "2099-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(adapter, "run_cli_login", lambda *, no_browser=False: 0)
+    res_login = runner.invoke(
+        commands_chatgpt.account_group,
+        ["login", "--provider", GEMINI_SUBSCRIPTION, "-p", str(tmp_path)],
+    )
+    assert res_login.exit_code == 0, res_login.output
+    assert "Cleared 2 parked cooldown(s)" in res_login.output
+    remaining = json.loads(limits_file.read_text(encoding="utf-8"))
+    assert remaining == {"other-acct": "2099-01-01T00:00:00+00:00"}
+
+    # account status --refresh also clears parked cooldowns and reports them.
+    limits_file.write_text(
+        json.dumps({"my-gemini": "2099-01-01T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    res_ref = runner.invoke(
+        commands_chatgpt.account_group,
+        ["status", "-p", str(tmp_path), "--refresh"],
+    )
+    assert res_ref.exit_code == 0, res_ref.output
+    assert "Refreshed: cleared 1 parked cooldown(s) for 'my-gemini'" in res_ref.output
+    assert json.loads(limits_file.read_text(encoding="utf-8")) == {}
+
+    # Explicit --provider / --account still override the project config.
+    seen: list[tuple[str, str]] = []
+
+    class _StubAdapter:
+        def status_summary(self, project: str, account: str) -> dict:
+            seen.append((project, account))
+            return {"account": account, "connected": False}
+
+    monkeypatch.setattr(
+        commands_chatgpt,
+        "get_subscription_adapter",
+        lambda prov: _StubAdapter() if prov == "chatgpt-subscription" else adapter,
+    )
+    override = runner.invoke(
+        commands_chatgpt.account_group,
+        [
+            "status",
+            "-p",
+            str(tmp_path),
+            "--provider",
+            "chatgpt-subscription",
+            "--account",
+            "custom-alias",
+        ],
+    )
+    assert override.exit_code == 0, override.output
+    assert seen == [(str(tmp_path), "custom-alias")]

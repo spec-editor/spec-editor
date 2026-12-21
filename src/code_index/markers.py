@@ -32,8 +32,11 @@ DEFAULT_FILE_TYPES = frozenset(
         ".py",
         ".ts",
         ".tsx",
+        ".mts",
         ".js",
+        ".jsx",
         ".mjs",
+        ".cjs",
         ".astro",
         ".md",
         ".mdx",
@@ -41,6 +44,42 @@ DEFAULT_FILE_TYPES = frozenset(
         ".html",
         ".yaml",
         ".rs",
+        ".go",
+        ".java",
+        ".cs",
+    }
+)
+
+#: Non-Python code suffixes handled by ``scan_multilang_bindings`` (COM-3158).
+_MULTILANG_SUFFIXES = frozenset(
+    {
+        ".ts",
+        ".tsx",
+        ".mts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".rs",
+        ".go",
+        ".java",
+        ".cs",
+    }
+)
+
+#: Suffixes where JSX/HTML ``data-spec-id`` attributes may appear.
+_JSX_SUFFIXES = frozenset(
+    {
+        "",
+        ".ts",
+        ".tsx",
+        ".mts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".astro",
+        ".html",
     }
 )
 
@@ -139,13 +178,68 @@ _COMMENT_RE = re.compile(rf"@implements[ \t]+((?:{_ID})(?:[ \t]*,[ \t]*(?:{_ID})
 _COMMENT_REGIONS = re.compile(
     r"(?P<comment>\#[^\n]*|//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->"
     r'|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\')'
+    r'|(?<![A-Za-z0-9_])r#+"[\s\S]*?"#+|@"(?:""|[^"])*"'
     r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`'
+)
+_QUOTED_ID_RE = re.compile(rf"""["']({_ID})["']""")
+_MULTILANG_CALL_RE = re.compile(
+    r"(?P<comment>//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->)"
+    r'|(?P<string>(?<![A-Za-z0-9_])r#+"[\s\S]*?"#+|@"(?:""|[^"])*"'
+    r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`)'
+    r"|(?P<jsx>" + rf"""data-spec-id\s*=\s*["'](?P<jsx_id>{_ID})["']""" + r")"
+    r"|(?P<module>\b(?:implements_module!|implementsModule|ImplementsModule)\s*\(\s*(?P<module_args>[^)]*)\))"
+    r"|(?P<decorator>(?:@implementsDecorator|@implements|@Implements|#\[implements|\[Implements|\bimplementsElement|\.implements)\s*\(\s*(?P<decorator_args>[^)]*)\))"
 )
 
 _DEF_RE = re.compile(
     r"^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-    r"(?:def|class|function\*?|const|interface|type)\s+(\w+)"
+    r"(?:def|class|function\*?|const|interface|type|enum|namespace)\s+([A-Za-z_]\w*)"
 )
+_RUST_DEF_RE = re.compile(
+    r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*"
+    r'(?:extern\s+"[^"]+"\s+)?'
+    r"(?:fn|struct|enum|trait|mod|type|const|static)\s+([A-Za-z_]\w*)"
+)
+_RUST_IMPL_RE = re.compile(
+    r"^(\s*)impl(?:<[^>]*>)?\s+(?:[A-Za-z_]\w*(?:<[^>]*>)?\s+for\s+)?([A-Za-z_]\w*)"
+)
+_GO_DEF_RE = re.compile(r"^(\s*)(?:func\s+(?:\([^)]*\)\s*)?|type\s+)([A-Za-z_]\w*)")
+_GO_TOP_VAR_RE = re.compile(r"^()(?:var|const)\s+([A-Za-z_]\w*)")
+_OOP_TYPE_RE = re.compile(
+    r"^(\s*)(?:(?:public|private|protected|internal|export|default|abstract|sealed|final|static|partial|readonly)\s+)*"
+    r"(?:class|interface|enum|record|struct|namespace)\s+([A-Za-z_]\w*)"
+)
+_OOP_METHOD_RE = re.compile(
+    r"^(\s*)(?:(?:public|private|protected|internal|static|final|abstract|virtual|override|async|synchronized|native|readonly|extern|new)\s+)+"
+    r"(?:[\w<>\[\].,?]+\s+)+([A-Za-z_]\w*)\s*\("
+)
+_TS_METHOD_RE = re.compile(
+    r"^(\s*)(?:(?:public|private|protected|static|async|abstract|override|readonly)\s+)+"
+    r"([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\("
+)
+_DEF_PATTERNS = (
+    _DEF_RE,
+    _RUST_DEF_RE,
+    _RUST_IMPL_RE,
+    _GO_DEF_RE,
+    _GO_TOP_VAR_RE,
+    _OOP_TYPE_RE,
+    _OOP_METHOD_RE,
+    _TS_METHOD_RE,
+)
+_ATTR_LINE_RE = re.compile(r"^\[.*\]$")
+_MODULE_DECL_RE = re.compile(
+    r"^\s*(?:[\w:.]+\s*(?:\.|::)\s*)?(?:implements_module!|implementsModule|ImplementsModule)\s*\("
+)
+
+
+def _match_def(line: str) -> tuple[int, str] | None:
+    """Return ``(indent, symbol_name)`` if ``line`` declares a symbol."""
+    for pattern in _DEF_PATTERNS:
+        m = pattern.match(line)
+        if m:
+            return len(m.group(1)), m.group(2)
+    return None
 
 
 @dataclass(frozen=True)
@@ -189,7 +283,47 @@ def scan_comment_markers(text: str) -> list[Marker]:
     return found
 
 
-@implements("COM-546", "COM-2564", "COM-2632")
+@implements("COM-3158", "COM-3161", "COM-3164", "MOD-005.scan_multilang_bindings")
+def scan_multilang_bindings(text: str, path: str = "") -> list[Marker]:
+    """Scan annotations, wrappers, comments, and JSX ``data-spec-id`` for non-Python code.
+
+    Ignores string literals and data files (anything outside code/markup suffixes).
+    """
+    suffix = Path(path).suffix.lower() if path else ""
+    in_jsx = suffix in _JSX_SUFFIXES
+    in_multilang = suffix in _MULTILANG_SUFFIXES
+    if not in_jsx and not in_multilang:
+        return []
+    found: list[Marker] = []
+    for match in _MULTILANG_CALL_RE.finditer(text):
+        kind = match.lastgroup
+        if kind in ("comment", "string"):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        if kind == "jsx" and in_jsx:
+            eid = match.group("jsx_id")
+            if eid and not eid.startswith("SRC-"):
+                found.append(Marker(eid, line, "jsx"))
+        elif kind == "module" and in_multilang:
+            args = match.group("module_args") or ""
+            found.extend(
+                Marker(eid, line, "module")
+                for eid in _QUOTED_ID_RE.findall(args)
+                if not eid.startswith("SRC-")
+            )
+        elif kind == "decorator" and in_multilang:
+            args = match.group("decorator_args") or ""
+            found.extend(
+                Marker(eid, line, "decorator")
+                for eid in _QUOTED_ID_RE.findall(args)
+                if not eid.startswith("SRC-")
+            )
+    if in_multilang:
+        found.extend(scan_comment_markers(text))
+    return sorted(found, key=lambda marker: marker.line)
+
+
+@implements("COM-546", "COM-2564", "COM-2632", "COM-3158", "COM-3161", "COM-3164")
 def scan_markers(
     text: str, path: str = "", *, tree: ast.Module | None | object = _UNPARSED
 ) -> list[Marker]:
@@ -201,11 +335,7 @@ def scan_markers(
 
     """
     if Path(path).suffix != ".py":
-        return [
-            Marker(match.group(1), text.count("\n", 0, match.start()) + 1, "jsx")
-            for match in _JSX_RE.finditer(text)
-            if not match.group(1).startswith("SRC-")
-        ]
+        return scan_multilang_bindings(text, path)
     if not has_marker_token(text):
         return []
     if tree is _UNPARSED:
@@ -296,7 +426,7 @@ def _decorator_ranges(tree: ast.Module) -> list[tuple[int, int, str]]:
     return ranges
 
 
-@implements("COM-2587")
+@implements("COM-2587", "COM-3158", "COM-3161", "COM-3164")
 def resolve_marker_symbol(
     text: str,
     line: int,
@@ -334,23 +464,29 @@ def resolve_marker_symbol(
         return None
     marker_line = lines[line - 1]
     indent = len(marker_line) - len(marker_line.lstrip())
+    if indent == 0 and _MODULE_DECL_RE.match(marker_line):
+        return None
 
-    own = _DEF_RE.match(marker_line)
-    if own:
-        return own.group(2)
+    own = _match_def(marker_line)
+    if own is not None:
+        return own[1]
 
     for next_index in range(line, len(lines)):
         nxt = lines[next_index]
         stripped = nxt.strip()
-        if not stripped or stripped.startswith(("#", "//", "/*", "*", "@")):
+        if (
+            not stripped
+            or stripped.startswith(("#", "//", "/*", "*", "@"))
+            or _ATTR_LINE_RE.match(stripped)
+        ):
             continue
-        m = _DEF_RE.match(nxt)
-        if m and len(m.group(1)) <= indent:
-            return m.group(2)
+        m = _match_def(nxt)
+        if m is not None and m[0] <= indent:
+            return m[1]
         break
 
     for prev in range(line - 2, -1, -1):
-        m = _DEF_RE.match(lines[prev])
-        if m and len(m.group(1)) < indent:
-            return m.group(2)
+        m = _match_def(lines[prev])
+        if m is not None and m[0] < indent:
+            return m[1]
     return None

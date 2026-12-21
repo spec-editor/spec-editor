@@ -208,4 +208,3 @@ def _group_and_sort(
         result.append(root)
         _walk(root.id, root.id)
     return result
-

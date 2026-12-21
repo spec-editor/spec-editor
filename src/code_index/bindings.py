@@ -35,9 +35,15 @@ _LANGUAGES = {
     ".py": "python",
     ".ts": "typescript",
     ".tsx": "tsx",
+    ".mts": "typescript",
     ".js": "javascript",
+    ".jsx": "javascript",
     ".mjs": "javascript",
+    ".cjs": "javascript",
     ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".cs": "csharp",
     ".astro": "astro",
     ".md": "markdown",
     ".mdx": "markdown",
@@ -83,7 +89,7 @@ def _signature(tree: ast.Module | None, line: int) -> tuple[tuple[str, ...], str
     return (), ""
 
 
-@implements("COM-2587", "COM-2565")
+@implements("COM-2587", "COM-2565", "COM-3158", "COM-3161", "COM-3164")
 def _file_bindings(path: Path, base: Path) -> list[Binding]:
     """Bindings of one file; the file is parsed once for all its markers."""
     text = path.read_text(encoding="utf-8", errors="ignore")
@@ -99,7 +105,7 @@ def _file_bindings(path: Path, base: Path) -> list[Binding]:
             output=_signature(tree, marker.line)[1],
         )
         for marker in scan_markers(text, str(path), tree=tree)
-        if marker.form in ("module", "decorator", "jsx")
+        if marker.form in ("module", "decorator", "jsx", "comment")
     ]
 
 
@@ -163,9 +169,7 @@ def watch_project_changes_native(project_path: str | Path) -> Any:
     if factory is None:
         return None
     code_roots = [r.resolve() for r in resolve_code_roots(root)]
-    root_bases = [
-        (cr, root if cr.is_relative_to(root) else cr) for cr in code_roots
-    ]
+    root_bases = [(cr, root if cr.is_relative_to(root) else cr) for cr in code_roots]
     types = set(code_file_types(root))
     existing_roots = [str(cr) for cr in code_roots if cr.exists()]
     if not existing_roots:
@@ -236,7 +240,10 @@ def _apply_watched_changes(
             continue
         scope = root if path.is_relative_to(root) else base
         rel_parts = path.relative_to(scope)
-        if any(is_ignored(Path(*rel_parts.parts[: i + 1])) for i in range(len(rel_parts.parts))):
+        if any(
+            is_ignored(Path(*rel_parts.parts[: i + 1]))
+            for i in range(len(rel_parts.parts))
+        ):
             continue
         spath = str(path)
         try:

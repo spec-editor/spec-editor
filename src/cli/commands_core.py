@@ -13,7 +13,6 @@ from src.cli.commands import cli, console
 from src.cli.options import dry_run_option, json_output_option
 from src.config.layered_settings import read_project_settings, write_project_settings
 from src.config.methodology import load_methodology
-from src.mcp.metrics import MetricsReport, compute_metrics
 from src.mcp.validator import ValidationReport, validate
 from src.storage.filesystem import FilesystemStorage, shared_storage
 from src.tracing import implements
@@ -642,28 +641,84 @@ def toggle_product_feedback_widget(
     }
 
 
+def _fast_status_metrics(
+    storage: FilesystemStorage,
+) -> tuple[dict[str, int], dict[str, int], dict[str, Any]]:
+    """Compute status summary counts and metrics from cached element summaries alone."""
+    summaries = storage.list_all()
+    total_elements = len(summaries)
+    if total_elements == 0:
+        return (
+            {},
+            {},
+            {
+                "total_elements": 0,
+                "total_relationships": 0,
+                "cross_aspect_relationships": 0,
+                "connectivity_index": 0.0,
+                "orphan_elements": 0,
+                "coverage_ratio": 0.0,
+            },
+        )
+    aspect_by_id = {s.id: s.aspect for s in summaries}
+    by_status: dict[str, int] = defaultdict(int)
+    by_aspect: dict[str, int] = defaultdict(int)
+    total_relationships = 0
+    cross_aspect_relationships = 0
+    orphan_elements = 0
+    for s in summaries:
+        by_status[s.status.value] += 1
+        by_aspect[s.aspect] += 1
+        total_relationships += (
+            int(bool(s.parent))
+            + len(s.children)
+            + sum(len(entries) for entries in s.relationships.values())
+        )
+        for entries in s.relationships.values():
+            for entry in entries:
+                target_aspect = aspect_by_id.get(entry.target)
+                if target_aspect is not None and target_aspect != s.aspect:
+                    cross_aspect_relationships += 1
+        if (
+            not s.id.startswith("SRC-")
+            and s.status.value != "deprecated"
+            and not s.parent
+            and not s.children
+            and not s.relationships
+        ):
+            orphan_elements += 1
+    covered = (
+        by_status.get("reviewed", 0)
+        + by_status.get("tested", 0)
+        + by_status.get("confirmed", 0)
+    )
+    return (
+        dict(sorted(by_status.items())),
+        dict(sorted(by_aspect.items())),
+        {
+            "total_elements": total_elements,
+            "total_relationships": total_relationships,
+            "cross_aspect_relationships": cross_aspect_relationships,
+            "connectivity_index": round(cross_aspect_relationships / total_elements, 4),
+            "orphan_elements": orphan_elements,
+            "coverage_ratio": round(covered / total_elements, 4),
+        },
+    )
+
+
 @implements("COM-2804", "COM-2804.print_status_summary")
 def _status_summary(
     project_path: Path, lifecycle: dict[str, Any], storage: FilesystemStorage
 ) -> dict[str, Any]:
     """The status summary: counts and metrics only, never an element id."""
-    report: MetricsReport = compute_metrics(storage)
+    elements_by_status, elements_by_aspect, metrics = _fast_status_metrics(storage)
     return {
         "project": str(project_path),
         "pipeline": lifecycle,
         "feedback_widget": show_feedback_widget_status(project_path),
-        "elements_by_status": dict(sorted(report.by_status.items())),
-        "elements_by_aspect": dict(sorted(report.aspects.items())),
-        "metrics": report.model_dump(
-            include={
-                "total_elements",
-                "total_relationships",
-                "cross_aspect_relationships",
-                "connectivity_index",
-                "orphan_elements",
-                "coverage_ratio",
-            }
-        ),
+        "elements_by_status": elements_by_status,
+        "elements_by_aspect": elements_by_aspect,
+        "metrics": metrics,
     }
 
 
@@ -801,4 +856,3 @@ def print_ui_link(project_path: str | Path) -> None:
         markup=False,
         highlight=False,
     )
-

@@ -72,6 +72,26 @@ def test_release_check_refused_store(tmp_path):
     con.close()
 
 
+def test_release_check_skips_legacy_dbs_when_migrated(tmp_path):
+    """After native migration, retired events.db/op_events.db must not be opened."""
+    from src import legacy_db
+
+    legacy_db.install()
+    _make(tmp_path, "runtime/events.db", 0)
+    _make(tmp_path, "runtime/op_events.db", 1)
+    _make(tmp_path, ".spec-editor/validation-requests.sqlite3", 1)
+    (tmp_path / "runtime/tracestorage").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "runtime/tracestorage/events.sqlite").write_bytes(b"migrated")
+
+    assert check_release_stores(tmp_path) == []
+
+    (tmp_path / ".spec-editor/validation-requests.sqlite3").unlink()
+    _make(tmp_path, ".spec-editor/validation-requests.sqlite3", 9)
+    failures = check_release_stores(tmp_path)
+    assert len(failures) == 1
+    assert "validation-requests.sqlite3" in failures[0]
+
+
 @verifies("COM-2040.recreate_validation_store")
 def test_store_version_zero_adopted(tmp_path):
     """@implements python -m pytest -q -rA tests/test_runtime_stores.py -k store_version_zero_adopted"""

@@ -10,6 +10,7 @@ spec-editor stats tools --since 2026-10-10T18:40:00Z [--until ...] [--json]
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,15 +35,21 @@ def stats_group() -> None:
 
 
 @stats_group.command(name="tools")
-@click.option("--since", required=True, help="Window start, ISO-8601")
+@click.option(
+    "--since",
+    default=None,
+    help="Window start, ISO-8601 (default: 24 hours ago)",
+)
 @click.option("--until", default=None, help="Window end, ISO-8601 (exclusive)")
 @click.option(
     "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
 )
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 @implements("COM-1052")
-def stats_tools(since: str, until: str | None, path: str, as_json: bool) -> None:
+def stats_tools(since: str | None, until: str | None, path: str, as_json: bool) -> None:
     """Calls per role x tool next to tokens and $ for a window."""
+    if since is None:
+        since = (datetime.now(UTC) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     data = tool_usage(Path(path).resolve(), since=since, until=until)
     # Tokens and $ are known per role; each role x tool row carries its role's.
     spent = {r["role"]: r for r in data["roles"]}

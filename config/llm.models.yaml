@@ -138,6 +138,21 @@ models:
   # climbing by effort. Prices are internal accounting weights (like chatgpt-sol), not Google prices;
   # a subscription account is never cost-ranked. Reached only when a role profile, default_provider
   # or a routing rung names these records.
+  # owner 19.12 (+08): Gemini Helium basic tier below Neon (low..xhigh) for
+  # well-specified / contract-pinned coding, tester, and devops rung 1.
+  - id: gemini-helium
+    provider: gemini-subscription
+    model: gemini-helium
+    price: {input_per_m: 0.4, output_per_m: 0.4}
+    efforts:
+      low: 1.0
+      medium: 1.5
+      high: 2.0
+      xhigh: 3.0
+    allowed_roles: [analysis-coordinator, analysis-validator, analyst, coding, delivery-coordinator, developer, devops, reengineer, scenario_designer, sre, tester, tester-judge]
+    vision: false
+    max_cost_usd: 1.50
+
   - id: gemini-neon
     provider: gemini-subscription
     model: gemini-4-neon

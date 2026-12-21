@@ -24,7 +24,9 @@ def _write_yaml(path: Path, data: dict) -> Path:
     return path
 
 
-def _build_methodology(tmp_path: Path, *, name: str = "waterfall", modification: int = 1):
+def _build_methodology(
+    tmp_path: Path, *, name: str = "waterfall", modification: int = 1
+):
     path = _write_yaml(
         tmp_path / f"{name}_m{modification}.yaml",
         {
@@ -92,7 +94,9 @@ def test_methodology_defaults_modification_to_one_and_rejects_invalid(tmp_path: 
 
 
 @verifies("COM-3079")
-def test_validate_requirements_module_checks_aspects_types_and_relationships(tmp_path: Path):
+def test_validate_requirements_module_checks_aspects_types_and_relationships(
+    tmp_path: Path,
+):
     """Validation rejects unknown aspects, unknown element types, and invalid relationships."""
     target = _build_methodology(tmp_path, name="waterfall", modification=4)
 
@@ -137,11 +141,15 @@ def test_validate_requirements_module_checks_aspects_types_and_relationships(tmp
     assert any("unknown aspect 'unknown_aspect'" in e for e in result.errors)
     assert any("unknown element_type 'unknown_type'" in e for e in result.errors)
     assert any("cannot originate relationship 'depends_on'" in e for e in result.errors)
-    assert any("unknown relationship type 'nonexistent_rel'" in e for e in result.errors)
+    assert any(
+        "unknown relationship type 'nonexistent_rel'" in e for e in result.errors
+    )
 
 
 @verifies("COM-3079")
-def test_load_requirements_module_rejects_traversal_and_missing_reference_file(tmp_path: Path):
+def test_load_requirements_module_rejects_traversal_and_missing_reference_file(
+    tmp_path: Path,
+):
     """Schema rejects path traversal and loader fails when a referenced file is missing."""
     target = _build_methodology(tmp_path, name="waterfall", modification=1)
 

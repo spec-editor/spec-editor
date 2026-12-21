@@ -152,7 +152,9 @@ def test_migrate_methodology_elements_preserves_and_renames_relations(
             title="Overheat",
             status=ElementStatus.REVIEWED,
             relationships={
-                "mitigated_by": [RelationshipEntry(role="mitigated_by", target="CTL-001")]
+                "mitigated_by": [
+                    RelationshipEntry(role="mitigated_by", target="CTL-001")
+                ]
             },
         ),
     )
@@ -212,7 +214,9 @@ def test_migrate_methodology_elements_validator_gate_reports_violations_and_brok
             title="Overheat",
             status=ElementStatus.REVIEWED,
             relationships={
-                "mitigated_by": [RelationshipEntry(role="mitigated_by", target="CTL-001")]
+                "mitigated_by": [
+                    RelationshipEntry(role="mitigated_by", target="CTL-001")
+                ]
             },
         ),
     )
@@ -221,7 +225,11 @@ def test_migrate_methodology_elements_validator_gate_reports_violations_and_brok
     invalid_type = migrate_methodology_elements(
         storage,
         methodology,
-        [ElementMigrationMove(element_id="CTL-001", target_element_type="unknown_type")],
+        [
+            ElementMigrationMove(
+                element_id="CTL-001", target_element_type="unknown_type"
+            )
+        ],
         confirmed=True,
     )
     assert invalid_type.completed is False

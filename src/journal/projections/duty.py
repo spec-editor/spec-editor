@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
+from src.agents.duty_runtime import normalize_no_effect_state
 from src.journal.models import JournalEvent
 from src.tracing import implements, implements_module
 
@@ -169,8 +170,12 @@ class DutyProjection:
                     state["element_applied_counts"].get(ek, 0) + 1
                 )
                 nk = f"{p['class']}|{p['subject']}"
-                if "before" in p and p["before"] == p.get("after"):
-                    state["no_effect"][nk] = p["before"]
+                if "before" in p:
+                    before_norm = normalize_no_effect_state(p["before"])
+                    if before_norm == normalize_no_effect_state(p.get("after")):
+                        state["no_effect"][nk] = before_norm
+                    else:
+                        state["no_effect"].pop(nk, None)
                 else:
                     state["no_effect"].pop(nk, None)
             if event.kind == "duty/action-proposed":

@@ -1048,9 +1048,10 @@ class QuestionList:
 
     @implements("COM-1413", note="the applied answer is acted on once.")
     def _apply_gate_answer(self, question: "Question", actor: str) -> None:
-        """COM-721: an answer to a ``[gate:...]`` question decides its gate
-        in the same operation. Does nothing without the delivery plugin."""
-        if not (question.question or "").startswith("[gate:"):
+        """COM-721 / COM-980: an answer to a ``[gate:...]`` or ``[source:...]``
+        question decides its target in the same operation. Does nothing without
+        the delivery plugin."""
+        if not (question.question or "").startswith(("[gate:", "[source:")):
             return
         from src.extensions.registry import get_extension
 

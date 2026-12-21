@@ -48,8 +48,17 @@ function composedSourceRole(a: Rec): string | undefined {
   return nonEmptyText(a.source_role) ?? nonEmptyText(a.role);
 }
 
-/** @implements REQ-214 — compact metadata, no account-name line or health probes. */
-export function AgentsPipelineHeader({ onShowPool, poolOpen = false }: { onShowPool?: () => void; poolOpen?: boolean }) {
+/** @implements REQ-214 — compact metadata, no account-name line or health probes.
+ *  @implements WID-171 — quick navigation to the Queues & Incoming summary panel. */
+export function AgentsPipelineHeader({
+  onShowPool,
+  poolOpen = false,
+  onOpenQueues,
+}: {
+  onShowPool?: () => void;
+  poolOpen?: boolean;
+  onOpenQueues?: () => void;
+}) {
   const { state, reason } = usePipelineState();
   const health = useTool("registry_get", { fields: "timeline" }, true, 0, REGISTRY_JOURNAL_KINDS);
   const agents = health.state === "ok" ? agentRows(health.data.agents) : [];
@@ -111,7 +120,26 @@ export function AgentsPipelineHeader({ onShowPool, poolOpen = false }: { onShowP
           </div>
         )}
       </Gate>
-      {onShowPool && <button type="button" aria-expanded={poolOpen} onClick={onShowPool}>{poolOpen ? "Hide pool & stand" : "Show pool & stand"}</button>}
+      {(onShowPool || onOpenQueues) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {onShowPool && (
+            <button type="button" aria-expanded={poolOpen} onClick={onShowPool}>
+              {poolOpen ? "Hide pool & stand" : "Show pool & stand"}
+            </button>
+          )}
+          {onOpenQueues && (
+            <button
+              type="button"
+              className="toolbar-btn"
+              title="Open the Queues & Incoming summary panel."
+              onClick={onOpenQueues}
+              data-testid="agents-open-queues-incoming"
+            >
+              Queues &amp; Incoming
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

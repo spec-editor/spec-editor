@@ -38,7 +38,13 @@ def append_event(project_path, event):
         value['observation'] = observation
     from . import receiver
     if receiver.enabled(project_path):
-        result = receiver.append_guarded(project_path,stamped,observation=value.get('observation'))
+        try:
+            result = receiver.append_guarded(project_path,stamped,observation=value.get('observation'))
+        except Exception as exc:
+            if value.get('observation') is not None and 'operation owner must be a known model leaf' in str(exc):
+                result = receiver.append_guarded(project_path,stamped,observation=None)
+            else:
+                raise
         if stamped.kind in {'element/changed','status/transition'} or stamped.kind.startswith('relationship/'):
             from .history import advance
             advance(project_path)
@@ -47,7 +53,14 @@ def append_event(project_path, event):
         import time
         deadline = store.busy_deadline.get()
         timeout_ms = max(1,int((deadline-time.monotonic())*1000)) if deadline is not None else 5000
-        result = request(project_path, 'append_journal', event=value, busy_timeout_ms=timeout_ms)
+        try:
+            result = request(project_path, 'append_journal', event=value, busy_timeout_ms=timeout_ms)
+        except Exception as exc:
+            if value.get('observation') is not None and 'operation owner must be a known model leaf' in str(exc):
+                plain = {k: v for k, v in value.items() if k != 'observation'}
+                result = request(project_path, 'append_journal', event=plain, busy_timeout_ms=timeout_ms)
+            else:
+                raise
     except Exception as exc:
         if 'continuity' in str(exc):
             from src.journal.writer import report_journal_write_refused, JournalContinuityError
@@ -69,7 +82,11 @@ def append_op_events(project_path, records):
         raise ValueError('op event needs a non-empty element_id and operation')
     from . import receiver
     if receiver.enabled(project_path):
-        try:receiver.append_operations(project_path,records)
+        try:
+            store.send_op_events_with_leaf_isolation(
+                lambda batch: receiver.append_operations(project_path, batch),
+                records,
+            )
         except Exception as exc:
             store.report_error_once('append_op_event',exc)
             from src.tracing import _count_telemetry_drop
@@ -82,7 +99,10 @@ def append_op_events(project_path, records):
         row['ts'] = row['ts'] or now_ts()
         row['host'] = row['host'] or store.default_host(project_path)
     try:
-        request(project_path, 'append_operations', events=rows)
+        store.send_op_events_with_leaf_isolation(
+            lambda batch: request(project_path, 'append_operations', events=batch),
+            rows,
+        )
     except Exception as exc:
         store.report_error_once('append_op_event', exc)
         from src.tracing import _count_telemetry_drop

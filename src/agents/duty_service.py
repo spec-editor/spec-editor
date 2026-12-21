@@ -13,11 +13,13 @@ from src.agents.duty_runtime import (
     ACTION_CLASSES,
     DEFAULT_ACTION_CEILING_PER_HOUR,
     DEFAULT_ACTION_LIMIT_PER_ELEMENT,
+    LEARNING_DORMANCY_WINDOW_S,
     STALL_REMEDY_CLASSES,
     TASK_OR_PLAN_EFFECT_CLASSES,
     apply_duty_action,
     apply_stall_remedy,
     check_duplicate_execution_loops,
+    check_learning_dormancy,
     has_task_or_plan_effect,
     publish_duty_report,
     run_duty_cycle,
@@ -33,7 +35,9 @@ from src.journal.reader import JournalReader
 from src.mcp.kpi import materialize_kpi_values, raise_kpi_breach
 from src.tracing import emit_op_event, implements, implements_module
 
-implements_module("COM-1679", "COM-1680", "COM-1681", "COM-2882", "COM-3032")
+implements_module(
+    "COM-1679", "COM-1680", "COM-1681", "COM-2882", "COM-3032", "COM-3167"
+)
 
 
 ACTOR = "agent:operator-on-duty"
@@ -86,19 +90,16 @@ def _stop_duplicate_loop_pid(pid: int, *, grace_s: float = 2.0) -> None:
     _send(signal.SIGKILL)
 
 
+@implements("COM-3137")
 def _enabled_classes(project: Path) -> dict[str, bool]:
+    from src.agents.question_routing_policy import resolve_routing_policy
+
     path = project / "local.yaml"
-    config = yaml.safe_load(path.read_text()) if path.exists() else {}
-    if config is None:
-        return {}
-    if not isinstance(config, dict) or not isinstance(config.get("duty", {}), dict):
-        raise ValueError("duty policy must be a mapping")
-    enabled = config.get("duty", {}).get("apply_classes", {})
-    if not isinstance(enabled, dict) or any(
-        k not in ACTION_CLASSES or type(v) is not bool for k, v in enabled.items()
-    ):
-        raise ValueError("duty.apply_classes must map named action classes to booleans")
-    return enabled
+    if path.exists():
+        config = yaml.safe_load(path.read_text())
+        if config is not None and not isinstance(config, dict):
+            raise ValueError("duty policy must be a mapping")
+    return dict(resolve_routing_policy(project).apply_classes)
 
 
 def _action_ceiling(project: Path) -> int:
@@ -124,6 +125,13 @@ def _action_limit_per_element(project: Path) -> int:
     return value
 
 
+@implements("COM-3167")
+def _learning_enabled(project: Path) -> bool:
+    path = project / "local.yaml"
+    config = yaml.safe_load(path.read_text()) if path.exists() else {}
+    return bool(((config or {}).get("learning") or {}).get("enabled", False))
+
+
 @implements(
     "COM-1679",
     "COM-1862",
@@ -131,6 +139,7 @@ def _action_limit_per_element(project: Path) -> int:
     "COM-1744",
     "COM-1745",
     "COM-3032",
+    "COM-3167",
     note="an unanswered team question becomes an operator incident.; no projection is saved during the pass.",
 )
 @projection_saves_forbidden()
@@ -201,8 +210,8 @@ def run_resident_duty_pass(
                 ACTOR,
                 text,
                 list(DUTY_LIMIT_PAUSE_OPTIONS),
-                audience="owner",
-                category="product",
+                audience="team",
+                category="technical",
                 source="duty",
                 context={
                     "kind": "duty_limit_pause",
@@ -250,13 +259,73 @@ def run_resident_duty_pass(
                     "loops": list(dup_loops),
                 },
             )
-    current_faults = {f"{f['check']}:{f['subject']}" for f in snapshot["findings"]}
+    dormancy_finding: dict[str, Any] | None = None
+    try:
+        learning_enabled = _learning_enabled(project)
+    except (ValueError, yaml.YAMLError):
+        learning_enabled = False
+    if learning_enabled:
+        cutoff_iso = (
+            datetime.fromtimestamp(now - LEARNING_DORMANCY_WINDOW_S, UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+        now_iso = (
+            datetime.fromtimestamp(now, UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+        completed_tasks = 0
+        rule_injections = 0
+        for ev in JournalReader(project).iter_events(
+            kinds=["run/end", "learning/rule-injected"],
+            since_ts=cutoff_iso,
+            until_ts=now_iso,
+        ):
+            if ev.kind == "learning/rule-injected":
+                rule_injections += 1
+            elif ev.kind == "run/end" and (ev.agent or "") in ("coding", "tester"):
+                completed_tasks += 1
+        dormancy_finding = check_learning_dormancy(
+            {
+                "learning": {
+                    "enabled": True,
+                    "completed_coding_tester_tasks_24h": completed_tasks,
+                    "rule_injections_24h": rule_injections,
+                }
+            },
+            lambda _k, _p: None,
+        )
+    all_findings = list(snapshot["findings"])
+    if dormancy_finding is not None:
+        all_findings.append(dormancy_finding)
+    current_faults = {f"{f['check']}:{f['subject']}" for f in all_findings}
     for key in state["faults"].keys() - current_faults:
         check, subject = key.split(":", 1)
         emit("duty/fault-resolved", {"check": check, "subject": subject})
-    for finding in snapshot["findings"]:
+    for finding in all_findings:
         if f"{finding['check']}:{finding['subject']}" not in state["faults"]:
             emit("duty/finding", finding)
+    if dormancy_finding is not None:
+        ev_data = dormancy_finding["evidence"]
+        alert_text = (
+            f"Learning loop dormant: {ev_data['completed_coding_tester_tasks_24h']} "
+            f"coding/tester tasks completed in the last 24h with 0 learning/rule-injected events."
+        )
+        if not any(
+            q.source == "duty" and q.question == alert_text
+            for q in questions.list_open()
+        ):
+            question = questions.ask(
+                ACTOR,
+                alert_text,
+                ["investigate", "pause learning", "acknowledge"],
+                audience="team",
+                category="technical",
+                source="duty",
+                context={"kind": "learning_dormancy", "tier": 2, **ev_data},
+            )
+            emit("duty/escalated", {"question_id": question.id, "question": alert_text})
 
     try:
         enabled = _enabled_classes(project)

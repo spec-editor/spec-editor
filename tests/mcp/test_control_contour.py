@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -390,3 +391,101 @@ def test_se_server_backend_switch(monkeypatch, tmp_path):
     ensure_mock.assert_called_once_with(proj.resolve(), backend="se-server")
     wait_mock.assert_called_once_with(proj.resolve())
     assert worker_calls == [("worker_start", str(proj))]
+
+
+@verifies("COM-3154")
+def test_mcp_and_control_contour_use_resolved_dirs(monkeypatch, tmp_path):
+    from src.config.project_runtime_paths import project_logs_dir, project_runtime_dir
+    from src.mcp import server_lifecycle
+
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("SPEC_EDITOR_UPSTREAM_INTERNAL", raising=False)
+    monkeypatch.delenv("SPEC_EDITOR_HEAP_PROFILE", raising=False)
+    monkeypatch.setattr(server_lifecycle, "_is_green_copy", lambda: False)
+    monkeypatch.setattr(server_lifecycle, "remove_stale_stack_files", lambda: None)
+    monkeypatch.setattr(server_lifecycle, "create_stack_dump_on_signal", lambda: None)
+    monkeypatch.setattr(server_lifecycle, "_resolve_ui_port", lambda _p: None)
+    monkeypatch.setattr(
+        "src.runtime_stores.start_stand_stores", lambda *_a, **_kw: None
+    )
+
+    class _Speech:
+        def close(self) -> None:
+            pass
+
+    class _Handler:
+        _writable = False
+
+    def _run_and_capture_record(project_dir: Path, port: int) -> tuple[Path, dict]:
+        expected = project_runtime_dir(project_dir) / "mcp-http.json"
+        observed: dict[str, object] = {}
+
+        class _Server:
+            server_address = ("127.0.0.1", port)
+            atlas_speech = _Speech()
+
+            def serve_forever(self) -> None:
+                observed["exists_during_serve"] = expected.is_file()
+                observed["payload"] = (
+                    json.loads(expected.read_text(encoding="utf-8"))
+                    if expected.is_file()
+                    else None
+                )
+
+            def server_close(self) -> None:
+                pass
+
+        server_lifecycle.run_http_server(
+            _Handler(), "127.0.0.1", port, project_path=project_dir, server=_Server()
+        )
+        return expected, observed
+
+    # 1. Fresh project resolves engine log under .spec-editor/logs and
+    #    mcp-http.json under .spec-editor/runtime with no duplicate engine log.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+
+    fresh_log = cc.engine_process_log_path(fresh)
+    assert fresh_log == fresh.resolve() / ".spec-editor" / "logs" / "engine-process.log"
+    assert fresh_log == project_logs_dir(fresh.resolve()) / "engine-process.log"
+
+    monkeypatch.setattr(cc.subprocess, "Popen", lambda argv, **kw: _Proc())
+    monkeypatch.setattr(cc, "_alive", lambda pid: False)
+    result = cc.start_engine_process(fresh)
+    assert result["engine_process"] == "started"
+    assert fresh_log.is_file()
+    assert not (fresh / "logs" / "engine-process.log").exists()
+    assert not (fresh / "runtime" / "engine_process.log").exists()
+    assert not (fresh / ".spec-editor" / "runtime" / "engine_process.log").exists()
+    assert not (fresh / ".spec-editor" / "runtime" / "engine-process.log").exists()
+
+    fresh_record, fresh_obs = _run_and_capture_record(fresh, 41_201)
+    assert fresh_record == fresh / ".spec-editor" / "runtime" / "mcp-http.json"
+    assert fresh_obs["exists_during_serve"] is True
+    assert fresh_obs["payload"] == {"pid": os.getpid(), "port": 41_201}
+    assert not (fresh / "runtime" / "mcp-http.json").exists()
+    assert not fresh_record.exists()
+
+    # 2. Legacy project with top-level logs/ and runtime/ falls back cleanly
+    #    when .spec-editor/runtime and .spec-editor/logs do not exist.
+    legacy = tmp_path / "legacy"
+    (legacy / "logs").mkdir(parents=True)
+    (legacy / "runtime").mkdir(parents=True)
+
+    legacy_log = cc.engine_process_log_path(legacy)
+    assert legacy_log == legacy.resolve() / "logs" / "engine-process.log"
+
+    legacy_record, legacy_obs = _run_and_capture_record(legacy, 41_202)
+    assert legacy_record == legacy / "runtime" / "mcp-http.json"
+    assert legacy_obs["exists_during_serve"] is True
+    assert legacy_obs["payload"] == {"pid": os.getpid(), "port": 41_202}
+    assert not (legacy / ".spec-editor" / "runtime" / "mcp-http.json").exists()
+    assert not legacy_record.exists()
+
+    # 3. Once .spec-editor/runtime exists, engine_process_log_path uses .spec-editor/logs
+    #    even if legacy top-level logs/ still exists.
+    (legacy / ".spec-editor" / "runtime").mkdir(parents=True)
+    assert (
+        cc.engine_process_log_path(legacy)
+        == legacy.resolve() / ".spec-editor" / "logs" / "engine-process.log"
+    )

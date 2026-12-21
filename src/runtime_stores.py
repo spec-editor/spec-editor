@@ -68,9 +68,14 @@ def ensure_store_version(path: str | Path, version: int) -> None:
     key = (os.getpid(), str(path), version)
     if key in _verified:
         return
-    from src.legacy_db import _NAMES as _LEGACY_DB_NAMES, migrated
+    from src.legacy_db import _NAMES as _LEGACY_DB_NAMES
+    from src.legacy_db import migrated
 
-    if path.name in _LEGACY_DB_NAMES and path.parent.name == "runtime" and migrated(path.parent.parent):
+    if (
+        path.name in _LEGACY_DB_NAMES
+        and path.parent.name == "runtime"
+        and migrated(path.parent.parent)
+    ):
         _verified.add(key)
         return
     if not path.exists():
@@ -291,11 +296,18 @@ def copy_runtime_stores(
     by an empty one. A copy of another schema version is refused when opened
     (:func:`ensure_store_version`) and stays unchanged.
     """
+    from src.legacy_db import migrated
+
     live = Path(live_project)
     if build_revision == released_revision:
         return live
     stand = Path(stand_dir)
-    for rel in (_JOURNAL_REL, _OP_REL, _VALIDATION_REL):
+    rels = (
+        (_VALIDATION_REL,)
+        if migrated(live)
+        else (_JOURNAL_REL, _OP_REL, _VALIDATION_REL)
+    )
+    for rel in rels:
         if (live / rel).is_file():
             _copy_db(live / rel, stand / rel)
     return stand
@@ -329,14 +341,21 @@ def check_release_stores(
     returns the refusal reason or None. Returns one failure per refused store, naming
     the store; an empty list means the candidate passes.
     """
+    from src.legacy_db import migrated
+
     live = Path(live_project)
     failures: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="release-stores-") as tmp:
-        for rel, version in (
+    stores = (
+        ((_VALIDATION_REL, VALIDATION_STORE_VERSION),)
+        if migrated(live)
+        else (
             (_JOURNAL_REL, None),
             (_OP_REL, OP_STORE_VERSION),
             (_VALIDATION_REL, VALIDATION_STORE_VERSION),
-        ):
+        )
+    )
+    with tempfile.TemporaryDirectory(prefix="release-stores-") as tmp:
+        for rel, version in stores:
             if not (live / rel).is_file():
                 continue
             copy = Path(tmp) / rel

@@ -413,7 +413,7 @@ async function loadQuestionItems(mcp: McpClient): Promise<{
   incoming: IncomingSignalItem[];
   incomingCount: number | null;
 }> {
-  const r = await mcp.callToolJson<InboxFeedResult>("inbox", { answered_since: answeredSince(), include_handled: true });
+  const r = await mcp.callToolJson<InboxFeedResult>("inbox", { answered_since: answeredSince(), include_handled: true, include_team: true });
   // Only the server's owner-audience count is trusted; a bare `open_count`
   // includes team questions, so then the badge counts the rows' audience.
   const ownerCount = r.open_count_owner;

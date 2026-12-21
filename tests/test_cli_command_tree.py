@@ -41,6 +41,7 @@ TOP_LEVEL_COMMANDS = {
     "memory",
     "methodology",
     "migrate",
+    "ops",
     "plugins",
     "profile",
     "propose-starting-kpis",
@@ -72,6 +73,17 @@ GROUP_VERBS = {
     "mcp": {"install"},
     "memory": {"approve", "log", "pending", "rebuild-episodic", "reject", "rollback"},
     "methodology": {"generate", "list", "upgrade"},
+    "ops": {
+        "adaptation",
+        "context",
+        "element",
+        "gate",
+        "log",
+        "memory",
+        "profile",
+        "stats",
+        "trace",
+    },
     "plugins": {"disable", "enable", "list", "set"},
     "profile": {"capture", "targets"},
     "questions": {"answer", "dismiss", "list"},
@@ -234,6 +246,18 @@ MUTATING = {
     ("contribution", "limits"),
     ("contribution", "queue"),
 }
+_OPS_SUBTREES = {
+    "adaptation",
+    "context",
+    "element",
+    "gate",
+    "log",
+    "memory",
+    "profile",
+    "stats",
+    "trace",
+}
+MUTATING |= {("ops", *p) for p in MUTATING if p[0] in _OPS_SUBTREES}
 # Core commands that prompt the user: each has --yes.
 INTERACTIVE = {
     ("init",),

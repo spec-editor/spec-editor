@@ -30,7 +30,10 @@ class _SampleEngineService:
         self.stopped.set()
 
     def status(self) -> dict:
-        return {"name": self.name, "running": self.started.is_set() and not self.stopped.is_set()}
+        return {
+            "name": self.name,
+            "running": self.started.is_set() and not self.stopped.is_set(),
+        }
 
 
 class _SampleEnginePlugin:
@@ -84,11 +87,19 @@ def test_engine_process_runs_maintenance_and_services(monkeypatch, tmp_path: Pat
         recorded["archive_project"] = Path(project_path)
         archive_called.set()
 
-    monkeypatch.setattr("src.storage.filesystem.shared_storage", lambda _p: fake_storage)
-    monkeypatch.setattr("src.agents.operator_on_duty.start_duty_loop", _fake_start_duty_loop)
+    monkeypatch.setattr(
+        "src.storage.filesystem.shared_storage", lambda _p: fake_storage
+    )
+    monkeypatch.setattr(
+        "src.agents.operator_on_duty.start_duty_loop", _fake_start_duty_loop
+    )
     monkeypatch.setattr("src.journal.store.claim_journal_writer", lambda _p: True)
-    monkeypatch.setattr("src.journal.store.drain_journal_spill", _fake_drain_journal_spill)
-    monkeypatch.setattr("src.journal.store.run_hourly_archive", _fake_run_hourly_archive)
+    monkeypatch.setattr(
+        "src.journal.store.drain_journal_spill", _fake_drain_journal_spill
+    )
+    monkeypatch.setattr(
+        "src.journal.store.run_hourly_archive", _fake_run_hourly_archive
+    )
 
     stop_event = threading.Event()
     runner = threading.Thread(
@@ -442,7 +453,8 @@ run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=
     try:
         deadline = time.monotonic() + 15.0
         while (
-            not ready_file.exists() or cc.engine_process_pid(project_dir) != engine_proc.pid
+            not ready_file.exists()
+            or cc.engine_process_pid(project_dir) != engine_proc.pid
         ) and time.monotonic() < deadline:
             assert engine_proc.poll() is None, (
                 f"engine process exited early: {engine_proc.stderr.read()}"
@@ -498,6 +510,7 @@ run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=
 
         # 4. Restarting the MCP control contour adopts the running engine process with PID unchanged.
         real_alive = cc._alive
+        fake_mcp_pids: set[int] = set()
         live_mcp_pids: set[int] = set()
         spawned_mcp: list[tuple[list[str], dict[str, str]]] = []
 
@@ -506,7 +519,8 @@ run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=
                 self.pid = pid
 
         def _fake_popen(argv, **kw):
-            pid = 900_000 + len(spawned_mcp) + 1
+            pid = 900_000_000 + len(spawned_mcp) + 1
+            fake_mcp_pids.add(pid)
             live_mcp_pids.add(pid)
             spawned_mcp.append((list(argv), dict(kw.get("env") or {})))
             return _FakeMCPProc(pid)
@@ -514,7 +528,9 @@ run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=
         monkeypatch.setattr(
             cc,
             "_alive",
-            lambda pid: (pid in live_mcp_pids) if pid >= 900_000 else real_alive(pid),
+            lambda pid: (pid in live_mcp_pids)
+            if pid in fake_mcp_pids
+            else real_alive(pid),
         )
         monkeypatch.setattr(cc, "_port_answers", lambda _port: False)
         monkeypatch.setattr(cc.subprocess, "Popen", _fake_popen)
@@ -726,7 +742,9 @@ run_engine_process(
                 f"engine process exited early: {engine_proc.stderr.read()}"
             )
             time.sleep(0.05)
-        assert duty_marker_file.exists(), "resident duty cycle did not run in engine process"
+        assert duty_marker_file.exists(), (
+            "resident duty cycle did not run in engine process"
+        )
         marker = json.loads(duty_marker_file.read_text(encoding="utf-8"))
         assert marker["pid"] == engine_proc.pid
         assert marker["pid"] != os.getpid()
@@ -984,7 +1002,9 @@ def test_engine_process_supervised_and_independent_engine_restart(
         while traffic_ok < before_tail + 3 and time.monotonic() < deadline:
             time.sleep(0.02)
         assert traffic_ok >= before_tail + 3
-        assert traffic_errors == [], f"MCP requests dropped during engine restart: {traffic_errors}"
+        assert traffic_errors == [], (
+            f"MCP requests dropped during engine restart: {traffic_errors}"
+        )
     finally:
         stop_traffic.set()
         traffic_thread.join(timeout=5.0)
@@ -1003,3 +1023,279 @@ def test_engine_process_supervised_and_independent_engine_restart(
         server_helpers._ACTIVE_PLUGIN_SERVICES.clear()
 
 
+def _prefer_checkout_plugins(monkeypatch, repo_root: Path) -> None:
+    """Ensure plugins in this checkout take precedence over inherited PYTHONPATH builds."""
+    from src import hooks
+    from src.extensions import registry as ext_registry
+
+    checkout_roots: dict[str, Path] = {}
+    for plugin_src in sorted((repo_root / "plugins").glob("*/src")):
+        monkeypatch.syspath_prepend(str(plugin_src))
+        for pkg_init in plugin_src.glob("*/__init__.py"):
+            checkout_roots[pkg_init.parent.name] = plugin_src.resolve()
+
+    stale = [
+        mod_name
+        for mod_name, mod in list(sys.modules.items())
+        if mod_name.split(".")[0] in checkout_roots
+        and getattr(mod, "__file__", None)
+        and not Path(mod.__file__)
+        .resolve()
+        .is_relative_to(checkout_roots[mod_name.split(".")[0]])
+    ]
+    if stale:
+        for mod_name in stale:
+            sys.modules.pop(mod_name, None)
+        monkeypatch.setattr(hooks, "_plugins_cache", None)
+        monkeypatch.setattr(hooks, "_plugins_cache_key", None)
+        monkeypatch.setattr(ext_registry, "_registered", {})
+        monkeypatch.setattr(ext_registry, "_discovery_attempted", False)
+
+
+@verifies("COM-3186", "COM-3186.guard_mcp_manager_worker_start")
+def test_worker_start_mcp_does_not_spawn_duplicate_coordinator_when_engine_live(
+    monkeypatch, tmp_path: Path
+):
+    """MCP worker_start delegates to a live engine process without spawning local coordinator threads."""
+    import inspect
+    import os
+
+    from src.agents import operator_on_duty
+    from src.journal import store as journal_store
+    from src.mcp import control_contour as cc
+    from src.mcp import gc_maintain, loop_down
+    from src.services import observation_marks
+    from tests.needs_plugin import plugin_or_skip
+
+    repo_root = Path(__file__).resolve().parents[2]
+    _prefer_checkout_plugins(monkeypatch, repo_root)
+
+    worker_mgr_cls = plugin_or_skip("pipeline.workers", "WorkerManager")
+    get_worker_manager = plugin_or_skip("pipeline.workers", "get_worker_manager")
+    managers = plugin_or_skip("pipeline.workers", "_MANAGERS")
+    manager_roles = plugin_or_skip("pipeline.workers", "MANAGER_ROLES")
+    take_role_wakes = plugin_or_skip("pipeline.workers", "take_role_wakes")
+    set_project_writable = plugin_or_skip("pipeline.engine", "set_project_writable")
+    worker_svc_cls = plugin_or_skip("plugin_services", "WorkerManagerService")
+    index_svc_cls = plugin_or_skip("plugin_services", "CodeIndexService")
+    guard_fn = plugin_or_skip("system_commands", "guard_mcp_manager_worker_start")
+
+    assert (
+        Path(inspect.unwrap(guard_fn).__code__.co_filename)
+        .resolve()
+        .is_relative_to(repo_root)
+    )
+
+    state_dir = tmp_path / "state"
+    home_dir = tmp_path / "home"
+    project_dir = tmp_path / "sample_project"
+    _make_minimal_project(project_dir)
+
+    monkeypatch.setenv("SPEC_EDITOR_HOME", str(home_dir))
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("SPEC_EDITOR_COPY", raising=False)
+    server_helpers._ACTIVE_PLUGIN_SERVICES.clear()
+    managers.clear()
+    set_project_writable(project_dir, True)
+
+    # 1. Launch a live standalone engine process registered for project_dir.
+    ready_file = tmp_path / "engine_ready.txt"
+    engine_script = f"""
+import threading
+from pathlib import Path
+import src.hooks as hooks
+from src.mcp import server_helpers
+from src.mcp.engine_process import run_engine_process
+
+ready_file = Path({str(ready_file)!r})
+
+class _ReadyService:
+    name = "sample-ready-engine"
+    def start(self):
+        ready_file.write_text("ready", encoding="utf-8")
+    def stop(self):
+        pass
+
+class _ReadyPlugin:
+    def register_services(self, ctx):
+        return [_ReadyService()] if ctx.engine_process else []
+
+hooks.get_plugins = lambda: [_ReadyPlugin()]
+server_helpers._load_local_yaml_dict = lambda _p: {{}}
+import src.agents.operator_on_duty as ood
+ood.start_duty_loop = lambda *a, **kw: threading.current_thread()
+import src.journal.store as jstore
+jstore.claim_journal_writer = lambda _p: False
+jstore.run_hourly_archive = lambda *a, **kw: None
+
+run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=True)
+"""
+    child_env = {
+        **os.environ,
+        "SPEC_EDITOR_HOME": str(home_dir),
+        "SPEC_EDITOR_LOOP_STATE_DIR": str(state_dir),
+    }
+    engine_proc = subprocess.Popen(
+        [sys.executable, "-c", engine_script],
+        cwd=str(repo_root),
+        env=child_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    # 2. Start a real HTTP MCP server with plugin system commands enabled.
+    start_calls: list[str] = []
+    monkeypatch.setattr(
+        worker_mgr_cls,
+        "start",
+        lambda self, role, **kw: start_calls.append(role),
+    )
+    monkeypatch.setattr(worker_svc_cls, "start", lambda self: None)
+    monkeypatch.setattr(worker_svc_cls, "stop", lambda self: None)
+    monkeypatch.setattr(index_svc_cls, "start", lambda self: None)
+    monkeypatch.setattr(index_svc_cls, "stop", lambda self: None)
+    monkeypatch.setattr(server_helpers, "_load_local_yaml_dict", lambda _p: {})
+    monkeypatch.setattr(operator_on_duty, "start_duty_loop", lambda *a, **kw: None)
+    monkeypatch.setattr(operator_on_duty, "run_duty_proposals", lambda *a, **kw: None)
+    monkeypatch.setattr(journal_store, "run_hourly_archive", lambda *a, **kw: None)
+    monkeypatch.setattr(journal_store, "claim_journal_writer", lambda _p: False)
+    monkeypatch.setattr(journal_store, "take_store_ownership", lambda _p: None)
+    monkeypatch.setattr("src.storage.filesystem.mark_storage_owner", lambda _p: None)
+    monkeypatch.setattr("src.tracing.bind_process_project", lambda _p: _p)
+    monkeypatch.setattr("src.tracing.resolve_native_core", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "src.config.project_registry.record_project_port", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        "src.config.release_config_check.refuse_unloadable_config",
+        lambda *a, **kw: None,
+    )
+    monkeypatch.setattr(server, "publish_server_started", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "check_supervisor_environment", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "report_foreign_environment", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "start_pipeline_lifecycle", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "_start_parent_watchdog", lambda: None)
+    monkeypatch.setattr(server, "_run_warmup_reporting_crash", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "_record_engine_url", lambda *a, **kw: None)
+    monkeypatch.setattr(server, "hold_until_running", lambda _p, fn: fn)
+    monkeypatch.setattr(loop_down, "start_loop_down_watch", lambda *a, **kw: None)
+    monkeypatch.setattr(gc_maintain, "collect_if_idle", lambda: False)
+    monkeypatch.setattr(
+        observation_marks, "refresh_armed_from_live_marks", lambda *a, **kw: {}
+    )
+    monkeypatch.setattr(
+        observation_marks, "flush_observation_marks", lambda *a, **kw: {}
+    )
+
+    real_bind = server.bind_http_server
+    bound_servers: list = []
+    server_bound = threading.Event()
+
+    def _bind(host: str, port: int, project_path: Path | None = None):
+        srv = real_bind(host, port, project_path)
+        bound_servers.append(srv)
+        return srv
+
+    def _run_http(handler, host, port, project_path=None, http_server=None):
+        assert http_server is not None
+        server._MCPHTTPHandler.mcp_handler = handler
+        server_bound.set()
+        http_server.serve_forever(poll_interval=0.05)
+
+    monkeypatch.setattr(server, "bind_http_server", _bind)
+    monkeypatch.setattr(server, "run_http_server", _run_http)
+    monkeypatch.setattr(server, "run_with_auto_restart", lambda fn: fn())
+
+    mcp_thread = threading.Thread(
+        target=server.mcp_server,
+        args=(str(project_dir),),
+        kwargs={"transport": "http", "port": 0, "key": "sample-project"},
+        daemon=True,
+    )
+    mcp_thread.start()
+
+    try:
+        assert server_bound.wait(timeout=10.0), "MCP HTTP server did not bind"
+        mcp_port = bound_servers[0].server_address[1]
+
+        deadline = time.monotonic() + 15.0
+        while (
+            not ready_file.exists()
+            or cc.engine_process_pid(project_dir) != engine_proc.pid
+        ) and time.monotonic() < deadline:
+            assert engine_proc.poll() is None, (
+                f"engine process exited early: {engine_proc.stderr.read()}"
+            )
+            time.sleep(0.05)
+
+        assert ready_file.exists(), "engine process did not become ready"
+        original_pid = engine_proc.pid
+        assert cc.engine_process_pid(project_dir) == original_pid
+        assert cc.adopt_engine_process(project_dir) == {
+            "status": "ok",
+            "engine_process": "adopted",
+            "pid": original_pid,
+            "project": str(project_dir.resolve()),
+        }
+
+        # 3. Call worker_start on the HTTP MCP server for each manager role;
+        #    it must delegate to the live engine process and spawn zero local threads.
+        for req_id, role in enumerate(sorted(manager_roles), start=1):
+            payload = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "spec_editor_system",
+                        "arguments": {"command": "worker_start", "role": role},
+                    },
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{mcp_port}/mcp",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                assert resp.status == 200
+                rpc_body = json.loads(resp.read().decode("utf-8"))
+            rpc_result = rpc_body["result"]
+            assert "isError" not in rpc_result
+            answer = json.loads(rpc_result["content"][0]["text"])
+            assert answer["status"] == "ok"
+            assert answer["role"] == role
+            assert answer["running"] is True
+            assert answer["running_in_server"] is False
+            assert answer["engine_process"] == "adopted"
+            assert answer["engine_pid"] == original_pid
+
+        manager = get_worker_manager(project_dir)
+        assert start_calls == []
+        for role in manager_roles:
+            assert manager.running_count(role) == 0
+            assert manager.is_running(role) is False
+        assert take_role_wakes(project_dir) == set(manager_roles)
+        assert engine_proc.poll() is None
+        assert cc.engine_process_pid(project_dir) == original_pid
+    finally:
+        if engine_proc.poll() is None:
+            engine_proc.terminate()
+            try:
+                engine_proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                engine_proc.kill()
+                engine_proc.wait(timeout=5.0)
+        for srv in bound_servers:
+            srv.shutdown()
+            srv.server_close()
+        mcp_thread.join(timeout=5.0)
+        server_helpers._ACTIVE_PLUGIN_SERVICES.clear()
+        managers.clear()
+
+    # Once the engine process has exited, the guard no longer intercepts.
+    assert cc.engine_process_pid(project_dir) is None
+    assert cc.adopt_engine_process(project_dir)["engine_process"] == "not running"
+    assert guard_fn(project_dir, next(iter(manager_roles))) is None

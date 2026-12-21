@@ -644,7 +644,9 @@ class MethodologyModuleMetadata(BaseModel):
         return self
 
 
-@implements("ENT-003", "FIE-014", "FIE-017", "COM-3005", "COM-3026", "COM-3079", "COM-3093")
+@implements(
+    "ENT-003", "FIE-014", "FIE-017", "COM-3005", "COM-3026", "COM-3079", "COM-3093"
+)
 class Methodology(BaseModel):
     """Methodology — full description of the requirements structure."""
 

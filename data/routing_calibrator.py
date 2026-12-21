@@ -56,6 +56,7 @@ thresholds already in force stay in force.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import combinations
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -119,10 +120,12 @@ __all__ = [
     "aggregate_class",
     "aggregate_classes",
     "difficulty_outcomes",
+    "form_candidate_ladders",
     "is_confirmed",
     "is_success",
     "ladder_expected_cost",
     "ladder_success_probability",
+    "optimize_ladder_points",
     "recalibrate_difficulty",
     "record_class_key",
     "select_ladder",
@@ -569,6 +572,52 @@ def select_ladder(
         degraded=True,
         evaluations=evaluations,
         journal=[degraded_record],
+    )
+
+
+def form_candidate_ladders(
+    steps: Sequence[Step], *, max_length: int = 4
+) -> list[Ladder]:
+    """Build every non-empty order-preserving sub-ladder from candidate ``steps``.
+
+    Deduplicates ``steps`` by ``step.key`` (keeping first occurrence) so the
+    selector can drop low-ROI intermediate or failing starting rungs cleanly.
+    """
+    if not steps:
+        raise ValueError("steps must not be empty")
+    if max_length < 1:
+        raise ValueError(f"max_length must be >= 1, got {max_length}")
+
+    unique: list[Step] = []
+    seen_keys: set[str] = set()
+    for step in steps:
+        if step.key not in seen_keys:
+            seen_keys.add(step.key)
+            unique.append(step)
+
+    limit = min(max_length, len(unique))
+    return [
+        Ladder(key=" -> ".join(s.key for s in combo), steps=list(combo))
+        for k in range(1, limit + 1)
+        for combo in combinations(unique, k)
+    ]
+
+
+def optimize_ladder_points(
+    steps: Sequence[Step],
+    aggregates: ClassAggregates,
+    *,
+    max_length: int = 4,
+    threshold: float = DEFAULT_SUCCESS_THRESHOLD,
+    prior_strength: float = DEFAULT_PRIOR_STRENGTH,
+) -> LadderChoice:
+    """Pick the minimum-expected-cost subset of ``steps`` meeting ``threshold``."""
+    candidates = form_candidate_ladders(steps, max_length=max_length)
+    return select_ladder(
+        candidates,
+        aggregates,
+        threshold=threshold,
+        prior_strength=prior_strength,
     )
 
 

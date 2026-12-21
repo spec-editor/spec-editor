@@ -211,9 +211,14 @@ def test_compressed_monthly_archive_on_demand_read(tmp_path, monkeypatch):
 
     # JournalReader.iter_events / events_by_kind transparently read all three tiers.
     reader = JournalReader(tmp_path)
-    assert [
-        e.seq for e in reader.iter_events(kinds=["t/a", "t/b"], min_seq=0)
-    ] == [1, 2, 3, 4, 5, 6]
+    assert [e.seq for e in reader.iter_events(kinds=["t/a", "t/b"], min_seq=0)] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+    ]
     assert [e.seq for e in reader.events_by_kind(["t/a"])] == [1, 3, 5, 6]
     assert [e.seq for e in reader.events_by_seqs([1, 4, 6])] == [1, 4, 6]
 
@@ -237,9 +242,13 @@ def test_compressed_monthly_archive_on_demand_read(tmp_path, monkeypatch):
 
     # Works even when active journal_archive.db is removed and only .db.zst + live remain.
     store.db_path(tmp_path).with_name("journal_archive.db").unlink()
-    assert [
-        e.seq for e in reader.iter_events(kinds=["t/a", "t/b"], min_seq=0)
-    ] == [1, 2, 3, 4, 6]
+    assert [e.seq for e in reader.iter_events(kinds=["t/a", "t/b"], min_seq=0)] == [
+        1,
+        2,
+        3,
+        4,
+        6,
+    ]
 
 
 @verifies("COM-1402")
@@ -300,7 +309,10 @@ def test_hot_window_agrees_with_store_boundary(tmp_path, monkeypatch):
 
     reader = JournalReader(tmp_path)
     # Reading from the aligned hot boundary stays inside the live hot store.
-    assert [e.seq for e in reader.iter_events(kinds=["t/k"], since_ts=aligned)] == [4, 5]
+    assert [e.seq for e in reader.iter_events(kinds=["t/k"], since_ts=aligned)] == [
+        4,
+        5,
+    ]
 
     # Earlier explicit cutoffs still fall back to journal_archive.db.
     cutoff_48h = _iso(now - timedelta(hours=48))

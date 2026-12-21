@@ -37,9 +37,19 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
+from src.agents.question_routing import (
+    RoutingMatch,
+    enforce_tier3_human_invariant,
+    handle_tier2_repeat_bug,
+    match_routing_predicates,
+    route_tier1_analysis_questions,
+    route_tier1_delivery_questions,
+    route_tier2_duty_questions,
+)
 from src.agents.questions import Question, QuestionList
 from src.tracing import implements, implements_module
 
@@ -64,6 +74,14 @@ implements_module(
     "COM-3034",
     "COM-3036",
     "COM-3037",
+    "COM-3128",
+    "COM-3129",
+    "COM-3130",
+    "COM-3132",
+    "COM-3133",
+    "COM-3134",
+    "COM-3135",
+    "COM-3136",
     "REQ-204",
 )
 
@@ -115,6 +133,7 @@ OTHER_SUBTYPE_CLASSES: tuple[str, ...] = (
 ACTIONABLE_QUESTION_CLASSES: frozenset[str] = frozenset(
     {
         "acknowledge_notice",
+        "duty_limit_pause",
         "acceptance_failure",
         "failed_plan_no_remedy",
         "promotion_remedy",
@@ -124,7 +143,6 @@ ACTIONABLE_QUESTION_CLASSES: frozenset[str] = frozenset(
 #: Subtypes of ``OTHER_SUBTYPE_CLASSES`` that require owner authority and are never auto-answered (COM-3031).
 OWNER_ONLY_CLASSES: frozenset[str] = frozenset(
     {
-        "duty_limit_pause",
         "confirmed_element_change",
     }
 )
@@ -321,7 +339,7 @@ def run_in_verify_copy(command: list[str], source_dir: str) -> dict[str, Any]:
     }
 
 
-@implements("COM-1570", "COM-3031")
+@implements("COM-1570", "COM-3031", "COM-3128", "COM-3136")
 def guard_auto_answer(
     question: Question,
     *,
@@ -331,23 +349,36 @@ def guard_auto_answer(
     prior_auto_answers: int = 0,
     allow_product: bool = False,
     decision: str | None = None,
+    never_auto: bool = False,
 ) -> str | None:
     """Reason the question must go to the human untouched, or None if allowed.
 
-    Only the category, the audience, owner-only classes and the duty's own
-    ``decision`` exclude a question; words of the question text or its options
-    never do otherwise.
+    Only the category, the audience, owner-only classes, declarative ``never_auto``
+    locks, Tier 3 Human Owner hard invariants, and the duty's own ``decision``
+    exclude a question; words of the question text or its options never do otherwise.
 
     ``allow_product`` lets one product question through: the intake question of
     a source the owner already approved (class 3f).
     """
     decided = (decision or "").strip().lower()
+    routing_meta = (question.context or {}).get("routing")
+    if never_auto or (
+        isinstance(routing_meta, dict) and routing_meta.get("never_auto") is True
+    ):
+        return "never-automatic"
     if question.category == "product" and not allow_product:
         return "product"
     if getattr(question, "audience", "team") == "owner":
         return "owner"
     if reclassify_other_subtype(question) in OWNER_ONLY_CLASSES:
         return "owner-only-class"
+    tier3_target = (
+        question.model_copy(update={"category": "technical"})
+        if allow_product
+        else question
+    )
+    if enforce_tier3_human_invariant(tier3_target) is not None:
+        return "never-automatic"
     if decided in _NEVER_DECISIONS or (
         "release hold" in decided and "owner" in decided
     ):
@@ -581,9 +612,24 @@ def class_agreements(ql: QuestionList) -> dict[str, list[bool]]:
     return out
 
 
+@implements("COM-3137")
 def class_enabled_map(ql: QuestionList) -> dict[str, bool]:
-    """Per-class answer switch: on at >= 90 % over >= 20 human answers, off below 70 %, else unchanged."""
+    """Per-class answer switch: unified via ``resolve_routing_policy`` (COM-3137).
+
+    When ``routing_rules`` is configured in ``local.yaml``, it governs auto-answer
+    switches directly and ``duty_classes.json`` never silently overrides it.
+    When ``routing_rules`` is omitted, agreement state updates ``duty_classes.json``
+    and explicit ``duty.apply_classes`` takes precedence without silent conflicts.
+    """
     import json
+    from pathlib import Path
+
+    from src.agents.question_routing_policy import resolve_routing_policy
+
+    project_path = Path(ql._store.project_path)
+    policy = resolve_routing_policy(project_path, ql)
+    if policy.source == "routing_rules":
+        return dict(policy.apply_classes)
 
     path = _class_state_path(ql)
     try:
@@ -600,7 +646,7 @@ def class_enabled_map(ql: QuestionList) -> dict[str, bool]:
         elif sum(agreed) / len(agreed) < DISABLE_BELOW_AGREEMENT:
             state[cls] = False
     path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-    return state
+    return dict(resolve_routing_policy(project_path, ql).apply_classes)
 
 
 @implements("COM-1569", "COM-1946")
@@ -957,6 +1003,7 @@ def propose_from_duty_agent(
         return None
     cost = 0.0
     decision = None
+    live_plan_blocked = False
     try:
         reply, cost = agent(q)
         decision = parse_duty_decision(reply)
@@ -987,10 +1034,17 @@ def propose_from_duty_agent(
             )
             if live_plan_error:
                 error = live_plan_error
+                live_plan_blocked = True
     except Exception as exc:
         error = f"duty agent failed: {exc}"
     if error:
         _duty_stop(ql, q, error)
+        if live_plan_blocked:
+            q = next((x for x in ql.list_open() if x.id == q.id), q)
+            ql._store.update(
+                q.id,
+                context={**q.context, "duty_defer_until": time.time() + 300.0},
+            )
         report_unappliable_proposal(
             ql,
             q.id,
@@ -1918,31 +1972,50 @@ DUTY_CONFIDENCE = 0.8
 #: Context kinds raised by the hourly validation (COM-2039, COM-2165); the duty pass never selects them.
 VALIDATION_FINDING_KINDS = frozenset({"validation_finding", "validation_flood"})
 
+_TEAM_AUDIENCE_MATCH = RoutingMatch(audience="team")
+_VALIDATION_FINDING_MATCHES = tuple(
+    RoutingMatch(kind=kind) for kind in VALIDATION_FINDING_KINDS
+)
 
-@implements("COM-1975")
+
+@implements("COM-1975", "COM-3129", "COM-3130", "COM-3132")
 def _is_team_escalation(q: Question) -> bool:
     """
 
     Select by team audience, whatever component raised the question; product, close and owner
     questions stay excluded (COM-1570).
     """
-    if getattr(q, "audience", "team") != "team":
+    if not match_routing_predicates(_TEAM_AUDIENCE_MATCH, q):
         return False
-    if (q.context or {}).get("kind") in VALIDATION_FINDING_KINDS:
+    if any(match_routing_predicates(m, q) for m in _VALIDATION_FINDING_MATCHES):
         return False  # validation findings are work for the analysts (COM-2039), no duty model call
+    routing_decision = route_tier1_analysis_questions(
+        q
+    ) or route_tier1_delivery_questions(q)
     blocked = guard_auto_answer(
         q,
         confidence=1.0,
         allow_product=classify_escalation(q) in ("3f", IDLE_PLAN_RESUMED_CLASS),
+        never_auto=bool(routing_decision and routing_decision.never_auto),
     )
     return blocked not in ("product", "owner")
 
 
-def duty_answer_mode(project_path: Any) -> bool:
-    """``duty.answer_mode`` from the project's local.yaml, re-read on every pass; off by default."""
+@implements("COM-3134")
+def enable_tier2_answer_mode(project_path: Any) -> bool:
+    """Resolve whether Tier 2 operator-on-duty runs in answer mode (default True)."""
     from src.config.layered_settings import load_settings
 
-    return load_settings(project_path).get_dict("duty").get("answer_mode") is True
+    value = load_settings(project_path).get_dict("duty").get("answer_mode")
+    if isinstance(value, bool):
+        return value
+    return True
+
+
+@implements("COM-3134")
+def duty_answer_mode(project_path: Any) -> bool:
+    """``duty.answer_mode`` from the project's local.yaml, re-read on every pass; on by default."""
+    return enable_tier2_answer_mode(project_path)
 
 
 from src.config.layered_settings import DEFAULTS as _SETTINGS_DEFAULTS
@@ -2067,7 +2140,21 @@ def reevaluate_duty_on_cause_change(ql: QuestionList, q: Question) -> bool:
     return True
 
 
-@implements("COM-1677", "COM-1946", note="later human actions are labelled every pass.")
+@implements(
+    "COM-1677",
+    "COM-1946",
+    "COM-3128",
+    "COM-3129",
+    "COM-3130",
+    "COM-3133",
+    "COM-3134",
+    "COM-3135",
+    "COM-3136",
+    "COM-3137",
+    "COM-3138",
+    "COM-3139",
+    note="later human actions are labelled every pass.",
+)
 def run_duty_proposals(
     ql: QuestionList,
     agent: Callable[[Question], tuple[str | None, float]] | None = None,
@@ -2081,13 +2168,148 @@ def run_duty_proposals(
     With ``agent`` the duty agent decides every remaining open team question
     (``propose_from_duty_agent``, COM-1569).
     """
+    from pathlib import Path
+
+    from src.agents.question_routing_policy import (
+        QUESTION_ESCALATED_KIND,
+        QUESTION_ROUTED_KIND,
+        emit_question_routing_event,
+        record_question_routing_context,
+        resolve_routing_policy,
+    )
     from src.tracing import emit_op_event
 
     label_duty_outcomes(ql)
     out: list[dict[str, Any]] = []
-    answer_mode = duty_answer_mode(ql._store.project_path)
+    project_path = Path(ql._store.project_path)
+    policy = resolve_routing_policy(project_path, ql)
+    answer_mode = enable_tier2_answer_mode(project_path)
     for q in ql.list_open():
+        approved_intake = classify_escalation(q) == "3f" and source_owner_approved(
+            project_path, q.question or ""
+        )
+        tier3_decision = None if approved_intake else enforce_tier3_human_invariant(q)
+        routing_decision: Any
+        if tier3_decision is not None:
+            routing_decision = tier3_decision
+        else:
+            routing_decision = policy.evaluate(q, skip_tier3=approved_intake)
+        if routing_decision is not None:
+            prev_ctx = q.context or {}
+            raw_routing = prev_ctx.get("routing")
+            prev_routing = raw_routing if isinstance(raw_routing, dict) else {}
+            prev_owner = prev_routing.get("owner") or prev_ctx.get("owner")
+            prev_rule_id = prev_routing.get("rule_id") or prev_ctx.get("rule_id")
+            routing_payload = routing_decision.to_context_dict()
+            needs_update = (
+                prev_owner != routing_decision.owner
+                or prev_rule_id != routing_decision.rule_id
+                or any(prev_routing.get(k) != v for k, v in routing_payload.items())
+            )
+            if needs_update:
+                ql.update_context(
+                    q.id,
+                    routing={**prev_routing, **routing_payload},
+                )
+                escalation_entry: dict[str, Any] | None = None
+                escalation_reason: str | None = None
+                if prev_owner is not None and prev_owner != routing_decision.owner:
+                    escalation_reason = str(
+                        prev_ctx.get("escalation_reason")
+                        or (
+                            "tier3_human_invariant"
+                            if routing_decision.owner == "human"
+                            else "tier_handoff"
+                        )
+                    )
+                    escalation_entry = {
+                        "from_owner": prev_owner,
+                        "to_owner": routing_decision.owner,
+                        "rule_id": routing_decision.rule_id,
+                        "reason": escalation_reason,
+                    }
+                updated_q = record_question_routing_context(
+                    ql,
+                    q.id,
+                    rule_id=routing_decision.rule_id,
+                    owner=routing_decision.owner,
+                    escalation_entry=escalation_entry,
+                )
+                if updated_q is not None:
+                    q = updated_q
+                if prev_owner is None:
+                    emit_question_routing_event(
+                        project_path,
+                        kind=QUESTION_ROUTED_KIND,
+                        question_id=q.id,
+                        rule_id=routing_decision.rule_id,
+                        owner=routing_decision.owner,
+                    )
+                elif prev_owner != routing_decision.owner:
+                    emit_question_routing_event(
+                        project_path,
+                        kind=QUESTION_ESCALATED_KIND,
+                        question_id=q.id,
+                        rule_id=routing_decision.rule_id,
+                        owner=routing_decision.owner,
+                        from_owner=str(prev_owner),
+                        reason=escalation_reason,
+                    )
+        if tier3_decision is not None or (
+            routing_decision is not None and routing_decision.never_auto
+        ):
+            continue
+        if (
+            routing_decision is not None
+            and routing_decision.owner == "operator-on-duty"
+            and routing_decision.on_repeat is not None
+            and routing_decision.on_repeat.file_bug
+        ):
+            storage = None
+            try:
+                from src.storage.filesystem import shared_storage
+
+                storage = shared_storage(project_path)
+            except Exception:
+                storage = None
+            if storage is not None:
+                bug_id = handle_tier2_repeat_bug(ql, q, storage)
+                if bug_id is not None:
+                    record_question_routing_context(
+                        ql,
+                        q.id,
+                        rule_id=routing_decision.rule_id,
+                        owner=routing_decision.owner,
+                        escalation_entry={
+                            "from_owner": routing_decision.owner,
+                            "to_owner": routing_decision.owner,
+                            "reason": "on_repeat_file_bug",
+                            "bug_id": bug_id,
+                        },
+                    )
+                    emit_question_routing_event(
+                        project_path,
+                        kind=QUESTION_ESCALATED_KIND,
+                        question_id=q.id,
+                        rule_id=routing_decision.rule_id,
+                        owner=routing_decision.owner,
+                        from_owner=routing_decision.owner,
+                        reason="on_repeat_file_bug",
+                        bug_id=bug_id,
+                    )
+                    out.append(
+                        {
+                            "question_id": q.id,
+                            "class": classify_escalation(q) or "other",
+                            "answer": f"filed {bug_id}",
+                            "bug_id": bug_id,
+                        }
+                    )
+                    continue
         if not _is_team_escalation(q):
+            continue
+        defer_until = float((q.context or {}).get("duty_defer_until") or 0.0)
+        if defer_until > time.time():
             continue
         if (q.context or {}).get("proposal"):
             if not reevaluate_duty_on_cause_change(ql, q):
@@ -2096,20 +2318,21 @@ def run_duty_proposals(
         at_limit = False
         if classify_escalation(q) == "3c":
             rounds = passed_rounds(q.context)
-            at_limit = rounds is None or rounds >= max_retry_rounds(
-                ql._store.project_path
-            )
+            at_limit = rounds is None or rounds >= max_retry_rounds(project_path)
             if at_limit and (agent is None or rounds is None):
                 _hand_over_round_limit(ql, q, rounds)
                 continue
         evidence = [{"question_id": q.id, "text": (q.question or "")[:300]}]
+        effective_answer_mode = policy.answer_mode_for(
+            routing_decision, default_answer_mode=answer_mode
+        )
         if agent is not None:
             proposal = propose_from_duty_agent(
                 ql,
                 q.id,
                 agent,
                 evidence=evidence,
-                mode="answer" if answer_mode else "propose",
+                mode="answer" if effective_answer_mode else "propose",
                 forbid_retry=at_limit,
             )
             if proposal is not None:
@@ -2119,7 +2342,7 @@ def run_duty_proposals(
             continue
         mode = (
             "answer"
-            if answer_mode and classify_escalation(q) in ANSWER_CLASSES
+            if effective_answer_mode and classify_escalation(q) in ANSWER_CLASSES
             else "propose"
         )
         proposal = propose_escalation_answer(

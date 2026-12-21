@@ -165,7 +165,9 @@ def _optional_positive_int(value: Any) -> int | None:
     try:
         months = int(value)
     except (TypeError, ValueError):
-        raise SettingRefusedError(f"{value!r} is not a whole number of months") from None
+        raise SettingRefusedError(
+            f"{value!r} is not a whole number of months"
+        ) from None
     if months < 1:
         raise SettingRefusedError("retention months must be at least 1")
     return months

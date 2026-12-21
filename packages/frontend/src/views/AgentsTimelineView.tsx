@@ -18,11 +18,14 @@
  * @implements WID-139 — a notice names the start of the shown data when the window is cut
  * @implements WID-160 — each role lane header shows the role's KPIs from kpi_values
  * @implements WID-092 — pipeline header strip and an explicitly opened pool/stand panel (CON-082)
+ * @implements WID-171 — navigation to the Queues & Incoming summary panel
+ * @implements WID-171.render_queues_incoming_panel
  */
 import { useCallback, useMemo, useState } from "react";
 import type { ViewComponentProps } from "@/shell/types";
 import { ErrorBanner, LoadingState } from "@/components/ui";
 import { AgentsPipelineHeader, AgentsPipelineSide } from "@/views/timeline/AgentsPipelineHeader";
+import { QUEUES_INCOMING_VIEW_ID } from "@/views/board/QueuesIncomingPanel";
 import { groupAgentsByTeam, laneOrder, useAgentTeams } from "@/views/timeline/agentTeams";
 import { RoleKpis } from "@/views/kpi/RoleKpis";
 import { useKpiValues } from "@/views/kpi/KpiViews";
@@ -119,7 +122,11 @@ export function AgentsTimelineView({ window: observationWindow, setWindow, selec
 
   return (
     <div className="agents-timeline" data-spec-id="SCR-010">
-      <AgentsPipelineHeader onShowPool={() => setShowPool(!showPool)} poolOpen={showPool} />
+      <AgentsPipelineHeader
+        onShowPool={() => setShowPool(!showPool)}
+        poolOpen={showPool}
+        onOpenQueues={() => setViewMode(QUEUES_INCOMING_VIEW_ID)}
+      />
       {truncatedFrom !== null && (
         <div className="agents-timeline-cut-notice" role="status" data-spec-id="WID-139">
           The chosen window is not shown in full: the data starts from {new Date(truncatedFrom).toLocaleString()}.

@@ -27,6 +27,7 @@ implements_module(
     "COM-2180",
     "COM-3117",
     "COM-3117.unify_trace_event_store",
+    "COM-3153",
 )
 
 
@@ -37,7 +38,6 @@ except ImportError:
 
 
 import atexit
-import compression.zstd as _zstd
 import contextvars
 import json
 import math
@@ -57,20 +57,28 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+import compression.zstd as _zstd
+
 from src.journal.models import JournalEvent
 
 
-def db_path(project_path: str | Path) -> Path:
+@implements("COM-3153")
+def _journal_runtime_dir(project_path: str | Path) -> Path:
+    from src.config.project_runtime_paths import project_runtime_dir
     from src.runtime_stores import store_root
 
-    return store_root(project_path) / "runtime" / "events.db"
+    return project_runtime_dir(store_root(project_path))
 
 
+@implements("COM-3153")
+def db_path(project_path: str | Path) -> Path:
+    return _journal_runtime_dir(project_path) / "events.db"
+
+
+@implements("COM-3153")
 def op_db_path(project_path: str | Path) -> Path:
     """The operation event store, a file of its own with its own WAL (COM-1058)."""
-    from src.runtime_stores import store_root
-
-    return store_root(project_path) / "runtime" / "op_events.db"
+    return _journal_runtime_dir(project_path) / "op_events.db"
 
 
 def _is_migrated(project_path: str | Path) -> bool:
@@ -80,17 +88,19 @@ def _is_migrated(project_path: str | Path) -> bool:
     return migrated(store_root(project_path)) or migrated(project_path)
 
 
+@implements("COM-3153")
 def projection_db_path(project_path: str | Path) -> Path:
     """Location for folded SQLite projection caches (avoids legacy ``events.db`` after migration)."""
-    from src.runtime_stores import store_root
-
     if _is_migrated(project_path):
-        return store_root(project_path) / "runtime" / "projections_cache.db"
+        return _journal_runtime_dir(project_path) / "projections_cache.db"
     return db_path(project_path)
 
 
 @contextmanager
-@implements("COM-2690", note="read committed projection snapshots without legacy DB access after migration.")
+@implements(
+    "COM-2690",
+    note="read committed projection snapshots without legacy DB access after migration.",
+)
 def projection_read_snapshot(
     project_path: str | Path,
 ) -> Iterator[sqlite3.Connection | None]:
@@ -157,12 +167,10 @@ def projection_connect(
     return conn
 
 
-@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+@implements("COM-3117", "COM-3117.unify_trace_event_store", "COM-3153", silent=True)
 def canonical_store_path(project_path: str | Path) -> Path:
     """Canonical unified trace and journal event store shared by Python and Rust se-server."""
-    from src.runtime_stores import store_root
-
-    return store_root(project_path) / "runtime" / "tracestorage" / "events.sqlite"
+    return _journal_runtime_dir(project_path) / "tracestorage" / "events.sqlite"
 
 
 @implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
@@ -210,7 +218,9 @@ def query_unified_op_events(
         if val is not None:
             args[key] = val
 
-    record_path = root / "runtime" / "mcp-http.json"
+    from src.config.project_runtime_paths import project_runtime_dir
+
+    record_path = project_runtime_dir(root) / "mcp-http.json"
     if record_path.is_file():
         record = json.loads(record_path.read_text(encoding="utf-8"))
         port = int(record["port"])
@@ -252,7 +262,9 @@ def _post_system_command(
     from src.storage import remote
 
     root = store_root(project_path).resolve()
-    record_path = root / "runtime" / "mcp-http.json"
+    from src.config.project_runtime_paths import project_runtime_dir
+
+    record_path = project_runtime_dir(root) / "mcp-http.json"
     if not record_path.is_file():
         return None
     record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -303,11 +315,7 @@ def summarize_unified_op_events(
     if reply is not None and isinstance(reply.get("value"), dict):
         raw = reply["value"]
         pairs = raw.get("outcome_pairs")
-        outcomes = (
-            {k: v for k, v in pairs}
-            if isinstance(pairs, list)
-            else raw.get("outcomes") or {}
-        )
+        outcomes = dict(pairs) if isinstance(pairs, list) else raw.get("outcomes") or {}
         return {
             "bin_seconds": raw.get("bin_seconds", bin_seconds),
             "event_count": raw.get("event_count", 0),
@@ -543,6 +551,24 @@ def journal_archive_kpis(project_path: str | Path) -> dict[str, int]:
     """
     cutoff = time.time() - 3600
     _refused_ts[:] = [t for t in _refused_ts if t >= cutoff]
+    if is_unified_store(project_path):
+        live_rows = 0
+        try:
+            if _native_receiver is not None and _native_receiver.enabled(project_path):
+                live_rows = int(
+                    _native_receiver.continuity(project_path).get("count", 0)
+                )
+            else:
+                reply = _post_system_command(project_path, "continuity", {})
+                if isinstance(reply, dict) and isinstance(reply.get("value"), dict):
+                    live_rows = int(reply["value"].get("count", 0))
+        except Exception:
+            live_rows = 0
+        return {
+            "journal_live_rows": live_rows,
+            "journal_archive_rows_in_hot_window": 0,
+            "journal_writes_refused_per_hour": len(_refused_ts),
+        }
     live_rows = in_hot_window = 0
     conn = connect(project_path, create=False)
     if conn is not None:
@@ -1483,6 +1509,38 @@ _OP_EVENT_INSERT_SQL = (
 )
 
 
+def _is_non_leaf_owner_error(exc: BaseException) -> bool:
+    return "operation owner must be a known model leaf" in str(exc)
+
+
+def send_op_events_with_leaf_isolation(
+    send_fn: Callable[[list[dict[str, Any]]], Any],
+    records: list[dict[str, Any]],
+) -> None:
+    """Send operation events while isolating any non-leaf element owners.
+
+    Splitting any batch that fails with ``operation owner must be a known model
+    leaf`` ensures a non-leaf marker never rolls back valid leaf records in the
+    same batch, while allowing standalone leaf modules (e.g. minimal test models)
+    to succeed normally.
+    """
+    if not records:
+        return
+
+    def _send_split(batch: list[dict[str, Any]]) -> None:
+        try:
+            send_fn(batch)
+        except Exception as exc:
+            if not _is_non_leaf_owner_error(exc):
+                raise
+            if len(batch) > 1:
+                mid = len(batch) // 2
+                _send_split(batch[:mid])
+                _send_split(batch[mid:])
+
+    _send_split(records)
+
+
 @implements("COM-1059")
 def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) -> None:
     """Write a batch of admitted operation events in one transaction.
@@ -1497,7 +1555,10 @@ def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) ->
             raise ValueError("op event needs a non-empty element_id and operation")
     try:
         if _native_receiver is not None and _native_receiver.enabled(project_path):
-            _native_receiver.append_operations(project_path, records)
+            send_op_events_with_leaf_isolation(
+                lambda batch: _native_receiver.append_operations(project_path, batch),
+                records,
+            )
             return
         host = None
         fallback_ts: str | None = None
@@ -2314,9 +2375,7 @@ def archive_retention_months(project_path: str | Path) -> int | None:
     return months if months >= 1 else None
 
 
-def _compress_zstd(
-    src: Path, dst: Path, *, level: int = ARCHIVE_ZSTD_LEVEL
-) -> None:
+def _compress_zstd(src: Path, dst: Path, *, level: int = ARCHIVE_ZSTD_LEVEL) -> None:
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
     try:
         with src.open("rb") as fin, _zstd.open(tmp, "wb", level=level) as fout:
@@ -2350,9 +2409,7 @@ def _ensure_monthly_journal_schema(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS journal_events ("
         "seq INTEGER PRIMARY KEY, ts TEXT NOT NULL, data TEXT NOT NULL)"
     )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS journal_events_ts ON journal_events (ts)"
-    )
+    conn.execute("CREATE INDEX IF NOT EXISTS journal_events_ts ON journal_events (ts)")
     conn.execute(_KIND_INDEX_SQL)
     conn.execute(_ACCOUNT_CALLS_INDEX_SQL)
     from src.journal.created_events import CREATED_INDEX_SQL
@@ -2699,10 +2756,9 @@ def drop_dead_op_tables(project_path: str | Path) -> list[str]:
         }
         if not found:
             return []
-        has_rows = (
-            ("table", "op_events") in found
-            and conn.execute("SELECT 1 FROM op_events LIMIT 1").fetchone() is not None
-        )
+        has_rows = ("table", "op_events") in found and conn.execute(
+            "SELECT 1 FROM op_events LIMIT 1"
+        ).fetchone() is not None
         insert_sql: str | None = None
         insert_params: list[Any] = []
         if has_rows:
@@ -2723,9 +2779,7 @@ def drop_dead_op_tables(project_path: str | Path) -> list[str]:
                         f"ALTER TABLE arch.op_events ADD COLUMN {name} "
                         f"{decl.replace(' NOT NULL', '')}"
                     )
-            src_cols = {
-                r[1] for r in conn.execute("PRAGMA main.table_info(op_events)")
-            }
+            src_cols = {r[1] for r in conn.execute("PRAGMA main.table_info(op_events)")}
             target_cols: list[str] = []
             select_exprs: list[str] = []
             if "seq" in src_cols:
@@ -3747,7 +3801,7 @@ def load_archived_events(
             before_seq=first_seq,
         )
         for event in chunk:
-            seq = event["seq"] if as_dicts else event.seq
+            seq = event["seq"] if isinstance(event, dict) else event.seq
             by_seq.setdefault(seq, event)
     events = [by_seq[seq] for seq in sorted(by_seq)]
     if tail is not None:

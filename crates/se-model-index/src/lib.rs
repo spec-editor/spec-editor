@@ -654,6 +654,17 @@ impl ModelIndex {
     pub fn get(&self, id: &str) -> Option<&Arc<Record>> {
         self.by_id.get(id)
     }
+    /// Return the indexed file path if an indexed element's on-disk stamp
+    /// differs from the cached record (including missing/deleted files).
+    pub fn record_is_stale(&self, id: &str) -> Option<PathBuf> {
+        let record = self.get(id)?;
+        let current = stamp(&record.path).ok();
+        if current.as_ref() != Some(&record.stamp) {
+            Some(record.path.clone())
+        } else {
+            None
+        }
+    }
     pub fn indexed_fingerprint(&self) -> (usize, u128) {
         self.fingerprint
     }
@@ -1011,5 +1022,666 @@ mod raw_mode_tests {
                 assert!(r.search_text.get().is_some());
             }
         }
+    }
+    #[test]
+    fn record_is_stale_detects_external_edits_and_apply_clears_it() {
+        let root = std::env::temp_dir().join(format!("model-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("aspects/modules")).unwrap();
+        let p = root.join("aspects/modules/COM-1.md");
+        fs::write(&p, "---\nid: COM-1\nstatus: reviewed\ntitle: One\n---\nbody").unwrap();
+
+        let mut index = ModelIndex::open(&root, test_schema()).unwrap();
+        index.refresh().unwrap();
+        assert_eq!(index.record_is_stale("COM-1"), None);
+        assert_eq!(index.record_is_stale("COM-MISSING"), None);
+
+        fs::write(
+            &p,
+            "---\nid: COM-1\nstatus: tested\ntitle: One\n---\nbody changed",
+        )
+        .unwrap();
+        let stale_path = index.record_is_stale("COM-1");
+        assert_eq!(stale_path.as_deref(), Some(p.canonicalize().unwrap().as_path()));
+
+        index.apply(&[stale_path.unwrap()]).unwrap();
+        assert_eq!(index.record_is_stale("COM-1"), None);
+        assert_eq!(
+            index
+                .get("COM-1")
+                .unwrap()
+                .summary()
+                .unwrap()
+                .get("status"),
+            Some(&PyValue::string("tested"))
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// File extensions supported by the Phase 1 multi-language static binding scanner.
+/// @implements COM-3162
+pub const PHASE1_FILE_TYPES: &[&str] = &[".ts", ".tsx", ".js", ".mjs", ".cjs", ".rs", ".go"];
+
+/// A single static binding extracted from a Phase 1 source file.
+/// @implements COM-3162
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Phase1Binding {
+    pub element_id: String,
+    pub path: String,
+    pub line: usize,
+    pub form: String,
+    pub symbol: String,
+}
+
+/// Whether `path` has a Phase 1 extension (`.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.rs`, `.go`).
+/// @implements COM-3162
+pub fn is_phase1_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    PHASE1_FILE_TYPES.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn is_id_start(b: u8) -> bool {
+    b.is_ascii_uppercase()
+}
+
+fn is_id_seg_char(b: u8) -> bool {
+    b.is_ascii_uppercase() || b.is_ascii_digit()
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+/// Match `[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*-\d+(?:\.[A-Za-z_]\w*)?` at `bytes[start..]`.
+/// Returns the byte length of the match if valid.
+fn match_element_id(bytes: &[u8], start: usize) -> Option<usize> {
+    let n = bytes.len();
+    let mut i = start;
+    if i >= n || !is_id_start(bytes[i]) {
+        return None;
+    }
+    while i < n && is_id_seg_char(bytes[i]) {
+        i += 1;
+    }
+    let mut last_end_with_digits: Option<usize> = None;
+    loop {
+        if i >= n || bytes[i] != b'-' {
+            break;
+        }
+        let seg_start = i + 1;
+        if seg_start >= n {
+            break;
+        }
+        if bytes[seg_start].is_ascii_digit() {
+            let mut d = seg_start;
+            while d < n && bytes[d].is_ascii_digit() {
+                d += 1;
+            }
+            let mut end = d;
+            if end + 1 < n && bytes[end] == b'.' && is_ident_start(bytes[end + 1]) {
+                end += 2;
+                while end < n && is_ident_char(bytes[end]) {
+                    end += 1;
+                }
+            }
+            last_end_with_digits = Some(end);
+            i = d;
+            continue;
+        }
+        if is_id_start(bytes[seg_start]) {
+            let mut s = seg_start;
+            while s < n && is_id_seg_char(bytes[s]) {
+                s += 1;
+            }
+            i = s;
+            continue;
+        }
+        break;
+    }
+    last_end_with_digits.map(|end| end - start)
+}
+
+fn scan_comment_body(comment: &str, base_line: usize, out: &mut Vec<(String, usize, String)>) {
+    let bytes = comment.as_bytes();
+    let needle = b"@implements";
+    let mut pos = 0usize;
+    while pos + needle.len() <= bytes.len() {
+        let Some(rel) = comment[pos..].find("@implements") else {
+            break;
+        };
+        let tag_start = pos + rel;
+        let mut cursor = tag_start + needle.len();
+        // Require horizontal whitespace after `@implements` (call forms have `(`).
+        if cursor >= bytes.len() || (bytes[cursor] != b' ' && bytes[cursor] != b'\t') {
+            pos = cursor;
+            continue;
+        }
+        while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
+            cursor += 1;
+        }
+        let line = base_line + bytes[..tag_start].iter().filter(|&&b| b == b'\n').count();
+        loop {
+            let Some(len) = match_element_id(bytes, cursor) else {
+                break;
+            };
+            let id = &comment[cursor..cursor + len];
+            if !id.starts_with("SRC-") {
+                out.push((id.to_owned(), line, "comment".to_owned()));
+            }
+            cursor += len;
+            let mut ws = cursor;
+            while ws < bytes.len() && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
+                ws += 1;
+            }
+            if ws < bytes.len() && bytes[ws] == b',' {
+                ws += 1;
+                while ws < bytes.len() && (bytes[ws] == b' ' || bytes[ws] == b'\t') {
+                    ws += 1;
+                }
+                cursor = ws;
+            } else {
+                break;
+            }
+        }
+        pos = cursor.max(tag_start + needle.len());
+    }
+}
+
+/// Extract markers (`data-spec-id="..."` JSX attributes and `//`, `/* */`, `///`, `//!`
+/// `@implements ID[, ID ...]` comments) from Phase 1 source text without treating
+/// string literals as comments.
+/// @implements COM-3162
+pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String)> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let is_go = path.to_ascii_lowercase().ends_with(".go");
+    let is_rs = path.to_ascii_lowercase().ends_with(".rs");
+    let mut found = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        // Single-line comment: //, ///, //!
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
+            let start = i;
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            scan_comment_body(&text[start..i], line, &mut found);
+            continue;
+        }
+        // Block comment: /* ... */
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+            let start = i;
+            let start_line = line;
+            i += 2;
+            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            let end = if i + 1 < n { i + 2 } else { n };
+            scan_comment_body(&text[start..end], start_line, &mut found);
+            i = end;
+            continue;
+        }
+        // Rust raw string literal: r"..." or r#"..."#
+        if is_rs && b == b'r' && (i == 0 || !is_ident_char(bytes[i - 1])) {
+            let mut j = i + 1;
+            let mut hashes = 0usize;
+            while j < n && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < n && bytes[j] == b'"' {
+                j += 1;
+                while j < n {
+                    if bytes[j] == b'\n' {
+                        line += 1;
+                    }
+                    if bytes[j] == b'"'
+                        && j + hashes < n
+                        && bytes[j + 1..j + 1 + hashes].iter().all(|&c| c == b'#')
+                    {
+                        j += 1 + hashes;
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        // Quoted string literals: "...", '...', `...`
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
+            let backslash_escapes = !(is_go && quote == b'`');
+            i += 1;
+            while i < n {
+                let c = bytes[i];
+                if c == b'\n' {
+                    line += 1;
+                }
+                if backslash_escapes && c == b'\\' {
+                    if i + 1 < n && bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
+                    i = (i + 2).min(n);
+                    continue;
+                }
+                i += 1;
+                if c == quote {
+                    break;
+                }
+            }
+            continue;
+        }
+        // JSX attribute: data-spec-id="..." or data-spec-id='...'
+        if b == b'd' && text[i..].starts_with("data-spec-id") {
+            let attr_len = "data-spec-id".len();
+            let mut j = i + attr_len;
+            let attr_line = line;
+            while j < n && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\n' || bytes[j] == b'\r') {
+                if bytes[j] == b'\n' {
+                    line += 1;
+                }
+                j += 1;
+            }
+            if j < n && bytes[j] == b'=' {
+                j += 1;
+                while j < n && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\n' || bytes[j] == b'\r') {
+                    if bytes[j] == b'\n' {
+                        line += 1;
+                    }
+                    j += 1;
+                }
+                if j < n && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j];
+                    let val_start = j + 1;
+                    if let Some(id_len) = match_element_id(bytes, val_start) {
+                        let val_end = val_start + id_len;
+                        if val_end < n && bytes[val_end] == quote {
+                            let id = &text[val_start..val_end];
+                            if !id.starts_with("SRC-") {
+                                found.push((id.to_owned(), attr_line, "jsx".to_owned()));
+                            }
+                            i = val_end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += attr_len;
+            continue;
+        }
+        i += 1;
+    }
+
+    found
+}
+
+fn take_ident(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !is_ident_start(bytes[0]) {
+        return None;
+    }
+    let mut end = 1usize;
+    while end < bytes.len() && is_ident_char(bytes[end]) {
+        end += 1;
+    }
+    Some((&s[..end], &s[end..]))
+}
+
+fn skip_balanced(s: &str, open: u8, close: u8) -> Option<&str> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&s[idx + 1..]);
+            }
+        }
+    }
+    None
+}
+
+fn strip_leading_modifiers(mut s: &str) -> &str {
+    loop {
+        let prev = s;
+        s = s.trim_start();
+        for kw in ["export", "default", "async", "declare", "abstract", "unsafe"] {
+            if let Some(rest) = s.strip_prefix(kw)
+                && rest.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                s = rest.trim_start();
+            }
+        }
+        if let Some(rest) = s.strip_prefix("pub") {
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with('(') {
+                if let Some(after) = skip_balanced(trimmed, b'(', b')') {
+                    s = after.trim_start();
+                }
+            } else if rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                s = trimmed;
+            }
+        }
+        if let Some(rest) = s.strip_prefix("extern") {
+            let mut r = rest.trim_start();
+            if r.starts_with('"')
+                && let Some(end) = r[1..].find('"')
+            {
+                r = r[end + 2..].trim_start();
+            }
+            if rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                s = r;
+            }
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+fn extract_phase1_def(line: &str) -> Option<(usize, String)> {
+    let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+    let s = strip_leading_modifiers(line);
+
+    // Go: `func (r *Recv) Name(...)` or `func Name(...)`
+    if let Some(rest) = s.strip_prefix("func")
+        && rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '(')
+    {
+        let mut r = rest.trim_start();
+        if r.starts_with('(') {
+            r = skip_balanced(r, b'(', b')')?.trim_start();
+        }
+        return take_ident(r).map(|(name, _)| (indent, name.to_owned()));
+    }
+
+    // Rust: `impl<T> Trait for Type<T>` or `impl<T> Type<T>`
+    if let Some(rest) = s.strip_prefix("impl")
+        && rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '<')
+    {
+        let mut r = rest.trim_start();
+        if r.starts_with('<') {
+            r = skip_balanced(r, b'<', b'>')?.trim_start();
+        }
+        // Take the target after ` for ` if present.
+        if let Some(for_pos) = r.find(" for ") {
+            r = r[for_pos + 5..].trim_start();
+        }
+        let r = r.trim_start_matches(['&', '*']);
+        let mut last_ident = None;
+        while let Some((name, after)) = take_ident(r) {
+            last_ident = Some(name.to_owned());
+            if let Some(tail) = after.strip_prefix("::") {
+                if let Some((next, _)) = take_ident(tail) {
+                    last_ident = Some(next.to_owned());
+                }
+            }
+            break;
+        }
+        return last_ident.map(|name| (indent, name));
+    }
+
+    // JS/TS/Rust/Go/Python declarations
+    for kw in [
+        "function*",
+        "function",
+        "class",
+        "const",
+        "let",
+        "var",
+        "interface",
+        "type",
+        "enum",
+        "fn",
+        "struct",
+        "trait",
+        "static",
+        "mod",
+        "def",
+    ] {
+        if let Some(rest) = s.strip_prefix(kw)
+            && rest.starts_with(|c: char| c.is_ascii_whitespace())
+        {
+            if let Some((name, _)) = take_ident(rest.trim_start()) {
+                return Some((indent, name.to_owned()));
+            }
+        }
+    }
+
+    None
+}
+
+fn is_skippable_phase1_line(trimmed: &str) -> bool {
+    trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with("*/")
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('@')
+}
+
+/// Resolve the symbol name that a marker at 1-based `line` binds to in TS/JS/Rust/Go source text.
+/// @implements COM-3162
+pub fn resolve_phase1_symbol(text: &str, line: usize) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if line < 1 || line > lines.len() {
+        return None;
+    }
+    let marker_line = lines[line - 1];
+    let indent = marker_line.chars().take_while(|c| c.is_whitespace()).count();
+
+    if let Some((_, sym)) = extract_phase1_def(marker_line) {
+        return Some(sym);
+    }
+
+    for &nxt in &lines[line..] {
+        let trimmed = nxt.trim();
+        if is_skippable_phase1_line(trimmed) {
+            continue;
+        }
+        if let Some((next_indent, sym)) = extract_phase1_def(nxt)
+            && next_indent <= indent
+        {
+            return Some(sym);
+        }
+        break;
+    }
+
+    for prev in (0..line - 1).rev() {
+        if let Some((prev_indent, sym)) = extract_phase1_def(lines[prev])
+            && prev_indent < indent
+        {
+            return Some(sym);
+        }
+    }
+
+    None
+}
+
+/// Extract markers and resolve symbol-level bindings for Phase 1 source files
+/// (`.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.rs`, `.go`).
+/// Returns an empty vector for unsupported extensions.
+/// @implements COM-3162
+pub fn scan_phase1_rust_bindings(text: &str, path: &str) -> Vec<Phase1Binding> {
+    if !is_phase1_extension(path) {
+        return Vec::new();
+    }
+    let markers = scan_phase1_markers(text, path);
+    if markers.is_empty() {
+        return Vec::new();
+    }
+    markers
+        .into_iter()
+        .map(|(element_id, line, form)| {
+            let symbol = resolve_phase1_symbol(text, line).unwrap_or_default();
+            Phase1Binding {
+                element_id,
+                path: path.to_owned(),
+                line,
+                form,
+                symbol,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod phase1_tests {
+    use super::*;
+
+    #[test]
+    fn phase1_supports_all_phase1_extensions() {
+        for ext in [".ts", ".tsx", ".js", ".mjs", ".cjs", ".rs", ".go"] {
+            assert!(is_phase1_extension(&format!("src/sample{ext}")));
+        }
+        assert!(!is_phase1_extension("src/sample.py"));
+        assert!(!is_phase1_extension("src/sample.md"));
+        assert!(scan_phase1_rust_bindings("// @implements COM-1\nfn f() {}", "a.py").is_empty());
+    }
+
+    #[test]
+    fn phase1_scans_ts_tsx_js_mjs_cjs_markers_and_symbols() {
+        let tsx = concat!(
+            "// @implements COM-101, SRC-999\n",
+            "export function Widget() {\n",
+            "  const note = \"// @implements COM-999\";\n",
+            "  return <div data-spec-id=\"COM-102\"><span data-spec-id=\"SRC-103\" /></div>;\n",
+            "}\n",
+        );
+        let rows = scan_phase1_rust_bindings(tsx, "ui/Widget.tsx");
+        assert_eq!(
+            rows,
+            vec![
+                Phase1Binding {
+                    element_id: "COM-101".into(),
+                    path: "ui/Widget.tsx".into(),
+                    line: 1,
+                    form: "comment".into(),
+                    symbol: "Widget".into(),
+                },
+                Phase1Binding {
+                    element_id: "COM-102".into(),
+                    path: "ui/Widget.tsx".into(),
+                    line: 4,
+                    form: "jsx".into(),
+                    symbol: "Widget".into(),
+                },
+            ]
+        );
+
+        let cjs = "/* @implements COM-104.run */\nasync function runJob() {}\n";
+        let cjs_rows = scan_phase1_rust_bindings(cjs, "scripts/job.cjs");
+        assert_eq!(cjs_rows.len(), 1);
+        assert_eq!(cjs_rows[0].element_id, "COM-104.run");
+        assert_eq!(cjs_rows[0].symbol, "runJob");
+    }
+
+    #[test]
+    fn phase1_scans_rust_declarations_and_skips_attributes() {
+        let rs = concat!(
+            "/// @implements COM-201\n",
+            "#[derive(Debug)]\n",
+            "pub struct Scanner;\n",
+            "\n",
+            "impl Scanner {\n",
+            "    // @implements COM-202, COM-203.scan\n",
+            "    pub(crate) async fn scan(&self) {}\n",
+            "}\n",
+            "\n",
+            "const RAW: &str = r#\"// @implements COM-888\"#;\n",
+        );
+        let rows = scan_phase1_rust_bindings(rs, "crates/demo/src/lib.rs");
+        assert_eq!(
+            rows,
+            vec![
+                Phase1Binding {
+                    element_id: "COM-201".into(),
+                    path: "crates/demo/src/lib.rs".into(),
+                    line: 1,
+                    form: "comment".into(),
+                    symbol: "Scanner".into(),
+                },
+                Phase1Binding {
+                    element_id: "COM-202".into(),
+                    path: "crates/demo/src/lib.rs".into(),
+                    line: 6,
+                    form: "comment".into(),
+                    symbol: "scan".into(),
+                },
+                Phase1Binding {
+                    element_id: "COM-203.scan".into(),
+                    path: "crates/demo/src/lib.rs".into(),
+                    line: 6,
+                    form: "comment".into(),
+                    symbol: "scan".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn phase1_scans_go_functions_methods_and_raw_strings() {
+        let go = concat!(
+            "// @implements COM-301\n",
+            "type Server struct{}\n",
+            "\n",
+            "// @implements COM-302\n",
+            "func (s *Server) Handle() {\n",
+            "    _ = `// @implements COM-777`\n",
+            "}\n",
+            "\n",
+            "func Start() {} // @implements COM-303\n",
+        );
+        let rows = scan_phase1_rust_bindings(go, "cmd/server.go");
+        assert_eq!(
+            rows,
+            vec![
+                Phase1Binding {
+                    element_id: "COM-301".into(),
+                    path: "cmd/server.go".into(),
+                    line: 1,
+                    form: "comment".into(),
+                    symbol: "Server".into(),
+                },
+                Phase1Binding {
+                    element_id: "COM-302".into(),
+                    path: "cmd/server.go".into(),
+                    line: 4,
+                    form: "comment".into(),
+                    symbol: "Handle".into(),
+                },
+                Phase1Binding {
+                    element_id: "COM-303".into(),
+                    path: "cmd/server.go".into(),
+                    line: 9,
+                    form: "comment".into(),
+                    symbol: "Start".into(),
+                },
+            ]
+        );
     }
 }

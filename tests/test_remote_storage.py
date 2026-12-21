@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from src.config.layered_settings import storage_client_settings
+from src.config.project_runtime_paths import project_runtime_dir
 from src.storage import filesystem as fs
 from src.storage import remote
 from src.storage.filesystem import FilesystemStorage
@@ -243,7 +244,7 @@ def test_remote_storage_default_and_serverless(
     unreachable_dir = tmp_path / "unreachable_project"
     unreachable_dir.mkdir()
     remote.ensure_token(unreachable_dir)
-    (unreachable_dir / "runtime" / "mcp-http.json").write_text(
+    (project_runtime_dir(unreachable_dir) / "mcp-http.json").write_text(
         json.dumps({"pid": os.getpid(), "port": 8088}), encoding="utf-8"
     )
 
@@ -360,7 +361,7 @@ def _start_se_server(project_dir: Path):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    record_path = project_dir / "runtime" / "mcp-http.json"
+    record_path = project_runtime_dir(project_dir) / "mcp-http.json"
     token_file = remote.token_path(project_dir)
     deadline = time.monotonic() + 10.0
     port: int | None = None
@@ -464,7 +465,9 @@ def test_se_server_http_storage_call(tmp_path: Path) -> None:
         assert "bad token" in bad_reply["error"]["message"]
 
         # SQLite journal + incremental projection fold work via /mcp.
-        assert (tmp_path / "runtime" / "tracestorage" / "events.sqlite").is_file()
+        assert (
+            project_runtime_dir(tmp_path) / "tracestorage" / "events.sqlite"
+        ).is_file()
         fold_body = json.dumps(
             {
                 "jsonrpc": "2.0",
@@ -548,9 +551,7 @@ def test_se_server_capabilities_and_backend_setting(tmp_path: Path) -> None:
 
     # Environment variable overrides local.yaml.
     assert (
-        control_contour_backend(
-            tmp_path, env={CONTROL_CONTOUR_BACKEND_ENV: "python"}
-        )
+        control_contour_backend(tmp_path, env={CONTROL_CONTOUR_BACKEND_ENV: "python"})
         == "python"
     )
     # Invalid env value falls through to local.yaml.
@@ -709,10 +710,21 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
         from src.storage import trace_config
 
         _tracing._host_trace_cache.clear()
-        assert trace_config.get_trace(tmp_path, element="MOD-004", host="default")["level"] is None
-        trace_config.set_trace(tmp_path, element="MOD-001", host="default", level="info")
-        assert trace_config.get_trace(tmp_path, element="MOD-001", host="default")["level"] == "info"
-        assert any(r["element"] == "MOD-001" for r in trace_config.list_trace(tmp_path, host="default"))
+        assert (
+            trace_config.get_trace(tmp_path, element="MOD-004", host="default")["level"]
+            is None
+        )
+        trace_config.set_trace(
+            tmp_path, element="MOD-001", host="default", level="info"
+        )
+        assert (
+            trace_config.get_trace(tmp_path, element="MOD-001", host="default")["level"]
+            == "info"
+        )
+        assert any(
+            r["element"] == "MOD-001"
+            for r in trace_config.list_trace(tmp_path, host="default")
+        )
 
         # 3. Python worker writes journal + trace events -> Rust se-server and Python
         #    both see them immediately; legacy DBs are untouched (no split-brain).
@@ -751,7 +763,9 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
         rust_journal_after_py = _mcp_system(port, "journal_query", args={})["value"]
         assert [e["kind"] for e in rust_journal_after_py] == ["run/start", "run/finish"]
 
-        rust_ops_after_py = _mcp_system(port, "op_query", args={"element": "MOD-001"})["value"]
+        rust_ops_after_py = _mcp_system(port, "op_query", args={"element": "MOD-001"})[
+            "value"
+        ]
         assert [e["operation"] for e in rust_ops_after_py["events"]] == [
             "seed_op",
             "py_worker_op",
@@ -777,7 +791,9 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
         # 4. Rust se-server writes a journal event (via write_element) and an op trace
         #    (via append_operations) -> Python immediately reads both from the same store.
         client = remote.RemoteStorage(tmp_path, port=port, retry_s=2.0)
-        client.write_element(_module("MOD-002", "Created by Rust"), intent="create", actor="se-server")
+        client.write_element(
+            _module("MOD-002", "Created by Rust"), intent="create", actor="se-server"
+        )
 
         rust_op_reply = _mcp_system(
             port,
@@ -814,7 +830,9 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
         py_ops_mod2 = query_runtime(tmp_path, element="MOD-002")
         assert py_ops_mod2["count"] == 1
         assert py_ops_mod2["events"][0]["operation"] == "rust_server_op"
-        assert py_ops_mod2["events"][0]["message"] == "op trace written by Rust se-server"
+        assert (
+            py_ops_mod2["events"][0]["message"] == "op trace written by Rust se-server"
+        )
 
         py_ops_all = query_runtime(tmp_path)
         ops_seen = [e["operation"] for e in py_ops_all["events"]]
@@ -875,3 +893,380 @@ def test_remote_storage_list_all_caches_by_revision(tmp_path: Path) -> None:
     client.delete_element("MOD-001")
     assert len(client.list_all()) == 1
     assert calls[-1][0] == "list_all"
+
+
+def test_server_port_prefers_live_mcp_http_record_over_registry_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import socket
+
+    s_reg = socket.socket()
+    s_reg.bind(("127.0.0.1", 0))
+    s_reg.listen(1)
+    reg_port = s_reg.getsockname()[1]
+
+    s_live = socket.socket()
+    s_live.bind(("127.0.0.1", 0))
+    s_live.listen(1)
+    live_port = s_live.getsockname()[1]
+    try:
+        (tmp_path / "runtime").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "runtime" / "mcp-http.json").write_text(
+            json.dumps({"pid": os.getpid(), "port": live_port}),
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("SPEC_EDITOR_CONTROL_PORT", raising=False)
+        monkeypatch.setattr(
+            "src.config.project_registry.project_ports",
+            lambda _p: {"mcp": reg_port, "ui": 0},
+        )
+        assert remote.server_port(tmp_path) == live_port
+    finally:
+        s_reg.close()
+        s_live.close()
+
+
+@verifies("COM-3155", "COM-3155.resolve_native_runtime_dir")
+def test_rust_se_server_and_tracestorage_runtime_dir(tmp_path: Path) -> None:
+    # 1. Fresh project resolves consolidated .spec-editor/runtime with no top-level runtime/.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    proc, port = _start_se_server(fresh)
+    try:
+        consolidated = fresh / ".spec-editor" / "runtime"
+        assert (consolidated / "mcp-http.json").is_file()
+        assert (consolidated / "storage-call.token").is_file()
+        assert (consolidated / "tracestorage" / "events.sqlite").is_file()
+        assert (consolidated / "tracestorage" / "receiver.json").is_file()
+        assert not (fresh / "runtime").exists()
+
+        client = remote.RemoteStorage(fresh, port=port, retry_s=2.0)
+        created = client.write_element(
+            _module("MOD-001", "Consolidated Runtime"),
+            intent="create",
+            actor="tester",
+        )
+        assert created.element_id == "MOD-001"
+        assert client.read_element("MOD-001").title == "Consolidated Runtime"
+    finally:
+        _stop_se_server(proc)
+
+    # 2. Legacy project with top-level runtime/ and no .spec-editor/runtime falls back to runtime/.
+    legacy = tmp_path / "legacy"
+    (legacy / "runtime").mkdir(parents=True)
+    proc, _port = _start_se_server(legacy)
+    try:
+        legacy_rt = legacy / "runtime"
+        assert (legacy_rt / "mcp-http.json").is_file()
+        assert (legacy_rt / "storage-call.token").is_file()
+        assert (legacy_rt / "tracestorage" / "events.sqlite").is_file()
+        assert (legacy_rt / "tracestorage" / "receiver.json").is_file()
+        assert not (legacy / ".spec-editor" / "runtime").exists()
+    finally:
+        _stop_se_server(proc)
+
+    # 3. When both exist, consolidated .spec-editor/runtime takes precedence.
+    both = tmp_path / "both"
+    (both / "runtime").mkdir(parents=True)
+    (both / ".spec-editor" / "runtime").mkdir(parents=True)
+    proc, _port = _start_se_server(both)
+    try:
+        consolidated = both / ".spec-editor" / "runtime"
+        assert (consolidated / "mcp-http.json").is_file()
+        assert (consolidated / "storage-call.token").is_file()
+        assert (consolidated / "tracestorage" / "events.sqlite").is_file()
+        assert (consolidated / "tracestorage" / "receiver.json").is_file()
+        assert not (both / "runtime" / "mcp-http.json").exists()
+    finally:
+        _stop_se_server(proc)
+
+
+@verifies("COM-3160", "COM-3160.ingest_runtime_traces")
+def test_se_server_trace_ingest_conformance(tmp_path: Path) -> None:
+    import urllib.error
+    import urllib.request
+
+    from src.mcp.runtime_tools import query_runtime
+
+    repo_root = Path(__file__).resolve().parent.parent
+    fixture_path = (
+        repo_root
+        / "crates"
+        / "tracestorage"
+        / "tests"
+        / "trace_ingest_conformance.json"
+    )
+    assert fixture_path.is_file(), f"missing conformance fixture: {fixture_path}"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    element_id = fixture["element_id"]
+
+    # Seed the model leaf element targeted by the conformance fixture.
+    modules_dir = tmp_path / "aspects" / "modules"
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    (modules_dir / f"{element_id}.md").write_text(
+        f"---\nid: {element_id}\naspect: modules\nelement_type: module\ntitle: Conformance Target\nstatus: draft\n---\n\nTarget.\n",
+        encoding="utf-8",
+    )
+
+    proc, port = _start_se_server(tmp_path)
+    try:
+        rt_dir = project_runtime_dir(tmp_path)
+        events_sqlite = rt_dir / "tracestorage" / "events.sqlite"
+        receiver_file = rt_dir / "tracestorage" / "receiver.json"
+        assert events_sqlite.is_file()
+        assert receiver_file.is_file()
+
+        receiver_desc = json.loads(receiver_file.read_text(encoding="utf-8"))
+        receiver_token = receiver_desc["token"]
+        storage_token = remote.ensure_token(tmp_path)
+        assert receiver_desc.get("ingest_url") == (
+            f"http://127.0.0.1:{port}{fixture['endpoints']['canonical']}"
+        )
+
+        committed_seqs: dict[str, list[int]] = {}
+        expected_persisted_ops: list[str] = []
+
+        for case in fixture["cases"]:
+            case_id = case["id"]
+            path = case["path"]
+            auth = case["auth"]
+            content_type = case["content_type"]
+            body_spec = case["body"]
+            headers: dict[str, str] = {"Content-Type": content_type}
+            if case.get("request_id_header"):
+                headers["X-Request-Id"] = case["request_id_header"]
+
+            if isinstance(body_spec, str):
+                raw_body = body_spec.encode("utf-8")
+            else:
+                payload = json.loads(json.dumps(body_spec))
+                if auth == "body_token":
+                    assert isinstance(payload, dict)
+                    payload["token"] = receiver_token
+                raw_body = json.dumps(payload).encode("utf-8")
+
+            if auth == "bearer_receiver":
+                headers["Authorization"] = f"Bearer {receiver_token}"
+            elif auth == "bearer_storage":
+                headers["Authorization"] = f"Bearer {storage_token}"
+            elif auth == "invalid":
+                headers["Authorization"] = "Bearer invalid-conformance-token"
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=raw_body,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    status = resp.status
+                    reply = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+                reply = json.loads(exc.read().decode("utf-8"))
+
+            assert status == case["expected_status"], (
+                f"case {case_id}: expected HTTP {case['expected_status']}, got {status}: {reply}"
+            )
+
+            if status == 200:
+                assert reply["status"] == "ok", f"case {case_id}: {reply}"
+                assert reply["accepted"] == case["expected_accepted"], (
+                    f"case {case_id}: expected accepted={case['expected_accepted']}, got {reply}"
+                )
+                ops = [ev["operation"] for ev in reply["events"]]
+                assert ops == case["expected_operations"], (
+                    f"case {case_id}: expected ops {case['expected_operations']}, got {ops}"
+                )
+                seqs = [int(ev["seq"]) for ev in reply["events"]]
+                orig_id = case.get("idempotent_of")
+                if orig_id:
+                    assert seqs == committed_seqs[orig_id], (
+                        f"case {case_id}: idempotent replay seq mismatch"
+                    )
+                else:
+                    committed_seqs[case_id] = seqs
+                    expected_persisted_ops.extend(ops)
+            else:
+                assert reply["status"] == "error", f"case {case_id}: {reply}"
+
+        # Verify persisted events via se-server MCP op_query and Python query_runtime.
+        op_query_body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "spec_editor_system",
+                    "arguments": {
+                        "command": "op_query",
+                        "project_path": str(tmp_path),
+                        "args": {"element": element_id},
+                    },
+                },
+            }
+        ).encode("utf-8")
+        rust_ops = remote._post(port, op_query_body, timeout=5.0)
+        assert rust_ops["status"] == "ok"
+        assert [e["operation"] for e in rust_ops["value"]["events"]] == (
+            expected_persisted_ops
+        )
+
+        py_ops = query_runtime(tmp_path, element=element_id)
+        assert [e["operation"] for e in py_ops["events"]] == expected_persisted_ops
+    finally:
+        _stop_se_server(proc)
+
+
+@verifies("COM-3160", "COM-3160.ingest_runtime_traces")
+def test_se_server_trace_ingest_versioned_contract(tmp_path: Path) -> None:
+    import urllib.error
+    import urllib.request
+
+    from src.mcp.runtime_tools import query_runtime
+
+    repo_root = Path(__file__).resolve().parent.parent
+    fixture_path = (
+        repo_root
+        / "crates"
+        / "tracestorage"
+        / "tests"
+        / "trace_ingest_conformance.json"
+    )
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    element_id = fixture["element_id"]
+
+    modules_dir = tmp_path / "aspects" / "modules"
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    (modules_dir / f"{element_id}.md").write_text(
+        f"---\nid: {element_id}\naspect: modules\nelement_type: module\ntitle: Versioned Contract Target\nstatus: draft\n---\n\nTarget.\n",
+        encoding="utf-8",
+    )
+
+    proc, port = _start_se_server(tmp_path)
+    try:
+        rt_dir = project_runtime_dir(tmp_path)
+        receiver_desc = json.loads(
+            (rt_dir / "tracestorage" / "receiver.json").read_text(encoding="utf-8")
+        )
+        assert receiver_desc["schema_version"] == fixture["schema_version"]
+        assert receiver_desc["ingest_url"] == (
+            f"http://127.0.0.1:{port}{fixture['endpoints']['canonical']}"
+        )
+        receiver_token = receiver_desc["token"]
+
+        def _get_json(path: str) -> dict:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}{path}", timeout=5.0
+            ) as resp:
+                assert resp.status == 200
+                return json.loads(resp.read().decode("utf-8"))
+
+        contract_doc = _get_json(fixture["endpoints"]["contract"])
+        ingest_get_doc = _get_json(fixture["endpoints"]["canonical"])
+        capabilities_doc = _get_json("/capabilities")
+
+        assert contract_doc == ingest_get_doc
+        assert capabilities_doc["trace_ingest"] == contract_doc
+        assert contract_doc["schema_version"] == fixture["schema_version"]
+        assert (
+            contract_doc["supported_schema_versions"]
+            == fixture["supported_schema_versions"]
+        )
+        assert contract_doc["component"] == fixture["component"]
+        assert contract_doc["endpoints"] == fixture["endpoints"]
+        assert contract_doc["storage_target"] == fixture["storage_target"]
+        assert contract_doc["limits"] == fixture["limits"]
+        assert (
+            contract_doc["canonical_event_fields"]
+            == fixture["canonical_event_fields"]
+        )
+
+        def _post_ingest(
+            payload: dict, extra_headers: dict[str, str] | None = None
+        ) -> tuple[int, dict]:
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {receiver_token}",
+            }
+            if extra_headers:
+                headers.update(extra_headers)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{fixture['endpoints']['canonical']}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        valid_payload = {
+            "schema_version": 1,
+            "request_id": "versioned-contract-ok-1",
+            "events": [
+                {
+                    "ts": "2026-12-21T05:00:00.000Z",
+                    "element_id": element_id,
+                    "operation": "versioned_contract_op",
+                    "event": "op/finished",
+                    "level": "info",
+                    "run_id": "run-versioned-1",
+                    "outcome": "ok",
+                    "host": "sdk-csharp-host",
+                    "source": "sdk-csharp",
+                    "payload": {"lang": "csharp"},
+                }
+            ],
+        }
+        status, reply = _post_ingest(
+            valid_payload, extra_headers={"X-Trace-Schema-Version": "1"}
+        )
+        assert status == 200, reply
+        assert reply["status"] == "ok"
+        assert reply["schema_version"] == 1
+        assert reply["accepted"] == 1
+
+        # Unsupported numeric schema_version in envelope is rejected with 400.
+        bad_ver_payload = {
+            **valid_payload,
+            "schema_version": 99,
+            "request_id": "versioned-contract-bad-1",
+        }
+        status, reply = _post_ingest(bad_ver_payload)
+        assert status == 400, reply
+        assert reply["status"] == "error"
+        assert "schema_version" in reply["error"]
+
+        # Non-integer schema_version in envelope is rejected with 400.
+        bad_type_payload = {
+            **valid_payload,
+            "schema_version": "v1",
+            "request_id": "versioned-contract-bad-2",
+        }
+        status, reply = _post_ingest(bad_type_payload)
+        assert status == 400, reply
+        assert reply["status"] == "error"
+        assert "schema_version" in reply["error"]
+
+        # Unsupported X-Trace-Schema-Version header is rejected with 400.
+        status, reply = _post_ingest(
+            {
+                **valid_payload,
+                "request_id": "versioned-contract-bad-3",
+            },
+            extra_headers={"X-Trace-Schema-Version": "99"},
+        )
+        assert status == 400, reply
+        assert reply["status"] == "error"
+        assert "schema_version" in reply["error"]
+
+        # Only the valid versioned event landed in unified tracestorage/events.sqlite.
+        assert (rt_dir / "tracestorage" / "events.sqlite").is_file()
+        py_ops = query_runtime(tmp_path, element=element_id)
+        assert [e["operation"] for e in py_ops["events"]] == ["versioned_contract_op"]
+    finally:
+        _stop_se_server(proc)

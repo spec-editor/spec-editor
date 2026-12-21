@@ -362,7 +362,9 @@ def test_impact_warn_default_and_fail_flag(tmp_path: Path):
         encoding="utf-8",
     )
     _git(project, "add", ".")
-    _git(project, "commit", "-m", "change code across marker, symbol, and code_location")
+    _git(
+        project, "commit", "-m", "change code across marker, symbol, and code_location"
+    )
 
     runner = CliRunner()
     warn_res = runner.invoke(

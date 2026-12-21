@@ -14,7 +14,7 @@ from src.delegation.skill_md import (
     parse_skill_md,
     render_skill_md,
 )
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("COM-051")
 
@@ -101,3 +101,25 @@ def test_shipped_skill_md_files_parse_and_round_trip(skill_id: str) -> None:
     assert skill.description
     assert skill.prompt
     assert parse_skill_md(render_skill_md(skill)) == skill
+
+
+@verifies("COM-3169")
+def test_skill_md_pinned_and_archived_round_trip() -> None:
+    minimal = parse_skill_md("---\nname: plain\n---\n\nPrompt.\n")
+    assert minimal.pinned is False
+    assert minimal.archived is False
+    rendered_minimal = render_skill_md(minimal)
+    assert "pinned:" not in rendered_minimal
+    assert "archived:" not in rendered_minimal
+
+    guarded = Skill(
+        name="guarded",
+        description="Human-curated skill.",
+        prompt="Keep intact.",
+        pinned=True,
+        archived=True,
+    )
+    rendered = render_skill_md(guarded)
+    assert "pinned: true" in rendered
+    assert "archived: true" in rendered
+    assert parse_skill_md(rendered) == guarded

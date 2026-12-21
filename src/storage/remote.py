@@ -28,6 +28,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.storage.adapter import StorageAdapter
 from src.storage.models import Element, ElementSummary, WriteResult
 from src.tracing import implements
@@ -68,7 +69,7 @@ class RemoteStorageError(RuntimeError):
 
 
 def token_path(project_path: str | Path) -> Path:
-    return Path(project_path) / TOKEN_FILE
+    return project_runtime_dir(project_path) / "storage-call.token"
 
 
 def ensure_token(project_path: str | Path) -> str:
@@ -346,16 +347,31 @@ class RemoteStorage(StorageAdapter):
         intent: Literal["create", "update"] | None = None,
         actor: str | None = None,
         run_id: str | None = None,
+        strict_refs: bool = False,
+        refuse_shrink: bool = False,
+        reason: str | None = None,
+        caused_by: str | None = None,
+        replace_provenance: bool = False,
     ) -> WriteResult:
-        value = self._call(
-            "write_element",
-            element=element.model_dump(mode="json"),
-            dedupe_by_title=dedupe_by_title,
-            id_prefix=id_prefix,
-            intent=intent,
-            actor=actor,
-            run_id=run_id,
-        )
+        kwargs: dict[str, Any] = {
+            "element": element.model_dump(mode="json"),
+            "dedupe_by_title": dedupe_by_title,
+            "id_prefix": id_prefix,
+            "intent": intent,
+            "actor": actor,
+            "run_id": run_id,
+        }
+        if strict_refs:
+            kwargs["strict_refs"] = strict_refs
+        if refuse_shrink:
+            kwargs["refuse_shrink"] = refuse_shrink
+        if reason is not None:
+            kwargs["reason"] = reason
+        if caused_by is not None:
+            kwargs["caused_by"] = caused_by
+        if replace_provenance:
+            kwargs["replace_provenance"] = replace_provenance
+        value = self._call("write_element", **kwargs)
         with self._list_all_lock:
             self._list_all_cache = None
         return WriteResult.model_validate(value)
@@ -382,10 +398,7 @@ class RemoteStorage(StorageAdapter):
         if offset == 0 and limit == 0:
             rev = self.current_revision()
             with self._list_all_lock:
-                if (
-                    self._list_all_cache is not None
-                    and self._list_all_cache[0] == rev
-                ):
+                if self._list_all_cache is not None and self._list_all_cache[0] == rev:
                     return list(self._list_all_cache[1])
             items = [
                 ElementSummary.model_validate(s)
@@ -491,17 +504,19 @@ def server_port(project_path: str | Path) -> int | None:
     """
     import socket
 
+    root = Path(project_path)
     candidates: list[int] = []
     if os.environ.get("SPEC_EDITOR_CONTROL_PORT"):
         candidates.append(int(os.environ["SPEC_EDITOR_CONTROL_PORT"]))
+    live_record_port = _live_server_record_port(root)
+    if live_record_port is not None:
+        candidates.append(live_record_port)
     with contextlib.suppress(Exception):
         from src.config.project_registry import project_ports
 
-        candidates.append(int(project_ports(Path(project_path))["mcp"]))
+        candidates.append(int(project_ports(root)["mcp"]))
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        record = json.loads(
-            (Path(project_path) / "runtime" / "mcp-http.json").read_text()
-        )
+        record = json.loads((project_runtime_dir(root) / "mcp-http.json").read_text())
         candidates.append(int(record["port"]))
     for port in dict.fromkeys(candidates):
         with (
@@ -516,7 +531,9 @@ def _live_server_record_port(project_path: Path) -> int | None:
     """Return the recorded port when ``runtime/mcp-http.json`` names a live server PID."""
     try:
         record = json.loads(
-            (project_path / "runtime" / "mcp-http.json").read_text(encoding="utf-8")
+            (project_runtime_dir(project_path) / "mcp-http.json").read_text(
+                encoding="utf-8"
+            )
         )
         pid = int(record["pid"])
         port = int(record["port"])

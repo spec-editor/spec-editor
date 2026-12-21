@@ -11,6 +11,7 @@ import type { ElementSearchResult } from "./types";
 
 export interface ArchiveVisibilityOptions {
   showArchive?: boolean;
+  query?: string;
 }
 
 export interface VisibleSearchResult extends ElementSearchResult {
@@ -27,14 +28,23 @@ export function isArchivedOrDeprecated(el: Pick<ElementSearchResult, "status" | 
 
 /**
  * @implements REQ-023 — the one element set the Spec tree renders AND counts
- * from: deprecated/archived elements are left out unless `showArchive` is on,
- * so every aspect/node counter matches the rows actually shown.
+ * from: deprecated/archived elements are left out unless `showArchive` is on
+ * or `query` is an exact match for that element's id, so every aspect/node
+ * counter matches the rows actually shown.
  */
-export function visibleTreeElements<T extends Pick<ElementSearchResult, "status" | "archived" | "attributes">>(
+export function visibleTreeElements<
+  T extends Pick<ElementSearchResult, "status" | "archived" | "attributes"> & { id?: string },
+>(
   elements: T[],
-  { showArchive = false }: ArchiveVisibilityOptions = {},
+  { showArchive = false, query = "" }: ArchiveVisibilityOptions = {},
 ): T[] {
-  return showArchive ? elements : elements.filter((e) => !isArchivedOrDeprecated(e));
+  if (showArchive) return elements;
+  const trimmed = query.trim();
+  return elements.filter(
+    (e) =>
+      !isArchivedOrDeprecated(e) ||
+      (trimmed.length > 0 && typeof e.id === "string" && isExactIdMatch(e.id, trimmed)),
+  );
 }
 
 export interface OpsTreeGroup<T> {

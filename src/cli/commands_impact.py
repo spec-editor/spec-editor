@@ -88,9 +88,7 @@ def impact_cmd(
                         f" [{matched_by}: {files}]"
                     )
                 else:
-                    click.echo(
-                        f"UPDATED: {label}: updated [{matched_by}: {files}]"
-                    )
+                    click.echo(f"UPDATED: {label}: updated [{matched_by}: {files}]")
             summary = report["summary"]
             click.echo(
                 f"Summary: {summary['affected']} affected"

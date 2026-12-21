@@ -52,6 +52,10 @@ implements_module(
     "FIE-028",
     "FIE-029",
     "COM-2996",
+    "COM-3131",
+    "COM-3134",
+    "COM-3140",
+    "COM-3141",
 )
 
 
@@ -76,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
     "release_check": True,
     "release_check_interval_s": 3600,
     "duty": {
-        "answer_mode": False,
+        "answer_mode": True,
         "max_retry_rounds": 2,
         "prompt_budget_tokens": 8000,
         # raise_blocked_question_incident: hours a blocking team question may stay unanswered (max 24)
@@ -149,6 +153,8 @@ PROJECT_KEYS = frozenset(
         "release_check_interval_s",
         "feedback_widget",
         "control_contour_backend",
+        "routing_rules",
+        "org_governance",
     }
 )
 _LAYER_KEYS = {"host": MACHINE_KEYS, "project": PROJECT_KEYS, "user": PERSONAL_KEYS}
@@ -423,6 +429,7 @@ class LayeredSettings:
         return v if isinstance(v, dict) else {}
 
 
+@implements("COM-3131", "COM-3140")
 def load_settings(
     project_path: str | Path | None = None,
     *,
@@ -464,6 +471,19 @@ def load_settings(
     origin["accounts"] = "accounts"
 
     merge("env", _env_layer(dict(os.environ if env is None else env)))
+    if "routing_rules" in values:
+        from src.agents.question_routing_dsl import load_routing_rules
+
+        values["routing_rules"] = load_routing_rules(values["routing_rules"])
+    if "org_governance" in values and values["org_governance"] is not None:
+        from src.agents.org_governance_dsl import (
+            load_org_governance,
+            verify_guardrail_precedence,
+        )
+
+        org_gov = load_org_governance(values["org_governance"])
+        verify_guardrail_precedence(org_gov)
+        values["org_governance"] = org_gov
     return LayeredSettings(values, origin)
 
 

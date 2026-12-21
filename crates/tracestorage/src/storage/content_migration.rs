@@ -160,7 +160,7 @@ pub fn migrate(input: &Path, output: &Path, limit: Option<usize>) -> Result<Repo
     };
     let dictionary_hash =
         (!dictionary.is_empty()).then(|| codec::hex(&Sha256::digest(&dictionary)));
-    let before = size(&output.join("runtime/tracestorage"))?;
+    let before = size(&resolve_native_runtime_dir(&output).join("tracestorage"))?;
     let mut writer = Store::open(&output)?;
     writer.initialize_history()?;
     let existing = writer.history_projection_state(RECEIPT)?;
@@ -235,7 +235,7 @@ pub fn migrate(input: &Path, output: &Path, limit: Option<usize>) -> Result<Repo
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
         .map_err(err)?;
     drop(writer);
-    let after = size(&output.join("runtime/tracestorage"))?;
+    let after = size(&resolve_native_runtime_dir(&output).join("tracestorage"))?;
     Ok(Report {
         complete: next == entries.len(),
         files: entries.len(),

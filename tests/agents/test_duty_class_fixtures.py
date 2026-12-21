@@ -962,13 +962,10 @@ def test_acceptance_failure_e10_conveyor_contract(tmp_path, monkeypatch):
 @verifies("COM-3031")
 def test_owner_only_classes_never_auto_answered(tmp_path, monkeypatch):
     events = _events(monkeypatch)
-    assert (
-        frozenset({"duty_limit_pause", "confirmed_element_change"})
-        == duty.OWNER_ONLY_CLASSES
-    )
+    assert frozenset({"confirmed_element_change"}) == duty.OWNER_ONLY_CLASSES
     assert duty.OWNER_ONLY_CLASSES.isdisjoint(duty.ACTIONABLE_QUESTION_CLASSES)
 
-    # 1. guard_auto_answer blocks both owner-only classes even if audience="team" / category="technical".
+    # 1. guard_auto_answer allows team duty_limit_pause, while still blocking owner-audience and confirmed_element_change.
     q_pause_team = Question(
         question="re-dispatch: hourly ceiling of 30 applied duty actions reached; raise duty.action_ceiling_per_hour or leave the class paused?",
         options=["replan", "park", "reset limit & retry"],
@@ -992,10 +989,7 @@ def test_owner_only_classes_never_auto_answered(tmp_path, monkeypatch):
         category="technical",
     )
     assert (
-        duty.guard_auto_answer(
-            q_pause_team, confidence=0.99, decision="leave unchanged"
-        )
-        == "owner-only-class"
+        duty.guard_auto_answer(q_pause_team, confidence=0.99, decision="replan") is None
     )
     assert duty.guard_auto_answer(
         q_pause_owner, confidence=0.99, decision="replan"
@@ -1007,13 +1001,12 @@ def test_owner_only_classes_never_auto_answered(tmp_path, monkeypatch):
         == "owner-only-class"
     )
 
-    # 2. Even if duty_classes.json tries to enable them, propose_from_duty_agent never auto-answers them.
+    # 2. Even if duty_classes.json tries to enable OWNER_ONLY_CLASSES (or audience="owner" pause), propose_from_duty_agent never auto-answers them.
     ql = QuestionList(tmp_path)
     (tmp_path / "duty_classes.json").write_text(
-        json.dumps({"duty_limit_pause": True, "confirmed_element_change": True}),
+        json.dumps({"confirmed_element_change": True}),
         encoding="utf-8",
     )
-    assert "duty_limit_pause" not in duty.class_enabled_map(ql)
     assert "confirmed_element_change" not in duty.class_enabled_map(ql)
 
     stored_pause = ql.ask(
@@ -1068,14 +1061,6 @@ def test_owner_only_classes_never_auto_answered(tmp_path, monkeypatch):
 
     # 3. Direct report_unappliable_proposal with reason="class-off" never suggests duty.apply_classes for OWNER_ONLY_CLASSES.
     ql2 = QuestionList(tmp_path / "direct")
-    q_direct_pause = ql2.ask(
-        duty.ACTOR,
-        "re-dispatch: hourly ceiling of 30 applied duty actions reached; raise duty.action_ceiling_per_hour or leave the class paused?",
-        options=["replan", "park", "reset limit & retry"],
-        audience="owner",
-        category="product",
-        source="duty",
-    )
     q_direct_conflict = ql2.ask(
         "analyst",
         "[team:analysis][SRC-BUG-2004][COM-1589] Applying the analysis of SRC-BUG-2004 would change the confirmed COM-1589.",
@@ -1086,12 +1071,6 @@ def test_owner_only_classes_never_auto_answered(tmp_path, monkeypatch):
         audience="team",
         category="technical",
         source="SRC-BUG-2004",
-    )
-    assert (
-        duty.report_unappliable_proposal(
-            ql2, q_direct_pause.id, "duty_limit_pause", "class-off", "replan"
-        )
-        is True
     )
     assert (
         duty.report_unappliable_proposal(
@@ -1172,7 +1151,7 @@ def test_duty_limit_pause_actionable_options(tmp_path, monkeypatch):
     duty_qs = [q for q in QuestionList(tmp_path).list_open() if q.source == "duty"]
     assert len(duty_qs) == 1
     q = duty_qs[0]
-    assert q.audience == "owner"
+    assert q.audience == "team"
     assert q.options == ["replan", "park", "reset limit & retry"]
     assert q.context["kind"] == "duty_limit_pause"
     assert q.context["element_id"] == "COM-42"
@@ -1797,13 +1776,14 @@ def test_unified_apply_classes_and_actionable_split(tmp_path, monkeypatch):
     expected_actionable = frozenset(
         {
             "acknowledge_notice",
+            "duty_limit_pause",
             "acceptance_failure",
             "failed_plan_no_remedy",
             "promotion_remedy",
             "idle_plan_resumed",
         }
     )
-    expected_owner_only = frozenset({"confirmed_element_change", "duty_limit_pause"})
+    expected_owner_only = frozenset({"confirmed_element_change"})
     assert expected_actionable == duty.ACTIONABLE_QUESTION_CLASSES
     assert expected_owner_only == duty.OWNER_ONLY_CLASSES
     assert duty.ACTIONABLE_QUESTION_CLASSES.isdisjoint(duty.OWNER_ONLY_CLASSES)
@@ -1824,6 +1804,7 @@ def test_unified_apply_classes_and_actionable_split(tmp_path, monkeypatch):
         "  action_limit_per_element: 2\n"
         "  apply_classes:\n"
         "    acknowledge_notice: true\n"
+        "    duty_limit_pause: true\n"
         "    acceptance_failure: true\n"
         "    failed_plan_no_remedy: true\n"
         "    promotion_remedy: true\n"
@@ -1929,11 +1910,10 @@ def test_report_unappliable_skips_non_actionable_and_owner_only(tmp_path, monkey
 
     # 1. OWNER_ONLY_CLASSES are never auto-answered even when duty_classes.json tries to enable them.
     (tmp_path / "duty_classes.json").write_text(
-        json.dumps({"confirmed_element_change": True, "duty_limit_pause": True}),
+        json.dumps({"confirmed_element_change": True}),
         encoding="utf-8",
     )
     assert "confirmed_element_change" not in duty.class_enabled_map(ql)
-    assert "duty_limit_pause" not in duty.class_enabled_map(ql)
 
     q_owner_change = ql.ask(
         "analyst",
@@ -1946,15 +1926,6 @@ def test_report_unappliable_skips_non_actionable_and_owner_only(tmp_path, monkey
         category="technical",
         source="SRC-1",
     )
-    q_owner_pause = ql.ask(
-        duty.ACTOR,
-        "re-dispatch: hourly ceiling of 10 applied duty actions reached; raise duty.action_ceiling_per_hour or leave the class paused?",
-        options=["replan", "park", "reset limit & retry"],
-        audience="team",
-        category="technical",
-        source="duty",
-        context={"kind": "duty_limit_pause"},
-    )
     duty.propose_from_duty_agent(
         ql,
         q_owner_change.id,
@@ -1964,21 +1935,14 @@ def test_report_unappliable_skips_non_actionable_and_owner_only(tmp_path, monkey
         ),
         mode="answer",
     )
-    duty.propose_from_duty_agent(
-        ql,
-        q_owner_pause.id,
-        lambda _q: (_reply("duty_limit_pause", "replan"), 0.0),
-        mode="answer",
-    )
     assert ql.list_answered() == []
-    assert {q.id for q in ql.list_open()} >= {q_owner_change.id, q_owner_pause.id}
+    assert {q.id for q in ql.list_open()} >= {q_owner_change.id}
 
     # 2. report_unappliable_proposal emits no duty.apply_classes hint for OWNER_ONLY_CLASSES or non-actionable classes.
     events.clear()
     ql2 = QuestionList(tmp_path / "hints")
     non_actionable_cases = [
         ("confirmed_element_change", "SRC-10", "apply (the new statement holds)"),
-        ("duty_limit_pause", "SRC-11", "replan"),
         ("other", "SRC-12", "retry"),
         ("3c", "SRC-13", "retry"),
         ("3a", "SRC-14", "retry"),

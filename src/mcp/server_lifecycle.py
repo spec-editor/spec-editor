@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from src.config import get_logger
+from src.config.project_runtime_paths import project_runtime_dir
 from src.mcp.http_server import BoundedHTTPServer
 from src.mcp.restart import (
     EXIT_OK,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
 
 implements_module(
     "COM-2932",
+    "COM-3154",
     note="HTTP, stdio, and socket server lifecycle extracted from src/mcp/server.py.",
 )
 
@@ -266,6 +268,7 @@ def _resolve_ui_port(project_path: Path | None) -> int | None:
     return None
 
 
+@implements("COM-3154")
 def run_http_server(
     handler: MCPHandler,
     host: str,
@@ -346,7 +349,7 @@ def run_http_server(
     ):
         from src.storage.atomic_write import atomic_write_text
 
-        record = Path(project_path) / "runtime" / "mcp-http.json"
+        record = project_runtime_dir(project_path) / "mcp-http.json"
         record.parent.mkdir(parents=True, exist_ok=True)
         receipt = json.dumps({"pid": os.getpid(), "port": server.server_address[1]})
         atomic_write_text(record, receipt)

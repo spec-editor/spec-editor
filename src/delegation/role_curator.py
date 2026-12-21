@@ -353,7 +353,7 @@ def inactive_roles(
     idle = [
         idle_role(role, threshold_days=config.inactive_after_days, now=reference)
         for role in roles.values()
-        if role.selectable and not role.merged
+        if role.selectable and not role.merged and not role.pinned
     ]
     return tuple(
         sorted(
@@ -505,7 +505,11 @@ def _sweep_task_scoped_agents(
 
     candidates: list[tuple[str, dict[str, Any], str, tuple[str, ...], str]] = []
     for agent_key, raw in agents_raw.items():
-        if not isinstance(raw, dict) or bool(raw.get("archived")):
+        if (
+            not isinstance(raw, dict)
+            or bool(raw.get("archived"))
+            or bool(raw.get("pinned"))
+        ):
             continue
         scope = _extract_task_scope(str(agent_key), raw, task_index)
         if scope is None:

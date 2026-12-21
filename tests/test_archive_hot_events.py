@@ -720,7 +720,9 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     j_oct = tmp_path / "check_j_2025-10_merged.db"
     j_oct.write_bytes(
         zstd.decompress(
-            store.monthly_archive_path(project, "journal_archive", "2025-10").read_bytes()
+            store.monthly_archive_path(
+                project, "journal_archive", "2025-10"
+            ).read_bytes()
         )
     )
     with sqlite3.connect(j_oct) as conn:
@@ -736,7 +738,9 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     assert res["level"] == 19
     assert res["pruned"]["journal_archive"] == ["2025-08"]
     assert res["pruned"]["events_archive"] == ["2025-08"]
-    assert not store.monthly_archive_path(project, "journal_archive", "2025-08").exists()
+    assert not store.monthly_archive_path(
+        project, "journal_archive", "2025-08"
+    ).exists()
     assert not store.monthly_archive_path(project, "events_archive", "2025-08").exists()
     for kept in ("2025-09", "2025-10"):
         assert store.monthly_archive_path(project, "journal_archive", kept).is_file()
@@ -749,7 +753,9 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     )
     assert res2["pruned"]["journal_archive"] == ["2025-09"]
     assert res2["pruned"]["events_archive"] == ["2025-09"]
-    assert not store.monthly_archive_path(project, "journal_archive", "2025-09").exists()
+    assert not store.monthly_archive_path(
+        project, "journal_archive", "2025-09"
+    ).exists()
     assert not store.monthly_archive_path(project, "events_archive", "2025-09").exists()
     assert store.monthly_archive_path(project, "journal_archive", "2025-10").is_file()
     assert store.monthly_archive_path(project, "events_archive", "2025-10").is_file()

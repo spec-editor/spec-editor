@@ -160,3 +160,69 @@ def test_flush_observation_marks_end_to_end(monkeypatch, tmp_path):
         assert tracing._armed_state[base + tracing._OK] == 0
     finally:
         tracing._operation_registry.pop("COM-9992.flushed_live", None)
+
+
+def test_record_observation_marks_uses_unified_store_when_migrated(
+    point, monkeypatch, tmp_path
+):
+    """Unified store migration reads operation events via query_unified_op_events, not op_events.db."""
+    from src.services import observation_marks as obs
+
+    base, fingerprint = point
+    (tmp_path / "runtime" / "tracestorage").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "runtime" / "tracestorage" / "events.sqlite").write_bytes(b"")
+
+    def _forbid_legacy(*args, **kwargs):
+        raise AssertionError("connect_op_store must not be called on unified store")
+
+    monkeypatch.setattr(obs, "connect_op_store", _forbid_legacy)
+
+    pages = {
+        None: {
+            "events": [
+                {
+                    "seq": 2,
+                    "ts": "2026-12-18T10:05:00Z",
+                    "element_id": "COM-9993",
+                    "operation": "marked",
+                    "outcome": "ok",
+                    "payload": {"code_fingerprint": fingerprint},
+                    "run_id": "trace-live",
+                    "origin": "live",
+                }
+            ],
+            "next_cursor": 2,
+        },
+        2: {
+            "events": [
+                {
+                    "seq": 1,
+                    "ts": "2026-12-18T10:00:00Z",
+                    "element_id": "COM-9993",
+                    "operation": "marked",
+                    "outcome": "ok",
+                    "payload": {"code_fingerprint": fingerprint},
+                    "run_id": "trace-stand",
+                    "origin": "verification_copy",
+                }
+            ],
+            "next_cursor": None,
+        },
+    }
+    monkeypatch.setattr(
+        obs,
+        "query_unified_op_events",
+        lambda project_path, limit=2000, cursor=None: pages.get(
+            cursor, {"events": [], "next_cursor": None}
+        ),
+    )
+
+    result = record_observation_marks(tmp_path)
+    assert result["read"] == 2
+    assert result["cursor"] == 2
+    assert result["refreshed"] == {"COM-9993.marked:ok": 0}
+    assert tracing._armed_state[base + tracing._OK] == 0
+    assert [(m["level"], m["trace_id"]) for m in _marks(tmp_path)] == [
+        ("verification_copy", "trace-stand"),
+        ("live", "trace-live"),
+    ]

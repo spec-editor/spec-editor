@@ -85,3 +85,43 @@ def test_held_index_in_sweep_loads_no_settings_and_stats_no_file(
         assert not [p for p in stats if p.name == "a.py"]
     (tmp_path / "a.py").write_text('@implements("REQ-9")\ndef f(): ...\n')
     assert "REQ-9" in bindings.refresh_held_index(tmp_path)
+
+
+def test_held_index_multilang_bindings(tmp_path) -> None:
+    files = {
+        "a.ts": "// @implements COM-501\nexport function runTs() {}\n",
+        "b.tsx": 'export function View() { return <div data-spec-id="UI-502" />; }\n',
+        "c.js": "// @implements COM-503\nexport const runJs = () => 1;\n",
+        "d.mjs": "// @implements COM-504\nexport function runMjs() {}\n",
+        "e.cjs": "// @implements COM-505\nfunction runCjs() {}\n",
+        "f.rs": "// @implements COM-506\npub fn run_rs() {}\n",
+        "g.go": "// @implements COM-507\nfunc RunGo() {}\n",
+        "h.java": "// @implements COM-508\npublic class SampleJava {}\n",
+        "i.cs": "// @implements COM-509\npublic class SampleCs {}\n",
+    }
+    for name, src in files.items():
+        (tmp_path / name).write_text(src, encoding="utf-8")
+
+    index = held_index(tmp_path)
+    expected = [
+        ("COM-501", "a.ts", "runTs", "typescript"),
+        ("UI-502", "b.tsx", "View", "tsx"),
+        ("COM-503", "c.js", "runJs", "javascript"),
+        ("COM-504", "d.mjs", "runMjs", "javascript"),
+        ("COM-505", "e.cjs", "runCjs", "javascript"),
+        ("COM-506", "f.rs", "run_rs", "rust"),
+        ("COM-507", "g.go", "RunGo", "go"),
+        ("COM-508", "h.java", "SampleJava", "java"),
+        ("COM-509", "i.cs", "SampleCs", "csharp"),
+    ]
+    known = {eid for eid, *_ in expected}
+    for eid, rel, sym, lang in expected:
+        res = element_bindings(eid, index, known)
+        assert len(res["bindings"]) == 1
+        row = res["bindings"][0]
+        assert (row["path"], row["symbol"], row["language"], row["drift"]) == (
+            rel,
+            sym,
+            lang,
+            "marker_present",
+        )

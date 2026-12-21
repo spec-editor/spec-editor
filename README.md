@@ -6,6 +6,8 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue.svg" alt="Apache 2.0"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python 3.11+"></a>
+  <a href="crates/"><img src="https://img.shields.io/badge/Rust-native_core-orange.svg?logo=rust" alt="Rust native core"></a>
+  <a href="#multi-language-tracing-sdks"><img src="https://img.shields.io/badge/SDKs-Python%20|%20TS%20|%20Rust%20|%20Go%20|%20Java%20|%20C%23-blueviolet.svg" alt="Multi-language SDKs"></a>
   <a href="tests/"><img src="https://img.shields.io/badge/tests-9000+-green.svg" alt="9000+ tests"></a>
   <a href="#vs-code-extension"><img src="https://img.shields.io/badge/VS_Code-extension-blue.svg" alt="VS Code extension"></a>
   <a href="#web-ui"><img src="https://img.shields.io/badge/Web_UI-included-green.svg" alt="Web UI"></a>
@@ -152,26 +154,24 @@ can achieve.
 ```bash
 pip install spec-editor
 
-# 1. Instant preview (no API key)
-spec-editor demo              # opens pre-generated spec in browser
-
-# 2. Create a project
+# 1. Create a project with example specification
 spec-editor init -p my-project --with-example
 cd my-project
 spec-editor ui                # prints its address and opens your browser
+spec-editor account status    # check connected provider and quota windows
 
-# 3. Analyse a source using your own configured provider
+# 2. Analyse a source using your configured provider
 spec-editor source add --file source/readme.md
 spec-editor source list        # sources with id, title, status, tags
 
-# or add one element by hand; prints "<id> <path>"
-spec-editor element add --type module --title "Order Export" --check "pytest tests -q"
+# or add one element by hand via ops; prints "<id> <path>"
+spec-editor ops element add --type module --title "Order Export" --check "pytest tests -q"
 
-# 4. Connect to your AI coding agent
+# 3. Connect to your AI coding agent
 spec-editor mcp &             # start MCP server in background
 # Add the MCP config to your agent (see below)
 
-# 5. Export to shareable format
+# 4. Export and validate
 spec-editor export -f html    # styled HTML report
 spec-editor export -f srs     # IEEE 830 Markdown
 spec-editor validate          # check methodology compliance
@@ -200,20 +200,19 @@ an API key. This is a separate connection from your Codex login:
 
 ```bash
 spec-editor account login --account main
-spec-editor account models --account main
-spec-editor account status --account main
-spec-editor account probe --account main  # small live tool round trip; uses plan allowance
+spec-editor account status --account main --models
+spec-editor account status --account main --probe   # small live tool round trip; uses plan allowance
 ```
 
 Add and probe an account of any provider (claude-code, codex, chatgpt-subscription,
-gemini-subscription, litellm, ollama) with its MCP connection in one step; the result is recorded on the
-account and listed by `spec-editor account show`:
+gemini-subscription, litellm, ollama) with its MCP connection in one step; all
+configured accounts are listed by `spec-editor account status --all`:
 
 ```bash
 spec-editor account setup main --provider chatgpt-subscription -p .
 ```
 
-Use an available model ID from `spec-editor account models` in `local.yaml`:
+Use an available model ID from `spec-editor account status --models` in `local.yaml`:
 
 ```yaml
 llm:
@@ -247,8 +246,8 @@ check the connection:
 ```bash
 spec-editor account setup gemini-main --provider gemini-subscription -p .
 spec-editor account status --provider gemini-subscription
-spec-editor account models --provider gemini-subscription
-spec-editor account probe --provider gemini-subscription  # small live call; uses plan quota
+spec-editor account status --provider gemini-subscription --models
+spec-editor account status --provider gemini-subscription --probe  # small live call; uses plan quota
 ```
 
 By default only one Gemini account is active; any additional Gemini account added with
@@ -325,7 +324,7 @@ Full tool list: [readme_mcp.md](readme_mcp.md). Plugins can add further
 tools on top of these.
 
 Add `@implements("REQ-ID")` decorators to your code, then run
-`spec-editor context --file <path>` to pull the linked requirements into
+`spec-editor ops context --file <path>` to pull the linked requirements into
 context — a fast way to trace a bug back to the spec element it was built
 to satisfy.
 
@@ -347,7 +346,7 @@ spec-editor vscode status
 Or install a downloaded release `.vsix` explicitly from GitHub Releases (or via the VS Code Extensions view → **Install from VSIX…**):
 
 ```bash
-spec-editor vscode install --vsix /path/to/spec-editor-vscode-2.0.0.vsix
+spec-editor vscode install --vsix /path/to/spec-editor-vscode-2.1.0.vsix
 ```
 
 **What you get:**
@@ -468,7 +467,24 @@ see [Commercial Plugin](#commercial-plugin) below.
 | **MCP server** | 98+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
 | **Export formats** | SRS (IEEE 830), TRLC (BMW), OpenAPI 3.0, Jira CSV, styled HTML |
 | **Git-native** | Everything is Markdown + YAML in git — version, diff, merge, blame |
+| **Rust native core** | Hot-path crates in `crates/`: `se-model-index`, `tracestorage`, `se-loop`, `se-server`, `viz-core`, and `se-core-py` PyO3 bindings |
+| **Multi-language `@implements` SDKs** | Thin runtime tracing SDKs for Python, TypeScript/JavaScript, Rust, Go, Java, and C# with zero-overhead no-op fallback |
 | **Pluggable subsystems** | Swappable backends for ingestion, visualization, storage, secrets, events, auth, and notifications |
+
+---
+
+## Multi-Language Tracing SDKs
+
+Thin, non-blocking runtime tracing SDKs emit canonical `@implements` operation events into Spec Editor's trace store when attached (via `SPEC_EDITOR_RECEIVER_URL` or `runtime/tracestorage/receiver.json`), and degrade to a safe zero-overhead no-op fallback when unattached — never crashing or blocking host apps:
+
+| Language | Package / Path |
+|----------|----------------|
+| **Python** | `src/tracing.py` (`@implements` decorator & trace helpers) |
+| **TypeScript / JavaScript** | [`packages/sdk-ts/`](packages/sdk-ts/) |
+| **Rust** | [`crates/se-trace-sdk/`](crates/se-trace-sdk/) |
+| **Go** | [`packages/sdk-go/`](packages/sdk-go/) |
+| **Java** | [`packages/sdk-java/`](packages/sdk-java/) |
+| **C#** | [`packages/sdk-csharp/`](packages/sdk-csharp/) |
 
 ---
 
@@ -514,22 +530,49 @@ pipeline.
 
 ## CLI Commands
 
-```bash
-spec-editor demo                         # Instant preview (no API key)
-spec-editor init -p ./my-project         # Create project
-spec-editor agents start -p ./my-project          # Run agent dialogue
-spec-editor agents restart -p ./my-project        # Drain with SIGTERM and start again
-spec-editor view -p ./my-project         # Interactive Mermaid graph
-spec-editor validate -p ./my-project     # Validate specification
-spec-editor status -p ./my-project       # Show spec status
-spec-editor export -p ./my-project       # Export to SRS/TRLC/OpenAPI/Jira/HTML
-spec-editor mcp                          # Start MCP server (98+ tools)
+Commands are organized into four primary groups (`spec-editor --help`). Pass `spec-editor --all-commands` to view operator and deprecated commands as well.
 
-spec-editor migrate -p ./my-project      # Upgrade an existing project to the latest conventions
-spec-editor source sync -p ./my-project         # Bidirectional sync with tracker channels
-spec-editor source add --file requirements.txt -p ./my-project  # Add a source
-spec-editor diff -p ./my-project --run RUN_ID  # Show what changed (--run/--change/--element/--since)
+```bash
+# Project
+spec-editor init -p ./my-project             # Initialize project (--with-example for sample data)
+spec-editor account setup main --provider chatgpt-subscription -p ./my-project
+spec-editor account login --account main     # Authorize a subscription connection
+spec-editor account logout --account main    # Revoke a subscription connection
+spec-editor account status -p ./my-project   # Active provider & quota (--all / --models / --probe)
+spec-editor ui -p ./my-project               # Start web UI on 127.0.0.1 (--port / --no-open)
+spec-editor status -p ./my-project           # Summary counts & connectivity metrics
+spec-editor validate -p ./my-project         # Validate specification & code links
+spec-editor update                           # Update spec-editor to the newer release
+
+# Agents
+spec-editor agents start -p ./my-project     # Start execution contour and workers
+spec-editor agents status -p ./my-project    # Contours, roles, slots busy/total, active tasks
+spec-editor agents slots -p ./my-project     # Slot pool summary per role
+spec-editor agents restart -p ./my-project   # Drain with SIGTERM and restart
+spec-editor agents stop -p ./my-project      # Graceful stop (runs in flight finish)
+spec-editor agents cancel -p ./my-project    # Remove a refused/stuck task
+spec-editor questions list -p ./my-project   # List open agent questions
+spec-editor questions answer -p ./my-project # Answer an open agent question
+spec-editor reengineer -p ./my-project       # Model an existing codebase and wait
+
+# Sources
+spec-editor source add --file FILE -p ./my-project   # Add from file, inline text, or channel
+spec-editor source list -p ./my-project              # List sources (id, title, status, tags)
+spec-editor source import -p ./my-project            # Import OpenSLO file or OpenSpec folder
+spec-editor source sync -p ./my-project              # Bidirectional sync with tracker channels
+
+# Export & integration
+spec-editor diff -p ./my-project --run RUN_ID        # Show a ChangeSet (--run/--change/--element/--since)
+spec-editor export -p ./my-project -f html           # Export HTML / SRS / TRLC / OpenAPI / Jira / Compliance
+spec-editor impact -p ./my-project --since HEAD~1    # Model elements whose code changed since rev
+spec-editor mcp -p ./my-project                      # Start MCP server (stdio / json-rpc)
+spec-editor mcp install --client deepseek-harness -p ./my-project
 ```
+
+**Operator & inspection commands** (see `spec-editor ops --help` and `spec-editor --all-commands`):
+- `spec-editor ops <cmd>`: `adaptation`, `context`, `element`, `gate`, `log`, `memory`, `profile`, `stats`, `trace`.
+- Additional operator commands: `coverage`, `plugins`, `vscode`, `widget`, `methodology`, `migrate`, `config`, `code`, `build`, `deploy-record`, `license`, `propose-starting-kpis`.
+- **Deprecated flat commands** (`element`, `context`, `gate`, `log`, `memory`, `profile`, `stats`, `trace`, `adaptation`, `view`, `demo`) now live under `spec-editor ops <cmd>`, `spec-editor ui`, and `spec-editor init -p my-project --with-example`.
 
 Running `spec-editor` with no command opens the CLI menu (`--no-menu` prints the
 usage text instead). Gate modes (auto, consensus, human) set how each stage is
@@ -626,12 +669,12 @@ Got ideas? **Open an issue** or **submit a PR** — we review everything.
 
 ## Process profiling
 
-Use `spec-editor profile targets` to list spec-editor processes, then capture
-one with `spec-editor profile capture --pid PID --mode cpu --duration 30`.
+Use `spec-editor ops profile targets` to list spec-editor processes, then capture
+one with `spec-editor ops profile capture --pid PID --mode cpu --duration 30`.
 Use `--mode gil` to sample threads holding Python's GIL. Captures and JSON
 metadata are stored under `.spec-editor/profiles/` in the project and can be
 opened as a Speedscope profile. On Linux, `py-spy` may need ptrace permission;
-when attach is denied, retry the capture with `sudo spec-editor profile
+when attach is denied, retry the capture with `sudo spec-editor ops profile
 capture --pid PID`.
 
 ---
@@ -657,7 +700,7 @@ claude plugin install spec-editor@spec-editor
 start the local MCP server with an exact package version:
 
 ```bash
-uvx --from spec-editor==2.0 spec-editor mcp -p "${CLAUDE_PROJECT_DIR}"
+uvx --from spec-editor==2.1.0 spec-editor mcp -p "${CLAUDE_PROJECT_DIR}"
 ```
 
 `${CLAUDE_PROJECT_DIR}` is the project directory supplied by Claude Code.
@@ -681,7 +724,7 @@ project.
 
 **What it fetches.** The install commands fetch the marketplace and plugin
 files from `spec-editor/spec-editor` on GitHub. At launch, `uvx` fetches
-`spec-editor==2.0` and its dependencies from PyPI (or your configured Python
+`spec-editor==2.1.0` and its dependencies from PyPI (or your configured Python
 package index) when they are absent from its cache. It may also download a
 compatible Python interpreter if one is unavailable locally.
 

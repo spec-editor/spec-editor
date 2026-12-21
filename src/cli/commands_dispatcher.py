@@ -114,9 +114,7 @@ def _process_ops(home: Path):
         if kind == "engine":
             result = start_engine_process(home)
             pid = result.get("pid")
-            return (
-                int(pid) if isinstance(pid, int) else (engine_process_pid(home) or 0)
-            )
+            return int(pid) if isinstance(pid, int) else (engine_process_pid(home) or 0)
         if kind == "mcp":
             ensure_control_contour(home)
             return supervisor_pid(home) or 0
@@ -222,7 +220,9 @@ def _registered_ops(key: str, record: dict):
         pid = alive(kind)
         if pid:
             try:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)  # the project's own group only
+                os.killpg(
+                    os.getpgid(pid), signal.SIGTERM
+                )  # the project's own group only
             except OSError:
                 try:
                     os.kill(pid, signal.SIGTERM)
@@ -349,7 +349,7 @@ def show_dispatcher(home: Path) -> None:
         console.print(f"{e['kind']} {e['payload']}")
 
 
-@account_group.command(name="show")
+@account_group.command(name="show", hidden=True)
 @click.option(
     "--path", "-p", default=".", type=click.Path(exists=True), help="Home project"
 )
@@ -367,21 +367,63 @@ def resources_show(
     path: str, limit: float, minimum: float, projects: tuple[str, ...]
 ) -> None:
     """Print accounts by alias, their windows, and each project's share."""
-    from src.config.layered_settings import load_accounts
+    from src.config.layered_settings import load_accounts, read_project_settings
     from src.providers.provider_setup import exclude_tool_roles
     from src.resources import compute_project_shares
 
     accounts = load_accounts()
-    excluded = exclude_tool_roles(accounts)
-    for alias, rec in accounts.items():
-        note = (
-            f" excluded from tool roles: {excluded[alias]}" if alias in excluded else ""
+    if accounts:
+        excluded = exclude_tool_roles(accounts)
+        for alias, rec in accounts.items():
+            note = (
+                f" excluded from tool roles: {excluded[alias]}"
+                if alias in excluded
+                else ""
+            )
+            probe = (rec.get("mcp_probe") or {}).get("status", "unknown")
+            console.print(
+                f"{alias}: {rec.get('provider')} tariff={rec.get('tariff')} resets={rec.get('weekly_reset')} mcp_probe={probe}{note}",
+                soft_wrap=True,
+            )
+    else:
+        settings = read_project_settings(Path(path).resolve())
+        raw_llm = settings.get("llm")
+        llm = raw_llm if isinstance(raw_llm, dict) else {}
+        default_provider = llm.get("provider")
+        raw_models = llm.get("models")
+        models = (
+            [m for m in raw_models if isinstance(m, dict)]
+            if isinstance(raw_models, list)
+            else []
         )
-        probe = (rec.get("mcp_probe") or {}).get("status", "unknown")
-        console.print(
-            f"{alias}: {rec.get('provider')} tariff={rec.get('tariff')} resets={rec.get('weekly_reset')} mcp_probe={probe}{note}",
-            soft_wrap=True,
-        )
+        if models:
+            for rec in models:
+                aid = rec.get("account_id") or rec.get("id") or "default"
+                prov = rec.get("provider") or default_provider or "unknown"
+                model = rec.get("model") or "-"
+                suffix = (
+                    f" disabled_until={rec['disabled_until']}"
+                    if rec.get("disabled_until")
+                    else ""
+                )
+                console.print(
+                    f"{aid}: provider={prov} model={model}{suffix}",
+                    markup=False,
+                    soft_wrap=True,
+                )
+            console.print("[dim]Run 'spec-editor account status' for live quota.[/dim]")
+        elif default_provider:
+            console.print(
+                f"Active provider: {default_provider} (no per-account records in local.yaml). "
+                "Run 'spec-editor account status' for live quota.",
+                markup=False,
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                "No accounts configured. Run 'spec-editor account login' to connect one.",
+                markup=False,
+            )
     for name, share in compute_project_shares(
         list(projects), limit, minimum=minimum
     ).items():

@@ -1,0 +1,25 @@
+{
+  "name": "@spec-editor/trace-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Thin TypeScript/JavaScript runtime tracing SDK for Spec-Editor",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "../../node_modules/.bin/tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "files": [
+    "src",
+    "test",
+    "README.md"
+  ]
+}

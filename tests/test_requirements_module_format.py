@@ -161,7 +161,10 @@ def test_requirements_module_version_and_methodology_modification(tmp_path: Path
     )
     ref_file = pkg_dir / "src" / "feedback_collector.py"
     ref_file.parent.mkdir(parents=True, exist_ok=True)
-    ref_file.write_text("def collect_feedback(text: str) -> dict:\n    return {'text': text}\n", encoding="utf-8")
+    ref_file.write_text(
+        "def collect_feedback(text: str) -> dict:\n    return {'text': text}\n",
+        encoding="utf-8",
+    )
 
     loaded = load_requirements_module(pkg_dir, target_methodology=target)
     assert isinstance(loaded, RequirementsModule)

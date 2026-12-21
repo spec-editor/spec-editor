@@ -1,0 +1,33 @@
+base: archimate.yaml
+language: zh
+texts:
+  description: 基于 ArchiMate 3.2（The Open Group）的企业架构方法论。涵盖动机、战略、业务、应用和技术层，并包含 spec-editor
+    不变内核（来源、实现与指标）。业务参与者分配给业务角色，角色执行流程与活动，使用标准 ArchiMate 3.2 关系：assignment、realization、serving、triggering、flow
+    和 access，并支持 BPMN 2.0 与 RACI。
+  aspects.motivation.title: 动机层
+  aspects.motivation.description: 利益相关者、驱动因素、评估、目标、成果、原则、需求与约束。
+  aspects.strategy.title: 战略层
+  aspects.strategy.description: 资源、能力、价值流与行动方案。
+  aspects.business.title: 业务层
+  aspects.business.description: 参与者、角色、流程、BPMN 2.0 活动、网关、事件、服务、对象与 RACI。
+  aspects.application.title: 应用层
+  aspects.application.description: 组件、接口、功能、流程、事件、服务与数据对象。
+  aspects.technology.title: 技术层
+  aspects.technology.description: 节点、设备、系统软件、网络、服务与制品。
+  aspects.sources.title: 来源需求
+  aspects.sources.description: 从外部来源提取的原始需求，作为可追溯锚点。
+  aspects.implementation.title: 实现（代码）
+  aspects.implementation.description: 需求到代码的可追溯性：代码制品、API 端点、测试与主机。
+  aspects.metrics.title: 业务指标与事件
+  aspects.metrics.description: 仪表、事件、看板、告警与关键绩效指标（KPI）。
+  roles.enterprise_architect.title: 企业架构师
+  roles.business_architect.title: 业务架构师
+  roles.application_architect.title: 应用架构师
+  roles.technology_architect.title: 技术架构师
+  roles.process_owner.title: 流程负责人
+  roles.analyst.title: 分析师
+  roles.traceability_auditor.title: 追溯审计员
+  roles.project_manager.title: 项目经理
+  roles.developer.title: 开发人员
+  roles.tester.title: 测试人员
+  roles.devops.title: DevOps

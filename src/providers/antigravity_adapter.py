@@ -169,6 +169,53 @@ class AntigravitySubscriptionAdapter:
 
         return usage_report_sync(timeout_s=120)
 
+    def run_cli_login(self, *, no_browser: bool = False) -> int:
+        """Delegate interactive Google OAuth sign-in to ``agy login``."""
+        import os
+        import shutil
+        import subprocess
+
+        binary = shutil.which("agy")
+        if not binary:
+            raise FileNotFoundError("agy CLI not found on PATH")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "ANTIGRAVITY_LS_ADDRESS",
+                "ANTIGRAVITY_CSRF_TOKEN",
+                "ANTIGRAVITY_AGENT",
+            )
+        }
+        argv = [binary, "login"]
+        if no_browser:
+            argv.append("--no-browser")
+        done = subprocess.run(argv, env=env, check=False)
+        return int(done.returncode)
+
+    def run_cli_logout(self) -> int:
+        """Delegate credential sign-out to ``agy logout``."""
+        import os
+        import shutil
+        import subprocess
+
+        binary = shutil.which("agy")
+        if not binary:
+            raise FileNotFoundError("agy CLI not found on PATH")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "ANTIGRAVITY_LS_ADDRESS",
+                "ANTIGRAVITY_CSRF_TOKEN",
+                "ANTIGRAVITY_AGENT",
+            )
+        }
+        done = subprocess.run([binary, "logout"], env=env, check=False)
+        return int(done.returncode)
+
     def clean_conversations(
         self, *, older_than: str = "24h", keep_recent: int = 20
     ) -> bool:

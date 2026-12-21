@@ -36,7 +36,7 @@
 # ============================================================================
 
 version: 1
-policy_version: 18  # 2026-12-14: paused gemini-coding-tier1-qwen per owner until router.sobs.ru Connection error is fixed (was 17)
+policy_version: 20  # 2026-12-19: gemini-helium medium -> high comparison rungs (was 19)
 # was 11: added gemini-coding-tier1-qwen (qwen4-35b-a3b @ router.sobs.ru) for low-risk attempt-1 contract-pinned vertical-slice tasks with escalation to gemini-neon/gemini-carbon; was 11
 # was 9: operator 15.11 23:56 MSK: Codex window for first coding attempts ended (ran 20:20-23:56; 24 Codex coder runs, 6 ok; failures were the task-done evidence gate no_edits/already_implemented on re-dispatched work, the same for Claude); rule coding-codex-window removed, behaviour as policy 6; was 8
 # was: owner 22.10 08:09 MSK: effort ladder Sonnet medium -> Opus high -> Opus xhigh (Codex xhigh on retry); was 5; rollback backups/routing.yaml.before_effort_1022_0809
@@ -163,9 +163,25 @@ rules:
       role: coding
       risk: high
     ladder:
-      - {model: gemini-neon, effort: high}
+      - {model: gemini-carbon, effort: medium}
       - {model: gemini-carbon, effort: high}
     budget_usd: 6.00
+
+  - id: gemini-coding-pinned-helium
+    when:
+      provider: gemini-subscription
+      role: coding
+      risk: [low, unknown]
+      attempt: 1
+      contract_pinned: true
+      max_plan_tasks: 2
+      max_dag_depth: 1
+    ladder:
+      - {model: gemini-helium, effort: medium}
+      - {model: gemini-helium, effort: high}
+      - {model: gemini-neon, effort: medium}
+      - {model: gemini-carbon, effort: high}
+    budget_usd: 4.50
 
   - id: gemini-coding-retry
     when:
@@ -174,7 +190,6 @@ rules:
       attempt: {min: 2}
     ladder:
       - {model: gemini-neon, effort: medium}
-      - {model: gemini-neon, effort: high}
       - {model: gemini-carbon, effort: high}
     budget_usd: 4.50
 
@@ -200,7 +215,6 @@ rules:
       role: coding
     ladder:
       - {model: gemini-neon, effort: medium}
-      - {model: gemini-neon, effort: high}
       - {model: gemini-carbon, effort: high}
     budget_usd: 4.50
 
@@ -209,8 +223,20 @@ rules:
       provider: gemini-subscription
       role: [tester, tester-judge]
     ladder:
+      - {model: gemini-helium, effort: medium}
+      - {model: gemini-helium, effort: high}
       - {model: gemini-neon, effort: medium}
       - {model: gemini-carbon, effort: medium}
+    budget_usd: 0.75
+
+  - id: gemini-devops-default
+    when:
+      provider: gemini-subscription
+      role: devops
+    ladder:
+      - {model: gemini-helium, effort: medium}
+      - {model: gemini-helium, effort: high}
+      - {model: gemini-neon, effort: medium}
     budget_usd: 0.75
 
   - id: gemini-duty-high-risk

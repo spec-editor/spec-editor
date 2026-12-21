@@ -316,7 +316,7 @@ def records_for_plans(state: dict[str, Any], plan_ids: Any) -> list[TaskRecord]:
         TaskRecord.model_validate(record)
         for plan_id in plan_ids
         for task_id in index.get(plan_id, ())
-        for record in tasks[task_id].get("attempts", {}).values()
+        for record in tasks.get(task_id, {}).get("attempts", {}).values()
     ]
     return sorted(records, key=lambda record: record.key)
 
@@ -353,7 +353,7 @@ def records_in_window(
         if plan_ts >= since_ts
         for task_id in index.get(plan_id, ())
         if task_ts.get(task_id, "") >= since_ts
-        for record in tasks[task_id].get("attempts", {}).values()
+        for record in tasks.get(task_id, {}).get("attempts", {}).values()
     ]
     return sorted(records, key=lambda record: record.key)
 

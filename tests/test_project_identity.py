@@ -1831,3 +1831,77 @@ def test_init_ignore_covers_tasks_dir(tmp_path, monkeypatch):
         check=True,
     ).stdout
     assert "tasks/" not in status, status
+
+
+@verifies("DSC-005")
+def test_init_creates_dot_spec_editor_dirs_only(tmp_path, monkeypatch):
+    """Fresh init creates runtime, logs, and cache strictly under .spec-editor/ and ignores it."""
+    import subprocess
+
+    from click.testing import CliRunner
+
+    from src.cli.commands import cli
+    from src.cli.commands_init import _write_ignore_rules
+    from src.config.project_runtime_paths import (
+        DOT_SPEC_EDITOR_DIR,
+        project_cache_dir,
+        project_logs_dir,
+        project_runtime_dir,
+    )
+
+    project = tmp_path / "fresh"
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+
+    result = CliRunner().invoke(
+        cli, ["init", "-p", str(project), "--non-interactive", "-m", "waterfall"]
+    )
+    assert result.exit_code == 0, result.output
+
+    # Standard project directories are created; top-level runtime/ and logs/ are not.
+    assert (project / "aspects").is_dir()
+    assert (project / "source").is_dir()
+    assert (project / "sources_raw").is_dir()
+    assert (project / "tests").is_dir()
+    assert not (project / "runtime").exists()
+    assert not (project / "logs").exists()
+
+    # Ephemeral runtime, logs, and cache live strictly under .spec-editor/.
+    dot_dir = project / DOT_SPEC_EDITOR_DIR
+    assert (dot_dir / "runtime").is_dir()
+    assert (dot_dir / "logs").is_dir()
+    assert (dot_dir / "cache").is_dir()
+    assert project_runtime_dir(project) == dot_dir / "runtime"
+    assert project_logs_dir(project) == dot_dir / "logs"
+    assert project_cache_dir(project) == dot_dir / "cache"
+
+    # .gitignore includes .spec-editor/ via _write_ignore_rules and ignores all subdirs.
+    ignore_path = project / ".gitignore"
+    ignore_lines = ignore_path.read_text(encoding="utf-8").splitlines()
+    assert f"{DOT_SPEC_EDITOR_DIR}/" in ignore_lines
+    assert ignore_lines.count(f"{DOT_SPEC_EDITOR_DIR}/") == 1
+
+    before_bytes = ignore_path.read_bytes()
+    _write_ignore_rules(project)
+    assert ignore_path.read_bytes() == before_bytes
+
+    for sub in ("runtime", "logs", "cache"):
+        probe = dot_dir / sub / "probe.tmp"
+        probe.write_text("ephemeral\n", encoding="utf-8")
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", f"{DOT_SPEC_EDITOR_DIR}/{sub}/probe.tmp"],
+            cwd=project,
+            capture_output=True,
+        )
+        assert ignored.returncode == 0, f"{sub} probe not ignored by git"
+
+    tracked = subprocess.run(
+        ["git", "ls-files"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert not any(
+        path.startswith((f"{DOT_SPEC_EDITOR_DIR}/", "runtime/", "logs/"))
+        for path in tracked
+    ), tracked

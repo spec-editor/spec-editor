@@ -145,12 +145,8 @@ async def test_provider_fork_session_isolation(
     assert fork_b.fork_provider_session(source_id) is True
 
     resp_a, resp_b = await asyncio.gather(
-        fork_a.complete(
-            [Message(role=MessageRole.USER, content="PLAN_FOR_ELEMENT_A")]
-        ),
-        fork_b.complete(
-            [Message(role=MessageRole.USER, content="PLAN_FOR_ELEMENT_B")]
-        ),
+        fork_a.complete([Message(role=MessageRole.USER, content="PLAN_FOR_ELEMENT_A")]),
+        fork_b.complete([Message(role=MessageRole.USER, content="PLAN_FOR_ELEMENT_B")]),
     )
 
     assert resp_a.content == f"OK:{fork_a.session_id}"

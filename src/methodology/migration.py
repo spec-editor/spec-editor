@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from src.config.engine import MethodologyEngine
 from src.config.methodology import Methodology
@@ -70,7 +71,7 @@ def migrate_methodology_elements(
         element = storage.read_element(move.element_id)
 
         if move.relation_renames and element.relationships:
-            renamed_rels = {}
+            renamed_rels: dict[str, list[Any]] = {}
             for rel_type, entries in element.relationships.items():
                 new_rel = move.relation_renames.get(rel_type, rel_type)
                 bucket = renamed_rels.setdefault(new_rel, [])

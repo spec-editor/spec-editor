@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "spec-editor==2.0.3",
+        "spec-editor==2.1.0",
         "spec-editor",
         "mcp",
         "-p",

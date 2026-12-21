@@ -19,7 +19,7 @@ def _project(path: str) -> Path:
     return resolve_project_path(p) or p
 
 
-@source_group.command("archive")
+@source_group.command("archive", hidden=True)
 @click.option("--path", "-p", default=".", help="Project path")
 @click.option(
     "--days",
@@ -38,7 +38,7 @@ def archive_sources_cmd(path: str, days: int, dry_run: bool) -> None:
     console.print(f"{len(moved)} source(s) {verb}")
 
 
-@source_group.command("unarchive")
+@source_group.command("unarchive", hidden=True)
 @click.argument("element_id")
 @click.option("--path", "-p", default=".", help="Project path")
 @dry_run_option

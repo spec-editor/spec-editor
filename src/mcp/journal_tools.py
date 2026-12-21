@@ -2842,6 +2842,7 @@ def inbox(
     for_role: str = "",
     answered_since: str = "",
     include_handled: bool = False,
+    include_team: bool = False,
 ) -> dict[str, Any]:
     """Return what is waiting for ``for_role``: this project's open questions.
 
@@ -2884,17 +2885,25 @@ def inbox(
             for a in ("owner", "team")
         }
     else:
-        # team escalations stay with the duty agent and the operator.
-        items = [q for q in items if q.audience == "owner"]
-        open_ids = {_question_element_id(q) for q in items if q.status == "open"} - {""}
+        # team escalations stay with the duty agent and the operator unless
+        # the caller explicitly asks for team items alongside owner items.
+        owner_items = [q for q in items if q.audience == "owner"]
+        open_ids = {
+            _question_element_id(q) for q in owner_items if q.status == "open"
+        } - {""}
         settled = _settled_sources(project_path, open_ids) if open_ids else set()
-        handled_ids = {q.id for q in items if _handled_by_agent(q, settled)}
+        handled_ids = {q.id for q in owner_items if _handled_by_agent(q, settled)}
         counts = {
             **counts,
             "owner": sum(
-                1 for q in items if q.status == "open" and q.id not in handled_ids
+                1 for q in owner_items if q.status == "open" and q.id not in handled_ids
             ),
         }
+        items = (
+            [q for q in items if q.audience in ("owner", "team")]
+            if include_team
+            else owner_items
+        )
     if not include_handled:
         items = [q for q in items if q.id not in handled_ids]
     result: dict[str, Any] = {
@@ -2995,11 +3004,8 @@ def _signal_meta_str(summary: Any, *keys: str) -> str:
     """Read a string metadata field from ``attributes``, nested
     ``incoming_signal``, or undeclared-schema shorthand ``relationships``."""
     attrs = summary.attributes or {}
-    sig_meta = (
-        attrs.get("incoming_signal")
-        if isinstance(attrs.get("incoming_signal"), dict)
-        else {}
-    )
+    raw_sig = attrs.get("incoming_signal")
+    sig_meta = raw_sig if isinstance(raw_sig, dict) else {}
     rels = summary.relationships or {}
     for key in keys:
         val = attrs.get(key)
@@ -3035,9 +3041,17 @@ def _incoming_channel(summary: Any) -> str:
     if val:
         return val
     attrs = summary.attributes or {}
-    if attrs.get("log_signature") or attrs.get("host") or _signal_meta_str(summary, "log_signature"):
+    if (
+        attrs.get("log_signature")
+        or attrs.get("host")
+        or _signal_meta_str(summary, "log_signature")
+    ):
         return "log_detector"
-    if attrs.get("screen") or attrs.get("widget") or _signal_meta_str(summary, "screen", "widget"):
+    if (
+        attrs.get("screen")
+        or attrs.get("widget")
+        or _signal_meta_str(summary, "screen", "widget")
+    ):
         return "screen"
     if attrs.get("files") or (summary.relationships or {}).get("files"):
         return "document"
@@ -3046,20 +3060,19 @@ def _incoming_channel(summary: Any) -> str:
 
 def _incoming_attachments(summary: Any) -> list[Any]:
     attrs = summary.attributes or {}
-    sig_meta = (
-        attrs.get("incoming_signal")
-        if isinstance(attrs.get("incoming_signal"), dict)
-        else {}
-    )
+    raw_sig = attrs.get("incoming_signal")
+    sig_meta = raw_sig if isinstance(raw_sig, dict) else {}
     raw = attrs.get("attachments")
     if not isinstance(raw, list):
-        raw = sig_meta.get("attachments") if isinstance(sig_meta.get("attachments"), list) else None
+        raw_sig_att = sig_meta.get("attachments")
+        raw = raw_sig_att if isinstance(raw_sig_att, list) else None
     if not isinstance(raw, list):
         rel_att = (summary.relationships or {}).get("attachments") or []
         if rel_att:
             raw = [str(getattr(e, "target", "") or "").strip() for e in rel_att]
     if not isinstance(raw, list):
-        raw = attrs.get("files") if isinstance(attrs.get("files"), list) else []
+        raw_files = attrs.get("files")
+        raw = raw_files if isinstance(raw_files, list) else []
     out: list[Any] = []
     for item in raw:
         if isinstance(item, str) and item.strip():
@@ -3105,13 +3118,19 @@ def _source_changed_elements(
     source_ids: set[str],
 ) -> list[str]:
     attrs = summary.attributes or {}
-    triage = attrs.get("incoming_triage") if isinstance(attrs.get("incoming_triage"), dict) else {}
+    raw_triage = attrs.get("incoming_triage")
+    triage = raw_triage if isinstance(raw_triage, dict) else {}
     found: list[str] = []
     seen: set[str] = set()
 
     def _add(eid: str) -> None:
         clean = str(eid or "").strip()
-        if clean and clean != summary.id and clean not in source_ids and clean not in seen:
+        if (
+            clean
+            and clean != summary.id
+            and clean not in source_ids
+            and clean not in seen
+        ):
             seen.add(clean)
             found.append(clean)
 
@@ -3136,7 +3155,8 @@ def _derive_incoming_state(
 ) -> tuple[str, str, str]:
     """Return ``(state, merged_into, decline_reason)`` for a source element."""
     attrs = summary.attributes or {}
-    triage = attrs.get("incoming_triage") if isinstance(attrs.get("incoming_triage"), dict) else {}
+    raw_triage = attrs.get("incoming_triage")
+    triage = raw_triage if isinstance(raw_triage, dict) else {}
     explicit = str(
         triage.get("state") or _signal_meta_str(summary, "incoming_state") or ""
     ).strip()
@@ -3147,8 +3167,10 @@ def _derive_incoming_state(
         triage.get("reason") or _signal_meta_str(summary, "decline_reason") or ""
     ).strip()
 
-    if explicit == "declined" or triage.get("action") == "decline" or (
-        summary.status == ElementStatus.DEPRECATED and not merged_into
+    if (
+        explicit == "declined"
+        or triage.get("action") == "decline"
+        or (summary.status == ElementStatus.DEPRECATED and not merged_into)
     ):
         return "declined", "", decline_reason
     if explicit == "merged" or triage.get("action") == "merge" or merged_into:
@@ -3177,7 +3199,9 @@ def _derive_incoming_state(
     return "new", "", ""
 
 
-def _build_relation_graph(all_summaries: list[Any]) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+def _build_relation_graph(
+    all_summaries: list[Any],
+) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     """Build per-element undirected model-relation neighbor sets and ``source -> derived`` map."""
     neighbors: dict[str, set[str]] = {}
     derived_children: dict[str, list[str]] = {}
@@ -3237,15 +3261,15 @@ def _prepare_related_sources(
 
     for cand in sources:
         cand_attrs = cand.attributes or {}
-        cand_triage = (
-            cand_attrs.get("incoming_triage")
-            if isinstance(cand_attrs.get("incoming_triage"), dict)
-            else {}
-        )
+        raw_cand_triage = cand_attrs.get("incoming_triage")
+        cand_triage = raw_cand_triage if isinstance(raw_cand_triage, dict) else {}
         cand_state = str(
             cand_triage.get("state") or _signal_meta_str(cand, "incoming_state") or ""
         ).strip()
-        if cand_state in ("declined", "merged") or cand.status == ElementStatus.DEPRECATED:
+        if (
+            cand_state in ("declined", "merged")
+            or cand.status == ElementStatus.DEPRECATED
+        ):
             continue
 
         idx = len(entries)
@@ -3293,7 +3317,11 @@ def _score_related_sources(
     prepared: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank candidate sources related to ``signal`` using model relations first, then text."""
-    prep = prepared if prepared is not None else _prepare_related_sources(sources, neighbors)
+    prep = (
+        prepared
+        if prepared is not None
+        else _prepare_related_sources(sources, neighbors)
+    )
     entries = prep["entries"]
     by_id = prep["by_id"]
     by_neighbor = prep["by_neighbor"]
@@ -3418,16 +3446,35 @@ def inbox_incoming_stream(project_path: str | Path) -> dict[str, Any]:
     from src.storage.filesystem import shared_storage
 
     storage = shared_storage(pp)
-    storage.refresh_if_changed()
     cache_key = str(pp.resolve())
-    rev = storage.current_revision() if hasattr(storage, "current_revision") else ""
+    all_summaries = storage.list_all()
+    rev = str(
+        hash(
+            tuple(
+                (
+                    s.id,
+                    str(s.status),
+                    s.title,
+                    tuple(s.tags or ()),
+                    tuple(s.derived_from or ()),
+                    tuple(
+                        (k, tuple(e.target for e in v))
+                        for k, v in sorted((s.relationships or {}).items())
+                    ),
+                    json.dumps(s.attributes or {}, sort_keys=True, default=str)
+                    if s.aspect == "sources"
+                    else "",
+                )
+                for s in all_summaries
+            )
+        )
+    )
     if rev:
         with _INCOMING_STREAM_LOCK:
             cached = _INCOMING_STREAM_CACHE.get(cache_key)
             if cached is not None and cached[0] == rev:
                 return copy.deepcopy(cached[1])
 
-    all_summaries = storage.list_all()
     sources = [s for s in all_summaries if s.aspect == "sources"]
     if not sources:
         result = {"incoming": [], "incoming_count": 0}
@@ -3444,11 +3491,15 @@ def inbox_incoming_stream(project_path: str | Path) -> dict[str, Any]:
     for summary in sources:
         if not _is_incoming_queue_source(summary):
             continue
-        changed_elements = _source_changed_elements(summary, derived_children, source_ids)
+        changed_elements = _source_changed_elements(
+            summary, derived_children, source_ids
+        )
         state, merged_into, decline_reason = _derive_incoming_state(
             summary, changed_elements
         )
-        short_text = (_signal_meta_str(summary, "short_text") or summary.title or "").strip()
+        short_text = (
+            _signal_meta_str(summary, "short_text") or summary.title or ""
+        ).strip()
         if "\n" in short_text:
             short_text = short_text.splitlines()[0].strip()
         if len(short_text) > 240:
@@ -3600,10 +3651,9 @@ def triage_incoming_signal(
         storage.write_element(element, actor="owner")
 
         target_attrs = dict(target.attributes or {})
+        raw_target_triage = target_attrs.get("incoming_triage")
         target_triage = (
-            dict(target_attrs.get("incoming_triage"))
-            if isinstance(target_attrs.get("incoming_triage"), dict)
-            else {}
+            dict(raw_target_triage) if isinstance(raw_target_triage, dict) else {}
         )
         merged_list = list(target_triage.get("merged_signals") or [])
         if signal_id not in merged_list:
@@ -3924,6 +3974,10 @@ def inbox_schema() -> dict[str, Any]:
                 "include_handled": {
                     "type": "boolean",
                     "description": "Also return handled questions (handled: true); default false.",
+                },
+                "include_team": {
+                    "type": "boolean",
+                    "description": "Also return team-audience questions (audience: 'team'); default false.",
                 },
             },
             "required": ["project_path"],

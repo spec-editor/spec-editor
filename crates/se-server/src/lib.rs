@@ -5,11 +5,12 @@
 //! @implements COM-3071
 //! @implements COM-3116
 //! @implements COM-3117
+//! @implements COM-3160
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -274,11 +275,15 @@ fn collect_model_nodes(index: &ModelIndex) -> Vec<(String, Option<String>)> {
     nodes
 }
 
-/// Publish `runtime/tracestorage/receiver.json` (mode 0600 on Unix) so Python workers
-/// route journal and operation-event writes to this `se-server` process.
+/// Publish `<runtime>/tracestorage/receiver.json` (mode 0600 on Unix) so Python workers
+/// and external language SDKs route journal and operation-event writes to this `se-server`
+/// process.
 ///
 /// @implements COM-3117
 /// @implements COM-3117.unify_trace_event_store
+/// @implements COM-3155
+/// @implements COM-3155.resolve_native_runtime_dir
+/// @implements COM-3160
 fn publish_receiver_descriptor(
     root: &Path,
     endpoint: Option<&ReceiverEndpoint>,
@@ -286,11 +291,12 @@ fn publish_receiver_descriptor(
     mode: &str,
     generation: &str,
 ) -> Result<()> {
-    let dir = root.join("runtime").join("tracestorage");
+    let dir = tracestorage::storage::resolve_native_runtime_dir(root).join("tracestorage");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("receiver.json");
     let mut payload = json!({
         "version": 1,
+        "schema_version": tracestorage::receiver_transport::TRACE_INGEST_SCHEMA_VERSION,
         "project": root.to_string_lossy(),
         "pid": std::process::id(),
         "state": state,
@@ -301,6 +307,9 @@ fn publish_receiver_descriptor(
     if let Some(ep) = endpoint {
         payload["address"] = json!(ep.address);
         payload["token"] = json!(ep.token);
+        if let Some(ref ingest_url) = ep.ingest_url {
+            payload["ingest_url"] = json!(ingest_url);
+        }
     }
     let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let mut nonce = [0u8; 8];
@@ -401,13 +410,21 @@ impl ProjectState {
     /// Incrementally refresh `ModelIndex` when at least 1 second has elapsed since
     /// the last refresh so external markdown edits stay visible to read tools.
     pub fn ensure_fresh_index(&self) {
-        if let Ok(mut last) = self.last_index_refresh.lock()
-            && last.elapsed() >= Duration::from_secs(1)
-        {
-            if let Ok(mut guard) = self.index.write() {
-                let _ = guard.refresh();
+        let should_refresh = match self.last_index_refresh.lock() {
+            Ok(mut last) => {
+                if last.elapsed() >= Duration::from_secs(1) {
+                    *last = Instant::now();
+                    true
+                } else {
+                    false
+                }
             }
-            *last = Instant::now();
+            Err(_) => false,
+        };
+        if should_refresh
+            && let Ok(mut guard) = self.index.write()
+        {
+            let _ = guard.refresh();
         }
     }
 
@@ -484,6 +501,44 @@ impl ProjectState {
     /// @implements COM-3117.unify_trace_event_store
     pub fn append_operations(&self, request_id: &str, events: Vec<Value>) -> Result<Vec<Value>> {
         self.journal_writer.append_operations(request_id, events)
+    }
+
+    /// Return active (non-expired) per-element runtime trace level overrides from
+    /// `observation_config` for thin language SDKs.
+    ///
+    /// @implements COM-3193
+    pub fn trace_settings(&self, element: Option<&str>, host: Option<&str>) -> Result<Value> {
+        let store = tracestorage::storage::Store::open_fifo(&self.root)?;
+        store.trace_settings(element, host, Utc::now().timestamp_millis())
+    }
+
+    /// Return the current loopback receiver authentication token for this project.
+    ///
+    /// @implements COM-3160
+    pub fn receiver_token(&self) -> Option<String> {
+        self.receiver
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|srv| srv.endpoint.token.clone()))
+    }
+
+    /// Record the HTTP trace ingest URL on the receiver endpoint and republish
+    /// `<runtime>/tracestorage/receiver.json` so language SDKs can discover it.
+    ///
+    /// @implements COM-3160
+    pub fn publish_http_ingest_url(&self, ingest_url: &str) -> Result<()> {
+        let mut guard = self.receiver.lock().map_err(|e| e.to_string())?;
+        if let Some(srv) = guard.as_mut() {
+            srv.endpoint.ingest_url = Some(ingest_url.to_owned());
+            publish_receiver_descriptor(
+                &self.root,
+                Some(&srv.endpoint),
+                "ready",
+                "receiver",
+                &self.receiver_generation,
+            )?;
+        }
+        Ok(())
     }
 
     /// Return pre-serialized `StorageCallResponse::ok(summaries)` for `list_all`,
@@ -664,9 +719,13 @@ fn global_server_state() -> &'static Arc<ServerState> {
     })
 }
 
-/// Read or create `runtime/storage-call.token` (mode 0600 on Unix), matching `src/storage/remote.py:ensure_token`.
+/// Read or create `<runtime>/storage-call.token` (mode 0600 on Unix), matching `src/storage/remote.py:ensure_token`.
+///
+/// @implements COM-3155
+/// @implements COM-3155.resolve_native_runtime_dir
 pub fn ensure_token(project_path: &Path) -> Result<String> {
-    let path = project_path.join("runtime").join("storage-call.token");
+    let path = tracestorage::storage::resolve_native_runtime_dir(project_path)
+        .join("storage-call.token");
     if let Ok(raw) = fs::read_to_string(&path) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
@@ -690,9 +749,12 @@ pub fn ensure_token(project_path: &Path) -> Result<String> {
     Ok(token)
 }
 
-/// Write `runtime/mcp-http.json` so `src/storage/remote.py:server_port` discovers this server.
+/// Write `<runtime>/mcp-http.json` so `src/storage/remote.py:server_port` discovers this server.
+///
+/// @implements COM-3155
+/// @implements COM-3155.resolve_native_runtime_dir
 pub fn write_mcp_http_record(project_path: &Path, port: u16) -> Result<()> {
-    let runtime_dir = project_path.join("runtime");
+    let runtime_dir = tracestorage::storage::resolve_native_runtime_dir(project_path);
     fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
     let path = runtime_dir.join("mcp-http.json");
     let body = serde_json::to_string(&json!({
@@ -900,6 +962,29 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
             .unwrap_or(0) as usize
     };
 
+    if matches!(
+        req.op.as_str(),
+        "allocate_id"
+            | "list_all"
+            | "list_aspect"
+            | "list_by_type"
+            | "search"
+            | "find_related"
+            | "subtree_ids"
+            | "get_summaries"
+            | "get_element_path"
+            | "get_element_paths"
+            | "element_location"
+            | "count_all"
+            | "count_aspect"
+            | "exists"
+            | "current_revision"
+            | "model_revision"
+            | "duplicate_ids"
+    ) {
+        state.ensure_fresh_index();
+    }
+
     match req.op.as_str() {
         "read_element" => {
             let Some(element_id) = get_str("element_id") else {
@@ -914,17 +999,54 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                     Some(element_id),
                 );
             }
-            let guard = match state.index.read() {
-                Ok(g) => g,
-                Err(e) => return StorageCallResponse::remote_error(e.to_string()),
+            let stale_or_missing = {
+                let guard = match state.index.read() {
+                    Ok(g) => g,
+                    Err(e) => return StorageCallResponse::remote_error(e.to_string()),
+                };
+                match guard.get(element_id) {
+                    Some(record) => match guard.record_is_stale(element_id) {
+                        None => {
+                            return match record_to_element_json(record) {
+                                Ok(val) => StorageCallResponse::ok(val),
+                                Err(e) => StorageCallResponse::remote_error(e),
+                            };
+                        }
+                        Some(path) => Some(path),
+                    },
+                    None => None,
+                }
             };
-            let Some(record) = guard.get(element_id) else {
-                return StorageCallResponse::key_error(format!("Element '{element_id}' not found"));
+            let mut refreshed = false;
+            let response = {
+                let mut index = match state.index.write() {
+                    Ok(g) => g,
+                    Err(e) => return StorageCallResponse::remote_error(e.to_string()),
+                };
+                if let Some(path) = stale_or_missing {
+                    let _ = index.apply(&[path]);
+                    if index.get(element_id).is_none() {
+                        let _ = index.refresh();
+                        refreshed = true;
+                    }
+                } else {
+                    let _ = index.refresh();
+                    refreshed = true;
+                }
+                match index.get(element_id) {
+                    Some(record) => match record_to_element_json(record) {
+                        Ok(val) => StorageCallResponse::ok(val),
+                        Err(e) => StorageCallResponse::remote_error(e),
+                    },
+                    None => StorageCallResponse::key_error(format!(
+                        "Element '{element_id}' not found"
+                    )),
+                }
             };
-            match record_to_element_json(record) {
-                Ok(val) => StorageCallResponse::ok(val),
-                Err(e) => StorageCallResponse::remote_error(e),
+            if refreshed && let Ok(mut last) = state.last_index_refresh.lock() {
+                *last = Instant::now();
             }
+            response
         }
         "write_element" => {
             let Some(element_val) = args.and_then(|m| m.get("element")) else {
@@ -1677,6 +1799,7 @@ fn native_capabilities_json(server: &ServerState) -> Value {
         },
         "plugins": [],
         "project": project,
+        "trace_ingest": tracestorage::receiver_transport::trace_ingest_contract(),
     })
 }
 
@@ -3637,7 +3760,7 @@ async fn cors_middleware(req: Request, next: axum::middleware::Next) -> Response
                 (
                     ACCESS_CONTROL_ALLOW_HEADERS,
                     HeaderValue::from_static(
-                        "Content-Type, Authorization, Accept, X-Project-Key, X-Project-Path, X-Agent-Role, X-Run-Id, X-Task-Id, X-Code-Dir, X-Client-Kind, X-Client-Screen, X-Connection-Id",
+                        "Content-Type, Authorization, Accept, X-Project-Key, X-Project-Path, X-Agent-Role, X-Run-Id, X-Task-Id, X-Code-Dir, X-Client-Kind, X-Client-Screen, X-Connection-Id, X-Request-Id, X-Receiver-Token, X-Trace-Schema-Version",
                     ),
                 ),
                 (
@@ -3657,11 +3780,379 @@ async fn cors_middleware(req: Request, next: axum::middleware::Next) -> Response
     resp
 }
 
+fn extract_bearer_or_header_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        let trimmed = auth.trim();
+        if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            let tok = trimmed[7..].trim();
+            if !tok.is_empty() {
+                return Some(tok.to_owned());
+            }
+        }
+    }
+    headers
+        .get("x-receiver-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn ingest_error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({
+            "status": "error",
+            "error": message.into(),
+        })),
+    )
+        .into_response()
+}
+
+/// Core implementation of the language-agnostic HTTP runtime trace ingest endpoint.
+///
+/// Accepts JSON envelope (`{"events": [...]}` or `{"operations": [...]}`), single JSON
+/// event object, JSON array of events, or NDJSON, authenticates against the project's
+/// receiver or storage token, and persists canonical operation events idempotently into
+/// `<runtime>/tracestorage/events.sqlite`.
+///
+/// @implements COM-3160
+/// @implements COM-3160.ingest_runtime_traces
+async fn ingest_runtime_traces_with_headers(
+    state: Arc<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if body.len() > tracestorage::receiver_transport::MAX_FRAME {
+        return ingest_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "trace ingest payload exceeds 8MiB",
+        );
+    }
+
+    let batch = match tracestorage::receiver_transport::parse_trace_ingest_payload(&body) {
+        Ok(b) => b,
+        Err(e) => return ingest_error_response(StatusCode::BAD_REQUEST, e),
+    };
+
+    if let Some(raw_header_ver) = headers
+        .get("x-trace-schema-version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let parsed_val: Value = match raw_header_ver.parse::<u64>() {
+            Ok(n) => Value::from(n),
+            Err(_) => Value::String(raw_header_ver.to_owned()),
+        };
+        match tracestorage::receiver_transport::validate_trace_ingest_schema_version(Some(
+            &parsed_val,
+        )) {
+            Ok(header_ver) if header_ver != batch.schema_version => {
+                return ingest_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "trace ingest schema_version mismatch: header {header_ver} != payload {}",
+                        batch.schema_version
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => return ingest_error_response(StatusCode::BAD_REQUEST, e),
+        }
+    }
+
+    if batch.events.is_empty()
+        || batch.events.len() > tracestorage::receiver_transport::MAX_BATCH_EVENTS
+    {
+        return ingest_error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "operation request needs a stable ID and 1..{} events",
+                tracestorage::receiver_transport::MAX_BATCH_EVENTS
+            ),
+        );
+    }
+
+    let header_project = headers
+        .get("x-project-path")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let project_path = header_project
+        .or_else(|| batch.project_path.as_deref().map(PathBuf::from))
+        .or_else(|| state.default_project_path());
+    let Some(project_path) = project_path else {
+        return ingest_error_response(
+            StatusCode::BAD_REQUEST,
+            "project_path is required when server has no default project",
+        );
+    };
+
+    let provided_token = extract_bearer_or_header_token(&headers).or(batch.token);
+    let Some(provided_token) = provided_token else {
+        return ingest_error_response(
+            StatusCode::UNAUTHORIZED,
+            "trace ingest authentication refused",
+        );
+    };
+
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(batch.request_id)
+        .unwrap_or_else(|| {
+            let mut nonce = [0u8; 16];
+            let _ = getrandom::fill(&mut nonce);
+            hex_encode(&nonce)
+        });
+    if request_id.is_empty() || request_id.len() > 128 {
+        return ingest_error_response(
+            StatusCode::BAD_REQUEST,
+            "request_id must be 1..=128 UTF-8 bytes",
+        );
+    }
+
+    let server_for_blocking = state.clone();
+    let req_id_for_blocking = request_id.clone();
+    let events = batch.events;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let project = server_for_blocking
+            .project(&project_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let receiver_ok = project
+            .receiver_token()
+            .is_some_and(|tok| constant_time_eq(&provided_token, &tok));
+        let storage_ok = ensure_token(&project.root)
+            .map(|tok| constant_time_eq(&provided_token, &tok))
+            .unwrap_or(false)
+            || constant_time_eq(&provided_token, &project.token);
+        if !receiver_ok && !storage_ok {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "trace ingest authentication refused".to_owned(),
+            ));
+        }
+        project
+            .append_operations(&req_id_for_blocking, events)
+            .map_err(|e| {
+                let status = if e.contains("different operation events") {
+                    StatusCode::CONFLICT
+                } else if e.contains("operation ")
+                    || e.contains("op event ")
+                    || e.contains("event kind")
+                    || e.contains("kind ")
+                    || e.contains("known model leaf")
+                    || e.contains("1..256")
+                {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                (status, e)
+            })
+    })
+    .await
+    .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())));
+
+    match outcome {
+        Ok(persisted) => {
+            state.invalidate_read_proxy_cache().await;
+            let accepted = persisted.len();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "schema_version": batch.schema_version,
+                    "request_id": request_id,
+                    "accepted": accepted,
+                    "events": persisted,
+                })),
+            )
+                .into_response()
+        }
+        Err((status, message)) => ingest_error_response(status, message),
+    }
+}
+
+/// Serve the machine-readable versioned local trace-ingest contract descriptor.
+///
+/// @implements COM-3160
+async fn trace_ingest_contract_handler() -> Response {
+    Json(tracestorage::receiver_transport::trace_ingest_contract()).into_response()
+}
+
+/// Language-agnostic HTTP runtime trace ingest handler (`POST /api/traces/ingest` and
+/// `POST /api/traces`).
+///
+/// @implements COM-3160
+/// @implements COM-3160.ingest_runtime_traces
+pub async fn ingest_runtime_traces(
+    State(state): State<Arc<ServerState>>,
+    body: Bytes,
+) -> Response {
+    ingest_runtime_traces_with_headers(state, HeaderMap::new(), body).await
+}
+
+async fn ingest_runtime_traces_route(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    ingest_runtime_traces_with_headers(state, headers, body).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TraceLevelsQuery {
+    element: Option<String>,
+    host: Option<String>,
+    project: Option<String>,
+    project_path: Option<String>,
+}
+
+fn trace_level_rank(level: &str) -> u8 {
+    match level {
+        "error" => 0,
+        "warn" => 1,
+        "info" => 2,
+        "debug" => 3,
+        "trace" => 4,
+        _ => 0,
+    }
+}
+
+/// Serve active per-element runtime trace level overrides from `observation_config`
+/// so thin language SDKs can sync live `set_trace` levels without direct database access.
+///
+/// @implements COM-3193
+async fn serve_sdk_trace_levels(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<TraceLevelsQuery>,
+) -> Response {
+    let header_project = headers
+        .get("x-project-path")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let query_project = query
+        .project_path
+        .as_deref()
+        .or(query.project.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let Some(project_path) = header_project
+        .or(query_project)
+        .or_else(|| state.default_project_path())
+    else {
+        return ingest_error_response(
+            StatusCode::BAD_REQUEST,
+            "project_path is required when server has no default project",
+        );
+    };
+
+    let Some(provided_token) = extract_bearer_or_header_token(&headers) else {
+        return ingest_error_response(
+            StatusCode::UNAUTHORIZED,
+            "trace levels authentication refused",
+        );
+    };
+
+    let element = query
+        .element
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let host = query
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        let project = state
+            .project(&project_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let receiver_ok = project
+            .receiver_token()
+            .is_some_and(|tok| constant_time_eq(&provided_token, &tok));
+        let storage_ok = ensure_token(&project.root)
+            .map(|tok| constant_time_eq(&provided_token, &tok))
+            .unwrap_or(false)
+            || constant_time_eq(&provided_token, &project.token);
+        if !receiver_ok && !storage_ok {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "trace levels authentication refused".to_owned(),
+            ));
+        }
+        project
+            .trace_settings(element.as_deref(), host.as_deref())
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
+    })
+    .await
+    .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())));
+
+    match outcome {
+        Ok(overrides_val) => {
+            let mut levels = Map::new();
+            if let Some(items) = overrides_val.as_array() {
+                for item in items {
+                    let Some(el) = item.get("element").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(lvl) = item.get("level").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let replace = levels
+                        .get(el)
+                        .and_then(Value::as_str)
+                        .is_none_or(|prev| trace_level_rank(lvl) > trace_level_rank(prev));
+                    if replace {
+                        levels.insert(el.to_owned(), Value::String(lvl.to_owned()));
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "levels": levels,
+                    "overrides": overrides_val,
+                })),
+            )
+                .into_response()
+        }
+        Err((status, message)) => ingest_error_response(status, message),
+    }
+}
+
 pub fn build_router(state: Arc<ServerState>) -> Router {
     Router::new()
         .route("/mcp", post(mcp_handler).get(proxy_fallback_handler))
         .route("/health", get(health_handler))
         .route("/capabilities", get(capabilities_handler))
+        .route(
+            tracestorage::receiver_transport::HTTP_INGEST_CONTRACT_PATH,
+            get(trace_ingest_contract_handler),
+        )
+        .route(
+            tracestorage::receiver_transport::HTTP_INGEST_PATH,
+            get(trace_ingest_contract_handler).post(ingest_runtime_traces_route),
+        )
+        .route(
+            tracestorage::receiver_transport::HTTP_INGEST_SHORT_PATH,
+            post(ingest_runtime_traces_route),
+        )
+        .route("/api/traces/levels", get(serve_sdk_trace_levels))
         .fallback(proxy_fallback_handler)
         .layer(axum::middleware::from_fn(cors_middleware))
         .with_state(state)
@@ -3681,7 +4172,14 @@ pub async fn serve_mcp_http_with_state(addr: SocketAddr, state: Arc<ServerState>
         .map_err(|e| format!("bind {addr}: {e}"))?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
     if let Some(default_project) = state.default_project_path() {
-        let _ = state.project(&default_project);
+        if let Ok(project) = state.project(&default_project) {
+            let ingest_url = format!(
+                "http://127.0.0.1:{}{}",
+                local_addr.port(),
+                tracestorage::receiver_transport::HTTP_INGEST_PATH
+            );
+            let _ = project.publish_http_ingest_url(&ingest_url);
+        }
         let _ = write_mcp_http_record(&default_project, local_addr.port());
     }
     let app = build_router(state);
@@ -4986,6 +5484,84 @@ mod tests {
 
         se_task.abort();
         up_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn storage_call_read_element_sees_immediate_external_edit_and_new_file() {
+        let root = std::env::temp_dir().join(format!(
+            "se-server-storage-fresh-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("aspects/modules")).unwrap();
+        fs::write(root.join("project.yaml"), "key: se_fresh_test\n").unwrap();
+        fs::write(
+            root.join("methodology.yaml"),
+            "name: test\nversion: \"1.0\"\naspects: []\n",
+        )
+        .unwrap();
+        let mod_path = root.join("aspects/modules/COM-100.md");
+        fs::write(
+            &mod_path,
+            "---\naspect: modules\nelement_type: component\nid: COM-100\nstatus: reviewed\ntitle: Initial\n---\nBody",
+        )
+        .unwrap();
+
+        let state = ServerState::new(Some(root.clone()));
+        let project = state.project(&root).unwrap();
+        let token = project.token.clone();
+
+        // Confirm initial cached read sees reviewed (sets last_index_refresh to now, < 1s).
+        let resp1 = execute_storage_call(
+            &project,
+            &StorageCallRequest {
+                project_path: root.clone(),
+                op: "read_element".into(),
+                args: json!({"element_id": "COM-100"}),
+                token: token.clone(),
+            },
+        );
+        assert_eq!(resp1.status, "ok");
+        assert_eq!(resp1.value.as_ref().unwrap()["status"], "reviewed");
+
+        // External write updates status to tested without waiting 1s.
+        fs::write(
+            &mod_path,
+            "---\naspect: modules\nelement_type: component\nid: COM-100\nstatus: tested\ntitle: Initial\n---\nBody updated",
+        )
+        .unwrap();
+        let resp2 = execute_storage_call(
+            &project,
+            &StorageCallRequest {
+                project_path: root.clone(),
+                op: "read_element".into(),
+                args: json!({"element_id": "COM-100"}),
+                token: token.clone(),
+            },
+        );
+        assert_eq!(resp2.status, "ok");
+        assert_eq!(resp2.value.as_ref().unwrap()["status"], "tested");
+
+        // External write creates a brand-new element without waiting 1s.
+        let new_path = root.join("aspects/modules/COM-101.md");
+        fs::write(
+            &new_path,
+            "---\naspect: modules\nelement_type: component\nid: COM-101\nstatus: draft\ntitle: Created\n---\nNew body",
+        )
+        .unwrap();
+        let resp3 = execute_storage_call(
+            &project,
+            &StorageCallRequest {
+                project_path: root.clone(),
+                op: "read_element".into(),
+                args: json!({"element_id": "COM-101"}),
+                token,
+            },
+        );
+        assert_eq!(resp3.status, "ok");
+        assert_eq!(resp3.value.as_ref().unwrap()["status"], "draft");
+
         let _ = fs::remove_dir_all(&root);
     }
 }

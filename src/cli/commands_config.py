@@ -239,14 +239,14 @@ def config_group(ctx: click.Context, path: str, dry_run: bool, yes: bool) -> Non
         configure_modules_interactive(ctx.obj["path"], yes=yes, dry_run=dry_run)
 
 
-@config_group.command(name="modules")
+@config_group.command(name="modules", hidden=True)
 @_VERB_PATH
 @dry_run_option
 @yes_option
 @json_output_option
 @click.pass_context
 def modules_step(ctx, path: str | None, dry_run: bool, yes: bool) -> None:
-    """Choose an implementation per extension point (writes modules:)."""
+    """Choose an implementation per extension point (use ``spec-editor plugins set``)."""
     configure_modules_interactive(_verb_path(ctx, path), yes=yes, dry_run=dry_run)
 
 

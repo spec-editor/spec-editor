@@ -1524,25 +1524,38 @@ def runtime_trace(project_path: str | Path, *, trace_id: str) -> dict[str, Any]:
     if not trace_id:
         return {"error": "trace_id is required"}
 
-    try:
-        events, _ = _fetch(project_path, ["run_id = ?"], [trace_id], limit=_MAX_LIMIT)
-    except StoreUnavailableError:
-        return {"error": "store unavailable", "trace_id": trace_id}
+    from src.journal.store import is_unified_store, query_unified_op_events
+
+    if is_unified_store(project_path):
+        try:
+            res = query_unified_op_events(
+                project_path, run_id=trace_id, limit=_MAX_LIMIT
+            )
+        except Exception:
+            return {"error": "store unavailable", "trace_id": trace_id}
+        events = list(res.get("events") or [])
+    else:
+        try:
+            events, _ = _fetch(
+                project_path, ["run_id = ?"], [trace_id], limit=_MAX_LIMIT
+            )
+        except StoreUnavailableError:
+            return {"error": "store unavailable", "trace_id": trace_id}
 
     if not events:
         return {"error": "run not found", "trace_id": trace_id}
 
     operations = []
     for event in events:
-        payload = event["payload"] if isinstance(event["payload"], dict) else {}
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         inputs = payload.get("inputs")
         outputs = payload.get("outputs")
         operations.append(
             {
-                "element_id": event["element_id"],
-                "operation": event["operation"],
-                "ts": event["ts"],
-                "outcome": event["outcome"],
+                "element_id": event.get("element_id") or event.get("element"),
+                "operation": event.get("operation"),
+                "ts": event.get("ts"),
+                "outcome": event.get("outcome"),
                 "inputs": inputs,
                 "outputs": outputs,
                 "data_missing": inputs is None and outputs is None,

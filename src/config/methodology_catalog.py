@@ -15,9 +15,9 @@ guess why a methodology was suggested.
 
 from __future__ import annotations
 
-from collections.abc import Collection
 import os
 import re
+from collections.abc import Collection
 
 from pydantic import BaseModel, Field
 
@@ -237,7 +237,9 @@ def list_industry_methodologies(
 
     modules: list[IndustryMethodologyModule] = []
     for mod_id in sorted(grouped):
-        versions = sorted(grouped[mod_id], key=lambda e: (e.language != "en", e.language))
+        versions = sorted(
+            grouped[mod_id], key=lambda e: (e.language != "en", e.language)
+        )
         primary = versions[0]
         languages = list(dict.fromkeys(v.language for v in versions))
         modules.append(

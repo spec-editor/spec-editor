@@ -305,9 +305,7 @@ The system MUST rotate refresh tokens on every refresh and revoke reused tokens.
     assert "## ADDED Requirements" in src.content
     assert "## MODIFIED Requirements" in src.content
     assert token_refresh_id in src.content
-    affects_targets = [
-        entry.target for entry in src.relationships.get("affects", [])
-    ]
+    affects_targets = [entry.target for entry in src.relationships.get("affects", [])]
     assert token_refresh_id in affects_targets
 
     # Repeat unchanged -> left alone

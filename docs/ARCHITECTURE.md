@@ -464,3 +464,21 @@ To reverse before resuming writes, run
 source. An interrupted migration leaves this snapshot for explicit rollback
 before retry. Rollback restores the pre-migration state, so perform it before
 new writes. Preview either command with `--dry-run`.
+
+---
+
+### Modular Capability Boundaries & Topology Presets (Post-v2.1.0 Roadmap)
+
+Spec Editor separates the **open core** from installable execution, governance,
+and domain-knowledge packages through four orthogonal mechanisms (no codebase
+fork required):
+
+1. **Pre-import Plugin Profiles (`data/profiles/*.yaml`) & Capability Points (`src/modules.py`):**
+   - `modules.execution`: lightweight single-task local execution (`solo`, file-backed queue, zero background daemons) vs. autonomous multi-role execution plugins.
+   - `modules.widget_bridge`: local/webhook capture via `@spec-editor/sdk-web` and `@implements` / `data-spec-id` bindings vs. store-and-forward inbox relays and interactive clarification dialogs.
+   - `modules.governance`: basic owner approval vs. full declarative `org_governance` YAML DSL enforcement (Team Topologies circles, roles, posts, DACI authority caps, guardrails, and signed receipts).
+   - `modules.placement`: local execution vs. distributed multi-host runners.
+   - `modules.skills_memory`: static `SKILL.md` prompts vs. KPI-guarded adaptive skills and governed cross-project memory.
+2. **Declarative Topology Presets (`org_governance`):** The same core abstractions scale from a single-user local loop (riding the user's flat-rate CLI subscription with zero server token cost) to multi-circle autonomous teams and federated organizations via declarative YAML presets.
+3. **Installable Spec-Packs (`pack.yaml`):** Domain methodologies (beyond `_kernel.yaml` and a lean default methodology), `RequirementsModule` subgraphs (`src/mcp/module_library_catalog.py`), domain `SKILL.md` bundles, and gate policies ship as composable packs rather than hard-coded core files.
+4. **Bounded KPI-Driven Meta-Control (Post-v2.2.0):** Self-improvement operates strictly as a closed, auditable control loop triggered by measured `kpi/deviation` events — emitting only whitelisted parameter/skill experiments (verified by independent checks, KPI guards, and automatic rollback) or human-gated `SRC-*` proposals, never unconstrained self-mutation.

@@ -2,10 +2,11 @@
 
 import json
 import re
+from datetime import date, datetime
 from enum import Enum
 from typing import Any, Protocol
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.storage.content_store import ContentStore
 from src.tracing import implements
@@ -272,6 +273,13 @@ class ElementFilePathExistsError(Exception):
         )
 
 
+def coerce_iso_timestamp(value: Any) -> Any:
+    """Coerce YAML-parsed datetime/date values into ISO-8601 strings."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
 @implements("ENT-002", "FIE-027", "FIE-013", "FIE-012")
 class RelationshipEntry(BaseModel):
     """Element relationship record: role + target element ID."""
@@ -337,6 +345,11 @@ class RelationshipEntry(BaseModel):
         default=None,
         description="Plan or version that resolved the violates link (COM-1808)",
     )
+
+    @field_validator("linked_at", "confirmed_at", "resolved_at", mode="before")
+    @classmethod
+    def _coerce_timestamps(cls, value: Any) -> Any:
+        return coerce_iso_timestamp(value)
 
 
 @implements("COM-2902", "COM-2967")

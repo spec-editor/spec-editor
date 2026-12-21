@@ -1,0 +1,470 @@
+{
+  "schema_version": 1,
+  "supported_schema_versions": [1],
+  "component": "COM-3160",
+  "element_id": "MOD-001",
+  "endpoints": {
+    "canonical": "/api/traces/ingest",
+    "short": "/api/traces",
+    "contract": "/api/traces/contract"
+  },
+  "storage_target": "tracestorage/events.sqlite",
+  "limits": {
+    "max_frame_bytes": 8388608,
+    "max_batch_events": 256,
+    "max_request_id_bytes": 128
+  },
+  "canonical_event_fields": {
+    "required": ["ts", "element_id", "operation", "event"],
+    "optional": [
+      "level",
+      "message",
+      "run_id",
+      "span_id",
+      "parent_span_id",
+      "duration_ms",
+      "outcome",
+      "host",
+      "source",
+      "payload"
+    ]
+  },
+  "cases": [
+    {
+      "id": "json_events_envelope",
+      "description": "JSON envelope with events array and Bearer receiver token on /api/traces/ingest",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-json-events-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:00:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "ts_checkout",
+            "event": "op/finished",
+            "level": "info",
+            "message": "checkout completed",
+            "run_id": "run-conf-1",
+            "span_id": "span-root-1",
+            "duration_ms": 12.5,
+            "outcome": "ok",
+            "host": "sdk-ts-host",
+            "source": "sdk-ts",
+            "payload": {
+              "items": 3,
+              "lang": "typescript"
+            }
+          },
+          {
+            "ts": "2026-12-20T10:00:00.015Z",
+            "element_id": "MOD-001",
+            "operation": "ts_charge",
+            "event": "op/finished",
+            "level": "info",
+            "run_id": "run-conf-1",
+            "span_id": "span-child-1",
+            "parent_span_id": "span-root-1",
+            "duration_ms": 4.2,
+            "outcome": "ok",
+            "host": "sdk-ts-host",
+            "source": "sdk-ts",
+            "payload": {
+              "currency": "USD"
+            }
+          }
+        ]
+      },
+      "expected_status": 200,
+      "expected_accepted": 2,
+      "expected_operations": ["ts_checkout", "ts_charge"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "json_events_envelope_retry",
+      "description": "Idempotent replay of conf-json-events-1 returns the exact same event sequences",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "idempotent_of": "json_events_envelope",
+      "body": {
+        "request_id": "conf-json-events-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:00:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "ts_checkout",
+            "event": "op/finished",
+            "level": "info",
+            "message": "checkout completed",
+            "run_id": "run-conf-1",
+            "span_id": "span-root-1",
+            "duration_ms": 12.5,
+            "outcome": "ok",
+            "host": "sdk-ts-host",
+            "source": "sdk-ts",
+            "payload": {
+              "items": 3,
+              "lang": "typescript"
+            }
+          },
+          {
+            "ts": "2026-12-20T10:00:00.015Z",
+            "element_id": "MOD-001",
+            "operation": "ts_charge",
+            "event": "op/finished",
+            "level": "info",
+            "run_id": "run-conf-1",
+            "span_id": "span-child-1",
+            "parent_span_id": "span-root-1",
+            "duration_ms": 4.2,
+            "outcome": "ok",
+            "host": "sdk-ts-host",
+            "source": "sdk-ts",
+            "payload": {
+              "currency": "USD"
+            }
+          }
+        ]
+      },
+      "expected_status": 200,
+      "expected_accepted": 2,
+      "expected_operations": ["ts_checkout", "ts_charge"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "json_events_envelope_conflict",
+      "description": "Reusing an existing request_id with different event payload is rejected with 409 Conflict",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-json-events-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:00:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "ts_checkout_mutated",
+            "event": "op/finished",
+            "level": "info",
+            "outcome": "ok",
+            "payload": {
+              "mutated": true
+            }
+          }
+        ]
+      },
+      "expected_status": 409,
+      "parser_expect_ok": true,
+      "store_expect_ok": false
+    },
+    {
+      "id": "json_operations_envelope_short_path",
+      "description": "JSON envelope with operations array and body token on short /api/traces path",
+      "path": "/api/traces",
+      "auth": "body_token",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-ops-1",
+        "operations": [
+          {
+            "ts": "2026-12-20T10:01:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "rust_dispatch",
+            "event": "op/finished",
+            "level": "info",
+            "run_id": "run-conf-2",
+            "outcome": "ok",
+            "host": "sdk-rust-host",
+            "source": "se-trace-sdk",
+            "payload": {
+              "lang": "rust"
+            }
+          }
+        ]
+      },
+      "expected_status": 200,
+      "expected_accepted": 1,
+      "expected_operations": ["rust_dispatch"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "json_single_event_storage_token",
+      "description": "Single canonical JSON event object authenticated with Bearer storage token",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_storage",
+      "content_type": "application/json",
+      "request_id_header": "conf-single-1",
+      "body": {
+        "ts": "2026-12-20T10:02:00.000Z",
+        "element_id": "MOD-001",
+        "operation": "single_emit",
+        "event": "op/finished",
+        "level": "info",
+        "run_id": "run-conf-3",
+        "outcome": "ok",
+        "host": "single-host",
+        "payload": {
+          "single": true
+        }
+      },
+      "expected_status": 200,
+      "expected_accepted": 1,
+      "expected_operations": ["single_emit"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "json_array_batch",
+      "description": "Bare JSON array of events with X-Request-Id header",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "request_id_header": "conf-array-1",
+      "body": [
+        {
+          "ts": "2026-12-20T10:03:00.000Z",
+          "element_id": "MOD-001",
+          "operation": "array_step_1",
+          "event": "op/started",
+          "level": "debug",
+          "run_id": "run-conf-4",
+          "outcome": "ok",
+          "host": "array-host",
+          "payload": {
+            "step": 1
+          }
+        },
+        {
+          "ts": "2026-12-20T10:03:00.050Z",
+          "element_id": "MOD-001",
+          "operation": "array_step_2",
+          "event": "op/finished",
+          "level": "info",
+          "run_id": "run-conf-4",
+          "outcome": "ok",
+          "host": "array-host",
+          "payload": {
+            "step": 2
+          }
+        }
+      ],
+      "expected_status": 200,
+      "expected_accepted": 2,
+      "expected_operations": ["array_step_1", "array_step_2"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "ndjson_batch",
+      "description": "NDJSON batch of events (Go/TS SDK streaming format) with X-Request-Id header",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/x-ndjson",
+      "request_id_header": "conf-ndjson-1",
+      "body": "{\"ts\":\"2026-12-20T10:04:00.000Z\",\"element_id\":\"MOD-001\",\"operation\":\"go_ndjson_1\",\"event\":\"op/finished\",\"level\":\"info\",\"run_id\":\"run-conf-5\",\"outcome\":\"ok\",\"host\":\"sdk-go-host\",\"source\":\"sdk-go\",\"payload\":{\"lang\":\"go\"}}\n{\"ts\":\"2026-12-20T10:04:00.010Z\",\"element_id\":\"MOD-001\",\"operation\":\"go_ndjson_2\",\"event\":\"op/failed\",\"level\":\"error\",\"run_id\":\"run-conf-5\",\"outcome\":\"error\",\"host\":\"sdk-go-host\",\"source\":\"sdk-go\",\"payload\":{\"err\":\"timeout\"}}\n",
+      "expected_status": 200,
+      "expected_accepted": 2,
+      "expected_operations": ["go_ndjson_1", "go_ndjson_2"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "auth_missing",
+      "description": "Request with no authentication token is rejected with 401 Unauthorized",
+      "path": "/api/traces/ingest",
+      "auth": "missing",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-unauth-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:05:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "unauth_op",
+            "event": "op/finished",
+            "level": "info",
+            "outcome": "ok"
+          }
+        ]
+      },
+      "expected_status": 401,
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "auth_invalid",
+      "description": "Request with wrong Bearer token is rejected with 401 Unauthorized",
+      "path": "/api/traces/ingest",
+      "auth": "invalid",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-unauth-2",
+        "events": [
+          {
+            "ts": "2026-12-20T10:05:01.000Z",
+            "element_id": "MOD-001",
+            "operation": "bad_token_op",
+            "event": "op/finished",
+            "level": "info",
+            "outcome": "ok"
+          }
+        ]
+      },
+      "expected_status": 401,
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "empty_events_rejected",
+      "description": "Empty events array is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-empty-1",
+        "events": []
+      },
+      "expected_status": 400,
+      "parser_expect_ok": true,
+      "store_expect_ok": false
+    },
+    {
+      "id": "missing_operation_rejected",
+      "description": "Event missing required operation field is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-missing-op-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:06:00.000Z",
+            "element_id": "MOD-001",
+            "event": "op/finished",
+            "level": "info"
+          }
+        ]
+      },
+      "expected_status": 400,
+      "parser_expect_ok": true,
+      "store_expect_ok": false
+    },
+    {
+      "id": "unknown_leaf_rejected",
+      "description": "Event targeting an unknown model element is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "request_id": "conf-unknown-leaf-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:06:01.000Z",
+            "element_id": "MOD-999",
+            "operation": "ghost_op",
+            "event": "op/finished",
+            "level": "info"
+          }
+        ]
+      },
+      "expected_status": 400,
+      "parser_expect_ok": true,
+      "store_expect_ok": false
+    },
+    {
+      "id": "malformed_json_rejected",
+      "description": "Malformed JSON/NDJSON payload is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": "{not-valid-json",
+      "expected_status": 400,
+      "parser_expect_ok": false,
+      "store_expect_ok": false
+    },
+    {
+      "id": "versioned_events_envelope",
+      "description": "Explicit schema_version=1 envelope is accepted and persisted identically across SDKs",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "schema_version": 1,
+        "request_id": "conf-versioned-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:07:00.000Z",
+            "element_id": "MOD-001",
+            "operation": "versioned_sdk_emit",
+            "event": "op/finished",
+            "level": "info",
+            "run_id": "run-conf-6",
+            "outcome": "ok",
+            "host": "sdk-versioned-host",
+            "source": "sdk-java",
+            "payload": {
+              "lang": "java"
+            }
+          }
+        ]
+      },
+      "expected_status": 200,
+      "expected_schema_version": 1,
+      "expected_accepted": 1,
+      "expected_operations": ["versioned_sdk_emit"],
+      "parser_expect_ok": true,
+      "store_expect_ok": true
+    },
+    {
+      "id": "unsupported_schema_version_rejected",
+      "description": "Envelope declaring an unsupported schema_version is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "schema_version": 99,
+        "request_id": "conf-bad-ver-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:07:01.000Z",
+            "element_id": "MOD-001",
+            "operation": "future_sdk_op",
+            "event": "op/finished",
+            "level": "info"
+          }
+        ]
+      },
+      "expected_status": 400,
+      "parser_expect_ok": false,
+      "store_expect_ok": false
+    },
+    {
+      "id": "invalid_schema_version_type_rejected",
+      "description": "Envelope with non-integer schema_version is rejected with 400 Bad Request",
+      "path": "/api/traces/ingest",
+      "auth": "bearer_receiver",
+      "content_type": "application/json",
+      "body": {
+        "schema_version": "v1",
+        "request_id": "conf-bad-ver-type-1",
+        "events": [
+          {
+            "ts": "2026-12-20T10:07:02.000Z",
+            "element_id": "MOD-001",
+            "operation": "bad_type_sdk_op",
+            "event": "op/finished",
+            "level": "info"
+          }
+        ]
+      },
+      "expected_status": 400,
+      "parser_expect_ok": false,
+      "store_expect_ok": false
+    }
+  ]
+}

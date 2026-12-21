@@ -548,7 +548,7 @@ impl Store {
         ];
 
         for (file, table, stream) in sources {
-            let path = root.join("runtime").join(file);
+            let path = resolve_native_runtime_dir(root).join(file);
             if !path.is_file() {
                 continue;
             }

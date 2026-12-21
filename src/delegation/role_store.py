@@ -159,6 +159,7 @@ _MIGRATED_KEYS = frozenset(
         "origin",
         "journal",
         "archived",
+        "pinned",
         "owner",
         "last_delegated_at",
         "structural_type",

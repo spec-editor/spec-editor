@@ -119,7 +119,13 @@ def set_trace(
                     "ON CONFLICT(element, host) DO UPDATE SET "
                     "level = excluded.level, flag = excluded.flag, "
                     "expires_ms = excluded.expires_ms",
-                    (elem_id, host_id, _LEVELS.index(level), int(bool(flag)), expires_ms),
+                    (
+                        elem_id,
+                        host_id,
+                        _LEVELS.index(level),
+                        int(bool(flag)),
+                        expires_ms,
+                    ),
                 )
         except sqlite3.Error as exc:
             raise TraceStorageUnavailableError(
@@ -289,9 +295,7 @@ def list_trace(
             if host is not None:
                 query += " AND h.name = ?"
                 params.append(host)
-            rows = conn.execute(
-                query + " ORDER BY e.name, h.name", params
-            ).fetchall()
+            rows = conn.execute(query + " ORDER BY e.name, h.name", params).fetchall()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):
                 return []
@@ -328,7 +332,7 @@ def list_trace(
             "SELECT element_address, host, level, flag, ttl_expires_ms "
             "FROM host_trace_config WHERE (ttl_expires_ms IS NULL OR ttl_expires_ms > ?)"
         )
-        params: list[Any] = [int(time.time() * 1000)]
+        params = [int(time.time() * 1000)]
         if host is not None:
             query += " AND host = ?"
             params.append(host)

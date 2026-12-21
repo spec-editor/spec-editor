@@ -6073,18 +6073,14 @@ html, body, #__next {
     height: auto;
 }
 .owner-inbox-screen {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     height: 100%;
     min-height: 0;
     min-width: 0;
 }
-.owner-inbox-screen-list {
-    grid-column: 1;
-}
 .inbox-filter-bar {
-    grid-column: 1 / -1;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -6135,6 +6131,7 @@ html, body, #__next {
     cursor: pointer;
 }
 .owner-inbox-screen-list {
+    flex: 1 1 0;
     min-width: 0;
     min-height: 0;
     overflow: auto;
@@ -6328,6 +6325,7 @@ html, body, #__next {
 
 /* ── Owner Inbox Decisions & Incoming streams (WID-170) ───────────── */
 .owner-inbox-streams {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -6366,6 +6364,10 @@ html, body, #__next {
     font-weight: 600;
 }
 .owner-inbox-incoming-list {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
     display: flex;
     flex-direction: column;
     outline: none;
@@ -7429,7 +7431,7 @@ html, body, #__next {
 .methodology-wizard-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
 .methodology-wizard-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); cursor: pointer; user-select: none; }
 .methodology-wizard-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.methodology-wizard-submit { padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 600; color: #ffffff; background: var(--accent); border: 1px solid var(--accent); border-radius: var(--radius-sm); cursor: pointer; }
+.methodology-wizard-submit { padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent); border-radius: var(--radius-sm); cursor: pointer; }
 .methodology-wizard-submit:disabled { opacity: 0.6; cursor: not-allowed; }
 .methodology-wizard-proposal { display: flex; flex-direction: column; gap: 14px; padding: 16px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius); }
 .methodology-wizard-proposal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

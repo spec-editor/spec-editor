@@ -1805,6 +1805,34 @@ class TestInbox:
         assert data["questions"]
         assert all(q["audience"] in ("owner", "team") for q in data["questions"])
 
+    def test_inbox_include_team_returns_team_without_changing_owner_counts(
+        self, tmp_path: Path, bound_project
+    ) -> None:
+        """``include_team=True`` exposes team questions for the UI chip while
+        keeping ``open_count`` and ``open_count_owner`` strictly owner-scoped."""
+        from src.agents.questions import QuestionList
+
+        _make_storage(tmp_path)
+        ql = QuestionList(tmp_path)
+        ql.ask("analyst", "Which pricing plan?", ["yes", "no"], audience="owner")
+        ql.ask("coding", "Technical team question?", ["yes", "no"], audience="team")
+        handler = MCPHandler(project_path=tmp_path, writable=False)
+
+        default_data = _call(handler, "inbox", {"project_path": str(tmp_path)})
+        assert default_data["open_count"] == default_data["open_count_owner"] == 1
+        assert default_data["open_count_team"] == 1
+        assert [q["audience"] for q in default_data["questions"]] == ["owner"]
+
+        with_team = _call(
+            handler, "inbox", {"project_path": str(tmp_path), "include_team": True}
+        )
+        assert with_team["open_count"] == with_team["open_count_owner"] == 1
+        assert with_team["open_count_team"] == 1
+        assert sorted(q["audience"] for q in with_team["questions"]) == [
+            "owner",
+            "team",
+        ]
+
 
 # ======================================================================
 # Incremental projection refresh (COM-377) and projection-served

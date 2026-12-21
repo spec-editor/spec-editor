@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import types
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -33,8 +34,15 @@ def _cdylib_name() -> str:
 
 
 def _latest_crate_source_mtime_ns() -> int:
-    crate_dir = _REPO_ROOT / "crates" / "se-core-py"
-    candidates = [crate_dir / "Cargo.toml", *(crate_dir / "src").glob("*.rs")]
+    crates = [
+        _REPO_ROOT / "crates" / "se-core-py",
+        _REPO_ROOT / "crates" / "se-model-index",
+    ]
+    candidates = [
+        p
+        for crate_dir in crates
+        for p in (crate_dir / "Cargo.toml", *(crate_dir / "src").glob("*.rs"))
+    ]
     return max((p.stat().st_mtime_ns for p in candidates if p.is_file()), default=0)
 
 
@@ -178,7 +186,9 @@ def test_notify_watcher_no_tree_walk_bindings(
 
         # After the initial load, any directory walk must fail the test.
         def _forbid_walk(*args, **kwargs):
-            raise AssertionError("Directory tree walk must not run while watcher is active")
+            raise AssertionError(
+                "Directory tree walk must not run while watcher is active"
+            )
 
         monkeypatch.setattr(bindings, "_files", _forbid_walk)
 
@@ -202,9 +212,13 @@ def test_notify_watcher_no_tree_walk_bindings(
         )
 
         updated = _wait_until(
-            lambda: idx if "COM-9003" in (idx := bindings.held_index(tmp_path)) else None
+            lambda: (
+                idx if "COM-9003" in (idx := bindings.held_index(tmp_path)) else None
+            )
         )
-        assert updated is not None, "Native notify watcher did not deliver alpha.py edit"
+        assert updated is not None, (
+            "Native notify watcher did not deliver alpha.py edit"
+        )
         assert "COM-9002" in updated
         assert parsed_files == [file_a.resolve()]
 
@@ -212,9 +226,15 @@ def test_notify_watcher_no_tree_walk_bindings(
         parsed_files.clear()
         file_b.unlink()
         after_delete = _wait_until(
-            lambda: idx if "COM-9002" not in (idx := bindings.held_index(tmp_path)) else None
+            lambda: (
+                idx
+                if "COM-9002" not in (idx := bindings.held_index(tmp_path))
+                else None
+            )
         )
-        assert after_delete is not None, "Native notify watcher did not deliver beta.py delete"
+        assert after_delete is not None, (
+            "Native notify watcher did not deliver beta.py delete"
+        )
         assert "COM-9003" in after_delete
         assert parsed_files == []
     finally:
@@ -253,7 +273,9 @@ def test_notify_watcher_no_tree_walk_model_revision(
 
         # Forbid os.scandir to prove subsequent revision checks walk no tree.
         def _forbid_scandir(*args, **kwargs):
-            raise AssertionError("os.scandir tree walk must not run while watcher is active")
+            raise AssertionError(
+                "os.scandir tree walk must not run while watcher is active"
+            )
 
         monkeypatch.setattr(os, "scandir", _forbid_scandir)
 
@@ -277,7 +299,9 @@ def test_notify_watcher_no_tree_walk_model_revision(
             return (fp, stamps) if fp != fp_initial else None
 
         changed_fp = _wait_until(_check_changed)
-        assert changed_fp is not None, "Native notify watcher did not deliver REQ-001.md edit"
+        assert changed_fp is not None, (
+            "Native notify watcher did not deliver REQ-001.md edit"
+        )
         fp_after, stamps_after = changed_fp
         assert fp_after[0] == 2
         assert fp_after[1] > fp_initial[1]
@@ -345,10 +369,14 @@ def test_notify_watcher_no_tree_walk_bridge_model(
                 self._wrapped = wrapped
 
             def fingerprint(self):
-                raise AssertionError("native.fingerprint tree walk must not run while watcher is active")
+                raise AssertionError(
+                    "native.fingerprint tree walk must not run while watcher is active"
+                )
 
             def poll(self, *args, **kwargs):
-                raise AssertionError("native.poll tree walk must not run while watcher is active")
+                raise AssertionError(
+                    "native.poll tree walk must not run while watcher is active"
+                )
 
             def refresh(self, paths=None, include_records=True):
                 refresh_calls.append(paths)
@@ -372,9 +400,15 @@ def test_notify_watcher_no_tree_walk_bridge_model(
         os.utime(req1, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
         fp_after = _wait_until(
-            lambda: fp if (fp := bridge_model._fingerprint_aspects(storage)) != fp_initial else None
+            lambda: (
+                fp
+                if (fp := bridge_model._fingerprint_aspects(storage)) != fp_initial
+                else None
+            )
         )
-        assert fp_after is not None, "Native notify watcher did not deliver REQ-001.md edit to bridge"
+        assert fp_after is not None, (
+            "Native notify watcher did not deliver REQ-001.md edit to bridge"
+        )
         assert fp_after[0] == 2
         assert fp_after[1] > fp_initial[1]
 
@@ -386,7 +420,9 @@ def test_notify_watcher_no_tree_walk_bridge_model(
     finally:
         bridge_model.close_watcher(tmp_path)
         for name in [
-            k for k in list(sys.modules) if k == pkg_name or k.startswith(f"{pkg_name}.")
+            k
+            for k in list(sys.modules)
+            if k == pkg_name or k.startswith(f"{pkg_name}.")
         ]:
             sys.modules.pop(name, None)
 
@@ -399,7 +435,9 @@ def test_notify_watcher_no_tree_walk_native_api(tmp_path: Path, native_watcher_m
     code_dir.mkdir()
     aspects_dir.mkdir()
 
-    watcher = native_watcher_module.watch_project_changes_native([str(code_dir), str(aspects_dir)])
+    watcher = native_watcher_module.watch_project_changes_native(
+        [str(code_dir), str(aspects_dir)]
+    )
     try:
         assert isinstance(watcher, native_watcher_module.ProjectWatcher)
         assert watcher.is_active()
@@ -415,7 +453,9 @@ def test_notify_watcher_no_tree_walk_native_api(tmp_path: Path, native_watcher_m
             seen_changed.update(batch["changed"])
             return str(target.resolve()) in seen_changed
 
-        assert _wait_until(_poll_changed), f"Expected {target.resolve()} in {seen_changed}"
+        assert _wait_until(_poll_changed), (
+            f"Expected {target.resolve()} in {seen_changed}"
+        )
 
         target.unlink()
         seen_deleted: set[str] = set()
@@ -425,7 +465,9 @@ def test_notify_watcher_no_tree_walk_native_api(tmp_path: Path, native_watcher_m
             seen_deleted.update(batch["deleted"])
             return str(target.resolve()) in seen_deleted
 
-        assert _wait_until(_poll_deleted), f"Expected {target.resolve()} in {seen_deleted}"
+        assert _wait_until(_poll_deleted), (
+            f"Expected {target.resolve()} in {seen_deleted}"
+        )
     finally:
         watcher.close()
         assert not watcher.is_active()
@@ -453,7 +495,11 @@ def _load_workspace_bridge():
         spec.loader.exec_module(module)
         return module
     finally:
-        for name in [k for k in list(sys.modules) if k == pkg_name or k.startswith(f"{pkg_name}.")]:
+        for name in [
+            k
+            for k in list(sys.modules)
+            if k == pkg_name or k.startswith(f"{pkg_name}.")
+        ]:
             sys.modules.pop(name, None)
 
 
@@ -469,7 +515,7 @@ def test_python_rust_three_day_cutover(tmp_path: Path, monkeypatch):
     assert "code-index" in tracing.NATIVE_CORE_ALLOWED
     assert tracing.CODE_INDEX_CUTOVER_MAX_DAYS == 3
 
-    switched = datetime(2026, 11, 20, 10, 0, 0, tzinfo=timezone.utc)
+    switched = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
 
     # Within 3 days (day 0, day 2, and exact 3-day boundary): coexistence allowed.
     for delta in (timedelta(0), timedelta(days=2), timedelta(days=3)):
@@ -505,7 +551,7 @@ def test_python_rust_three_day_cutover(tmp_path: Path, monkeypatch):
 
     from_date = tracing.enforce_code_index_cutover_window(
         date(2026, 11, 20),
-        now=datetime(2026, 11, 21, 0, 0, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 11, 21, 0, 0, 0, tzinfo=UTC),
         python_present=True,
         rust_active=True,
         strict=True,
@@ -571,7 +617,7 @@ def test_python_rust_three_day_cutover(tmp_path: Path, monkeypatch):
 
     # Native-core selection (resolve_native_core) tracks code_index_switched_at
     # from local.yaml / env and refuses expired coexistence.
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     recent_iso = (now_utc - timedelta(days=1)).isoformat()
     expired_iso = (now_utc - timedelta(days=4)).isoformat()
 
@@ -582,7 +628,9 @@ def test_python_rust_three_day_cutover(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
     env_recent: dict[str, str] = {}
-    assert tracing.resolve_native_core(proj, env=env_recent, control=None) == frozenset()
+    assert (
+        tracing.resolve_native_core(proj, env=env_recent, control=None) == frozenset()
+    )
     assert env_recent[tracing.NATIVE_CORE_ENV] == "code-index"
     assert env_recent[tracing.CODE_INDEX_SWITCHED_AT_ENV] == recent_iso
 
@@ -726,23 +774,26 @@ def test_parity_rust_and_python_bindings(native_code_index_module):
 
     # 1. Direct marker-scan and symbol-resolution parity on Python & JSX samples.
     py_sample = (
-        'from src.tracing import implements, implements_module, verifies\n'
+        "from src.tracing import implements, implements_module, verifies\n"
         'implements_module("COM-100", "SRC-999")\n\n'
         '@implements("COM-101", "COM-102.op")\n'
-        'async def sample_fn(self, x: int, *args, **kwargs) -> dict[str, int] | None:\n'
-        '    return None\n\n'
+        "async def sample_fn(self, x: int, *args, **kwargs) -> dict[str, int] | None:\n"
+        "    return None\n\n"
         '@implements("COM-103")\n'
-        'class SampleCls:\n'
-        '    pass\n\n'
+        "class SampleCls:\n"
+        "    pass\n\n"
         '@verifies("COM-104")\n'
-        'def test_sample():\n'
-        '    pass\n'
+        "def test_sample():\n"
+        "    pass\n"
     )
     py_expected = [
         (m.element_id, m.line, m.form)
         for m in markers.scan_markers(py_sample, "sample.py")
     ]
-    assert native_code_index_module.scan_markers_native(py_sample, "sample.py") == py_expected
+    assert (
+        native_code_index_module.scan_markers_native(py_sample, "sample.py")
+        == py_expected
+    )
 
     for _, line, _ in py_expected:
         assert native_code_index_module.resolve_marker_symbol_native(
@@ -750,15 +801,18 @@ def test_parity_rust_and_python_bindings(native_code_index_module):
         ) == markers.resolve_marker_symbol(py_sample, line)
 
     jsx_sample = (
-        'export function Panel() {\n'
+        "export function Panel() {\n"
         '  return <div data-spec-id="COM-201"><span data-spec-id="SRC-202" /></div>;\n'
-        '}\n'
+        "}\n"
     )
     jsx_expected = [
         (m.element_id, m.line, m.form)
         for m in markers.scan_markers(jsx_sample, "Panel.tsx")
     ]
-    assert native_code_index_module.scan_markers_native(jsx_sample, "Panel.tsx") == jsx_expected
+    assert (
+        native_code_index_module.scan_markers_native(jsx_sample, "Panel.tsx")
+        == jsx_expected
+    )
     assert native_code_index_module.resolve_marker_symbol_native(
         jsx_sample, 2
     ) == markers.resolve_marker_symbol(jsx_sample, 2)
@@ -819,8 +873,12 @@ def test_benchmark_build_and_held_index(native_code_index_module):
         t.join(timeout=1.0)
 
         assert len(built) > 0
-        assert build_s < 10.0, f"Full native code index build took {build_s:.3f}s (limit 10s)"
-        assert ticks > 0, "Background Python thread made no progress during native build (GIL held?)"
+        assert build_s < 10.0, (
+            f"Full native code index build took {build_s:.3f}s (limit 10s)"
+        )
+        assert ticks > 0, (
+            "Background Python thread made no progress during native build (GIL held?)"
+        )
 
         # Warm held_index_native once, then time 1000 unchanged calls.
         warm = bindings.held_index_native(_REPO_ROOT)
@@ -831,6 +889,83 @@ def test_benchmark_build_and_held_index(native_code_index_module):
             res = bindings.held_index_native(_REPO_ROOT)
             assert res is warm
         held_s = time.perf_counter() - t1
-        assert held_s < 1.0, f"1000 held_index_native calls took {held_s:.3f}s (limit 1s)"
+        assert held_s < 1.0, (
+            f"1000 held_index_native calls took {held_s:.3f}s (limit 1s)"
+        )
     finally:
         bindings.clear_native_code_index(_REPO_ROOT)
+
+
+@verifies("COM-3162")
+def test_phase1_rust_multilang_bindings():
+    """COM-3162: Rust scan_markers_native and resolve_marker_symbol_native extract
+    markers and resolve symbols for .ts, .tsx, .js, .mjs, .cjs, .rs, and .go files."""
+    native = _load_workspace_native()
+    samples = [
+        (
+            "ui/Widget.tsx",
+            "// @implements COM-101, SRC-999\n"
+            "export function Widget() {\n"
+            '  const fake = "// @implements COM-999";\n'
+            '  return <div data-spec-id="COM-102"><span data-spec-id="SRC-103" /></div>;\n'
+            "}\n",
+            [("COM-101", 1, "comment"), ("COM-102", 4, "jsx")],
+            {1: "Widget", 4: "Widget"},
+        ),
+        (
+            "lib/helper.ts",
+            "// @implements COM-110\nexport async function fetchItem() {}\n",
+            [("COM-110", 1, "comment")],
+            {1: "fetchItem"},
+        ),
+        (
+            "lib/legacy.js",
+            "/* @implements COM-111 */\nfunction compute() {}\n",
+            [("COM-111", 1, "comment")],
+            {1: "compute"},
+        ),
+        (
+            "lib/mod.mjs",
+            "// @implements COM-112\nexport const runTask = () => {};\n",
+            [("COM-112", 1, "comment")],
+            {1: "runTask"},
+        ),
+        (
+            "scripts/job.cjs",
+            "/* @implements COM-113.run */\nasync function runJob() {}\n",
+            [("COM-113.run", 1, "comment")],
+            {1: "runJob"},
+        ),
+        (
+            "crates/sample/src/lib.rs",
+            "/// @implements COM-201\n"
+            "#[derive(Debug)]\n"
+            "pub struct Scanner;\n\n"
+            "impl Scanner {\n"
+            "    // @implements COM-202\n"
+            "    pub(crate) async fn scan(&self) {}\n"
+            "}\n",
+            [("COM-201", 1, "comment"), ("COM-202", 6, "comment")],
+            {1: "Scanner", 6: "scan"},
+        ),
+        (
+            "cmd/server.go",
+            "// @implements COM-301\n"
+            "type Server struct{}\n\n"
+            "// @implements COM-302\n"
+            "func (s *Server) Handle() {\n"
+            "    _ = `// @implements COM-777`\n"
+            "}\n",
+            [("COM-301", 1, "comment"), ("COM-302", 4, "comment")],
+            {1: "Server", 4: "Handle"},
+        ),
+    ]
+
+    for rel_path, source, expected_markers, expected_symbols in samples:
+        got = native.scan_markers_native(source, rel_path)
+        assert got == expected_markers, f"markers mismatch for {rel_path}: {got!r}"
+        for line, expected_sym in expected_symbols.items():
+            got_sym = native.resolve_marker_symbol_native(source, line)
+            assert got_sym == expected_sym, (
+                f"symbol mismatch for {rel_path}:{line}: {got_sym!r} != {expected_sym!r}"
+            )

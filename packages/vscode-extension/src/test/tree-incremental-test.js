@@ -161,12 +161,15 @@ async function smokeIncrementalTree(window, { port, project, runDir, report }) {
     const gap = Date.parse(final[i].ts) - Date.parse(final[i - 1].ts);
     assert.ok(gap >= RELOAD_INTERVAL_MS - 250, `full reloads are too close: ${gap}ms`);
   }
+  assert.equal(await aspect.getAttribute("aria-expanded"), "true");
   assert.equal(await parent.getAttribute("aria-expanded"), "true");
   assert.equal(await child.getAttribute("aria-expanded"), "true");
   assert.ok(await grandchild.isVisible());
+  const screenshotPath = path.join(runDir, "tree-incremental-update.png");
+  await window.screenshot({ path: screenshotPath });
+  report.screenshots = { ...(report.screenshots || {}), "tree-incremental-update": path.relative(path.dirname(runDir), screenshotPath) };
   report.treeJournal = final;
   report.treeIncrementalUpdate = "passed";
-  await window.screenshot({ path: path.join(runDir, "tree-incremental-update.png") });
   console.log("apply_tree_update @tree-incremental-update passed");
 }
 

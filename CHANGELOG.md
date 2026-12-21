@@ -2,6 +2,23 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.1.0] — 2026-12-22
+
+Major minor release adding multi-language `@implements` runtime tracing SDKs, native Rust hot-path crates, the reorganized grouped CLI, declarative governance and routing DSL foundations, ArchiMate methodology support, and Web UI/reliability improvements.
+
+### Added
+- **Multi-language `@implements` runtime tracing SDKs**: Thin non-blocking runtime SDKs with zero-overhead no-op fallback when unattached for Python (`src/tracing.py`), TypeScript/JavaScript (`packages/sdk-ts/`), Rust (`crates/se-trace-sdk/`), Go (`packages/sdk-go/`), Java (`packages/sdk-java/`), and C# (`packages/sdk-csharp/`), plus cross-language trace parity tests.
+- **Native Rust workspace crates**: Hot-path crates across `crates/` (`se-model-index`, `tracestorage`, `se-loop`, `se-server`, `se-trace-sdk`, `viz-core`, and `se-core-py` PyO3 bindings), including hardened WAL persistence/mmap and native `journal_query` fast-paths.
+- **Grouped CLI**: Reorganized commands into `Project`, `Agents`, `Sources`, and `Export and integration` groups, with operator/inspection commands consolidated under `spec-editor ops` (`src/cli/commands_ops.py`) and deprecated flat aliases kept for transition.
+- **Declarative governance & question-routing DSL foundations**: Added `org_governance` DSL/policy/audit modules and question-routing DSL/policy modules under `src/agents/` with unit tests.
+- **ArchiMate methodology & demo project**: Added `data/methodologies/archimate.yaml` with localized overlays and `data/examples/archimate_demo/`.
+- **Web UI enhancements**: Added incoming backlog/queues panels (`QueuesIncomingPanel`, `IncomingBacklogBreakdown`, `RoleQueuesTable`), archive visibility controls, and timeline view refinements.
+
+### Fixed & Changed
+- **Inbox element deep links**: Opening `?view=inbox&element=<MODEL-ID>` in the Web UI now renders the right-hand `<ElementDetail>` panel while preserving the dedicated inspector for `Q-*` question rows.
+- **Reliability & process hygiene**: Added pre-`os.execv` cleanup of direct `multiprocessing` children in `src/mcp/engine_process.py` and full keyword-argument parity on `RemoteStorage.write_element()`.
+- **Plugin compatibility & documentation**: Updated DeepSeek Harness plugin (`dsh-plugin-spec-editor`) peer dependencies for DSH `0.3.0-rc.1`, synced version `2.1.0` across all extensions/plugins, and refreshed `README.md` with Rust/SDK badges and the updated CLI reference.
+
 ## [2.0.3] — 2026-12-16
 
 Release on the 2.0 line (where `spec-editor reengineer` remains part of the free version), hardening storage boundaries, methodology schema coverage, UI burndown/responsive views, duty automation, and multi-marketplace release publishing.

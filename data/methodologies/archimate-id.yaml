@@ -1,0 +1,43 @@
+base: archimate.yaml
+language: id
+texts:
+  description: 'Metodologi arsitektur perusahaan berbasis ArchiMate 3.2 (The Open
+    Group). Mencakup lapisan Motivasi, Strategi, Bisnis, Aplikasi, dan Teknologi bersama
+    kernel invarian spec-editor (sumber, implementasi, dan metrik). Aktor bisnis ditugaskan
+    ke peran bisnis, peran menjalankan proses dan aktivitas, dengan relasi ArchiMate
+    3.2: assignment, realization, serving, triggering, flow, dan access serta semantik
+    BPMN 2.0 dan RACI.'
+  aspects.motivation.title: Lapisan Motivasi
+  aspects.motivation.description: Pemangku kepentingan, pendorong, penilaian, tujuan,
+    hasil, prinsip, kebutuhan, dan batasan.
+  aspects.strategy.title: Lapisan Strategi
+  aspects.strategy.description: Sumber daya, kapabilitas, aliran nilai, dan arah tindakan.
+  aspects.business.title: Lapisan Bisnis
+  aspects.business.description: Aktor, peran, proses, aktivitas BPMN 2.0, gateway,
+    peristiwa, layanan, objek, dan RACI.
+  aspects.application.title: Lapisan Aplikasi
+  aspects.application.description: Komponen, antarmuka, fungsi, proses, peristiwa,
+    layanan, dan objek data.
+  aspects.technology.title: Lapisan Teknologi
+  aspects.technology.description: Node, perangkat, perangkat lunak sistem, jaringan,
+    layanan, dan artefak.
+  aspects.sources.title: Kebutuhan Sumber
+  aspects.sources.description: Kebutuhan asli dari sumber eksternal yang menjadi jangkar
+    keterlacakan.
+  aspects.implementation.title: Implementasi (Kode)
+  aspects.implementation.description: 'Keterlacakan kebutuhan ke kode: artefak kode,
+    endpoint API, pengujian, dan host.'
+  aspects.metrics.title: Metrik Bisnis dan Peristiwa
+  aspects.metrics.description: Pengukur, peristiwa, dasbor, peringatan, dan indikator
+    kinerja utama (KPI).
+  roles.enterprise_architect.title: Arsitek Perusahaan
+  roles.business_architect.title: Arsitek Bisnis
+  roles.application_architect.title: Arsitek Aplikasi
+  roles.technology_architect.title: Arsitek Teknologi
+  roles.process_owner.title: Pemilik Proses
+  roles.analyst.title: Analis
+  roles.traceability_auditor.title: Auditor Keterlacakan
+  roles.project_manager.title: Manajer Proyek
+  roles.developer.title: Pengembang
+  roles.tester.title: Penguji
+  roles.devops.title: DevOps

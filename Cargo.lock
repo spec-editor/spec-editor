@@ -2026,6 +2026,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "se-trace-sdk"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -68,7 +68,9 @@ def _scan_repository_signals(repo_dir: Path) -> tuple[str, list[str]]:
             continue
         found_files.append(filename)
         try:
-            raw = candidate.read_text(encoding="utf-8", errors="ignore")[:_MAX_FILE_BYTES]
+            raw = candidate.read_text(encoding="utf-8", errors="ignore")[
+                :_MAX_FILE_BYTES
+            ]
         except OSError:
             continue
         if filename == "package.json":
@@ -92,7 +94,9 @@ def _scan_repository_signals(repo_dir: Path) -> tuple[str, list[str]]:
         top_dirs = sorted(
             entry.name
             for entry in repo_dir.iterdir()
-            if entry.is_dir() and not entry.name.startswith(".") and entry.name not in _IGNORED_DIRS
+            if entry.is_dir()
+            and not entry.name.startswith(".")
+            and entry.name not in _IGNORED_DIRS
         )[:12]
     except OSError:
         top_dirs = []
@@ -115,9 +119,12 @@ def _build_topic_reasons(
     input_mode: str,
 ) -> list[dict[str, Any]]:
     """Build per-topic (aspect) explanations for why each topic is proposed."""
-    primary_context = (
-        "; ".join(r for r in match_reasons if r and r != "no word overlap")
-        or (f"domain '{methodology.domain}'" if methodology.domain else "project start baseline")
+    primary_context = "; ".join(
+        r for r in match_reasons if r and r != "no word overlap"
+    ) or (
+        f"domain '{methodology.domain}'"
+        if methodology.domain
+        else "project start baseline"
     )
     source_phrase = {
         "description": "your product description",
@@ -138,9 +145,7 @@ def _build_topic_reasons(
         if desc:
             reason = f"{desc} Included for {source_phrase} ({primary_context})."
         elif type_summary:
-            reason = (
-                f"Covers {type_summary} for {source_phrase} ({primary_context})."
-            )
+            reason = f"Covers {type_summary} for {source_phrase} ({primary_context})."
         else:
             reason = f"Core topic of '{methodology.name}' for {source_phrase} ({primary_context})."
 
@@ -249,12 +254,14 @@ def propose_start_methodology(
 
     if use_generator and combined_text and llm_provider is not None:
         try:
-            gen = MethodologyGenerator(
-                llm_provider, project_path=project_path or None
-            )
+            gen = MethodologyGenerator(llm_provider, project_path=project_path or None)
             generated = _run_generator_sync(gen, combined_text, language=language)
             gen_method: Methodology = generated.methodology
-            gen_reasons = [generated.summary] if generated.summary else ["Generated from product context"]
+            gen_reasons = (
+                [generated.summary]
+                if generated.summary
+                else ["Generated from product context"]
+            )
             topics = _build_topic_reasons(
                 gen_method,
                 match_reasons=gen_reasons,
@@ -358,9 +365,7 @@ def propose_start_methodology(
     }
 
 
-def _format_alternative(
-    match: Match, entry: CatalogEntry | None
-) -> dict[str, Any]:
+def _format_alternative(match: Match, entry: CatalogEntry | None) -> dict[str, Any]:
     return {
         "name": match.name,
         "title": entry.title if entry else match.name,

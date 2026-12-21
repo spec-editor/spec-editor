@@ -80,6 +80,10 @@ aspects/
 !data/examples/bookstore/aspects/**
 # @implements COM-642 -- the negation above must not publish Finder metadata.
 data/examples/bookstore/aspects/**/.DS_Store
+# @implements COM-3182 -- track bundled ArchiMate demo project aspects without Finder metadata.
+!data/examples/archimate_demo/aspects/
+!data/examples/archimate_demo/aspects/**
+data/examples/archimate_demo/aspects/**/.DS_Store
 
 # ──────────────────────────────────────────────────────────────
 # Project-local overrides (templates are tracked instead)
@@ -87,6 +91,7 @@ data/examples/bookstore/aspects/**/.DS_Store
 source/
 methodology.yaml
 !data/methodology.yaml
+!data/examples/archimate_demo/methodology.yaml
 agents.yaml
 # Runtime registry of task-composed agents (written by the pipeline)
 agents.composed.yaml

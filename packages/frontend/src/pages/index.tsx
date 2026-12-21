@@ -450,7 +450,12 @@ export default function Home() {
       if (requestedView && sectionOfView(requestedView) === "inbox") inboxExplicitRef.current = true;
       setSelectedElementId(elementId);
       // @implements WID-116, CON-157 — Report links open the selected element's card beside the table.
-      if (requestedView === "report") setShowDetail(true);
+      // Deep-linking a model element on Inbox (`?view=inbox&element=SRC-5025`, non-`Q-*`) also opens
+      // the Element Detail right panel so the element card is visible alongside the Inbox view.
+      const isInboxModelElement =
+        Boolean(requestedView && sectionOfView(requestedView) === "inbox") &&
+        Boolean(elementId && !elementId.startsWith("Q-") && /^[A-Z]{2,5}(?:-[A-Z0-9]+)*-\d+$/.test(elementId));
+      if (requestedView === "report" || isInboxModelElement) setShowDetail(true);
     }
     if (axisViewMode) {
       // An axis pair with no exact view resolves to the nearest one; keep the
@@ -961,10 +966,17 @@ export default function Home() {
   }
 
   const drawerOpen = drawerMode && sidebarVisible;
+  const inboxModelElementSelected =
+    inboxRequested &&
+    Boolean(
+      selectedElementId &&
+      !selectedElementId.startsWith("Q-") &&
+      /^[A-Z]{2,5}(?:-[A-Z0-9]+)*-\d+$/.test(selectedElementId),
+    );
   const showRightDetail = Boolean(
     showDetail &&
     selectedElementId &&
-    !viewHasOwnInspector(viewMode) &&
+    (!viewHasOwnInspector(viewMode) || inboxModelElementSelected) &&
     !(
       viewMode !== "workspace" &&
       viewMode !== "report" &&

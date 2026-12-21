@@ -1,0 +1,45 @@
+base: archimate.yaml
+language: fr
+texts:
+  description: 'Méthodologie d''architecture d''entreprise fondée sur ArchiMate 3.2
+    (The Open Group). Couvre les couches Motivation, Stratégie, Métier, Application
+    et Technologie ainsi que le noyau invariant de spec-editor (sources, implémentation
+    et métriques). Les acteurs métier sont affectés à des rôles métier, les rôles
+    exécutent des processus et activités, et les liens suivent les relations ArchiMate
+    3.2 : assignment, realization, serving, triggering, flow et access, avec BPMN
+    2.0 et RACI.'
+  aspects.motivation.title: Couche Motivation
+  aspects.motivation.description: Parties prenantes, moteurs, évaluations, objectifs,
+    résultats, principes, exigences et contraintes.
+  aspects.strategy.title: Couche Stratégie
+  aspects.strategy.description: Ressources, capacités, chaînes de valeur et plans
+    d'action.
+  aspects.business.title: Couche Métier
+  aspects.business.description: Acteurs, rôles, processus, activités BPMN 2.0, passerelles,
+    événements, services, objets et RACI.
+  aspects.application.title: Couche Application
+  aspects.application.description: Composants, interfaces, fonctions, processus, événements,
+    services et objets de données.
+  aspects.technology.title: Couche Technologie
+  aspects.technology.description: Nœuds, équipements, logiciels système, réseaux,
+    services et artefacts.
+  aspects.sources.title: Exigences sources
+  aspects.sources.description: Exigences originales extraites de sources externes
+    servant d'ancres de traçabilité.
+  aspects.implementation.title: Implémentation (Code)
+  aspects.implementation.description: 'Traçabilité des exigences au code : artefacts
+    de code, points de terminaison API, tests et hôtes.'
+  aspects.metrics.title: Métriques métier et événements
+  aspects.metrics.description: Jauges, événements, tableaux de bord, alertes et indicateurs
+    clés de performance (KPI).
+  roles.enterprise_architect.title: Architecte d'Entreprise
+  roles.business_architect.title: Architecte Métier
+  roles.application_architect.title: Architecte Applicatif
+  roles.technology_architect.title: Architecte Technique
+  roles.process_owner.title: Propriétaire de Processus
+  roles.analyst.title: Analyste
+  roles.traceability_auditor.title: Auditeur de Traçabilité
+  roles.project_manager.title: Chef de Projet
+  roles.developer.title: Développeur
+  roles.tester.title: Testeur
+  roles.devops.title: DevOps

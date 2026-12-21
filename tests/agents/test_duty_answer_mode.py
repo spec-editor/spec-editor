@@ -25,6 +25,9 @@ def test_empty_findings_class_accepts():
 
 def test_answer_mode_off_by_default_only_proposes(tmp_path, monkeypatch):
     monkeypatch.setattr("src.journal.context.emit", lambda *a, **k: None)
+    (tmp_path / "local.yaml").write_text(
+        "duty:\n  answer_mode: false\n", encoding="utf-8"
+    )
     ql = QuestionList(tmp_path)
     q = _ask(ql, "Analysis refused by cross-validation: no findings.")
     out = operator_on_duty.run_duty_proposals(ql)

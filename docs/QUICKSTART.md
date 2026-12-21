@@ -126,24 +126,21 @@ spec-editor reengineer
 ## 4. See the result
 
 ```bash
-spec-editor view     # Interactive graph in browser
+spec-editor ui       # Web UI in browser
 spec-editor status   # Summary table
 spec-editor validate # Check for errors
 ```
 
-`spec-editor view` renders a static Mermaid page of the graph and opens it in
-the browser. The full web UI described in the
-[README](../README.md#web-ui) is served by `spec-editor ui`;
-use the address it prints.
+`spec-editor ui` starts the full web UI described in the
+[README](../README.md#web-ui); use the address it prints.
 
-## 5. Try the demo (no API key needed)
+## 5. Try the example project (no LLM setup required to browse)
 
 ```bash
-spec-editor demo
+spec-editor init -p my-project --with-example
 ```
 
-Opens a pre-generated bookstore specification in your browser.
-See what the output looks like before you build your own.
+Creates a sample specification project so you can see what the output looks like before building your own.
 
 ## 6. Connect to your AI coding agent
 

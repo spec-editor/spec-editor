@@ -52,6 +52,7 @@ import uuid
 import warnings
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -1501,12 +1502,10 @@ def _parse_cutover_timestamp(value: Any) -> Any:
 
     if isinstance(value, datetime):
         return (
-            value.replace(tzinfo=timezone.utc)
-            if value.tzinfo is None
-            else value.astimezone(timezone.utc)
+            value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
         )
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+        return datetime(value.year, value.month, value.day, tzinfo=UTC)
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -1515,9 +1514,9 @@ def _parse_cutover_timestamp(value: Any) -> Any:
             text = text[:-1] + "+00:00"
         parsed = datetime.fromisoformat(text)
         return (
-            parsed.replace(tzinfo=timezone.utc)
+            parsed.replace(tzinfo=UTC)
             if parsed.tzinfo is None
-            else parsed.astimezone(timezone.utc)
+            else parsed.astimezone(UTC)
         )
     raise ValueError(f"invalid code-index switch date: {value!r}")
 
@@ -1550,9 +1549,7 @@ def enforce_code_index_cutover_window(
     if max_days < 0:
         raise ValueError("max_days must be non-negative")
     py_present = (
-        _python_code_index_present()
-        if python_present is None
-        else bool(python_present)
+        _python_code_index_present() if python_present is None else bool(python_present)
     )
     switched_dt = (
         _parse_cutover_timestamp(switched_at) if switched_at is not None else None
@@ -1570,14 +1567,8 @@ def enforce_code_index_cutover_window(
             "max_days": max_days,
             "reason": None,
         }
-    now_dt = (
-        _parse_cutover_timestamp(now)
-        if now is not None
-        else datetime.now(timezone.utc)
-    )
-    elapsed = (
-        now_dt - switched_dt if switched_dt is not None else timedelta(0)
-    )
+    now_dt = _parse_cutover_timestamp(now) if now is not None else datetime.now(UTC)
+    elapsed = now_dt - switched_dt if switched_dt is not None else timedelta(0)
     elapsed_days = elapsed.total_seconds() / 86400.0
     if not py_present:
         return {
@@ -4021,6 +4012,197 @@ def verify_module_live_marks(
         "unobservable": observability["unobservable"],
         "evidence": evidence_by_id,
     }
+
+
+MULTILANG_TRACE_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "javascript", "rust", "golang", "java", "csharp"}
+)
+
+
+def _normalise_trace_language(language: str) -> str:
+    value = str(language or "").strip().lower()
+    if value == "c#":
+        value = "csharp"
+    if value not in MULTILANG_TRACE_LANGUAGES:
+        allowed = ", ".join(sorted(MULTILANG_TRACE_LANGUAGES))
+        raise ValueError(
+            f"Unsupported tracing language {language!r}; expected one of: {allowed}"
+        )
+    return value
+
+
+@implements("COM-3159.ingest_multilang_op_event", "COM-3159", silent=True)
+def ingest_multilang_op_event(
+    project_path: str | Path,
+    language: str,
+    trace: Mapping[str, Any],
+    *,
+    host: str | None = None,
+    origin: str = "live",
+) -> dict[str, Any]:
+    """Ingest one native runtime execution trace from a non-Python language into
+    ``runtime/tracestorage/events.sqlite``.
+
+    Supports ``typescript``, ``javascript``, ``rust``, ``golang``, ``java``, and
+    ``C#`` (normalized to ``csharp``). Each ingested row carries ``operation``,
+    ``outcome``, ``duration_ms``, ``span_id``, ``parent_span_id``, ``run_id``,
+    ``level``, and ``payload`` in the unified ``op_events`` table.
+    """
+    import sqlite3
+    from datetime import datetime
+
+    from src.journal.models import _KIND_PATTERN
+    from src.journal.store import (
+        _OP_EVENTS_DDL,
+        OP_EVENT_FIELDS,
+        default_host,
+    )
+    from src.storage.store_ops import STORE_DIR, STORE_FILE
+    from src.utils.log_signature import SIGNATURE_KEY, log_signature
+
+    if not isinstance(trace, Mapping):
+        raise TypeError("ingest_multilang_op_event: trace must be a mapping")
+    normalized_language = _normalise_trace_language(language)
+    project = Path(project_path)
+
+    raw_element_id = trace.get("element_id")
+    raw_operation = trace.get("operation")
+    element_id = str(raw_element_id).strip() if raw_element_id is not None else ""
+    operation = str(raw_operation).strip() if raw_operation is not None else ""
+    if "." in element_id:
+        element_id, _, address_op = element_id.partition(".")
+        element_id = element_id.strip()
+        operation = operation or address_op.strip()
+    if not element_id or not operation:
+        raise ValueError(
+            "ingest_multilang_op_event: non-empty element_id and operation are required"
+        )
+
+    raw_outcome = trace.get("outcome")
+    outcome: str | None = None
+    if raw_outcome is not None and str(raw_outcome).strip() != "":
+        outcome = str(raw_outcome).strip().lower()
+        if outcome not in OPERATION_OUTCOMES:
+            raise ValueError(
+                f"ingest_multilang_op_event: invalid outcome {raw_outcome!r}; "
+                f"expected one of: {', '.join(OPERATION_OUTCOMES)}"
+            )
+
+    raw_duration = trace.get("duration_ms")
+    duration_ms: float | None = None
+    if raw_duration is not None:
+        duration_ms = float(raw_duration)
+        if duration_ms < 0:
+            raise ValueError(
+                "ingest_multilang_op_event: duration_ms must be non-negative"
+            )
+
+    raw_level = trace.get("level")
+    if raw_level is None or str(raw_level).strip() == "":
+        level = _OUTCOME_LEVELS.get(outcome or "ok", "info")
+    else:
+        level = _normalise_level(str(raw_level))
+
+    raw_event = trace.get("event")
+    if raw_event is None or str(raw_event).strip() == "":
+        event = "op/failed" if outcome == "error" else "op/finished"
+    else:
+        event = str(raw_event).strip()
+    if not _KIND_PATTERN.match(event):
+        raise ValueError(
+            f"Invalid event kind {event!r}: must match '<namespace>/<name>' "
+            f"(pattern {_KIND_PATTERN.pattern!r})"
+        )
+
+    raw_message = trace.get("message")
+    message = (
+        str(raw_message)
+        if raw_message is not None and str(raw_message) != ""
+        else f"{element_id}.{operation} ({normalized_language})"
+    )
+
+    revision = _resolve_build_revision()
+    raw_payload = trace.get("payload")
+    if isinstance(raw_payload, Mapping):
+        payload: dict[str, Any] = {
+            **dict(raw_payload),
+            "language": normalized_language,
+            "build_revision": raw_payload.get("build_revision", revision),
+        }
+    elif raw_payload is None:
+        payload = {"language": normalized_language, "build_revision": revision}
+    else:
+        payload = {
+            "value": raw_payload,
+            "language": normalized_language,
+            "build_revision": revision,
+        }
+
+    row_host = (
+        host
+        or (str(trace["host"]).strip() if trace.get("host") else "")
+        or default_host(project)
+    )
+    ts = str(trace["ts"]).strip() if trace.get("ts") else datetime.now(UTC).isoformat()
+    run_id = str(trace["run_id"]) if trace.get("run_id") is not None else None
+    span_id = str(trace["span_id"]) if trace.get("span_id") is not None else None
+    parent_span_id = (
+        str(trace["parent_span_id"])
+        if trace.get("parent_span_id") is not None
+        else None
+    )
+    row_origin = str(trace.get("origin") or origin)
+    signature = trace.get(SIGNATURE_KEY)
+    if signature is None:
+        signature = log_signature(element_id, event, message, level)
+
+    record: dict[str, Any] = {
+        "ts": ts,
+        "element_id": element_id,
+        "operation": operation,
+        "event": event,
+        "level": level,
+        "message": message,
+        "run_id": run_id,
+        "span_id": span_id,
+        "parent_span_id": parent_span_id,
+        "outcome": outcome,
+        "duration_ms": duration_ms,
+        "payload": payload,
+        "host": row_host,
+        "signature": signature,
+        "origin": row_origin,
+    }
+
+    if _op_store_isolated(project):
+        return record
+
+    store_path = project / STORE_DIR / STORE_FILE
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    serialized_payload = json.dumps(payload, default=str)
+    values = tuple(
+        serialized_payload if field == "payload" else record.get(field)
+        for field in OP_EVENT_FIELDS
+    )
+    insert_sql = (
+        f"INSERT INTO op_events ({', '.join(OP_EVENT_FIELDS)}) "
+        f"VALUES ({', '.join('?' * len(OP_EVENT_FIELDS))})"
+    )
+    conn = sqlite3.connect(str(store_path), timeout=30.0)
+    try:
+        conn.execute(_OP_EVENTS_DDL)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS op_events_element ON op_events (element_id, seq)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS op_events_run ON op_events (run_id, seq)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS op_events_ts ON op_events (ts)")
+        conn.execute(insert_sql, values)
+        conn.commit()
+    finally:
+        conn.close()
+    return record
 
 
 # Finish declaring this module before validating its own marker addresses.

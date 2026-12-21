@@ -16,7 +16,10 @@ from src.config.methodology import (
 from src.tracing import implements_module, verifies
 
 implements_module(
-    "REQ-280", note="methodology acceptance checks used by the Python install check."
+    "REQ-280",
+    "COM-3181",
+    "COM-3182",
+    note="methodology acceptance checks used by the Python install check.",
 )
 
 
@@ -3051,3 +3054,146 @@ def test_waterfall_required_cross_aspect_links():
             for rt in reqs:
                 assert rt.required is True
                 assert any(t != aspect_name for t in rt.target_aspects)
+
+
+@verifies("COM-3181")
+def test_archimate_methodology_and_kernel(tmp_path):
+    from src.config.methodology import check_kernel
+    from src.config.methodology_catalog import describe_catalog
+    from src.mcp.validator import validate
+    from src.storage.filesystem import FilesystemStorage
+
+    path = data_path("methodologies") / "archimate.yaml"
+    assert path.is_file()
+
+    m = load_methodology(path)
+    assert m.name == "archimate"
+    assert m.version == "3.2"
+    assert m.unknown_fields == ()
+    assert check_kernel(m) == []
+
+    # Discoverable in the methodology catalog with no load error.
+    entries = describe_catalog(MethodologyManager())
+    entry = next((e for e in entries if e.name == "archimate"), None)
+    assert entry is not None
+    assert entry.error is None
+    assert entry.language == "en"
+    assert entry.title == "archimate"
+
+    aspect_names = {a.name for a in m.aspects}
+    for expected in (
+        "motivation",
+        "strategy",
+        "business",
+        "application",
+        "technology",
+        "sources",
+        "implementation",
+        "metrics",
+    ):
+        assert expected in aspect_names
+
+    # Recognisable ArchiMate 3.2 business types, BPMN 2.0 detail, and RACI.
+    business = get_aspect(m, "business")
+    assert business is not None
+    biz_types = {et.name for et in business.element_types}
+    for et_name in (
+        "business_actor",
+        "business_role",
+        "business_process",
+        "business_activity",
+        "business_gateway",
+        "business_event",
+        "business_service",
+        "business_object",
+    ):
+        assert et_name in biz_types
+
+    biz_rels = {rt.name for rt in business.relationship_types}
+    for rel_name in (
+        "assignment",
+        "realization",
+        "serving",
+        "triggering",
+        "flow",
+        "access",
+    ):
+        assert rel_name in biz_rels
+
+    activity = get_element_type(m, "business", "business_activity")
+    assert activity is not None
+    activity_attrs = {a.name for a in activity.attributes}
+    assert "bpmn_task_kind" in activity_attrs
+    assert "raci" in activity_attrs
+
+    assert len(m.roles) > 0
+    assert len(m.kpi_templates) > 0
+    assert m.requirement_form is not None
+    assert len(m.requirement_form.allowed_parents) > 0
+
+    # Clean validate on a fresh project using archimate.yaml.
+    (tmp_path / "methodology.yaml").write_text(
+        path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    storage = FilesystemStorage(tmp_path)
+    report = validate(storage, m, fix=False)
+    assert report.errors == []
+    assert not any("kernel" in w.message.lower() for w in report.warnings)
+
+
+@verifies("COM-3182")
+def test_archimate_demo_project_valid():
+    import re
+
+    from src.config.methodology import check_kernel
+    from src.mcp.validator import validate
+    from src.storage.filesystem import FilesystemStorage
+
+    demo_dir = data_path("examples") / "archimate_demo"
+    assert demo_dir.is_dir()
+    assert (data_path("examples") / "bookstore").is_dir()
+
+    method_path = demo_dir / "methodology.yaml"
+    assert method_path.is_file()
+    m = load_methodology(method_path)
+    assert m.name == "archimate"
+    assert m.version == "3.2"
+    assert m.unknown_fields == ()
+    assert check_kernel(m) == []
+
+    storage = FilesystemStorage(demo_dir)
+    elements = [storage.read_element(s.id) for s in storage.list_all()]
+    by_type: dict[tuple[str, str], list] = {}
+    for el in elements:
+        by_type.setdefault((el.aspect, el.element_type), []).append(el)
+
+    goals = by_type.get(("motivation", "goal"), [])
+    capabilities = by_type.get(("strategy", "capability"), [])
+    processes = by_type.get(("business", "business_process"), [])
+    activities = by_type.get(("business", "business_activity"), [])
+    roles = by_type.get(("business", "business_role"), [])
+    actors = by_type.get(("business", "business_actor"), [])
+    apps = by_type.get(("application", "application_component"), [])
+
+    assert len(goals) >= 2
+    assert len(capabilities) >= 3
+    assert 2 <= len(processes) <= 3
+    assert len(activities) >= 6
+    assert any("internal_role" in r.tags for r in roles)
+    assert any("counterparty_role" in r.tags for r in roles)
+    assert any("org_unit" in a.tags for a in actors)
+    assert any("position" in a.tags for a in actors)
+    assert len(apps) >= 3
+
+    # No real personal data (emails, phone numbers, SSNs) in demo project files.
+    email_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+    phone_re = re.compile(r"\+?\d[\d\s\-()]{8,}\d")
+    for md_file in sorted(demo_dir.rglob("*.md")):
+        text = md_file.read_text(encoding="utf-8")
+        assert not email_re.search(text), f"unexpected email in {md_file}"
+        assert not phone_re.search(text), f"unexpected phone number in {md_file}"
+
+    report = validate(storage, m, fix=False)
+    assert report.errors == []
+    assert not any("kernel" in w.message.lower() for w in report.warnings)
+    assert not any("attribute_undeclared" in w.message for w in report.warnings)

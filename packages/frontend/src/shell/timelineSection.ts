@@ -2,6 +2,8 @@
 
 /**
  * @implements SCR-010
+ * @implements WID-171
+ * @implements WID-171.render_queues_incoming_panel
  *
  * shell/timelineSection.ts — registers the Timeline section (order 17) with
  * the element lifecycle view. The Agents tab (design × dynamic, SCR-010) is the
@@ -14,17 +16,21 @@
  */
 import { RunInteractionView } from "@/views/interaction/InteractionView";
 import { uiText } from "@/config/uiPresentation";
-import { registerSection } from "./registry";
+import { getRegisteredSections, registerSection } from "./registry";
 import { AgentsTimelineView } from "@/views/AgentsTimelineView";
 import { EventGraphView } from "@/views/EventGraphView";
 import { DeliveryTabView } from "@/views/board/DeliveryTabView";
+import { QUEUES_INCOMING_VIEW_ID, QueuesIncomingPanel } from "@/views/board/QueuesIncomingPanel";
 import { RunImageView } from "@/views/RunImageView";
 import { ProfileFlameGraphView } from "@/views/ProfileFlameGraphView";
 
 let registered = false;
 
+// @implements WID-171
+// @implements WID-171.render_queues_incoming_panel
 export function registerTimelineSection(): void {
-  if (registered) return;
+  const existing = getRegisteredSections().find((s) => s.id === "timeline");
+  if (registered && existing && existing.views.length > 0) return;
   registered = true;
   registerSection({
     id: "timeline",
@@ -94,6 +100,17 @@ export function registerTimelineSection(): void {
         tip: "Capture, inspect, search, and compare runtime profiles.",
         component: ProfileFlameGraphView,
         ownInspector: false,
+        timeAxis: "run",
+        mediaAxis: "dynamic",
+      },
+      // @implements WID-171 — run × dynamic, tab «Queues»: role queues and incoming backlog side by side.
+      // @implements WID-171.render_queues_incoming_panel
+      {
+        id: QUEUES_INCOMING_VIEW_ID,
+        label: uiText("viewLabelQueues"),
+        tip: "Live per-role queue and slot counts alongside the categorized incoming draft-source backlog.",
+        component: QueuesIncomingPanel,
+        ownInspector: true,
         timeAxis: "run",
         mediaAxis: "dynamic",
       },

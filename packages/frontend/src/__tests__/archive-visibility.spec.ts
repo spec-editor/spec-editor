@@ -112,6 +112,14 @@ describe("REQ-023 Spec tree hides deprecated/archived and counts the same set", 
     const noIndex = tree.map(({ archived: _a, ...e }) => e);
     expect(visibleTreeElements(noIndex).map((e) => e.id)).toEqual(["REQ-010", "REQ-011", "REQ-013", "REQ-021"]);
   });
+
+  it("reveals an exact-id deprecated match when showArchive is false while hiding others and partial queries", () => {
+    const exact = visibleTreeElements(tree, { showArchive: false, query: " req-020 " });
+    expect(exact.map((e) => e.id)).toEqual(["REQ-010", "REQ-011", "REQ-020", "REQ-021"]);
+
+    const partial = visibleTreeElements(tree, { showArchive: false, query: "REQ-02" });
+    expect(partial.map((e) => e.id)).toEqual(["REQ-010", "REQ-011", "REQ-021"]);
+  });
 });
 
 describe("REQ-023 Ops tree hides deprecated/archived and counts leaves only", () => {

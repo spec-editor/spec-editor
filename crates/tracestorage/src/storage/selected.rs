@@ -216,8 +216,8 @@ impl Store {
                     inline
                 } else {
                     std::fs::read(
-                        self.root
-                            .join("runtime/tracestorage/blobs")
+                        resolve_native_runtime_dir(&self.root)
+                            .join("tracestorage/blobs")
                             .join(codec::hex(hash.as_ref().ok_or("Missing payload")?)),
                     )
                     .map_err(err)?

@@ -229,9 +229,7 @@ class TestProviderSession:
         provider.close_session()
 
     @verifies("COM-3123")
-    async def test_resume_after_fork_clears_fork_flag(
-        self, fake_claude: Path
-    ) -> None:
+    async def test_resume_after_fork_clears_fork_flag(self, fake_claude: Path) -> None:
         provider = ClaudeCodeProvider(model="sonnet", timeout_s=15)
         provider.open_session()
         await provider.complete(_first_turn())
@@ -320,7 +318,9 @@ class TestGatewaySession:
 
         monkeypatch.setenv("FAKE_CLAUDE_SESSION_ID", "sess-fork-dc")
         dc_messages = [
-            Message(role=MessageRole.SYSTEM, content="You are the delivery-coordinator."),
+            Message(
+                role=MessageRole.SYSTEM, content="You are the delivery-coordinator."
+            ),
             Message(role=MessageRole.USER, content="Draft the plan for COM-1."),
         ]
         with gateway.run("delivery-coordinator", task_id="COM-1") as dc_run:
@@ -337,7 +337,9 @@ class TestGatewaySession:
         dc_args = _args(fake_claude, 2)
         assert _flag_value(dc_args, "--resume") == "sess-abc"
         assert "--fork-session" in dc_args
-        assert "You are the delivery-coordinator." in _flag_value(dc_args, "--system-prompt")
+        assert "You are the delivery-coordinator." in _flag_value(
+            dc_args, "--system-prompt"
+        )
         assert "You are the analyst." not in _flag_value(dc_args, "--system-prompt")
         assert _stdin(fake_claude, 2) == "User: Draft the plan for COM-1."
 

@@ -14,7 +14,7 @@ from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
 from tests.own_model import skip_if_no_own_model, skip_without_own_model
 
-implements_module("COM-1585")
+implements_module("COM-1585", "COM-3183")
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -715,3 +715,516 @@ def test_snapshot_schema_loads_without_repo_tree(tmp_path):
     assert mod.SCHEMA_PATH.is_file()
     assert mod.SCHEMA_VERSION == SCHEMA_VERSION
     assert mod.RELATIONSHIP_FIELDS
+
+
+_ARCHIMATE_ASPECTS = frozenset(
+    {"motivation", "strategy", "business", "application", "technology"}
+)
+
+
+def _discover_archimate_example_projects() -> list[tuple[Path, object]]:
+    examples_dir = ROOT / "data/examples"
+    found: list[tuple[Path, object]] = []
+    if not examples_dir.is_dir():
+        return found
+    default_archimate = ROOT / "data/methodologies/archimate.yaml"
+    for candidate in sorted(examples_dir.iterdir()):
+        if (
+            not candidate.is_dir()
+            or candidate.name == "bookstore"
+            or not (candidate / "aspects").is_dir()
+        ):
+            continue
+        method_file = candidate / "methodology.yaml"
+        if method_file.is_file():
+            method = load_methodology(method_file)
+            if method.name == "archimate":
+                found.append((candidate, method))
+            continue
+        aspect_dirs = {
+            entry.name for entry in (candidate / "aspects").iterdir() if entry.is_dir()
+        }
+        if aspect_dirs & _ARCHIMATE_ASPECTS:
+            found.append((candidate, load_methodology(default_archimate)))
+    return found
+
+
+def _build_archimate_demo_project(project_dir: Path) -> tuple[Path, object]:
+    from src.mcp.validator import validate
+    from src.storage.models import Element, ElementStatus, RelationshipEntry
+
+    archimate_path = ROOT / "data/methodologies/archimate.yaml"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    (project_dir / "methodology.yaml").write_text(
+        archimate_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    method = load_methodology(project_dir / "methodology.yaml")
+    storage = FilesystemStorage(project_dir)
+
+    elements = [
+        Element(
+            id="SRC-1",
+            aspect="sources",
+            element_type="source",
+            title="Harborlight Freight Co. enterprise architecture charter",
+            status=ElementStatus.REVIEWED,
+            attributes={"kind": "feature"},
+            content="Fictional freight logistics enterprise architecture model.",
+        ),
+        Element(
+            id="GOAL-1",
+            aspect="motivation",
+            element_type="goal",
+            title="Same-day shipment booking confirmation",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "horizon": "12m",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Bookings confirmed same day"}
+                ],
+            },
+        ),
+        Element(
+            id="GOAL-2",
+            aspect="motivation",
+            element_type="goal",
+            title="Transparent customs clearance tracking",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "horizon": "12m",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Customs status visible online"}
+                ],
+            },
+        ),
+        Element(
+            id="CAP-1",
+            aspect="strategy",
+            element_type="capability",
+            title="Freight Booking Management",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "maturity": "managed",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "End-to-end booking capability"}
+                ],
+            },
+            relationships={
+                "realization": [RelationshipEntry(target="GOAL-1", role="realizes")],
+                "composition": [RelationshipEntry(target="CAP-2", role="composes")],
+            },
+        ),
+        Element(
+            id="CAP-2",
+            aspect="strategy",
+            element_type="capability",
+            title="Quote and Tariff Calculation",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "maturity": "defined",
+                "acceptance": [{"id": "AC-1", "expected": "Tariff quotes computed"}],
+            },
+        ),
+        Element(
+            id="CAP-3",
+            aspect="strategy",
+            element_type="capability",
+            title="Customs and Carrier Settlement",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "maturity": "managed",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Customs declarations settled"}
+                ],
+            },
+            relationships={
+                "realization": [RelationshipEntry(target="GOAL-2", role="realizes")],
+            },
+        ),
+        Element(
+            id="ACT-1",
+            aspect="business",
+            element_type="business_actor",
+            title="Customer Operations Department",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "organization_unit": "Customer Operations",
+                "location": "Harbor City",
+            },
+            relationships={
+                "composition": [RelationshipEntry(target="ACT-2", role="position")],
+            },
+        ),
+        Element(
+            id="ACT-2",
+            aspect="business",
+            element_type="business_actor",
+            title="Dispatch Coordinator Position",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "organization_unit": "Customer Operations",
+                "location": "Harbor City",
+            },
+            relationships={
+                "assignment": [RelationshipEntry(target="ROL-1", role="assigned_to")],
+            },
+        ),
+        Element(
+            id="ACT-3",
+            aspect="business",
+            element_type="business_actor",
+            title="Operations Management Unit",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "organization_unit": "Operations Management",
+                "location": "Harbor City",
+            },
+            relationships={
+                "assignment": [RelationshipEntry(target="ROL-2", role="assigned_to")],
+            },
+        ),
+        Element(
+            id="ACT-4",
+            aspect="business",
+            element_type="business_actor",
+            title="Shipper Counterparty Organisation",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "organization_unit": "External Counterparty",
+                "location": "Regional",
+            },
+            relationships={
+                "assignment": [RelationshipEntry(target="ROL-3", role="assigned_to")],
+            },
+        ),
+        Element(
+            id="ACT-5",
+            aspect="business",
+            element_type="business_actor",
+            title="Customs Broker Partner",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "organization_unit": "External Counterparty",
+                "location": "Port Zone",
+            },
+            relationships={
+                "assignment": [RelationshipEntry(target="ROL-4", role="assigned_to")],
+            },
+        ),
+        Element(
+            id="ROL-1",
+            aspect="business",
+            element_type="business_role",
+            title="Booking Coordinator",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "responsibility": "Validates and confirms shipment bookings",
+                "raci_default": "R",
+            },
+            relationships={
+                "assignment": [
+                    RelationshipEntry(target="PRC-1", role="R"),
+                    RelationshipEntry(target="ACTV-1", role="R"),
+                    RelationshipEntry(target="ACTV-2", role="R"),
+                    RelationshipEntry(target="ACTV-3", role="C"),
+                ]
+            },
+        ),
+        Element(
+            id="ROL-2",
+            aspect="business",
+            element_type="business_role",
+            title="Operations Supervisor",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "responsibility": "Accountable for booking and customs SLA",
+                "raci_default": "A",
+            },
+            relationships={
+                "assignment": [
+                    RelationshipEntry(target="PRC-1", role="A"),
+                    RelationshipEntry(target="PRC-2", role="A"),
+                    RelationshipEntry(target="ACTV-1", role="A"),
+                    RelationshipEntry(target="ACTV-2", role="A"),
+                    RelationshipEntry(target="ACTV-3", role="A"),
+                ]
+            },
+        ),
+        Element(
+            id="ROL-3",
+            aspect="business",
+            element_type="business_role",
+            title="Freight Shipper",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "responsibility": "Submits cargo details and shipping instructions",
+                "raci_default": "C",
+            },
+            relationships={
+                "assignment": [
+                    RelationshipEntry(target="ACTV-1", role="C"),
+                    RelationshipEntry(target="ACTV-3", role="I"),
+                ]
+            },
+        ),
+        Element(
+            id="ROL-4",
+            aspect="business",
+            element_type="business_role",
+            title="Licensed Customs Broker",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "responsibility": "Prepares and files customs declarations",
+                "raci_default": "R",
+            },
+            relationships={
+                "assignment": [
+                    RelationshipEntry(target="PRC-2", role="R"),
+                    RelationshipEntry(target="ACTV-1", role="I"),
+                    RelationshipEntry(target="ACTV-2", role="C"),
+                    RelationshipEntry(target="ACTV-3", role="R"),
+                ]
+            },
+        ),
+        Element(
+            id="OBJ-1",
+            aspect="business",
+            element_type="business_object",
+            title="Shipment Booking Dossier",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={"data_classification": "internal"},
+        ),
+        Element(
+            id="EVT-1",
+            aspect="business",
+            element_type="business_event",
+            title="Booking Request Received",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={"bpmn_event_kind": "start"},
+            relationships={
+                "triggering": [RelationshipEntry(target="ACTV-1", role="starts")],
+            },
+        ),
+        Element(
+            id="PRC-1",
+            aspect="business",
+            element_type="business_process",
+            title="Shipment Booking Process",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            children=["ACTV-1", "GTW-1", "ACTV-2"],
+            attributes={
+                "bpmn_kind": "process",
+                "trigger": "Booking Request Received",
+                "owner_role": "ROL-2",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Carrier slot booked and confirmed"}
+                ],
+            },
+            relationships={
+                "realization": [RelationshipEntry(target="CAP-1", role="realizes")],
+                "flow": [RelationshipEntry(target="PRC-2", role="booking_dossier")],
+            },
+        ),
+        Element(
+            id="ACTV-1",
+            aspect="business",
+            element_type="business_activity",
+            title="Validate Shipment Request",
+            status=ElementStatus.REVIEWED,
+            parent="PRC-1",
+            derived_from=["SRC-1"],
+            attributes={
+                "bpmn_task_kind": "user",
+                "raci": {"R": "ROL-1", "A": "ROL-2", "C": "ROL-3", "I": "ROL-4"},
+            },
+            relationships={
+                "triggering": [RelationshipEntry(target="GTW-1", role="next")],
+                "access": [RelationshipEntry(target="OBJ-1", role="read_write")],
+            },
+        ),
+        Element(
+            id="GTW-1",
+            aspect="business",
+            element_type="business_gateway",
+            title="Tariff Approval Gateway",
+            status=ElementStatus.REVIEWED,
+            parent="PRC-1",
+            derived_from=["SRC-1"],
+            attributes={"bpmn_gateway_kind": "exclusive"},
+            relationships={
+                "triggering": [RelationshipEntry(target="ACTV-2", role="approved")],
+            },
+        ),
+        Element(
+            id="ACTV-2",
+            aspect="business",
+            element_type="business_activity",
+            title="Confirm Carrier Slot",
+            status=ElementStatus.REVIEWED,
+            parent="PRC-1",
+            derived_from=["SRC-1"],
+            attributes={
+                "bpmn_task_kind": "service",
+                "raci": {"R": "ROL-1", "A": "ROL-2", "C": "ROL-4"},
+            },
+            relationships={
+                "access": [RelationshipEntry(target="OBJ-1", role="write")],
+            },
+        ),
+        Element(
+            id="PRC-2",
+            aspect="business",
+            element_type="business_process",
+            title="Customs Clearance Process",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            children=["ACTV-3"],
+            attributes={
+                "bpmn_kind": "process",
+                "trigger": "Confirmed booking dossier",
+                "owner_role": "ROL-2",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Customs declaration cleared"}
+                ],
+            },
+            relationships={
+                "realization": [RelationshipEntry(target="CAP-3", role="realizes")],
+            },
+        ),
+        Element(
+            id="ACTV-3",
+            aspect="business",
+            element_type="business_activity",
+            title="Submit Customs Declaration",
+            status=ElementStatus.REVIEWED,
+            parent="PRC-2",
+            derived_from=["SRC-1"],
+            attributes={
+                "bpmn_task_kind": "user",
+                "raci": {"R": "ROL-4", "A": "ROL-2", "C": "ROL-1", "I": "ROL-3"},
+            },
+            relationships={
+                "access": [RelationshipEntry(target="OBJ-1", role="read")],
+            },
+        ),
+        Element(
+            id="DAT-1",
+            aspect="application",
+            element_type="data_object",
+            title="Shipment Record",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={"schema_ref": "schemas/shipment.json", "retention": "7y"},
+        ),
+        Element(
+            id="SVC-1",
+            aspect="application",
+            element_type="application_service",
+            title="Online Booking Service",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "sla": "99.9%",
+                "acceptance": [{"id": "AC-1", "expected": "Serves booking process"}],
+            },
+            relationships={
+                "serving": [
+                    RelationshipEntry(target="PRC-1", role="serves"),
+                    RelationshipEntry(target="ROL-1", role="serves"),
+                ],
+                "access": [RelationshipEntry(target="DAT-1", role="read_write")],
+            },
+        ),
+        Element(
+            id="APP-1",
+            aspect="application",
+            element_type="application_component",
+            title="Booking Portal Application",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "runtime": "Node.js",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Realizes online booking service"}
+                ],
+            },
+            relationships={
+                "realization": [RelationshipEntry(target="SVC-1", role="realizes")],
+            },
+        ),
+        Element(
+            id="APP-2",
+            aspect="application",
+            element_type="application_component",
+            title="Customs Gateway Application",
+            status=ElementStatus.REVIEWED,
+            derived_from=["SRC-1"],
+            attributes={
+                "runtime": "Python",
+                "acceptance": [
+                    {"id": "AC-1", "expected": "Supports customs clearance process"}
+                ],
+            },
+            relationships={
+                "serving": [RelationshipEntry(target="PRC-2", role="serves")],
+                "realization": [RelationshipEntry(target="PRC-2", role="automates")],
+                "access": [RelationshipEntry(target="DAT-1", role="read")],
+            },
+        ),
+    ]
+    for element in elements:
+        storage.write_element(element)
+
+    report = validate(storage, method, fix=False)
+    assert report.errors == [], report.errors
+    return project_dir, method
+
+
+@verifies("COM-3183", "COM-3183.verify_archimate_demo_visualization")
+def test_archimate_demo_snapshot_schema_valid(tmp_path: Path) -> None:
+    """build_snapshot_content produces a schema-valid Atlas snapshot for the ArchiMate 3.2 demo project."""
+    from src.mcp.atlas_snapshot import validate_snapshot
+
+    schema = _schema()
+    projects = [
+        *_discover_archimate_example_projects(),
+        _build_archimate_demo_project(tmp_path / "harborlight-freight"),
+    ]
+    for project_dir, method in projects:
+        snap = json.loads(
+            json.dumps(
+                build_snapshot_content(
+                    FilesystemStorage(project_dir), method, project_dir
+                )
+            )
+        )
+        jsonschema.validate(
+            snap, {**schema["$defs"]["Snapshot"], "$defs": schema["$defs"]}
+        )
+        validate_snapshot(snap)
+        _assert_relationship_contract(snap)
+        _assert_projection_contract(snap)
+        assert snap["methodologyName"] == "archimate"
+        assert snap["methodology"]["name"] == "archimate"
+        assert snap["elements"]
+        assert snap["relationships"]
+        assert snap["diagnostics"] == []
+        element_aspects = {e["aspect"] for e in snap["elements"]}
+        assert {"motivation", "strategy", "business", "application"} <= element_aspects

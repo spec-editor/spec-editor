@@ -48,13 +48,9 @@ COMMANDS: dict[str, CommandClass] = {
     "init": _public(G_PROJECT, "spec-editor init -p my-project --with-example"),
     "status": _public(G_PROJECT, "spec-editor status"),
     "validate": _public(G_PROJECT, "spec-editor validate"),
-    "view": _public(G_PROJECT, "spec-editor view"),
     "ui": _public(G_PROJECT, "spec-editor ui"),
-    "demo": _public(G_PROJECT, "spec-editor demo"),
+    "account": _public(G_PROJECT, "spec-editor account status"),
     "update": _public(G_PROJECT, "spec-editor update"),
-    "license": _public(G_PROJECT, "spec-editor license status"),
-    "contribution": _public(G_PROJECT, "spec-editor contribution status"),
-    "bonus": _public(G_PROJECT, "spec-editor bonus status"),
     "reengineer": _public(G_AGENTS, "spec-editor reengineer"),
     "agents": _public(G_AGENTS, "spec-editor agents start"),
     "questions": _public(G_AGENTS, "spec-editor questions list"),
@@ -65,26 +61,38 @@ COMMANDS: dict[str, CommandClass] = {
     "mcp": _public(G_INTEGRATION, "spec-editor mcp"),
     **dict.fromkeys(
         (
-            "account",
+            "bonus",
             "build",
-            "adaptation",
             "config",
+            "contribution",
+            "license",
+            "methodology",
+            "migrate",
+            "ops",
+            "plugins",
+            "propose-starting-kpis",
+            "vscode",
+        ),
+        _OPERATOR,
+    ),
+    "view": CommandClass(REDUNDANT, replacement="spec-editor ui"),
+    "demo": CommandClass(
+        REDUNDANT, replacement="spec-editor init -p my-project --with-example"
+    ),
+    **{
+        name: CommandClass(REDUNDANT, replacement=f"spec-editor ops {name}")
+        for name in (
+            "adaptation",
             "context",
             "element",
             "gate",
             "log",
             "memory",
-            "methodology",
-            "migrate",
-            "plugins",
             "profile",
-            "propose-starting-kpis",
             "stats",
             "trace",
-            "vscode",
-        ),
-        _OPERATOR,
-    ),
+        )
+    },
 }
 
 

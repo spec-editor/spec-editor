@@ -173,7 +173,7 @@ def methodology_generate_cmd(
     console.print(f"[green]Written:[/green] {out_path}")
 
 
-@methodology_group.command(name="upgrade")
+@methodology_group.command(name="upgrade", hidden=True)
 @click.option(
     "--path",
     "-p",
@@ -187,7 +187,7 @@ def methodology_generate_cmd(
 @json_output_option
 @implements("COM-2096", "COM-600", "COM-2744")
 def methodology_upgrade_cmd(path: str, language: str | None, dry_run: bool) -> None:
-    """Merge missing types and attributes into the project methodology.yaml.
+    """Merge missing types and attributes into the project methodology.yaml (use ``spec-editor migrate``).
 
 
 

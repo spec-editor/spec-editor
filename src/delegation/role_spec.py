@@ -940,6 +940,7 @@ class RoleSpec(BaseModel):
             "origin",
             "journal",
             "archived",
+            "pinned",
             "owner",
             "last_delegated_at",
             "structural_type",
@@ -978,6 +979,8 @@ class RoleSpec(BaseModel):
     journal: RoleJournalRef = RoleJournalRef()
     #: Archived roles are hidden from the tree unless asked for. Owner-only.
     archived: bool = False
+    #: Pinned roles are protected from automatic archival by the curator.
+    pinned: bool = False
     #: Who the role belongs to and may therefore archive it or bring it back.
     #: Empty means nobody in particular — the project's owner. Owner-only.
     owner: str = ""
@@ -1294,6 +1297,7 @@ class RoleSpec(BaseModel):
             "origin": self.origin.value,
             "journal": {"kind": self.journal.kind, "seq": self.journal.seq},
             "archived": self.archived,
+            "pinned": self.pinned,
             "owner": self.owner,
             "last_delegated_at": self.last_delegated_at,
             "structural_type": self.structural_type.value,
@@ -1426,6 +1430,7 @@ class RoleSpec(BaseModel):
                 origin=RoleOrigin(origin),
                 journal=RoleJournalRef(**_section(data, "journal")),
                 archived=data.get("archived", False),
+                pinned=data.get("pinned", False),
                 owner=data.get("owner", "") or "",
                 last_delegated_at=data.get("last_delegated_at", "") or "",
                 structural_type=data.get("structural_type")

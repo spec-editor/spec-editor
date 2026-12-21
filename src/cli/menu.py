@@ -79,7 +79,7 @@ _CORE_ENTRIES = (
     MenuEntry("Open questions", ("questions",)),
     MenuEntry("Validate the model", ("validate",)),
     MenuEntry("Initialize a project", ("init",), takes_terminal=True),
-    MenuEntry("Licence", ("license",)),
+    MenuEntry("Account", ("account", "status")),
     MenuEntry("Settings", SETTINGS_ARGV),
     MenuEntry(M_HELP_LABEL, ("--help",)),
 )

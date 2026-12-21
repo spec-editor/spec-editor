@@ -358,9 +358,7 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     changed_skills = {
         k: v for k, v in skill_report["skills"].items() if v != "unchanged"
     }
-    changed_links = {
-        k: v for k, v in skill_report["links"].items() if v != "unchanged"
-    }
+    changed_links = {k: v for k, v in skill_report["links"].items() if v != "unchanged"}
     if (
         not changed_skills
         and not changed_links

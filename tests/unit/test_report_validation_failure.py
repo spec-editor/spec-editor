@@ -23,6 +23,8 @@ def test_report_names_the_cause(tmp_path):
     )
     open_q = [q for q in QuestionList(tmp_path).list_open() if q.id == qid]
     assert len(open_q) == 1
+    assert open_q[0].audience == "team"
+    assert open_q[0].category == "technical"
     assert open_q[0].context["cause"] == "RuntimeError: boom"
     assert open_q[0].context["failed_at"].startswith("2026-01-01")
 

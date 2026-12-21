@@ -7,9 +7,8 @@ impl Store {
             return Ok((Some(compact), None));
         }
         let hash = Sha256::digest(&compact).to_vec();
-        let target = self
-            .root
-            .join("runtime/tracestorage/blobs")
+        let target = resolve_native_runtime_dir(&self.root)
+            .join("tracestorage/blobs")
             .join(codec::hex(&hash));
         if !target.exists() {
             let mut nonce = [0u8; 8];
@@ -36,8 +35,8 @@ impl Store {
         }
         let hash = hash.ok_or("Missing content")?;
         let bytes = std::fs::read(
-            self.root
-                .join("runtime/tracestorage/blobs")
+            resolve_native_runtime_dir(&self.root)
+                .join("tracestorage/blobs")
                 .join(codec::hex(&hash)),
         )
         .map_err(err)?;
@@ -68,8 +67,8 @@ impl Store {
                     v
                 } else {
                     std::fs::read(
-                        self.root
-                            .join("runtime/tracestorage/blobs")
+                        resolve_native_runtime_dir(&self.root)
+                            .join("tracestorage/blobs")
                             .join(codec::hex(blob.as_ref().ok_or("missing blob")?)),
                     )
                     .map_err(err)?
@@ -91,9 +90,8 @@ impl Store {
                     (Some(packed), None)
                 } else {
                     let hash = Sha256::digest(&packed).to_vec();
-                    let path = self
-                        .root
-                        .join("runtime/tracestorage/blobs")
+                    let path = resolve_native_runtime_dir(&self.root)
+                        .join("tracestorage/blobs")
                         .join(codec::hex(&hash));
                     if !path.exists() {
                         let mut nonce = [0u8; 8];

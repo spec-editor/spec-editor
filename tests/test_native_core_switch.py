@@ -493,9 +493,7 @@ def test_se_server_parity_and_cutover_gate():
     )
     assert DEFAULT_CONTRACT_SUITE["traces"][0] in resolved
 
-    missing_traces = {
-        k: v for k, v in DEFAULT_CONTRACT_SUITE.items() if k != "traces"
-    }
+    missing_traces = {k: v for k, v in DEFAULT_CONTRACT_SUITE.items() if k != "traces"}
     with pytest.raises(ValueError, match="traces"):
         run_dual_backend_parity(
             "rust",
