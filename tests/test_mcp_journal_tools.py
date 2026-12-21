@@ -1845,18 +1845,22 @@ class _ReadSpy:
     each one actually yielded — the journal read a projection call pays for.
     """
 
-    def __init__(self, monkeypatch) -> None:
+    def __init__(self, monkeypatch, project_path: Path | None = None) -> None:
         from src.journal.reader import JournalReader
 
         self.calls: list[int | None] = []
         self.events_read = 0
         original = JournalReader.iter_events
         spy = self
+        target = project_path.resolve() if project_path is not None else None
 
         def _iter_events(reader, **kwargs):
-            spy.calls.append(kwargs.get("min_seq"))
+            matching = target is None or reader._project_path.resolve() == target
+            if matching:
+                spy.calls.append(kwargs.get("min_seq"))
             for event in original(reader, **kwargs):
-                spy.events_read += 1
+                if matching:
+                    spy.events_read += 1
                 yield event
 
         monkeypatch.setattr(JournalReader, "iter_events", _iter_events)
@@ -1920,7 +1924,7 @@ class TestIncrementalProjectionRefresh:
         # first build: a read saves nothing (COM-2690), the writer does
         restore_to_journal_head(tmp_path)
 
-        spy = _ReadSpy(monkeypatch)
+        spy = _ReadSpy(monkeypatch, tmp_path)
         get_projection(tmp_path, "element_versions")
         assert spy.calls == []
         assert spy.events_read == 0
@@ -1961,7 +1965,7 @@ class TestJournalSummariesFromProjections:
         for key in ("run_metrics", "task_records", "element_versions"):
             assert "error" not in projection_get(tmp_path, key=key)
 
-        spy = _ReadSpy(monkeypatch)
+        spy = _ReadSpy(monkeypatch, tmp_path)
         for key in ("run_metrics", "task_records", "element_versions"):
             projection_get(tmp_path, key=key)
             projection_get(tmp_path, key=key)
@@ -1991,7 +1995,7 @@ class TestJournalSummariesFromProjections:
         restore_to_journal_head(tmp_path)  # the writer's save (COM-2690)
         projection_get(tmp_path, key="task_records")
 
-        spy = _ReadSpy(monkeypatch)
+        spy = _ReadSpy(monkeypatch, tmp_path)
         assert projection_get(tmp_path, key="task_records")["last_seq"] > 0
         assert spy.events_read == 0
 

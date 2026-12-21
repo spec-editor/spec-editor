@@ -36,7 +36,10 @@ class ReceiverRouteChanged(RuntimeError):
 
 
 def _now():return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
-def descriptor_path(project):return Path(project)/'runtime/tracestorage/receiver.json'
+def descriptor_path(project):
+    from .paths import runtime_dir
+
+    return runtime_dir(project) / "tracestorage" / "receiver.json"
 
 
 def _discovery(project):
@@ -72,7 +75,9 @@ def receiver_status(project):
     """Read-only Ops port; deliberately excludes address and capability token."""
     value=_discovery(project)
     if value is None:
-        migrated=(Path(project)/'runtime/tracestorage/events.sqlite').exists()
+        from .paths import runtime_dir
+
+        migrated = (runtime_dir(project) / "tracestorage" / "events.sqlite").exists()
         return dict(mode='stopped' if migrated else 'inactive',since=None,
                     reason='No native writer discovery' if migrated else 'Storage has not been migrated')
     return {key:value.get(key) for key in ('mode','since','reason','pid','retry_attempts','last_retry','last_notice','notice_error')}
@@ -81,8 +86,13 @@ def receiver_status(project):
 def enabled(project):
     # Even stopped/invalid discovery keeps native routing enabled. Never spill
     # into legacy databases because a normalized route has become unavailable.
-    return (descriptor_path(project).exists() or descriptor_path(project).is_symlink()
-            or (Path(project)/'runtime/tracestorage/events.sqlite').exists())
+    from .paths import runtime_dir
+
+    return (
+        descriptor_path(project).exists()
+        or descriptor_path(project).is_symlink()
+        or (runtime_dir(project) / "tracestorage" / "events.sqlite").exists()
+    )
 
 
 def _direct_allowed(project):

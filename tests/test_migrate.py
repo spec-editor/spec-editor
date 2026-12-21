@@ -1841,7 +1841,7 @@ def test_migrate_runtime_and_logs_dirs(
     with pytest.raises(RuntimeDirsMigrationRefusedError) as exc_mcp:
         migrate_runtime_dirs(active_mcp)
     assert "active MCP HTTP server" in str(exc_mcp.value)
-    assert "spec-editor stop" in str(exc_mcp.value)
+    assert "spec-editor agents stop" in str(exc_mcp.value)
     assert (active_mcp / "runtime" / "mcp-http.json").is_file()
     assert not (active_mcp / ".spec-editor" / "runtime").exists()
 

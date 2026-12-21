@@ -57,8 +57,8 @@ fn def_re() -> &'static Regex {
 
 /// @implements COM-3162
 const DEFAULT_FILE_TYPES: &[&str] = &[
-    ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".astro", ".md", ".mdx", ".css", ".html", ".yaml",
-    ".rs", ".go",
+    ".py", ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".md", ".mdx", ".css",
+    ".html", ".yaml", ".rs", ".go", ".java", ".cs",
 ];
 
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
@@ -726,14 +726,16 @@ pub(crate) fn parse_file_bindings_core(
         return Ok(out);
     }
 
-    let markers = scan_jsx_markers(&text);
+    let markers = scan_markers_core(&text, rel_path);
     if markers.is_empty() {
         return Ok(Vec::new());
     }
     let lines = split_python_lines(&text);
     let mut out = Vec::with_capacity(markers.len());
     for marker in markers {
-        let symbol = resolve_symbol_lines(&lines, marker.line).unwrap_or_default();
+        let symbol = resolve_symbol_lines(&lines, marker.line)
+            .or_else(|| se_model_index::resolve_phase1_symbol(&text, marker.line))
+            .unwrap_or_default();
         out.push(BindingRow {
             element_id: marker.element_id,
             rel_path: rel_path.to_owned(),

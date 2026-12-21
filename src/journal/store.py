@@ -259,6 +259,7 @@ def _post_system_command(
     args: dict[str, Any],
     *,
     timeout: float = 5.0,
+    extra_arguments: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Post a `spec_editor_system` command to running `se-server` if `mcp-http.json` exists."""
     from src.runtime_stores import store_root
@@ -272,6 +273,13 @@ def _post_system_command(
         return None
     record = json.loads(record_path.read_text(encoding="utf-8"))
     port = int(record["port"])
+    arguments: dict[str, Any] = {
+        "command": command,
+        "project_path": str(root),
+        "args": args,
+    }
+    if extra_arguments:
+        arguments.update(extra_arguments)
     body = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -279,11 +287,7 @@ def _post_system_command(
             "method": "tools/call",
             "params": {
                 "name": "spec_editor_system",
-                "arguments": {
-                    "command": command,
-                    "project_path": str(root),
-                    "args": args,
-                },
+                "arguments": arguments,
             },
         }
     ).encode("utf-8")
@@ -1560,6 +1564,17 @@ def append_op_events(project_path: str | Path, records: list[dict[str, Any]]) ->
         if _native_receiver is not None and _native_receiver.enabled(project_path):
             send_op_events_with_leaf_isolation(
                 lambda batch: _native_receiver.append_operations(project_path, batch),
+                records,
+            )
+            return
+        if is_unified_store(project_path):
+            send_op_events_with_leaf_isolation(
+                lambda batch: _post_system_command(
+                    project_path,
+                    "append_operations",
+                    {},
+                    extra_arguments={"events": batch},
+                ),
                 records,
             )
             return
@@ -3404,6 +3419,15 @@ def append_event(project_path: str | Path, event: JournalEvent) -> JournalEvent:
         stored = _native_receiver.append_guarded(project_path, event)
         _notify_event_listeners(project_path, stored, stored=True)
         return stored
+    if is_unified_store(project_path):
+        reply = _post_system_command(
+            project_path, "append_journal", event.model_dump(mode="json")
+        )
+        if isinstance(reply, dict) and isinstance(reply.get("value"), dict):
+            stored = JournalEvent.model_validate(reply["value"])
+            append_stored.set(True)
+            _notify_event_listeners(project_path, stored, stored=True)
+            return stored
     owner = journal_owner_pid(project_path)
     if owner is not None and owner != os.getpid():
         spill_event(
@@ -3558,6 +3582,38 @@ def load_events(
             element=element,
             as_dicts=as_dicts,
         )
+    if is_unified_store(project_path):
+        args: dict[str, Any] = {}
+        if min_seq is not None:
+            args["min_seq"] = min_seq
+        if since_ts is not None:
+            args["since_ts"] = since_ts
+        if until_ts is not None:
+            args["until_ts"] = until_ts
+        if kinds is not None:
+            args["kinds"] = list(kinds)
+        if seqs is not None:
+            args["seqs"] = list(seqs)
+        if tail is not None:
+            args["tail"] = tail
+        if head is not None:
+            args["head"] = head
+        if run_id is not None:
+            args["run_id"] = run_id
+        if agent is not None:
+            args["agent"] = agent
+        if element is not None:
+            args["element"] = element
+        reply = _post_system_command(project_path, "journal_query", args)
+        if (
+            isinstance(reply, dict)
+            and reply.get("status") == "ok"
+            and isinstance(reply.get("value"), list)
+        ):
+            return [
+                e if as_dicts else JournalEvent.model_validate(e)
+                for e in reply["value"]
+            ]
     kinds = list(kinds) if kinds is not None else None
     seqs = list(seqs) if seqs is not None else None
     pending = list(_pending.get(_pending_key(project_path), ()))
@@ -4019,6 +4075,23 @@ def last_seq(project_path: str | Path) -> int:
             from spec_editor_core_bridge.journal import store_last_seq
 
             return store_last_seq(project_path)
+    if is_unified_store(project_path):
+        reply = _post_system_command(project_path, "journal_head", {})
+        if (
+            isinstance(reply, dict)
+            and reply.get("status") == "ok"
+            and isinstance(reply.get("value"), int)
+        ):
+            return reply["value"]
+        db = canonical_store_path(project_path)
+        ro_conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            (last,) = ro_conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM events"
+            ).fetchone()
+            return int(last)
+        finally:
+            ro_conn.close()
     conn = connect(project_path, create=False)
     if conn is None:
         return 0

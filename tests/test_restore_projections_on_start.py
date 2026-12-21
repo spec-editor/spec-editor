@@ -74,7 +74,8 @@ def test_restore_projections_on_start_snapshot_fold_only_tail(tmp_path, monkeypa
     real = JournalReader.iter_events
 
     def spy(self, *args, **kwargs):
-        seen.append(kwargs.get("min_seq", args[0] if args else 0))
+        if self._project_path.resolve() == tmp_path.resolve():
+            seen.append(kwargs.get("min_seq", args[0] if args else 0))
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(JournalReader, "iter_events", spy)

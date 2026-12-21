@@ -42,8 +42,10 @@ def check_receiver_status(receiver_status=None):
             from .receiver import receiver_status
 
         with TemporaryDirectory(prefix="receiver-contract-") as directory:
+            from .paths import runtime_dir
+
             project = Path(directory)
-            store = project / "runtime/tracestorage"
+            store = runtime_dir(project) / "tracestorage"
             for state in expected:
                 if state != "not-migrated":
                     store.mkdir(parents=True, exist_ok=True)

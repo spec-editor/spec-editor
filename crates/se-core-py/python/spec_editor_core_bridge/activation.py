@@ -58,10 +58,13 @@ def _copy(root, identity):
         source = Path(original).resolve()
         if root == source or root.is_relative_to(source):
             _refuse('a capture marker cannot authorize its original source project')
-    for directory in (root / 'runtime', root / 'runtime/tracestorage'):
+    from .paths import runtime_dir
+
+    rt = runtime_dir(root)
+    for directory in (rt, rt / "tracestorage"):
         if directory.is_symlink():
-            _refuse('writable capture runtime must not be a symlink')
-    native = root / 'runtime/tracestorage'
+            _refuse("writable capture runtime must not be a symlink")
+    native = rt / "tracestorage"
     if native.exists():
         for path in native.rglob('*'):
             if path.is_symlink() or (path.is_file() and path.stat().st_nlink > 1):
@@ -85,7 +88,9 @@ def require_drained_legacy_spill(project_path):
     rather than silently leaving accepted old records behind. Inspect metadata
     only; do not replay/delete files or reproduce Source's ownership policy.
     """
-    directory = Path(project_path) / 'runtime/journal_spill'
+    from .paths import runtime_dir
+
+    directory = runtime_dir(project_path) / "journal_spill"
     if directory.is_symlink():
         raise RuntimeError('Legacy journal spill must be drained by the original Source writer before activation')
     if directory.exists():

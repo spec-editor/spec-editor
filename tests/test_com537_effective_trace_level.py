@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.storage import trace_config as tc
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
@@ -114,8 +115,9 @@ def test_unavailable_storage_returns_file_default_flagged(
 
     tracing.drain_op_events()
     close_all_journal_connections()
-    (tmp_path / "runtime").mkdir(exist_ok=True)
-    (tmp_path / "runtime" / "events.db").write_text("not a database")
+    rt = project_runtime_dir(tmp_path)
+    rt.mkdir(parents=True, exist_ok=True)
+    (rt / "events.db").write_text("not a database")
 
     result = tc.resolve_trace_level(tmp_path, store, element="COM-1", host="dev")
     assert result["level"] == "info"

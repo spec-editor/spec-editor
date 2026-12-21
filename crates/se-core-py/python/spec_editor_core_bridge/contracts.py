@@ -55,8 +55,10 @@ class StorageInstallRefused(RuntimeError):
 
 def _refuse_storage(component,drifted):
     from .activation import installation_project
-    root=installation_project()
-    migrated=(root/'runtime/tracestorage/events.sqlite').is_file()
+    from .paths import runtime_dir
+
+    root = installation_project()
+    migrated = (runtime_dir(root) / "tracestorage" / "events.sqlite").is_file()
     payload=dict(component=component,drifted=sorted(set(drifted)))
     try:
         if migrated:
@@ -318,7 +320,9 @@ def flush_diagnostics():
         try:
             from src.journal.models import JournalEvent, now_ts
             event = JournalEvent(seq=1, ts=now_ts(), kind='native-core/policy-drift', payload=row)
-            if (Path(root) / 'runtime/tracestorage/events.sqlite').is_file():
+            from .paths import runtime_dir
+
+            if (runtime_dir(root) / "tracestorage" / "events.sqlite").is_file():
                 # The diagnostic does not depend on a potentially stale writer facade.
                 from .tracestorage import request
                 request(root, 'append_journal', event=event.model_dump(mode='json'))

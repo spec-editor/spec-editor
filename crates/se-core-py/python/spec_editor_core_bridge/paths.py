@@ -19,3 +19,15 @@ def resolve(value):
         except (UnicodeError, ValueError):
             pass
     return str(path.resolve())
+
+
+def runtime_dir(project):
+    """Resolve consolidated ``.spec-editor/runtime`` with legacy ``runtime/`` fallback."""
+    root = Path(project)
+    consolidated = root / ".spec-editor" / "runtime"
+    if consolidated.exists():
+        return consolidated
+    legacy = root / "runtime"
+    if legacy.exists():
+        return legacy
+    return consolidated

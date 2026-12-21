@@ -117,7 +117,9 @@ def _apply(selected,pending,content_ready,storage_bindings,read_bindings):
         import os
         from pathlib import Path
         root=Path(os.environ.get('SPEC_EDITOR_PROJECT') or os.environ.get('SE_CORE_COPY') or Path.cwd())
-        if (root/'runtime/tracestorage/events.sqlite').exists():
+        from .paths import runtime_dir
+
+        if (runtime_dir(root) / "tracestorage" / "events.sqlite").exists():
             raise RuntimeError('A migrated store requires the tracestorage component for reads and writes together')
     if 'tracestorage' in pending:
         from . import tracestorage
