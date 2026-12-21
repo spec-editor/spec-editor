@@ -1179,8 +1179,7 @@ def test_se_server_trace_ingest_versioned_contract(tmp_path: Path) -> None:
         assert contract_doc["storage_target"] == fixture["storage_target"]
         assert contract_doc["limits"] == fixture["limits"]
         assert (
-            contract_doc["canonical_event_fields"]
-            == fixture["canonical_event_fields"]
+            contract_doc["canonical_event_fields"] == fixture["canonical_event_fields"]
         )
 
         def _post_ingest(

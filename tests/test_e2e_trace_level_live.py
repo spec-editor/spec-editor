@@ -920,9 +920,7 @@ def test_se_server_sdk_trace_levels_endpoint(tmp_path: Path) -> None:
         assert body["status"] == "ok"
         assert body["levels"].get(ELEMENT) == "debug"
         by_host = {
-            row["host"]: row
-            for row in body["overrides"]
-            if row["element"] == ELEMENT
+            row["host"]: row for row in body["overrides"] if row["element"] == ELEMENT
         }
         assert set(by_host) == {"host-alpha", "host-beta"}
         assert by_host["host-alpha"]["level"] == "debug"

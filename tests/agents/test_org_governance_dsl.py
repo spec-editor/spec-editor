@@ -634,8 +634,7 @@ def test_org_circle_and_role_schema_fields():
         with pytest.raises(ValidationError) as exc_id:
             load_org_governance(case)
         assert any(
-            err["loc"] == ("org", "circles", 0, "id")
-            for err in exc_id.value.errors()
+            err["loc"] == ("org", "circles", 0, "id") for err in exc_id.value.errors()
         )
 
     for bad_name in (123, True, ["Analysis"]):
@@ -1977,7 +1976,10 @@ def test_guardrail_forbid_precedence_effects_and_dao_unprivileged_env():
     )
     with pytest.raises(ValidationError) as exc_info:
         load_org_governance(blank_id_data)
-    assert any("non-empty, non-whitespace" in str(err["msg"]) for err in exc_info.value.errors())
+    assert any(
+        "non-empty, non-whitespace" in str(err["msg"])
+        for err in exc_info.value.errors()
+    )
 
     invalid_effect_data = _blueprint_dict()
     invalid_effect_data["guardrails"]["rules"].append(
@@ -2120,7 +2122,9 @@ def test_guardrail_forbid_precedence_effects_and_dao_unprivileged_env():
         )
         assert dao_decision.allowed is False, priv_ctx
         assert dao_decision.guardrail_effect == "forbid", priv_ctx
-        assert dao_decision.guardrail_rule_id == "builtin-dao-unprivileged-env", priv_ctx
+        assert dao_decision.guardrail_rule_id == "builtin-dao-unprivileged-env", (
+            priv_ctx
+        )
         assert dao_decision.never_auto is True, priv_ctx
 
     # Also enforced when privileged env arrives via question.context.

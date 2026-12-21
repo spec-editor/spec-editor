@@ -528,9 +528,9 @@ run_engine_process({str(project_dir)!r}, key="sample-project", register_signals=
         monkeypatch.setattr(
             cc,
             "_alive",
-            lambda pid: (pid in live_mcp_pids)
-            if pid in fake_mcp_pids
-            else real_alive(pid),
+            lambda pid: (
+                (pid in live_mcp_pids) if pid in fake_mcp_pids else real_alive(pid)
+            ),
         )
         monkeypatch.setattr(cc, "_port_answers", lambda _port: False)
         monkeypatch.setattr(cc.subprocess, "Popen", _fake_popen)

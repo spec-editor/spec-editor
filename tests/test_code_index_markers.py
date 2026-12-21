@@ -408,7 +408,7 @@ def test_multilang_annotations_wrappers_and_data_files(tmp_path):
             "  @implementsDecorator('COM-502.fetch')\n"
             "  public async fetchOrder(id: string): Promise<void> {\n"
             '    const a = "// @implements COM-999";\n'
-            '    const b = \'<div data-spec-id="UI-998" />\';\n'
+            "    const b = '<div data-spec-id=\"UI-998\" />';\n"
             "    const c = `implementsElement('COM-997', fn)`;\n"
             "  }\n"
             "}\n",
@@ -419,7 +419,7 @@ def test_multilang_annotations_wrappers_and_data_files(tmp_path):
         ),
         "Panel.tsx": (
             "export function Panel() {\n"
-            '  const fake = \'<div data-spec-id="UI-996" />\';\n'
+            "  const fake = '<div data-spec-id=\"UI-996\" />';\n"
             '  return <div data-spec-id="UI-503" />;\n'
             "}\n",
             [("UI-503", 3, "Panel", "tsx")],
@@ -428,7 +428,7 @@ def test_multilang_annotations_wrappers_and_data_files(tmp_path):
             'export const computeTotal = implementsElement("COM-504", (items) => items.length);\n'
             "/* @implements COM-505 */\n"
             "export function formatTotal(n) {\n"
-            '  return "implementsElement(\'COM-995\', fn)";\n'
+            "  return \"implementsElement('COM-995', fn)\";\n"
             "}\n",
             [
                 ("COM-504", 1, "computeTotal", "javascript"),
@@ -557,7 +557,9 @@ def test_multilang_python_jsx_non_regression(tmp_path):
         "def test_run_job():\n"
         "    assert run_job() == 1\n"
     )
-    py_markers = [(m.element_id, m.line, m.form) for m in scan_markers(py_source, "job.py")]
+    py_markers = [
+        (m.element_id, m.line, m.form) for m in scan_markers(py_source, "job.py")
+    ]
     assert py_markers == [
         ("MOD-600", 2, "module"),
         ("COM-601", 3, "decorator"),
@@ -575,12 +577,13 @@ def test_multilang_python_jsx_non_regression(tmp_path):
 
     jsx_source = (
         "export function Card() {\n"
-        '  const example = \'<div data-spec-id="UI-999" />\';\n'
+        "  const example = '<div data-spec-id=\"UI-999\" />';\n"
         '  return <article data-spec-id="UI-602"><span data-spec-id="SRC-603" /></article>;\n'
         "}\n"
     )
     assert [
-        (m.element_id, m.line, m.form) for m in scan_multilang_bindings(jsx_source, "Card.tsx")
+        (m.element_id, m.line, m.form)
+        for m in scan_multilang_bindings(jsx_source, "Card.tsx")
     ] == [("UI-602", 3, "jsx")]
     assert [m.element_id for m in scan_markers(jsx_source)] == ["UI-602"]
 

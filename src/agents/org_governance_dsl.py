@@ -769,7 +769,6 @@ class GuardrailRule(BaseModel):
     when: GuardrailPredicate
     reason: StrictStr | None = None
 
-
     @field_validator("id")
     @classmethod
     def _validate_id(cls, value: str) -> str:

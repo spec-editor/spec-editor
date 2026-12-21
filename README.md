@@ -320,7 +320,7 @@ Add to the workspace-root `.mcp.json` (git-ignored; the VS Code extension writes
 | `run_validate` / `run_metrics` | Check methodology compliance / compute spec metrics |
 | `changeset_get` / `element_at` / `element_versions` | Diff and version history for any element |
 
-Full tool list: [readme_mcp.md](readme_mcp.md). Plugins can add further
+Full tool list: [docs/MCP.md](docs/MCP.md). Plugins can add further
 tools on top of these.
 
 Add `@implements("REQ-ID")` decorators to your code, then run
@@ -328,7 +328,7 @@ Add `@implements("REQ-ID")` decorators to your code, then run
 context — a fast way to trace a bug back to the spec element it was built
 to satisfy.
 
-Full API reference: [readme_mcp.md](readme_mcp.md)
+Full API reference: [docs/MCP.md](docs/MCP.md)
 
 ---
 
@@ -789,7 +789,7 @@ Windows and on-premise.
 - [Duty coordinator](docs/OPERATOR_ON_DUTY.md) — resident operator remedies
 - [Plugins](docs/PLUGINS.md) — the plugin extension points (e.g. the commercial plugin)
 - [Commercial plugin licence](docs/LICENCE.md) — purchase, installation, activation and status
-- [MCP API Reference](readme_mcp.md) — MCP server tools
+- [MCP API Reference](docs/MCP.md) — MCP server tools
 - [Extension Integration](docs/EXTENSION_INTEGRATION.md) — VS Code + MCP setup
 - [e2e Scenarios](packages/e2e/SCENARIOS.md) — Playwright scenario suite + demo videos
 - [Contributing Prompts](docs/CONTRIBUTING_PROMPTS.md) — how to improve agent quality

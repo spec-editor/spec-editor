@@ -1010,9 +1010,13 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
         "bufferCapacity",
         "shutdown",
     ):
-        assert guard_token in java_tracer_src, f"Java Tracer.java missing {guard_token!r}"
+        assert guard_token in java_tracer_src, (
+            f"Java Tracer.java missing {guard_token!r}"
+        )
 
-    java_markers = scan_multilang_bindings(java_tracer_src, str(java_src / "Tracer.java"))
+    java_markers = scan_multilang_bindings(
+        java_tracer_src, str(java_src / "Tracer.java")
+    )
     assert any(m.element_id == "COM-3159" for m in java_markers)
     java_test_markers = scan_multilang_bindings(
         java_test_src, str(java_tests / "TraceSdkTest.java")
@@ -1026,14 +1030,21 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
     java_classes = tmp_path / "java_sdk_classes"
     if javac_bin and java_bin:
         java_classes.mkdir()
-        java_sources = sorted(java_src.glob("*.java")) + sorted(java_tests.glob("*.java"))
+        java_sources = sorted(java_src.glob("*.java")) + sorted(
+            java_tests.glob("*.java")
+        )
         subprocess.run(  # noqa: S603
             [javac_bin, "-d", str(java_classes), *[str(p) for p in java_sources]],
             check=True,
             timeout=60,
         )
         subprocess.run(  # noqa: S603
-            [java_bin, "-cp", str(java_classes), "dev.speceditor.tracesdk.TraceSdkTest"],
+            [
+                java_bin,
+                "-cp",
+                str(java_classes),
+                "dev.speceditor.tracesdk.TraceSdkTest",
+            ],
             check=True,
             timeout=60,
         )
@@ -1086,7 +1097,12 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
     ):
         assert field in types_src, f"C# Types.cs missing canonical field {field}"
 
-    for guard_token in ("InTransportLocal", "Span.Noop", "BufferCapacity", "ShutdownAsync"):
+    for guard_token in (
+        "InTransportLocal",
+        "Span.Noop",
+        "BufferCapacity",
+        "ShutdownAsync",
+    ):
         assert guard_token in tracer_src, f"C# Tracer.cs missing {guard_token!r}"
 
     # Verify static marker scanning recognizes COM-3159 in C# SDK sources.
@@ -1097,7 +1113,12 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
     dotnet_bin = shutil.which("dotnet")
     if dotnet_bin:
         subprocess.run(  # noqa: S603
-            [dotnet_bin, "test", str(csharp_root / "SpecEditor.TraceSdk.sln"), "--nologo"],
+            [
+                dotnet_bin,
+                "test",
+                str(csharp_root / "SpecEditor.TraceSdk.sln"),
+                "--nologo",
+            ],
             check=True,
             timeout=120,
         )
@@ -1105,7 +1126,9 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
     # 1c. Verify Golang SDK package, canonical wire contract, and unit tests.
     go_root = repo_root / "packages" / "sdk-go"
     for required in ("go.mod", "types.go", "transport.go", "tracer.go", "sdk_test.go"):
-        assert (go_root / required).is_file(), f"missing Go SDK file: {go_root / required}"
+        assert (go_root / required).is_file(), (
+            f"missing Go SDK file: {go_root / required}"
+        )
 
     go_types_src = (go_root / "types.go").read_text(encoding="utf-8")
     go_transport_src = (go_root / "transport.go").read_text(encoding="utf-8")
@@ -1134,7 +1157,12 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
         '"host"',
     ):
         assert field in go_types_src, f"Go types.go missing canonical field {field}"
-    for guard_token in ("isTransportContext", "noop: true", "BufferCapacity", "Shutdown"):
+    for guard_token in (
+        "isTransportContext",
+        "noop: true",
+        "BufferCapacity",
+        "Shutdown",
+    ):
         assert guard_token in go_tracer_src, f"Go tracer.go missing {guard_token!r}"
 
     go_bin = shutil.which("go")
@@ -1227,7 +1255,9 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
                 events = body.get("events") or body.get("operations") or []
             for ev in events:
                 lang = _source_language(ev)
-                ingest_multilang_op_event(attached_project, lang, ev, host=ev.get("host"))
+                ingest_multilang_op_event(
+                    attached_project, lang, ev, host=ev.get("host")
+                )
             received_batches.append({"content_type": ctype, "count": len(events)})
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1257,26 +1287,33 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
                 "                .disableShutdownHook(true)\n"
                 "                .envProvider(k -> null)\n"
                 "                .build())) {\n"
-                "            if (noop.isAttached()) throw new IllegalStateException(\"expected unattached\");\n"
-                "            int v = noop.trace(\"COM-3159\", \"java_noop_op\", () -> 11);\n"
-                "            if (v != 11 || noop.bufferedCount() != 0) throw new IllegalStateException(\"noop failed\");\n"
+                '            if (noop.isAttached()) throw new IllegalStateException("expected unattached");\n'
+                '            int v = noop.trace("COM-3159", "java_noop_op", () -> 11);\n'
+                '            if (v != 11 || noop.bufferedCount() != 0) throw new IllegalStateException("noop failed");\n'
                 "        }\n"
                 "        try (Tracer attached = new Tracer(TracerConfig.builder()\n"
-                f"                .receiverUrl(\"http://127.0.0.1:{port}\")\n"
-                "                .host(\"HOST-java\")\n"
+                f'                .receiverUrl("http://127.0.0.1:{port}")\n'
+                '                .host("HOST-java")\n'
                 "                .flushIntervalMs(-1)\n"
                 "                .disableShutdownHook(true)\n"
                 "                .envProvider(k -> null)\n"
                 "                .build())) {\n"
-                "            attached.trace(\"COM-3159\", \"java_outer_op\", () ->\n"
-                "                attached.trace(\"COM-3159\", \"java_attached_op\", Map.of(\"step\", \"attached\"), false, () -> 23));\n"
+                '            attached.trace("COM-3159", "java_outer_op", () ->\n'
+                '                attached.trace("COM-3159", "java_attached_op", Map.of("step", "attached"), false, () -> 23));\n'
                 "        }\n"
                 "    }\n"
                 "}\n",
                 encoding="utf-8",
             )
             subprocess.run(  # noqa: S603
-                [javac_bin, "-cp", str(java_classes), "-d", str(probe_dir), str(probe_file)],
+                [
+                    javac_bin,
+                    "-cp",
+                    str(java_classes),
+                    "-d",
+                    str(probe_dir),
+                    str(probe_file),
+                ],
                 check=True,
                 timeout=30,
             )
@@ -1335,16 +1372,16 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
 
         ts_probe = tmp_path / "ts_live_probe.ts"
         ts_probe.write_text(
-            f'import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n'
-            'const noop = new Tracer({ flushIntervalMs: 0 });\n'
+            f"import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n"
+            "const noop = new Tracer({ flushIntervalMs: 0 });\n"
             'if (noop.isAttached()) throw new Error("expected unattached TS noop");\n'
             'const val: number = noop.traceSpan("COM-3159", "ts_noop_op", () => 7);\n'
             'if (val !== 7 || noop.bufferedCount() !== 0) throw new Error("TS noop failed");\n'
             f'const attached = new Tracer({{ receiverUrl: "http://127.0.0.1:{port}", host: "HOST-ts", flushIntervalMs: 0 }});\n'
             'attached.traceSpan("COM-3159", "ts_outer_op", () =>\n'
             '  attached.traceSpan("COM-3159", "ts_attached_op", () => 42, { payload: { step: "attached" } })\n'
-            ');\n'
-            'await attached.shutdown();\n',
+            ");\n"
+            "await attached.shutdown();\n",
             encoding="utf-8",
         )
         subprocess.run(  # noqa: S603
@@ -1356,16 +1393,16 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
 
         js_probe = tmp_path / "js_live_probe.mjs"
         js_probe.write_text(
-            f'import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n'
-            'const noop = new Tracer({ flushIntervalMs: 0 });\n'
+            f"import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n"
+            "const noop = new Tracer({ flushIntervalMs: 0 });\n"
             'if (noop.isAttached()) throw new Error("expected unattached JS noop");\n'
             'const val = noop.traceSpan("COM-3159", "js_noop_op", () => 9);\n'
             'if (val !== 9 || noop.bufferedCount() !== 0) throw new Error("JS noop failed");\n'
             f'const attached = new Tracer({{ receiverUrl: "http://127.0.0.1:{port}", host: "HOST-js", flushIntervalMs: 0 }});\n'
             'attached.traceSpan("COM-3159", "js_outer_op", () =>\n'
             '  attached.traceSpan("COM-3159", "js_attached_op", () => 99, { payload: { step: "attached", sdk_lang: "javascript" } })\n'
-            ');\n'
-            'await attached.shutdown();\n',
+            ");\n"
+            "await attached.shutdown();\n",
             encoding="utf-8",
         )
         subprocess.run(  # noqa: S603
@@ -1485,7 +1522,7 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
             cs_probe_dir.mkdir()
             cs_sdk_csproj = csharp_src / "SpecEditor.TraceSdk.csproj"
             (cs_probe_dir / "CSharpLiveProbe.csproj").write_text(
-                "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                '<Project Sdk="Microsoft.NET.Sdk">\n'
                 "  <PropertyGroup>\n"
                 "    <OutputType>Exe</OutputType>\n"
                 "    <TargetFramework>net8.0</TargetFramework>\n"
@@ -1493,7 +1530,7 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
                 "    <Nullable>enable</Nullable>\n"
                 "  </PropertyGroup>\n"
                 "  <ItemGroup>\n"
-                f"    <ProjectReference Include=\"{cs_sdk_csproj}\" />\n"
+                f'    <ProjectReference Include="{cs_sdk_csproj}" />\n'
                 "  </ItemGroup>\n"
                 "</Project>\n",
                 encoding="utf-8",
@@ -1502,25 +1539,25 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
                 "using SpecEditor.TraceSdk;\n\n"
                 "await using (var noop = new Tracer(new TracerConfig { FlushInterval = TimeSpan.Zero }))\n"
                 "{\n"
-                "    if (noop.IsAttached()) throw new InvalidOperationException(\"expected unattached C# noop\");\n"
-                "    using (var span = noop.StartSpan(\"COM-3159\", \"csharp_noop_op\"))\n"
+                '    if (noop.IsAttached()) throw new InvalidOperationException("expected unattached C# noop");\n'
+                '    using (var span = noop.StartSpan("COM-3159", "csharp_noop_op"))\n'
                 "    {\n"
-                "        if (!span.IsNoop) throw new InvalidOperationException(\"expected noop span\");\n"
+                '        if (!span.IsNoop) throw new InvalidOperationException("expected noop span");\n'
                 "    }\n"
-                "    if (noop.BufferedCount != 0) throw new InvalidOperationException(\"expected 0 buffered events for C# noop\");\n"
+                '    if (noop.BufferedCount != 0) throw new InvalidOperationException("expected 0 buffered events for C# noop");\n'
                 "}\n\n"
                 "await using (var attached = new Tracer(new TracerConfig\n"
                 "{\n"
-                f"    ReceiverUrl = \"http://127.0.0.1:{port}\",\n"
-                "    Host = \"HOST-cs\",\n"
+                f'    ReceiverUrl = "http://127.0.0.1:{port}",\n'
+                '    Host = "HOST-cs",\n'
                 "    FlushInterval = TimeSpan.Zero,\n"
                 "}))\n"
                 "{\n"
-                "    using (var outer = attached.StartSpan(\"COM-3159\", \"csharp_outer_op\"))\n"
+                '    using (var outer = attached.StartSpan("COM-3159", "csharp_outer_op"))\n'
                 "    {\n"
-                "        using var inner = attached.StartSpan(\"COM-3159\", \"csharp_attached_op\", new SpanOptions\n"
+                '        using var inner = attached.StartSpan("COM-3159", "csharp_attached_op", new SpanOptions\n'
                 "        {\n"
-                "            Payload = new Dictionary<string, object?> { [\"step\"] = \"attached\" },\n"
+                '            Payload = new Dictionary<string, object?> { ["step"] = "attached" },\n'
                 "        });\n"
                 "    }\n"
                 "    await attached.ShutdownAsync();\n"
@@ -1528,7 +1565,13 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
                 encoding="utf-8",
             )
             subprocess.run(  # noqa: S603
-                [dotnet_bin, "run", "--nologo", "--project", str(cs_probe_dir / "CSharpLiveProbe.csproj")],
+                [
+                    dotnet_bin,
+                    "run",
+                    "--nologo",
+                    "--project",
+                    str(cs_probe_dir / "CSharpLiveProbe.csproj"),
+                ],
                 env=clean_env,
                 check=True,
                 timeout=120,
@@ -1595,7 +1638,9 @@ def test_multilang_sdk_attached_and_unattached_noop(tmp_path):
         expected_host: str,
     ) -> None:
         assert op_name in by_op, f"missing {op_name} in {sorted(by_op)}"
-        assert noop_op_name not in by_op, f"unattached noop {noop_op_name} must not be emitted"
+        assert noop_op_name not in by_op, (
+            f"unattached noop {noop_op_name} must not be emitted"
+        )
         row = by_op[op_name]
         assert row["element_id"] == "COM-3159"
         assert row["operation"] == op_name
@@ -1649,12 +1694,26 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
                 repo_root / "packages" / "sdk-ts" / "src" / "tracer.ts",
                 repo_root / "packages" / "sdk-ts" / "src" / "types.ts",
             ],
-            ("receiver.json", "SPEC_EDITOR_RECEIVER_URL", "SPEC_EDITOR_PROJECT", "inTransport", "bufferCapacity", "shutdown"),
+            (
+                "receiver.json",
+                "SPEC_EDITOR_RECEIVER_URL",
+                "SPEC_EDITOR_PROJECT",
+                "inTransport",
+                "bufferCapacity",
+                "shutdown",
+            ),
         ),
         (
             "rust",
             [repo_root / "crates" / "se-trace-sdk" / "src" / "lib.rs"],
-            ("receiver.json", "SPEC_EDITOR_RECEIVER_URL", "SPEC_EDITOR_PROJECT", "IN_SDK", "queue_capacity", "shutdown"),
+            (
+                "receiver.json",
+                "SPEC_EDITOR_RECEIVER_URL",
+                "SPEC_EDITOR_PROJECT",
+                "IN_SDK",
+                "queue_capacity",
+                "shutdown",
+            ),
         ),
         (
             "go",
@@ -1663,25 +1722,88 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
                 repo_root / "packages" / "sdk-go" / "tracer.go",
                 repo_root / "packages" / "sdk-go" / "types.go",
             ],
-            ("receiver.json", "SPEC_EDITOR_RECEIVER_URL", "SPEC_EDITOR_PROJECT", "isTransportContext", "BufferCapacity", "Shutdown"),
+            (
+                "receiver.json",
+                "SPEC_EDITOR_RECEIVER_URL",
+                "SPEC_EDITOR_PROJECT",
+                "isTransportContext",
+                "BufferCapacity",
+                "Shutdown",
+            ),
         ),
         (
             "java",
             [
-                repo_root / "packages" / "sdk-java" / "src" / "main" / "java" / "dev" / "speceditor" / "tracesdk" / "Transport.java",
-                repo_root / "packages" / "sdk-java" / "src" / "main" / "java" / "dev" / "speceditor" / "tracesdk" / "Tracer.java",
-                repo_root / "packages" / "sdk-java" / "src" / "main" / "java" / "dev" / "speceditor" / "tracesdk" / "RuntimeTraceEvent.java",
+                repo_root
+                / "packages"
+                / "sdk-java"
+                / "src"
+                / "main"
+                / "java"
+                / "dev"
+                / "speceditor"
+                / "tracesdk"
+                / "Transport.java",
+                repo_root
+                / "packages"
+                / "sdk-java"
+                / "src"
+                / "main"
+                / "java"
+                / "dev"
+                / "speceditor"
+                / "tracesdk"
+                / "Tracer.java",
+                repo_root
+                / "packages"
+                / "sdk-java"
+                / "src"
+                / "main"
+                / "java"
+                / "dev"
+                / "speceditor"
+                / "tracesdk"
+                / "RuntimeTraceEvent.java",
             ],
-            ("receiver.json", "SPEC_EDITOR_RECEIVER_URL", "SPEC_EDITOR_PROJECT", "IN_SDK", "bufferCapacity", "shutdown"),
+            (
+                "receiver.json",
+                "SPEC_EDITOR_RECEIVER_URL",
+                "SPEC_EDITOR_PROJECT",
+                "IN_SDK",
+                "bufferCapacity",
+                "shutdown",
+            ),
         ),
         (
             "csharp",
             [
-                repo_root / "packages" / "sdk-csharp" / "src" / "SpecEditor.TraceSdk" / "Transport.cs",
-                repo_root / "packages" / "sdk-csharp" / "src" / "SpecEditor.TraceSdk" / "Tracer.cs",
-                repo_root / "packages" / "sdk-csharp" / "src" / "SpecEditor.TraceSdk" / "Types.cs",
+                repo_root
+                / "packages"
+                / "sdk-csharp"
+                / "src"
+                / "SpecEditor.TraceSdk"
+                / "Transport.cs",
+                repo_root
+                / "packages"
+                / "sdk-csharp"
+                / "src"
+                / "SpecEditor.TraceSdk"
+                / "Tracer.cs",
+                repo_root
+                / "packages"
+                / "sdk-csharp"
+                / "src"
+                / "SpecEditor.TraceSdk"
+                / "Types.cs",
             ],
-            ("receiver.json", "SPEC_EDITOR_RECEIVER_URL", "SPEC_EDITOR_PROJECT", "InTransportLocal", "BufferCapacity", "ShutdownAsync"),
+            (
+                "receiver.json",
+                "SPEC_EDITOR_RECEIVER_URL",
+                "SPEC_EDITOR_PROJECT",
+                "InTransportLocal",
+                "BufferCapacity",
+                "ShutdownAsync",
+            ),
         ),
     ]
     canonical_fields = (
@@ -1745,7 +1867,9 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
                 assert envelope.get("schema_version") == 1
                 events = envelope["events"]
             for ev in events:
-                ingest_multilang_op_event(target_project, "java", ev, host=ev.get("host"))
+                ingest_multilang_op_event(
+                    target_project, "java", ev, host=ev.get("host")
+                )
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -1800,40 +1924,40 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
                 "        // Unattached no-op\n"
                 "        try (Tracer noop = new Tracer(TracerConfig.builder()\n"
                 "                .flushIntervalMs(-1).disableShutdownHook(true).envProvider(k -> null).build())) {\n"
-                "            if (noop.isAttached()) throw new AssertionError(\"expected noop\");\n"
-                "            noop.traceVoid(\"COM-3159\", \"noop_never_sent\", () -> {});\n"
+                '            if (noop.isAttached()) throw new AssertionError("expected noop");\n'
+                '            noop.traceVoid("COM-3159", "noop_never_sent", () -> {});\n'
                 "        }\n"
                 "        // Receiver discovery via SPEC_EDITOR_PROJECT + bounded ring buffer + recursion guard (JSON)\n"
                 "        try (Tracer jsonTracer = new Tracer(TracerConfig.builder()\n"
                 "                .bufferCapacity(2)\n"
                 "                .batchSize(10)\n"
-                "                .host(\"HOST-wire-java\")\n"
+                '                .host("HOST-wire-java")\n'
                 "                .flushIntervalMs(-1)\n"
                 "                .disableShutdownHook(true)\n"
-                "                .envProvider(k -> \"SPEC_EDITOR_PROJECT\".equals(k) ? proj : null)\n"
+                '                .envProvider(k -> "SPEC_EDITOR_PROJECT".equals(k) ? proj : null)\n'
                 "                .build())) {\n"
-                "            if (!jsonTracer.isAttached()) throw new AssertionError(\"expected attached\");\n"
+                '            if (!jsonTracer.isAttached()) throw new AssertionError("expected attached");\n'
                 "            Object recursiveVal = new Object() {\n"
                 "                @Override public String toString() {\n"
-                "                    boolean ok = jsonTracer.emit(\"COM-3159\", \"recursive_blocked\", EventKind.OP_FINISHED, TraceLevel.INFO, null);\n"
-                "                    if (ok) throw new AssertionError(\"recursion must be suppressed\");\n"
-                "                    return \"guarded\";\n"
+                '                    boolean ok = jsonTracer.emit("COM-3159", "recursive_blocked", EventKind.OP_FINISHED, TraceLevel.INFO, null);\n'
+                '                    if (ok) throw new AssertionError("recursion must be suppressed");\n'
+                '                    return "guarded";\n'
                 "                }\n"
                 "            };\n"
-                "            jsonTracer.traceVoid(\"COM-3159\", \"ring_drop_1\", () -> {});\n"
-                "            jsonTracer.traceVoid(\"COM-3159\", \"ring_drop_2\", () -> {});\n"
-                "            jsonTracer.traceVoid(\"COM-3159\", \"ring_keep_3\", () -> {});\n"
-                "            jsonTracer.traceVoid(\"COM-3159\", \"ring_keep_4\", Map.of(\"guard\", recursiveVal), false, () -> {});\n"
+                '            jsonTracer.traceVoid("COM-3159", "ring_drop_1", () -> {});\n'
+                '            jsonTracer.traceVoid("COM-3159", "ring_drop_2", () -> {});\n'
+                '            jsonTracer.traceVoid("COM-3159", "ring_keep_3", () -> {});\n'
+                '            jsonTracer.traceVoid("COM-3159", "ring_keep_4", Map.of("guard", recursiveVal), false, () -> {});\n'
                 "        }\n"
                 "        // Line-delimited NDJSON batch via SPEC_EDITOR_PROJECT\n"
                 "        try (Tracer ndTracer = new Tracer(TracerConfig.builder()\n"
                 "                .httpFormat(HttpFormat.NDJSON)\n"
-                "                .host(\"HOST-wire-java\")\n"
+                '                .host("HOST-wire-java")\n'
                 "                .flushIntervalMs(-1)\n"
                 "                .disableShutdownHook(true)\n"
-                "                .envProvider(k -> \"SPEC_EDITOR_PROJECT\".equals(k) ? proj : null)\n"
+                '                .envProvider(k -> "SPEC_EDITOR_PROJECT".equals(k) ? proj : null)\n'
                 "                .build())) {\n"
-                "            ndTracer.traceVoid(\"COM-3159\", \"ndjson_keep_5\", () -> {});\n"
+                '            ndTracer.traceVoid("COM-3159", "ndjson_keep_5", () -> {});\n'
                 "        }\n"
                 "    }\n"
                 "}\n",
@@ -1851,7 +1975,13 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
                 timeout=60,
             )
             subprocess.run(  # noqa: S603
-                [java_bin, "-cp", str(cls_dir), "JavaWireGuardHarness", str(target_project)],
+                [
+                    java_bin,
+                    "-cp",
+                    str(cls_dir),
+                    "JavaWireGuardHarness",
+                    str(target_project),
+                ],
                 check=True,
                 timeout=30,
             )
@@ -2157,18 +2287,18 @@ def test_cross_language_trace_parity_against_python_implements(
                 "public final class JavaParityProbe {\n"
                 "    public static void main(String[] args) throws Exception {\n"
                 "        try (Tracer tracer = new Tracer(TracerConfig.builder()\n"
-                f"                .receiverUrl(\"http://127.0.0.1:{port}\")\n"
-                "                .host(\"HOST-parity-java\")\n"
+                f'                .receiverUrl("http://127.0.0.1:{port}")\n'
+                '                .host("HOST-parity-java")\n'
                 "                .flushIntervalMs(-1)\n"
                 "                .disableShutdownHook(true)\n"
                 "                .envProvider(k -> null)\n"
                 "                .build())) {\n"
-                "            tracer.trace(\"COM-3159\", \"java_parity_outer_ok\", () ->\n"
-                "                tracer.trace(\"COM-3159\", \"java_parity_inner_ok\", Map.of(\"sdk_lang\", \"java\"), false, () -> 1));\n"
+                '            tracer.trace("COM-3159", "java_parity_outer_ok", () ->\n'
+                '                tracer.trace("COM-3159", "java_parity_inner_ok", Map.of("sdk_lang", "java"), false, () -> 1));\n'
                 "            try {\n"
-                "                tracer.trace(\"COM-3159\", \"java_parity_outer_err\", () ->\n"
-                "                    tracer.trace(\"COM-3159\", \"java_parity_inner_err\", Map.of(\"sdk_lang\", \"java\"), false, () -> {\n"
-                "                        throw new RuntimeException(\"java-parity-boom\");\n"
+                '                tracer.trace("COM-3159", "java_parity_outer_err", () ->\n'
+                '                    tracer.trace("COM-3159", "java_parity_inner_err", Map.of("sdk_lang", "java"), false, () -> {\n'
+                '                        throw new RuntimeException("java-parity-boom");\n'
                 "                    }));\n"
                 "            } catch (RuntimeException expected) {\n"
                 "            }\n"
@@ -2261,17 +2391,17 @@ def test_cross_language_trace_parity_against_python_implements(
 
         ts_probe = tmp_path / "ts_parity_probe.ts"
         ts_probe.write_text(
-            f'import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n'
+            f"import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n"
             f'const t = new Tracer({{ receiverUrl: "http://127.0.0.1:{port}", host: "HOST-parity-ts", flushIntervalMs: 0 }});\n'
             't.traceSpan("COM-3159", "ts_parity_outer_ok", () =>\n'
             '  t.traceSpan("COM-3159", "ts_parity_inner_ok", () => 1, { payload: { sdk_lang: "typescript" } })\n'
-            ');\n'
-            'try {\n'
+            ");\n"
+            "try {\n"
             '  t.traceSpan("COM-3159", "ts_parity_outer_err", () =>\n'
             '    t.traceSpan("COM-3159", "ts_parity_inner_err", () => { throw new Error("ts-parity-boom"); }, { payload: { sdk_lang: "typescript" } })\n'
-            '  );\n'
-            '} catch {}\n'
-            'await t.shutdown();\n',
+            "  );\n"
+            "} catch {}\n"
+            "await t.shutdown();\n",
             encoding="utf-8",
         )
         subprocess.run(  # noqa: S603
@@ -2283,19 +2413,19 @@ def test_cross_language_trace_parity_against_python_implements(
 
         js_probe = tmp_path / "js_parity_probe.mjs"
         js_probe.write_text(
-            f'import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n'
+            f"import {{ Tracer }} from {json.dumps(ts_sdk_entry.as_uri())};\n"
             f'const t = new Tracer({{ receiverUrl: "http://127.0.0.1:{port}", host: "HOST-parity-js", flushIntervalMs: 0 }});\n'
             't.traceSpan("COM-3159", "js_parity_outer_ok", () =>\n'
             '  t.traceSpan("COM-3159", "js_parity_inner_ok", () => 1, { payload: { sdk_lang: "javascript" } }),\n'
             '  { payload: { sdk_lang: "javascript" } }\n'
-            ');\n'
-            'try {\n'
+            ");\n"
+            "try {\n"
             '  t.traceSpan("COM-3159", "js_parity_outer_err", () =>\n'
             '    t.traceSpan("COM-3159", "js_parity_inner_err", () => { throw new Error("js-parity-boom"); }, { payload: { sdk_lang: "javascript" } }),\n'
             '    { payload: { sdk_lang: "javascript" } }\n'
-            '  );\n'
-            '} catch {}\n'
-            'await t.shutdown();\n',
+            "  );\n"
+            "} catch {}\n"
+            "await t.shutdown();\n",
             encoding="utf-8",
         )
         subprocess.run(  # noqa: S603
@@ -2309,7 +2439,15 @@ def test_cross_language_trace_parity_against_python_implements(
         cargo_bin = shutil.which("cargo")
         assert cargo_bin, "cargo is required to execute Rust SDK parity checks"
         subprocess.run(  # noqa: S603
-            [cargo_bin, "run", "--quiet", "-p", "se-trace-sdk", "--example", "emit_e2e"],
+            [
+                cargo_bin,
+                "run",
+                "--quiet",
+                "-p",
+                "se-trace-sdk",
+                "--example",
+                "emit_e2e",
+            ],
             cwd=repo_root,
             env={
                 **clean_env,
@@ -2453,7 +2591,9 @@ def test_cross_language_trace_parity_against_python_implements(
 
         # 2e. C# SDK (live `dotnet` when available, else canonical envelope).
         dotnet_bin = shutil.which("dotnet")
-        csharp_src = repo_root / "packages" / "sdk-csharp" / "src" / "SpecEditor.TraceSdk"
+        csharp_src = (
+            repo_root / "packages" / "sdk-csharp" / "src" / "SpecEditor.TraceSdk"
+        )
         if dotnet_bin:
             cs_probe_dir = tmp_path / "cs_parity_probe"
             cs_probe_dir.mkdir()
@@ -2497,7 +2637,13 @@ def test_cross_language_trace_parity_against_python_implements(
                 encoding="utf-8",
             )
             subprocess.run(  # noqa: S603
-                [dotnet_bin, "run", "--nologo", "--project", str(cs_probe_dir / "CsParityProbe.csproj")],
+                [
+                    dotnet_bin,
+                    "run",
+                    "--nologo",
+                    "--project",
+                    str(cs_probe_dir / "CsParityProbe.csproj"),
+                ],
                 env=clean_env,
                 check=True,
                 timeout=120,
@@ -2585,14 +2731,63 @@ def test_cross_language_trace_parity_against_python_implements(
     by_op = {r["operation"]: dict(r) for r in rows}
 
     expectations = [
-        ("java", "HOST-parity-java", "java_parity_outer_ok", "java_parity_inner_ok", "java_parity_outer_err", "java_parity_inner_err"),
-        ("csharp", "HOST-parity-cs", "csharp_parity_outer_ok", "csharp_parity_inner_ok", "csharp_parity_outer_err", "csharp_parity_inner_err"),
-        ("typescript", "HOST-parity-ts", "ts_parity_outer_ok", "ts_parity_inner_ok", "ts_parity_outer_err", "ts_parity_inner_err"),
-        ("javascript", "HOST-parity-js", "js_parity_outer_ok", "js_parity_inner_ok", "js_parity_outer_err", "js_parity_inner_err"),
-        ("rust", "HOST-parity-rust", "rust_outer_op", "rust_parity_inner_ok", "rust_parity_outer_err", "rust_parity_inner_err"),
-        ("golang", "HOST-parity-go", "go_parity_outer_ok", "go_parity_inner_ok", "go_parity_outer_err", "go_parity_inner_err"),
+        (
+            "java",
+            "HOST-parity-java",
+            "java_parity_outer_ok",
+            "java_parity_inner_ok",
+            "java_parity_outer_err",
+            "java_parity_inner_err",
+        ),
+        (
+            "csharp",
+            "HOST-parity-cs",
+            "csharp_parity_outer_ok",
+            "csharp_parity_inner_ok",
+            "csharp_parity_outer_err",
+            "csharp_parity_inner_err",
+        ),
+        (
+            "typescript",
+            "HOST-parity-ts",
+            "ts_parity_outer_ok",
+            "ts_parity_inner_ok",
+            "ts_parity_outer_err",
+            "ts_parity_inner_err",
+        ),
+        (
+            "javascript",
+            "HOST-parity-js",
+            "js_parity_outer_ok",
+            "js_parity_inner_ok",
+            "js_parity_outer_err",
+            "js_parity_inner_err",
+        ),
+        (
+            "rust",
+            "HOST-parity-rust",
+            "rust_outer_op",
+            "rust_parity_inner_ok",
+            "rust_parity_outer_err",
+            "rust_parity_inner_err",
+        ),
+        (
+            "golang",
+            "HOST-parity-go",
+            "go_parity_outer_ok",
+            "go_parity_inner_ok",
+            "go_parity_outer_err",
+            "go_parity_inner_err",
+        ),
     ]
-    for lang, expected_host, outer_ok_op, inner_ok_op, outer_err_op, inner_err_op in expectations:
+    for (
+        lang,
+        expected_host,
+        outer_ok_op,
+        inner_ok_op,
+        outer_err_op,
+        inner_err_op,
+    ) in expectations:
         for op_name in (outer_ok_op, inner_ok_op, outer_err_op, inner_err_op):
             assert op_name in by_op, f"missing {lang} op {op_name!r} in {sorted(by_op)}"
 
