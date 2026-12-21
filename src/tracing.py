@@ -1498,7 +1498,7 @@ NATIVE_CORE_ACTIVATION_REFUSED = "native-core activation refused"
 
 
 def _parse_cutover_timestamp(value: Any) -> Any:
-    from datetime import date, datetime, timezone
+    from datetime import date, datetime
 
     if isinstance(value, datetime):
         return (
@@ -1544,7 +1544,7 @@ def enforce_code_index_cutover_window(
     when ``strict=True`` or returns ``{"allowed": False, "expired": True, ...}``
     when ``strict=False``.
     """
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     if max_days < 0:
         raise ValueError("max_days must be non-negative")

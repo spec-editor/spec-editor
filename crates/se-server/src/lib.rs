@@ -421,9 +421,7 @@ impl ProjectState {
             }
             Err(_) => false,
         };
-        if should_refresh
-            && let Ok(mut guard) = self.index.write()
-        {
+        if should_refresh && let Ok(mut guard) = self.index.write() {
             let _ = guard.refresh();
         }
     }
@@ -724,8 +722,8 @@ fn global_server_state() -> &'static Arc<ServerState> {
 /// @implements COM-3155
 /// @implements COM-3155.resolve_native_runtime_dir
 pub fn ensure_token(project_path: &Path) -> Result<String> {
-    let path = tracestorage::storage::resolve_native_runtime_dir(project_path)
-        .join("storage-call.token");
+    let path =
+        tracestorage::storage::resolve_native_runtime_dir(project_path).join("storage-call.token");
     if let Ok(raw) = fs::read_to_string(&path) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
@@ -1038,9 +1036,9 @@ fn execute_storage_call(state: &ProjectState, req: &StorageCallRequest) -> Stora
                         Ok(val) => StorageCallResponse::ok(val),
                         Err(e) => StorageCallResponse::remote_error(e),
                     },
-                    None => StorageCallResponse::key_error(format!(
-                        "Element '{element_id}' not found"
-                    )),
+                    None => {
+                        StorageCallResponse::key_error(format!("Element '{element_id}' not found"))
+                    }
                 }
             };
             if refreshed && let Ok(mut last) = state.last_index_refresh.lock() {
@@ -2080,7 +2078,10 @@ fn derive_relationship_record_id(
     role: Option<&str>,
     n: usize,
 ) -> String {
-    let key = format!("{source}\x1f{rel_type}\x1f{target}\x1f{}\x1f{n}", role.unwrap_or(""));
+    let key = format!(
+        "{source}\x1f{rel_type}\x1f{target}\x1f{}\x1f{n}",
+        role.unwrap_or("")
+    );
     format!("rel-{}", sha1_hex12(&key))
 }
 
@@ -2224,8 +2225,7 @@ fn execute_list_all_elements(
         if let Ok(cache_guard) = project.list_all_summary_cache.lock()
             && let Some((cached_gen, cached_head, ref cached)) = *cache_guard
             && cached_gen == index_gen
-            && (cached.suspect_count == 0
-                || cached_head == project.journal_head().unwrap_or(-1))
+            && (cached.suspect_count == 0 || cached_head == project.journal_head().unwrap_or(-1))
         {
             return slice_elements_cache(cached, offset, limit, unlinked_only, usize::MAX);
         }
@@ -2375,7 +2375,13 @@ fn execute_list_all_elements(
         if let Ok(mut cache_guard) = project.list_all_tree_cache.lock() {
             *cache_guard = Some((guard.generation, Arc::clone(&cached)));
         }
-        return slice_elements_cache(&cached, offset, limit, unlinked_only, TREE_PAGE_BUDGET_BYTES);
+        return slice_elements_cache(
+            &cached,
+            offset,
+            limit,
+            unlinked_only,
+            TREE_PAGE_BUDGET_BYTES,
+        );
     }
 
     let current_head = if suspect_count > 0 {
@@ -2416,10 +2422,7 @@ fn execute_list_all_elements(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned();
-                        let role = entry
-                            .get("role")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
+                        let role = entry.get("role").and_then(Value::as_str).map(str::to_owned);
                         let group = (target.clone(), role.clone());
                         let n = *seen.get(&group).unwrap_or(&0);
                         seen.insert(group, n + 1);
@@ -2437,13 +2440,8 @@ fn execute_list_all_elements(
                             &version_map,
                             latest_ts.as_deref(),
                         );
-                        let has_snapshot = entry
-                            .get("linked_at")
-                            .is_some_and(|v| !v.is_null());
-                        let resolved_at = entry
-                            .get("resolved_at")
-                            .cloned()
-                            .unwrap_or(Value::Null);
+                        let has_snapshot = entry.get("linked_at").is_some_and(|v| !v.is_null());
+                        let resolved_at = entry.get("resolved_at").cloned().unwrap_or(Value::Null);
                         let mut item = Map::new();
                         item.insert("id".into(), Value::String(rec_id));
                         item.insert(
@@ -2480,10 +2478,16 @@ fn execute_list_all_elements(
             let modified = meta.modified().ok();
             let created = meta.created().ok().or(modified);
             if let Some(c) = created {
-                d.insert("file_created".into(), Value::String(format_system_time_utc(c)));
+                d.insert(
+                    "file_created".into(),
+                    Value::String(format_system_time_utc(c)),
+                );
             }
             if let Some(m) = modified {
-                d.insert("file_modified".into(), Value::String(format_system_time_utc(m)));
+                d.insert(
+                    "file_modified".into(),
+                    Value::String(format_system_time_utc(m)),
+                );
             }
         }
         d.insert("is_unlinked".into(), Value::Bool(is_unlinked));
@@ -2527,10 +2531,7 @@ fn slice_elements_cache(
     for (row_val, row_bytes, _) in iter.take(max_take) {
         if page_bytes + *row_bytes > page_budget_bytes {
             if element_dicts.is_empty() {
-                let id = row_val
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?");
+                let id = row_val.get("id").and_then(Value::as_str).unwrap_or("?");
                 return Ok(json!({
                     "error": format!("Tree row {id} exceeds the response budget")
                 }));
@@ -2673,10 +2674,7 @@ fn execute_native_journal_query(
         "failed_ac",
     ];
 
-    let fields = args
-        .get("fields")
-        .and_then(Value::as_str)
-        .unwrap_or("full");
+    let fields = args.get("fields").and_then(Value::as_str).unwrap_or("full");
     if !matches!(fields, "full" | "summary") {
         return Some(json!({"error": "fields must be full or summary"}));
     }
@@ -2832,7 +2830,8 @@ fn execute_native_journal_query(
         for ev in &selected {
             let is_run_start = ev.get("kind").and_then(Value::as_str) == Some("run/start");
             let payload = ev.get("payload").and_then(Value::as_object);
-            let missing_alive = payload.is_some_and(|p| p.get("loop_alive").is_none_or(Value::is_null));
+            let missing_alive =
+                payload.is_some_and(|p| p.get("loop_alive").is_none_or(Value::is_null));
             let has_loop_pid = payload
                 .and_then(|p| p.get("loop_pid"))
                 .is_some_and(|v| v.as_i64().is_some());
@@ -2930,10 +2929,7 @@ fn execute_native_read_tool(
         }
         "list_aspect" => {
             let aspect_name = args.get("aspect_name").and_then(Value::as_str)?;
-            let offset = args
-                .get("offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
+            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
@@ -2983,10 +2979,7 @@ fn execute_native_read_tool(
             for id in requested {
                 if let Some(rec) = guard.get(&id) {
                     let attrs = match record_to_element_json(rec) {
-                        Ok(val) => val
-                            .get("attributes")
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
+                        Ok(val) => val.get("attributes").cloned().unwrap_or_else(|| json!({})),
                         Err(_) => json!({}),
                     };
                     map.insert(id, attrs);
@@ -3303,7 +3296,9 @@ async fn mcp_handler(
             if let Some(ttl) = read_proxy_cache_ttl(tool_name) {
                 let id = val.get("id").cloned().unwrap_or(Value::Null);
                 let empty_args = Value::Object(Map::new());
-                let args_val = params.and_then(|p| p.get("arguments")).unwrap_or(&empty_args);
+                let args_val = params
+                    .and_then(|p| p.get("arguments"))
+                    .unwrap_or(&empty_args);
                 let mut cache_key = String::with_capacity(tool_name.len() + 64);
                 cache_key.push_str(tool_name);
                 cache_key.push(':');
@@ -3366,8 +3361,14 @@ async fn mcp_handler(
         Some(r) => r,
         None => {
             if server.upstream_url().is_some() {
-                return proxy_http_request(&server, Method::POST, "/mcp", &headers, Body::from(body))
-                    .await;
+                return proxy_http_request(
+                    &server,
+                    Method::POST,
+                    "/mcp",
+                    &headers,
+                    Body::from(body),
+                )
+                .await;
             }
             return (
                 StatusCode::BAD_REQUEST,
@@ -3991,10 +3992,7 @@ async fn trace_ingest_contract_handler() -> Response {
 ///
 /// @implements COM-3160
 /// @implements COM-3160.ingest_runtime_traces
-pub async fn ingest_runtime_traces(
-    State(state): State<Arc<ServerState>>,
-    body: Bytes,
-) -> Response {
+pub async fn ingest_runtime_traces(State(state): State<Arc<ServerState>>, body: Bytes) -> Response {
     ingest_runtime_traces_with_headers(state, HeaderMap::new(), body).await
 }
 
@@ -4600,8 +4598,20 @@ mod tests {
         let token = project.token.clone();
 
         for (id, aspect, el_type, title, body) in [
-            ("MOD-001", "modules", "module", "Native Server Module", "handles se-server HTTP"),
-            ("COM-001", "components", "component", "Router Component", "dispatches reads"),
+            (
+                "MOD-001",
+                "modules",
+                "module",
+                "Native Server Module",
+                "handles se-server HTTP",
+            ),
+            (
+                "COM-001",
+                "components",
+                "component",
+                "Router Component",
+                "dispatches reads",
+            ),
         ] {
             let resp = handle_storage_call_with_state(
                 server.clone(),
@@ -4666,7 +4676,12 @@ mod tests {
         assert_eq!(re["id"], "MOD-001");
         assert_eq!(re["attributes"]["owner"], "rust");
 
-        let la = call(2, "list_aspect", json!({"aspect_name": "modules", "limit": 5})).await;
+        let la = call(
+            2,
+            "list_aspect",
+            json!({"aspect_name": "modules", "limit": 5}),
+        )
+        .await;
         assert_eq!(la["aspect"], "modules");
         assert_eq!(la["total"], 1);
         assert_eq!(la["elements"][0]["id"], "MOD-001");
@@ -4674,7 +4689,12 @@ mod tests {
         let ea = call(3, "element_attributes", json!({"element_ids": ["MOD-001"]})).await;
         assert_eq!(ea["attributes"]["MOD-001"]["owner"], "rust");
 
-        let se = call(4, "search_elements", json!({"query": "se-server", "limit": 5})).await;
+        let se = call(
+            4,
+            "search_elements",
+            json!({"query": "se-server", "limit": 5}),
+        )
+        .await;
         assert_eq!(se["found"], 1);
         assert_eq!(se["elements"][0]["id"], "MOD-001");
 
@@ -4793,13 +4813,18 @@ mod tests {
 
         let r2 = sys_call(3, "list_all", json!({})).await;
         assert_eq!(r2["result"]["content"], json!([]));
-        let items = r2["result"]["structuredContent"]["value"].as_array().unwrap();
+        let items = r2["result"]["structuredContent"]["value"]
+            .as_array()
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["id"], "MOD-001");
 
         // Repeat call hits cache with identical payload.
         let r3 = sys_call(4, "list_all", json!({})).await;
-        assert_eq!(r3["result"]["structuredContent"]["value"], r2["result"]["structuredContent"]["value"]);
+        assert_eq!(
+            r3["result"]["structuredContent"]["value"],
+            r2["result"]["structuredContent"]["value"]
+        );
 
         se_task.abort();
         let _ = fs::remove_dir_all(&root);
@@ -4896,9 +4921,13 @@ mod tests {
         };
 
         // 1. Cold tools/list hits upstream once; second tools/list hits cache with new id.
-        let t1 = rpc_post(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}})).await;
+        let t1 =
+            rpc_post(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}}))
+                .await;
         assert_eq!(t1["result"]["tools"].as_array().unwrap().len(), 2);
-        let t2 = rpc_post(json!({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}})).await;
+        let t2 =
+            rpc_post(json!({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}}))
+                .await;
         assert_eq!(t2["id"], 99);
         assert_eq!(t2["result"]["tools"].as_array().unwrap().len(), 2);
         assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
@@ -4912,7 +4941,8 @@ mod tests {
         }))
         .await;
         let full_val: Value =
-            serde_json::from_str(la_full["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(la_full["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(full_val["total"], 1);
         assert_eq!(full_val["unlinked_count"], 1);
         assert_eq!(full_val["suspect_count"], 0);
@@ -4927,11 +4957,16 @@ mod tests {
         }))
         .await;
         let tree_val: Value =
-            serde_json::from_str(la_tree["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(la_tree["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(tree_val["total"], 1);
         assert_eq!(tree_val["elements"][0]["id"], "MOD-001");
         assert_eq!(tree_val["elements"][0]["is_unlinked"], true);
-        assert!(tree_val["elements"][0].get("has_suspect_relationships").is_none());
+        assert!(
+            tree_val["elements"][0]
+                .get("has_suspect_relationships")
+                .is_none()
+        );
         assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
 
         // Repeat cached tree call & read_element with project_path must still bypass upstream.
@@ -4943,7 +4978,8 @@ mod tests {
         }))
         .await;
         let tree_val2: Value =
-            serde_json::from_str(la_tree2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(la_tree2["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(tree_val2, tree_val);
 
         let re_with_proj = rpc_post(json!({
@@ -4953,8 +4989,12 @@ mod tests {
             "params": {"name": "read_element", "arguments": {"project_path": root.to_string_lossy(), "element_id": "MOD-001"}}
         }))
         .await;
-        let re_val: Value =
-            serde_json::from_str(re_with_proj["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let re_val: Value = serde_json::from_str(
+            re_with_proj["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(re_val["id"], "MOD-001");
         assert_eq!(upstream_calls.load(Ordering::SeqCst), 1);
 
@@ -5010,10 +5050,9 @@ mod tests {
             "params": {"name": "list_all_elements", "arguments": {"project_path": root.to_string_lossy()}}
         }))
         .await;
-        let summary_val1: Value = serde_json::from_str(
-            summary_1["result"]["content"][0]["text"].as_str().unwrap(),
-        )
-        .unwrap();
+        let summary_val1: Value =
+            serde_json::from_str(summary_1["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(summary_val1["total"], 1);
         assert_eq!(summary_val1["elements"][0]["id"], "MOD-001");
 
@@ -5024,10 +5063,9 @@ mod tests {
             "params": {"name": "list_all_elements", "arguments": {}}
         }))
         .await;
-        let summary_val2: Value = serde_json::from_str(
-            summary_2["result"]["content"][0]["text"].as_str().unwrap(),
-        )
-        .unwrap();
+        let summary_val2: Value =
+            serde_json::from_str(summary_2["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(summary_val2, summary_val1);
 
         let info_resp = rpc_post(json!({
@@ -5037,10 +5075,9 @@ mod tests {
             "params": {"name": "get_project_info", "arguments": {"project_path": root.to_string_lossy()}}
         }))
         .await;
-        let info_val: Value = serde_json::from_str(
-            info_resp["result"]["content"][0]["text"].as_str().unwrap(),
-        )
-        .unwrap();
+        let info_val: Value =
+            serde_json::from_str(info_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(info_val["element_count"], 1);
         assert_eq!(info_val["status_breakdown"]["draft"], 1);
         assert_eq!(info_val["methodology"], "test");
@@ -5083,9 +5120,7 @@ mod tests {
         .await;
         assert_eq!(subj_seqs["result"]["isError"], false);
         assert_eq!(subj_seqs["result"]["structuredContent"]["status"], "ok");
-        assert!(
-            subj_seqs["result"]["structuredContent"]["value"].is_array()
-        );
+        assert!(subj_seqs["result"]["structuredContent"]["value"].is_array());
 
         let app_ev = rpc_post(json!({
             "jsonrpc": "2.0",
@@ -5241,17 +5276,24 @@ mod tests {
         }))
         .await;
         let desc_val: Value =
-            serde_json::from_str(desc_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(desc_res["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(desc_val["count"], 2);
         assert_eq!(desc_val["truncated"], true);
         assert_eq!(desc_val["last_seq"], 3);
         assert_eq!(desc_val["events"][0]["seq"], 3);
         assert_eq!(desc_val["events"][1]["seq"], 2);
         assert_eq!(
-            desc_val["events"][1]["payload"]["message"].as_str().unwrap().len(),
+            desc_val["events"][1]["payload"]["message"]
+                .as_str()
+                .unwrap()
+                .len(),
             300
         );
-        assert_eq!(desc_val["events"][1]["payload"]["failed_ac"], json!(["AC-1"]));
+        assert_eq!(
+            desc_val["events"][1]["payload"]["failed_ac"],
+            json!(["AC-1"])
+        );
         assert!(desc_val["events"][1]["payload"].get("prompt").is_none());
 
         let elem_res = rpc_post(json!({
@@ -5265,7 +5307,8 @@ mod tests {
         }))
         .await;
         let elem_val: Value =
-            serde_json::from_str(elem_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(elem_res["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(elem_val["count"], 2);
         assert_eq!(elem_val["events"][0]["seq"], 1);
         assert_eq!(elem_val["events"][1]["seq"], 3);
@@ -5305,7 +5348,8 @@ mod tests {
         }))
         .await;
         let tail_val: Value =
-            serde_json::from_str(tail_mcp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            serde_json::from_str(tail_mcp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(tail_val["last_seq"], 15);
         assert_eq!(tail_val["truncated"], true);
         let tail_seqs: Vec<i64> = tail_val["events"]

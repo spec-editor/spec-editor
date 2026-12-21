@@ -1629,9 +1629,9 @@ def test_multilang_sdk_wire_contract_and_guards(tmp_path):
     import shutil
     import sqlite3
     import subprocess
+    import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
-    import threading
 
     from src.code_index.markers import scan_markers, scan_multilang_bindings
     from src.storage.store_ops import STORE_DIR, STORE_FILE

@@ -594,7 +594,9 @@ impl Store {
                             if seq > max_op_seq {
                                 max_op_seq = seq;
                             }
-                            if let Some(eid) = record["element_id"].as_str().filter(|s| !s.is_empty()) {
+                            if let Some(eid) =
+                                record["element_id"].as_str().filter(|s| !s.is_empty())
+                            {
                                 let elem_id = self.intern("elements", eid)?;
                                 self.conn
                                     .cached_execute(

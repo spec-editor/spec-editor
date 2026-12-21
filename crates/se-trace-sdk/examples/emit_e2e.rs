@@ -10,8 +10,7 @@ se_trace_sdk::implements_module!("COM-3163");
 
 fn main() {
     let element_id = env::var("SPEC_EDITOR_E2E_ELEMENT").unwrap_or_else(|_| "MOD-004".to_owned());
-    let operation =
-        env::var("SPEC_EDITOR_E2E_OP").unwrap_or_else(|_| "rust_sdk_op".to_owned());
+    let operation = env::var("SPEC_EDITOR_E2E_OP").unwrap_or_else(|_| "rust_sdk_op".to_owned());
     let mode = env::var("SPEC_EDITOR_E2E_MODE").unwrap_or_default();
 
     if mode == "attached_and_noop" {

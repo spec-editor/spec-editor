@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import builtins
 import json
-import os
 import re
 import uuid
 from collections.abc import Callable

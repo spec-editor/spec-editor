@@ -409,13 +409,18 @@ impl Endpoint {
             return Self::Noop;
         }
         let token = desc.token.filter(|t| !t.is_empty());
-        if let (Some(address), Some(tok)) = (desc.address.filter(|a| !a.is_empty()), token.clone()) {
+        if let (Some(address), Some(tok)) = (desc.address.filter(|a| !a.is_empty()), token.clone())
+        {
             return Self::FramedTcp {
                 address,
                 token: tok,
             };
         }
-        if let Some(ingest_url) = desc.ingest_url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+        if let Some(ingest_url) = desc
+            .ingest_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
             && let Some(http) = HttpEndpoint::parse(ingest_url, token.or_else(env_token))
         {
             return Self::Http(http);
@@ -654,8 +659,7 @@ impl TraceLevelCache {
         if ttl.is_zero() {
             return true;
         }
-        self.last_synced_at
-            .is_none_or(|last| last.elapsed() >= ttl)
+        self.last_synced_at.is_none_or(|last| last.elapsed() >= ttl)
     }
 }
 
@@ -882,7 +886,9 @@ impl Tracer {
             return false;
         }
         if !self.should_emit(&event.element_id, &event.level) {
-            self.shared.suppressed_events.fetch_add(1, Ordering::Relaxed);
+            self.shared
+                .suppressed_events
+                .fetch_add(1, Ordering::Relaxed);
             return false;
         }
         if event.host.is_none() {
@@ -897,7 +903,8 @@ impl Tracer {
                     if event.run_id.is_none() {
                         event.run_id = Some(top.run_id.clone());
                     }
-                    if event.parent_span_id.is_none() && event.span_id.as_deref() != Some(&top.span_id)
+                    if event.parent_span_id.is_none()
+                        && event.span_id.as_deref() != Some(&top.span_id)
                     {
                         event.parent_span_id = Some(top.span_id.clone());
                     }
@@ -1782,7 +1789,8 @@ fn parse_trace_levels_payload(
             match by_element.get(element_id) {
                 Some((existing_lvl, existing_ttl)) => {
                     let existing_rank = level_rank(existing_lvl).unwrap_or(0);
-                    if new_rank > existing_rank || (new_rank == existing_rank && ttl > *existing_ttl)
+                    if new_rank > existing_rank
+                        || (new_rank == existing_rank && ttl > *existing_ttl)
                     {
                         by_element.insert(element_id.to_owned(), (norm.to_owned(), ttl));
                     }
@@ -1899,7 +1907,11 @@ mod tests {
             "address": "127.0.0.1:43210",
             "token": "deadbeef"
         });
-        fs::write(dir.join("receiver.json"), serde_json::to_vec(&desc).unwrap()).unwrap();
+        fs::write(
+            dir.join("receiver.json"),
+            serde_json::to_vec(&desc).unwrap(),
+        )
+        .unwrap();
 
         let ep = Endpoint::discover_from_project(&tmp);
         assert_eq!(
@@ -1952,9 +1964,7 @@ mod tests {
                 .extend(req["operations"].as_array().unwrap().clone());
 
             let ack = serde_json::to_vec(&Ok::<Value, String>(json!({"accepted": 2}))).unwrap();
-            socket
-                .write_all(&(ack.len() as u32).to_be_bytes())
-                .unwrap();
+            socket.write_all(&(ack.len() as u32).to_be_bytes()).unwrap();
             socket.write_all(&ack).unwrap();
         });
 
@@ -2049,8 +2059,7 @@ mod tests {
 
         let ok_res: Result<i32, &str> = tracer.trace_result("COM-3163", "ok_op", || Ok(7));
         assert_eq!(ok_res, Ok(7));
-        let err_res: Result<i32, &str> =
-            tracer.trace_result("COM-3163", "fail_op", || Err("boom"));
+        let err_res: Result<i32, &str> = tracer.trace_result("COM-3163", "fail_op", || Err("boom"));
         assert_eq!(err_res, Err("boom"));
 
         assert!(tracer.flush(Duration::from_secs(2)));
@@ -2090,7 +2099,11 @@ mod tests {
 
         let tracer = Tracer::new(cfg);
         for i in 0..20 {
-            let _ = tracer.emit(TraceEvent::new("COM-3163", format!("op_{i}"), "op/finished"));
+            let _ = tracer.emit(TraceEvent::new(
+                "COM-3163",
+                format!("op_{i}"),
+                "op/finished",
+            ));
         }
         // Must have bounded memory and never blocked; either dropped or failed delivery safely.
         assert!(tracer.dropped_events() > 0 || tracer.delivery_errors() > 0);
@@ -2226,8 +2239,12 @@ mod tests {
             assert_eq!(tracer.get_trace_level("EL-SYNC-DBG"), "debug");
             tracer.maybe_sync_trace_levels();
         }
-        assert!(!tracer.emit(TraceEvent::new("EL-SYNC-OFF", "op", "op/finished").with_level("error")));
-        assert!(tracer.emit(TraceEvent::new("EL-SYNC-DBG", "op", "op/finished").with_level("debug")));
+        assert!(
+            !tracer.emit(TraceEvent::new("EL-SYNC-OFF", "op", "op/finished").with_level("error"))
+        );
+        assert!(
+            tracer.emit(TraceEvent::new("EL-SYNC-DBG", "op", "op/finished").with_level("debug"))
+        );
         assert_eq!(hit_count.load(Ordering::SeqCst), 1);
 
         // After TTL elapses, maybe_sync_trace_levels refreshes overrides from se-server.
@@ -2268,12 +2285,8 @@ mod tests {
             }
         ]);
 
-        let parsed = parse_trace_levels_payload(
-            &payload,
-            Some("HOST-a"),
-            Duration::from_secs(5),
-            now_ms,
-        );
+        let parsed =
+            parse_trace_levels_payload(&payload, Some("HOST-a"), Duration::from_secs(5), now_ms);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].0, "EL-MATCH");
         assert_eq!(parsed[0].1, "debug");
@@ -2327,7 +2340,11 @@ mod tests {
             "token": "proj-token-abc",
             "ingest_url": format!("http://127.0.0.1:{http_port}/api/traces/ingest")
         });
-        fs::write(dir.join("receiver.json"), serde_json::to_vec(&desc).unwrap()).unwrap();
+        fs::write(
+            dir.join("receiver.json"),
+            serde_json::to_vec(&desc).unwrap(),
+        )
+        .unwrap();
 
         let captured_headers = Arc::new(Mutex::new(String::new()));
         let headers_srv = Arc::clone(&captured_headers);

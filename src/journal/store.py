@@ -57,7 +57,10 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-import compression.zstd as _zstd
+try:
+    import compression.zstd as _zstd
+except ModuleNotFoundError:  # Python < 3.14
+    _zstd = None  # type: ignore[assignment]
 
 from src.journal.models import JournalEvent
 
@@ -2378,12 +2381,27 @@ def archive_retention_months(project_path: str | Path) -> int | None:
 def _compress_zstd(src: Path, dst: Path, *, level: int = ARCHIVE_ZSTD_LEVEL) -> None:
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with src.open("rb") as fin, _zstd.open(tmp, "wb", level=level) as fout:
-            while True:
-                chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
-                if not chunk:
-                    break
-                fout.write(chunk)
+        if _zstd is not None:
+            with src.open("rb") as fin, _zstd.open(tmp, "wb", level=level) as fout:
+                while True:
+                    chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    fout.write(chunk)
+        else:
+            try:
+                import zstandard
+            except ModuleNotFoundError:
+                import subprocess
+
+                subprocess.run(
+                    ["zstd", f"-{level}", "-f", "-q", "-o", str(tmp), str(src)],
+                    check=True,
+                )
+            else:
+                cctx = zstandard.ZstdCompressor(level=level)
+                with src.open("rb") as fin, tmp.open("wb") as fout:
+                    cctx.copy_stream(fin, fout, read_size=_ARCHIVE_CHUNK_BYTES)
         os.replace(tmp, dst)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -2391,12 +2409,24 @@ def _compress_zstd(src: Path, dst: Path, *, level: int = ARCHIVE_ZSTD_LEVEL) -> 
 
 
 def _decompress_zstd(src: Path, dst: Path) -> None:
-    with _zstd.open(src, "rb") as fin, dst.open("wb") as fout:
-        while True:
-            chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
-            if not chunk:
-                break
-            fout.write(chunk)
+    if _zstd is not None:
+        with _zstd.open(src, "rb") as fin, dst.open("wb") as fout:
+            while True:
+                chunk = fin.read(_ARCHIVE_CHUNK_BYTES)
+                if not chunk:
+                    break
+                fout.write(chunk)
+        return
+    try:
+        import zstandard
+    except ModuleNotFoundError:
+        import subprocess
+
+        subprocess.run(["zstd", "-d", "-f", "-q", "-o", str(dst), str(src)], check=True)
+    else:
+        dctx = zstandard.ZstdDecompressor()
+        with src.open("rb") as fin, dst.open("wb") as fout:
+            dctx.copy_stream(fin, fout, read_size=_ARCHIVE_CHUNK_BYTES)
 
 
 def _unlink_sqlite_with_sidecars(path: Path) -> None:

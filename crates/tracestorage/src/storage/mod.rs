@@ -214,7 +214,9 @@ pub(crate) fn configure_wal_safety(conn: &Connection) -> Result<()> {
         )
     };
     if rc != rusqlite::ffi::SQLITE_OK && rc != rusqlite::ffi::SQLITE_NOTFOUND {
-        return Err(format!("sqlite3_file_control(SQLITE_FCNTL_PERSIST_WAL) failed: {rc}"));
+        return Err(format!(
+            "sqlite3_file_control(SQLITE_FCNTL_PERSIST_WAL) failed: {rc}"
+        ));
     }
     conn.execute_batch("PRAGMA mmap_size=0;").map_err(err)?;
     Ok(())

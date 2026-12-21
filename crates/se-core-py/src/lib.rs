@@ -985,13 +985,28 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_file, module)?)?;
     module.add_function(wrap_pyfunction!(classify_frontmatter_keys, module)?)?;
     module.add_function(wrap_pyfunction!(fold_projection, module)?)?;
-    module.add_function(wrap_pyfunction!(watcher::watch_project_changes_native, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        watcher::watch_project_changes_native,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(code_index::scan_markers_native, module)?)?;
-    module.add_function(wrap_pyfunction!(code_index::resolve_marker_symbol_native, module)?)?;
-    module.add_function(wrap_pyfunction!(code_index::parse_file_bindings_native, module)?)?;
-    module.add_function(wrap_pyfunction!(code_index::build_code_index_native, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        code_index::resolve_marker_symbol_native,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        code_index::parse_file_bindings_native,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        code_index::build_code_index_native,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(code_index::held_index_native, module)?)?;
-    module.add_function(wrap_pyfunction!(code_index::clear_code_index_native, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        code_index::clear_code_index_native,
+        module
+    )?)?;
     module.add("ABI_MINIMUM", "3.12")?;
     Ok(())
 }

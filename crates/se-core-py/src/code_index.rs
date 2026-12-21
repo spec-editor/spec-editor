@@ -14,9 +14,8 @@ use pyo3::{
 use rayon::prelude::*;
 use regex::Regex;
 use rustpython_ruff_python_ast::{
-    self as ast,
+    self as ast, Expr, Operator, Stmt, UnaryOp,
     statement_visitor::{StatementVisitor, walk_stmt},
-    Expr, Operator, Stmt, UnaryOp,
 };
 use rustpython_ruff_python_parser::parse_module;
 use rustpython_ruff_text_size::Ranged;
@@ -424,8 +423,9 @@ impl<'a> StatementVisitor<'a> for PyFileVisitor<'a> {
                     let sig = (names, output);
                     for dec in &func.decorator_list {
                         let r = dec.expression.range();
-                        let (first, last) =
-                            self.lines.range_lines(usize::from(r.start()), usize::from(r.end()));
+                        let (first, last) = self
+                            .lines
+                            .range_lines(usize::from(r.start()), usize::from(r.end()));
                         self.decorators.push(DecoratorInfo {
                             first_line: first,
                             last_line: last,
@@ -439,8 +439,9 @@ impl<'a> StatementVisitor<'a> for PyFileVisitor<'a> {
             Stmt::ClassDef(cls) => {
                 for dec in &cls.decorator_list {
                     let r = dec.expression.range();
-                    let (first, last) =
-                        self.lines.range_lines(usize::from(r.start()), usize::from(r.end()));
+                    let (first, last) = self
+                        .lines
+                        .range_lines(usize::from(r.start()), usize::from(r.end()));
                     self.decorators.push(DecoratorInfo {
                         first_line: first,
                         last_line: last,
@@ -496,7 +497,10 @@ fn resolve_symbol_lines(lines: &[&str], line: usize) -> Option<String> {
         return None;
     }
     let marker_line = lines[line - 1];
-    let indent = marker_line.chars().take_while(|c| c.is_whitespace()).count();
+    let indent = marker_line
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count();
     let re = def_re();
 
     if let Some(caps) = re.captures(marker_line) {
@@ -515,10 +519,7 @@ fn resolve_symbol_lines(lines: &[&str], line: usize) -> Option<String> {
             continue;
         }
         if let Some(caps) = re.captures(nxt) {
-            let next_indent = caps
-                .get(1)
-                .map(|m| m.as_str().chars().count())
-                .unwrap_or(0);
+            let next_indent = caps.get(1).map(|m| m.as_str().chars().count()).unwrap_or(0);
             if next_indent <= indent {
                 return caps.get(2).map(|m| m.as_str().to_owned());
             }
@@ -528,10 +529,7 @@ fn resolve_symbol_lines(lines: &[&str], line: usize) -> Option<String> {
 
     for prev in (0..line - 1).rev() {
         if let Some(caps) = re.captures(lines[prev]) {
-            let prev_indent = caps
-                .get(1)
-                .map(|m| m.as_str().chars().count())
-                .unwrap_or(0);
+            let prev_indent = caps.get(1).map(|m| m.as_str().chars().count()).unwrap_or(0);
             if prev_indent < indent {
                 return caps.get(2).map(|m| m.as_str().to_owned());
             }
@@ -633,8 +631,7 @@ pub(crate) fn resolve_marker_symbol_core(text: &str, line: usize) -> Option<Stri
     if parsed.is_some() {
         return resolve_symbol_with_parsed(parsed.as_ref(), &lines, line);
     }
-    resolve_symbol_lines(&lines, line)
-        .or_else(|| se_model_index::resolve_phase1_symbol(text, line))
+    resolve_symbol_lines(&lines, line).or_else(|| se_model_index::resolve_phase1_symbol(text, line))
 }
 
 fn read_text_lossy(path: &Path) -> Result<String, String> {
@@ -668,7 +665,10 @@ fn read_text_lossy(path: &Path) -> Result<String, String> {
 }
 
 /// Parse one file once and extract all `module`, `decorator`, and `jsx` bindings.
-pub(crate) fn parse_file_bindings_core(path: &Path, rel_path: &str) -> Result<Vec<BindingRow>, String> {
+pub(crate) fn parse_file_bindings_core(
+    path: &Path,
+    rel_path: &str,
+) -> Result<Vec<BindingRow>, String> {
     let text = read_text_lossy(path)?;
     let is_py = path_suffix(path).as_deref() == Some(".py");
 
@@ -936,7 +936,12 @@ impl IndexConfig {
         let root_bases = match roots {
             Some(pairs) => pairs
                 .into_iter()
-                .map(|(cr, base)| (canonical_or_owned(Path::new(&cr)), canonical_or_owned(Path::new(&base))))
+                .map(|(cr, base)| {
+                    (
+                        canonical_or_owned(Path::new(&cr)),
+                        canonical_or_owned(Path::new(&base)),
+                    )
+                })
                 .collect(),
             None => vec![(proj.clone(), proj)],
         };
@@ -946,7 +951,10 @@ impl IndexConfig {
         };
         let dirs: Vec<String> = match ignored_dirs {
             Some(list) => list,
-            None => DEFAULT_IGNORED_DIRS.iter().map(|s| (*s).to_owned()).collect(),
+            None => DEFAULT_IGNORED_DIRS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
         };
         let suffixes: Vec<String> = match ignored_suffixes {
             Some(list) => list,
@@ -1076,7 +1084,8 @@ impl ProjectIndexState {
                 })
                 .collect();
             for (path, base, stamp, rows) in parsed {
-                self.files.insert(path, CachedFileEntry { stamp, base, rows });
+                self.files
+                    .insert(path, CachedFileEntry { stamp, base, rows });
             }
         }
 
@@ -1172,7 +1181,8 @@ impl ProjectIndexState {
                 })
                 .collect();
             for (path, base, stamp, rows) in parsed {
-                self.files.insert(path, CachedFileEntry { stamp, base, rows });
+                self.files
+                    .insert(path, CachedFileEntry { stamp, base, rows });
                 dirty = true;
             }
         }
@@ -1301,9 +1311,15 @@ pub(crate) fn build_code_index_native<'py>(
                 ignored_suffixes,
             );
             let mut map = project_indexes().lock().map_err(|e| e.to_string())?;
-            let state = map
-                .entry(key)
-                .or_insert_with(|| ProjectIndexState::new(IndexConfig::from_args(&project_path, None, None, None, None)));
+            let state = map.entry(key).or_insert_with(|| {
+                ProjectIndexState::new(IndexConfig::from_args(
+                    &project_path,
+                    None,
+                    None,
+                    None,
+                    None,
+                ))
+            });
             let generation = state.rebuild(Some(config))?;
             Ok::<_, String>((generation, state.index.clone()))
         })

@@ -48,7 +48,6 @@ from src.agents.question_routing import (
     match_routing_predicates,
     route_tier1_analysis_questions,
     route_tier1_delivery_questions,
-    route_tier2_duty_questions,
 )
 from src.agents.questions import Question, QuestionList
 from src.tracing import implements, implements_module

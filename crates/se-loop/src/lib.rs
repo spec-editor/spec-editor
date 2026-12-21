@@ -1097,7 +1097,6 @@ async fn supervise_resident_slots_inner(
     shutdown: watch::Receiver<bool>,
     state_path: Option<PathBuf>,
 ) -> ResidentSupervisionReport {
-
     let mut initial_slots = Vec::new();
     let mut slot_defs = Vec::new();
     let mut next_slot_id: usize = 0;
@@ -1121,7 +1120,14 @@ async fn supervise_resident_slots_inner(
                 last_exit_code: None,
                 last_error: None,
             });
-            slot_defs.push((idx, slot_id, role_slot, effective_idle, resident, spec.clone()));
+            slot_defs.push((
+                idx,
+                slot_id,
+                role_slot,
+                effective_idle,
+                resident,
+                spec.clone(),
+            ));
         }
     }
 
@@ -1197,7 +1203,9 @@ async fn supervise_resident_slots_inner(
                                 slot_stat.crashes += 1;
                                 slot_stat.last_error = Some(format!(
                                     "resident role '{}' slot {} exited with code {:?}",
-                                    spec.role, role_slot, status.code()
+                                    spec.role,
+                                    role_slot,
+                                    status.code()
                                 ));
                             } else {
                                 slot_stat.last_error = None;
@@ -1248,10 +1256,7 @@ async fn supervise_resident_slots_inner(
 
     while join_set.join_next().await.is_some() {}
 
-    let final_report = shared_report
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+    let final_report = shared_report.lock().map(|g| g.clone()).unwrap_or_default();
     if let Some(ref path) = state_path {
         write_resident_report(path, &final_report);
     }
@@ -1315,7 +1320,11 @@ async fn emit_loop_journal_event(
         return Ok(());
     };
     let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let Some(port) = parsed.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()) else {
+    let Some(port) = parsed
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+    else {
         return Ok(());
     };
     let mut payload = json!({ "pid": pid });
@@ -1381,11 +1390,15 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
     let mut last_journal_beat = std::time::Instant::now();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let resident_state_path = state_dir.join(format!("se-loop-{}.resident.json", project_lock_key(&project)));
+    let resident_state_path = state_dir.join(format!(
+        "se-loop-{}.resident.json",
+        project_lock_key(&project)
+    ));
 
     // Resilient startup Redis reconnect backoff before entering queue/slot supervision.
     let redis_report = if let Some(ref redis_cfg) = config.redis {
-        let report = connect_redis_with_backoff(redis_cfg, Some(&project), shutdown_rx.clone()).await?;
+        let report =
+            connect_redis_with_backoff(redis_cfg, Some(&project), shutdown_rx.clone()).await?;
         write_resident_report(
             &resident_state_path,
             &ResidentSupervisionReport {
@@ -1440,7 +1453,8 @@ pub async fn run_execution_loop_with_config(config: LoopConfig) -> Result<()> {
             let proj_hb = project.clone();
             let rev_hb = startup_revision.clone();
             tokio::spawn(async move {
-                let _ = emit_loop_journal_event(&proj_hb, "loop/heartbeat", loop_pid, &rev_hb).await;
+                let _ =
+                    emit_loop_journal_event(&proj_hb, "loop/heartbeat", loop_pid, &rev_hb).await;
             });
         }
 
@@ -1849,7 +1863,10 @@ mod tests {
         server.await.expect("mock redis");
 
         let canonical = fs::canonicalize(&project).unwrap_or_else(|_| project.clone());
-        let resident_path = state_dir.join(format!("se-loop-{}.resident.json", project_lock_key(&canonical)));
+        let resident_path = state_dir.join(format!(
+            "se-loop-{}.resident.json",
+            project_lock_key(&canonical)
+        ));
         assert!(resident_path.is_file(), "resident state file missing");
         let report: ResidentSupervisionReport =
             serde_json::from_str(&fs::read_to_string(&resident_path).unwrap()).unwrap();
@@ -1938,10 +1955,16 @@ mod tests {
             .await
             .expect("emit loop event");
         let received = srv.await.unwrap();
-        assert!(received.contains("\"command\":\"append_journal\""), "{received}");
+        assert!(
+            received.contains("\"command\":\"append_journal\""),
+            "{received}"
+        );
         assert!(received.contains("\"kind\":\"loop/started\""), "{received}");
         assert!(received.contains("\"pid\":98765"), "{received}");
-        assert!(received.contains("\"revision\":\"rev-abc123\""), "{received}");
+        assert!(
+            received.contains("\"revision\":\"rev-abc123\""),
+            "{received}"
+        );
 
         // Also verify resolve_startup_build_revision reads .blue/.blue-revision.json.
         let blue_dir = project.join(".blue");
@@ -1951,7 +1974,10 @@ mod tests {
             r#"{"revision":"deadbeef42"}"#,
         )
         .unwrap();
-        if std::env::var("SPEC_EDITOR_BUILD_REVISION").unwrap_or_default().is_empty() {
+        if std::env::var("SPEC_EDITOR_BUILD_REVISION")
+            .unwrap_or_default()
+            .is_empty()
+        {
             assert_eq!(resolve_startup_build_revision(&project), "deadbeef42");
         }
 

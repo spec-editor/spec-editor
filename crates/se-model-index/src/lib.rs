@@ -1029,7 +1029,11 @@ mod raw_mode_tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("aspects/modules")).unwrap();
         let p = root.join("aspects/modules/COM-1.md");
-        fs::write(&p, "---\nid: COM-1\nstatus: reviewed\ntitle: One\n---\nbody").unwrap();
+        fs::write(
+            &p,
+            "---\nid: COM-1\nstatus: reviewed\ntitle: One\n---\nbody",
+        )
+        .unwrap();
 
         let mut index = ModelIndex::open(&root, test_schema()).unwrap();
         index.refresh().unwrap();
@@ -1042,17 +1046,15 @@ mod raw_mode_tests {
         )
         .unwrap();
         let stale_path = index.record_is_stale("COM-1");
-        assert_eq!(stale_path.as_deref(), Some(p.canonicalize().unwrap().as_path()));
+        assert_eq!(
+            stale_path.as_deref(),
+            Some(p.canonicalize().unwrap().as_path())
+        );
 
         index.apply(&[stale_path.unwrap()]).unwrap();
         assert_eq!(index.record_is_stale("COM-1"), None);
         assert_eq!(
-            index
-                .get("COM-1")
-                .unwrap()
-                .summary()
-                .unwrap()
-                .get("status"),
+            index.get("COM-1").unwrap().summary().unwrap().get("status"),
             Some(&PyValue::string("tested"))
         );
         let _ = fs::remove_dir_all(&root);
@@ -1294,7 +1296,9 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
             let attr_len = "data-spec-id".len();
             let mut j = i + attr_len;
             let attr_line = line;
-            while j < n && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\n' || bytes[j] == b'\r') {
+            while j < n
+                && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\n' || bytes[j] == b'\r')
+            {
                 if bytes[j] == b'\n' {
                     line += 1;
                 }
@@ -1302,7 +1306,12 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
             }
             if j < n && bytes[j] == b'=' {
                 j += 1;
-                while j < n && (bytes[j] == b' ' || bytes[j] == b'\t' || bytes[j] == b'\n' || bytes[j] == b'\r') {
+                while j < n
+                    && (bytes[j] == b' '
+                        || bytes[j] == b'\t'
+                        || bytes[j] == b'\n'
+                        || bytes[j] == b'\r')
+                {
                     if bytes[j] == b'\n' {
                         line += 1;
                     }
@@ -1368,7 +1377,9 @@ fn strip_leading_modifiers(mut s: &str) -> &str {
     loop {
         let prev = s;
         s = s.trim_start();
-        for kw in ["export", "default", "async", "declare", "abstract", "unsafe"] {
+        for kw in [
+            "export", "default", "async", "declare", "abstract", "unsafe",
+        ] {
             if let Some(rest) = s.strip_prefix(kw)
                 && rest.starts_with(|c: char| c.is_ascii_whitespace())
             {
@@ -1492,7 +1503,10 @@ pub fn resolve_phase1_symbol(text: &str, line: usize) -> Option<String> {
         return None;
     }
     let marker_line = lines[line - 1];
-    let indent = marker_line.chars().take_while(|c| c.is_whitespace()).count();
+    let indent = marker_line
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count();
 
     if let Some((_, sym)) = extract_phase1_def(marker_line) {
         return Some(sym);

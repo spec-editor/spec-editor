@@ -149,7 +149,10 @@ async fn main() {
     let resident_slots: Vec<ResidentSlotSpec> = match resident_config_path {
         Some(path) => {
             let raw = fs::read_to_string(&path).unwrap_or_else(|e| {
-                eprintln!("se-loop: failed to read resident config {}: {e}", path.display());
+                eprintln!(
+                    "se-loop: failed to read resident config {}: {e}",
+                    path.display()
+                );
                 std::process::exit(2);
             });
             serde_json::from_str(&raw).unwrap_or_else(|e| {

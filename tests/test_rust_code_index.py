@@ -508,7 +508,7 @@ def test_python_rust_three_day_cutover(tmp_path: Path, monkeypatch):
     """COM-3102: allow Python/Rust code-index coexistence within 3 days of switch
     and refuse or flag coexistence once the 3-day window elapses."""
     import importlib.util
-    from datetime import date, datetime, timedelta, timezone
+    from datetime import date, datetime, timedelta
 
     from src import tracing
 
