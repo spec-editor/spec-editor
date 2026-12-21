@@ -1176,13 +1176,7 @@ async fn supervise_resident_slots_inner(
 
                 let outcome = tokio::select! {
                     res = supervise_worker_slot(slot_id, cmd) => Some(res),
-                    _ = slot_shutdown.changed() => {
-                        if *slot_shutdown.borrow() {
-                            None
-                        } else {
-                            None
-                        }
-                    }
+                    _ = slot_shutdown.changed() => None
                 };
 
                 let Some(res) = outcome else {
@@ -1723,8 +1717,7 @@ mod tests {
         };
         let err = connect_redis_with_backoff(&cfg, None, rx)
             .await
-            .err()
-            .expect("must fail after max_attempts");
+            .expect_err("must fail after max_attempts");
         server.await.expect("mock redis task");
 
         assert!(err.contains("redis_startup_connect_failed"), "{err}");

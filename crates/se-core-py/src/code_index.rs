@@ -561,13 +561,16 @@ fn resolve_symbol_with_parsed(
     resolve_symbol_lines(lines, line)
 }
 
+type ParsedFileBindings = (PathBuf, PathBuf, (i128, u64), Vec<BindingRow>);
+
 fn signature_with_parsed(parsed: Option<&ParsedPythonFile>, line: usize) -> (Vec<String>, String) {
     if let Some(py) = parsed {
         for dec in &py.decorators {
-            if dec.first_line <= line && line <= dec.last_line {
-                if let Some(sig) = &dec.signature {
-                    return sig.clone();
-                }
+            if dec.first_line <= line
+                && line <= dec.last_line
+                && let Some(sig) = &dec.signature
+            {
+                return sig.clone();
             }
         }
     }
@@ -830,12 +833,11 @@ fn walk_pruned(root: &Path, filter: &IgnoreFilter, file_types: &HashSet<String>)
                 if !filter.is_ignored_rel(rel) {
                     subdirs.push(path);
                 }
-            } else if ft.is_file() || (ft.is_symlink() && path.is_file()) {
-                if let Some(ext) = path_suffix(&path)
-                    && file_types.contains(&ext)
-                {
-                    files.push(path);
-                }
+            } else if (ft.is_file() || (ft.is_symlink() && path.is_file()))
+                && let Some(ext) = path_suffix(&path)
+                && file_types.contains(&ext)
+            {
+                files.push(path);
             }
         }
         subdirs.sort();
@@ -1075,7 +1077,7 @@ impl ProjectIndexState {
         }
 
         if !to_parse.is_empty() {
-            let parsed: Vec<(PathBuf, PathBuf, (i128, u64), Vec<BindingRow>)> = to_parse
+            let parsed: Vec<ParsedFileBindings> = to_parse
                 .into_par_iter()
                 .map(|(path, base, stamp)| {
                     let rel = rel_posix(&path, &base);
@@ -1172,7 +1174,7 @@ impl ProjectIndexState {
             to_parse.push((p, base.clone(), stamp));
         }
         if !to_parse.is_empty() {
-            let parsed: Vec<(PathBuf, PathBuf, (i128, u64), Vec<BindingRow>)> = to_parse
+            let parsed: Vec<ParsedFileBindings> = to_parse
                 .into_par_iter()
                 .map(|(path, base, stamp)| {
                     let rel = rel_posix(&path, &base);

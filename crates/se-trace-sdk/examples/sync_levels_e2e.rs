@@ -56,9 +56,11 @@ fn main() {
 
     // 2. Attached discovery via SPEC_EDITOR_PROJECT (receiver.json) + short local TTL cache.
     let cache_ttl = Duration::from_millis(600);
-    let mut cfg = TracerConfig::default();
-    cfg.level_cache_ttl = cache_ttl;
-    cfg.flush_interval = Duration::from_millis(30);
+    let cfg = TracerConfig {
+        level_cache_ttl: cache_ttl,
+        flush_interval: Duration::from_millis(30),
+        ..Default::default()
+    };
     let tracer = Tracer::new(cfg);
     assert!(
         !tracer.is_noop(),

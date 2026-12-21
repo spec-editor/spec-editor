@@ -244,6 +244,8 @@ struct ElementsCache {
 /// @implements COM-3071
 /// @implements COM-3117
 /// @implements COM-3117.unify_trace_event_store
+type LatestTsCache = Mutex<Option<(i64, Arc<HashMap<String, String>>)>>;
+
 pub struct ProjectState {
     pub root: PathBuf,
     pub token: String,
@@ -255,7 +257,7 @@ pub struct ProjectState {
     receiver_generation: String,
     last_index_refresh: Mutex<Instant>,
     list_all_response_cache: Mutex<Option<(u64, Arc<String>)>>,
-    latest_ts_cache: Mutex<Option<(i64, Arc<HashMap<String, String>>)>>,
+    latest_ts_cache: LatestTsCache,
     list_all_tree_cache: Mutex<Option<(u64, Arc<ElementsCache>)>>,
     list_all_summary_cache: Mutex<Option<(u64, i64, Arc<ElementsCache>)>>,
 }
@@ -545,17 +547,17 @@ impl ProjectState {
     pub fn list_all_response_json(
         &self,
         token: &str,
-    ) -> std::result::Result<Arc<String>, StorageCallResponse> {
+    ) -> std::result::Result<Arc<String>, Box<StorageCallResponse>> {
         let expected = ensure_token(&self.root).unwrap_or_else(|_| self.token.clone());
         if !constant_time_eq(token, &expected) {
-            return Err(StorageCallResponse::remote_error(
+            return Err(Box::new(StorageCallResponse::remote_error(
                 "storage_call refused: bad token",
-            ));
+            )));
         }
         let index = self
             .index
             .read()
-            .map_err(|e| StorageCallResponse::remote_error(e.to_string()))?;
+            .map_err(|e| Box::new(StorageCallResponse::remote_error(e.to_string())))?;
         let index_gen = index.generation;
         if let Ok(guard) = self.list_all_response_cache.lock()
             && let Some((cached_gen, ref cached)) = *guard
@@ -567,12 +569,12 @@ impl ProjectState {
         for rec in index.records() {
             match record_to_summary_json(&rec) {
                 Ok(v) => out.push(v),
-                Err(e) => return Err(StorageCallResponse::remote_error(e)),
+                Err(e) => return Err(Box::new(StorageCallResponse::remote_error(e))),
             }
         }
         let resp = StorageCallResponse::ok(Value::Array(out));
         let serialized = serde_json::to_string(&resp)
-            .map_err(|e| StorageCallResponse::remote_error(e.to_string()))?;
+            .map_err(|e| Box::new(StorageCallResponse::remote_error(e.to_string())))?;
         let arc = Arc::new(serialized);
         if let Ok(mut guard) = self.list_all_response_cache.lock() {
             *guard = Some((index_gen, Arc::clone(&arc)));
@@ -2021,7 +2023,7 @@ fn record_id(rec: &Record) -> &str {
 fn sha1_hex12(input: &str) -> String {
     let msg = input.as_bytes();
     let bit_len = (msg.len() as u64).wrapping_mul(8);
-    let mut data = Vec::with_capacity(((msg.len() + 9 + 63) / 64) * 64);
+    let mut data = Vec::with_capacity((msg.len() + 9).div_ceil(64) * 64);
     data.extend_from_slice(msg);
     data.push(0x80);
     while (data.len() + 8) % 64 != 0 {
@@ -3560,15 +3562,15 @@ async fn mcp_handler(
                 if op == "list_all" && offset_zero && limit_zero {
                     let fast = tokio::task::spawn_blocking(move || match server.project(&project_path) {
                         Ok(project) => project.list_all_response_json(&token),
-                        Err(e) => Err(StorageCallResponse::remote_error(format!(
+                        Err(e) => Err(Box::new(StorageCallResponse::remote_error(format!(
                             "project load failed: {e}"
-                        ))),
+                        )))),
                     })
                     .await
                     .unwrap_or_else(|e| {
-                        Err(StorageCallResponse::remote_error(format!(
+                        Err(Box::new(StorageCallResponse::remote_error(format!(
                             "worker join error: {e}"
-                        )))
+                        ))))
                     });
                     return match fast {
                         Ok(cached) => system_rpc_raw_structured(&id, &cached),
