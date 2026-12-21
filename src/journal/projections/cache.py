@@ -1734,7 +1734,7 @@ class ProjectionCache:
             conn.execute("DELETE FROM projection_rows WHERE key = ?", (key,))
         conn.execute(
             "INSERT OR REPLACE INTO projection_rows VALUES (?, ?, '', ?)",
-            (key, _META_SECTION, _meta_text(key, state, last_seq)),
+            (key, _META_SECTION, _meta_text(key, state, last_seq, rows_seq=last_seq)),
         )
         conn.executemany(
             "INSERT OR REPLACE INTO projection_rows VALUES (?, ?, ?, ?)", rows

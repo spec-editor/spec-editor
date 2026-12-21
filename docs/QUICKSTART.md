@@ -194,5 +194,5 @@ scope further — see the "plugin" section in the
 ## What's next
 
 - [View the architecture](ARCHITECTURE.md) — pipeline, components, CLI reference
-- [Connect via MCP](../readme_mcp.md) — full API reference
+- [Connect via MCP](MCP.md) — full API reference
 - [Contribute prompts](CONTRIBUTING_PROMPTS.md) — improve agent quality

@@ -38,7 +38,9 @@ class TraceStorageUnavailableError(RuntimeError):
 
 
 def _db_path(project_path: str | Path) -> Path:
-    path = Path(project_path) / "runtime" / "events.db"
+    from src.config.project_runtime_paths import project_runtime_dir
+
+    path = project_runtime_dir(project_path) / "events.db"
     from src.legacy_db import check
 
     check(path, __name__)

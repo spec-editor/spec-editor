@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal import store
 from src.journal.models import JournalEvent
 from src.tracing import verifies
@@ -62,7 +63,8 @@ def history(project):
 
 
 def write_state(project, cursor, fired):
-    runtime = project / "runtime"
+    runtime = project_runtime_dir(project)
+    runtime.mkdir(parents=True, exist_ok=True)
     (runtime / "engine_cursor.json").write_text(
         json.dumps({"seq": cursor, "other": "keep"})
     )
@@ -70,8 +72,9 @@ def write_state(project, cursor, fired):
 
 
 def state(project):
+    runtime = project_runtime_dir(project)
     return [
-        json.loads((project / "runtime" / name).read_text())
+        json.loads((runtime / name).read_text())
         for name in ("engine_cursor.json", "engine_fired_keys.json")
     ]
 
@@ -306,7 +309,7 @@ def test_migrate_with_path_other_cwd_binds_before_tracing(tmp_path, location):
         )
         == 1
     )
-    assert not (outside / "runtime" / "events.db").exists()
+    assert not (project_runtime_dir(outside) / "events.db").exists()
 
 
 @pytest.mark.parametrize("source_only", [True, False])

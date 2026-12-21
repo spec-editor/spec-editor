@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal.reader import JournalReader
 from src.journal.store import db_path, export_jsonl, is_enabled, migrate_journal_store
 from src.journal.writer import JournalWriter
@@ -84,8 +85,10 @@ def test_migrate_journal_store_merges_own_rows(tmp_path: Path) -> None:
             (e.seq, e.ts, json.dumps(e.model_dump(mode="json"))),
         )
     conn.close()
-    (tmp_path / "runtime" / "engine_cursor.json").write_text('{"seq": 15}')
-    (tmp_path / "runtime" / "engine_fired_keys.json").write_text('{"k": 5}')
+    rt = project_runtime_dir(tmp_path)
+    rt.mkdir(parents=True, exist_ok=True)
+    (rt / "engine_cursor.json").write_text('{"seq": 15}')
+    (rt / "engine_fired_keys.json").write_text('{"k": 5}')
 
     assert migrate_journal_store(tmp_path)["enabled"] is True
 
@@ -117,13 +120,8 @@ def test_migrate_journal_store_merges_own_rows(tmp_path: Path) -> None:
         seq for seq, _, d in rows if json.loads(d)["kind"] == "run/y"
     ) == list(range(200, 210))
     # Engine cursor (old 15 = 5th newer row) and fired-keys (old 5 = twin of jsonl 194) renumbered.
-    assert (
-        json.loads((tmp_path / "runtime" / "engine_cursor.json").read_text())["seq"]
-        == 199 + 5
-    )
-    assert json.loads(
-        (tmp_path / "runtime" / "engine_fired_keys.json").read_text()
-    ) == {"k": 194}
+    assert json.loads((rt / "engine_cursor.json").read_text())["seq"] == 199 + 5
+    assert json.loads((rt / "engine_fired_keys.json").read_text()) == {"k": 194}
 
     n = len(list(JournalReader(tmp_path).iter_events()))
     migrate_journal_store(tmp_path)

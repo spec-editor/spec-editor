@@ -320,6 +320,7 @@ def _start_se_server_for_sdk_e2e(project: Path) -> tuple[subprocess.Popen, Path]
                     desc.get("state") == "ready"
                     and desc.get("address")
                     and desc.get("token")
+                    and desc.get("ingest_url")
                 ):
                     return proc, receiver_path
             except (OSError, ValueError):

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal.store import archive_hot_events
 from src.journal.store import connect_op_store as connect
 from src.journal.store import op_db_path as db_path
@@ -100,7 +101,7 @@ def test_archive_boundary_25h_moved_23h_kept(tmp_path):
 
 def test_archive_uses_own_file_and_leaves_journal_untouched(tmp_path):
     _insert(tmp_path, (datetime.now(UTC) - timedelta(days=2)).isoformat(), 5)
-    journal = tmp_path / "runtime" / "events.db"
+    journal = project_runtime_dir(tmp_path) / "events.db"
     jconn = sqlite3.connect(journal)
     jconn.execute("CREATE TABLE events (id INTEGER)")
     jconn.execute(
@@ -178,7 +179,7 @@ def test_archive_hot_events_archives_journal_store_after_3_days(tmp_path):
         )
     _insert(tmp_path, (datetime.now(UTC) - timedelta(hours=30)).isoformat(), 2)
     assert archive_hot_events(tmp_path) == 2  # op window stays 24 h
-    live = tmp_path / "runtime" / "events.db"
+    live = project_runtime_dir(tmp_path) / "events.db"
     assert (
         sqlite3.connect(live)
         .execute("SELECT COUNT(*) FROM journal_events")
@@ -211,7 +212,7 @@ def test_archive_hot_events_marker_rewritten_with_rows_left_and_last_seq(tmp_pat
     continuity._write_marker(tmp_path, 4, 4)
     before = continuity.read_marker(tmp_path)
     archive_hot_events(tmp_path)
-    live = tmp_path / "runtime" / "events.db"
+    live = project_runtime_dir(tmp_path) / "events.db"
     left = (
         sqlite3.connect(live)
         .execute("SELECT COUNT(*) FROM journal_events")
@@ -300,7 +301,7 @@ def test_archive_hot_events_batch_lock_idle_points_and_byte_bound(
     thread.join()
     assert errors == [] and len(written) == 20
     assert len(held) > 2 and max(held) <= store.ARCHIVE_BATCH_MAX_S
-    live = tmp_path / "runtime" / "events.db"
+    live = project_runtime_dir(tmp_path) / "events.db"
     assert (
         sqlite3.connect(live)
         .execute("SELECT COUNT(*) FROM journal_events")
@@ -332,7 +333,7 @@ def test_archive_hot_events_batch_lock_idle_points_and_byte_bound(
     monkeypatch.setattr(store, "JOURNAL_HOT_MAX_BYTES", in_use // 2)
     store.archive_hot_events(project)
     assert store._hot_bytes(jconn) <= in_use // 2
-    arch = sqlite3.connect(project / "runtime" / "journal_archive.db")
+    arch = sqlite3.connect(project_runtime_dir(project) / "journal_archive.db")
     seqs = [r[0] for r in arch.execute("SELECT seq FROM journal_events ORDER BY seq")]
     assert seqs and seqs == list(range(1, len(seqs) + 1))  # the oldest, in order
     left = [r[0] for r in jconn.execute("SELECT seq FROM journal_events ORDER BY seq")]
@@ -357,7 +358,7 @@ def test_archive_hot_events_byte_bound_journal_rows_only(tmp_path):
     assert store._hot_bytes(conn) < 1000 * 500  # the rows' data, not the file
     store.archive_hot_events(tmp_path)
     assert conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 1000
-    arch = tmp_path / "runtime" / "journal_archive.db"
+    arch = project_runtime_dir(tmp_path) / "journal_archive.db"
     assert (
         sqlite3.connect(arch)
         .execute("SELECT COUNT(*) FROM journal_events")
@@ -396,7 +397,7 @@ def test_archive_hot_events_archive_floor(tmp_path, monkeypatch):
         ).fetchone()[0]
         == 0
     )
-    arch = sqlite3.connect(tmp_path / "runtime" / "journal_archive.db")
+    arch = sqlite3.connect(project_runtime_dir(tmp_path) / "journal_archive.db")
     assert arch.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 300
     floors = [
         json.loads(d)["payload"]
@@ -588,7 +589,7 @@ def test_move_journal_rows_uses_ts_index_and_skips_write_lock_when_empty(tmp_pat
         max_before = conn.execute(
             "SELECT MAX(seq) FROM main.journal_events"
         ).fetchone()[0]
-        arch_path = tmp_path / "runtime" / "journal_archive.db"
+        arch_path = project_runtime_dir(tmp_path) / "journal_archive.db"
         conn.execute(f"ATTACH DATABASE '{arch_path}' AS jarch")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS jarch.journal_events ("
@@ -630,8 +631,6 @@ def test_journal_connection_uses_wal_normal_synchronous(tmp_path):
 @verifies("COM-3111", "COM-3111.rollover_monthly_archives")
 def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     """Calendar-month rollover, zstd level 19 compression, unlimited default and retention pruning."""
-    import compression.zstd as zstd
-
     import src.journal.store as store
     from src.config.settings_model import (
         ARCHIVE_RETENTION_MONTHS_SETTING,
@@ -674,7 +673,7 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     assert levels_used and all(lvl == 19 for lvl in levels_used)
 
     # All 3 closed months rolled over and compressed with zstd; kept indefinitely by default.
-    runtime_dir = project / "runtime"
+    runtime_dir = project_runtime_dir(project)
     for month in months:
         j_zst = store.monthly_archive_path(project, "journal_archive", month)
         op_zst = store.monthly_archive_path(project, "events_archive", month)
@@ -684,7 +683,7 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
         assert op_zst.read_bytes()[:4] == b"\x28\xb5\x2f\xfd"
 
         j_out = tmp_path / f"check_j_{month}.db"
-        j_out.write_bytes(zstd.decompress(j_zst.read_bytes()))
+        store._decompress_zstd(j_zst, j_out)
         j_conn = sqlite3.connect(j_out)
         try:
             assert (
@@ -694,7 +693,7 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
             j_conn.close()
 
         op_out = tmp_path / f"check_op_{month}.db"
-        op_out.write_bytes(zstd.decompress(op_zst.read_bytes()))
+        store._decompress_zstd(op_zst, op_out)
         op_conn = sqlite3.connect(op_out)
         try:
             assert op_conn.execute("SELECT COUNT(*) FROM op_events").fetchone()[0] == 4
@@ -718,12 +717,8 @@ def test_monthly_archive_rollover_zstd_retention(tmp_path, monkeypatch):
     _insert(project, "2025-10-20T09:00:00+00:00", 2)
     assert archive_hot_events(project) == 2
     j_oct = tmp_path / "check_j_2025-10_merged.db"
-    j_oct.write_bytes(
-        zstd.decompress(
-            store.monthly_archive_path(
-                project, "journal_archive", "2025-10"
-            ).read_bytes()
-        )
+    store._decompress_zstd(
+        store.monthly_archive_path(project, "journal_archive", "2025-10"), j_oct
     )
     with sqlite3.connect(j_oct) as conn:
         assert conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 5

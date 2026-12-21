@@ -143,6 +143,8 @@ def test_inbox_without_window_lists_open_short_rows(feed_project: Path):
         "questions",
         "waiting",
         "notices",
+        "incoming",
+        "incoming_count",
     }
     assert result["open_count"] == result["count"] == 12
     for row in result["questions"]:

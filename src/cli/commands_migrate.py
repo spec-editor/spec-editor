@@ -2487,7 +2487,7 @@ def migrate_runtime_dirs(
         raise RuntimeDirsMigrationRefusedError(
             f"Cannot migrate legacy runtime/logs directories for {root} while active "
             f"processes or locks exist: {detail}. Stop the running server, MCP, and "
-            "engine processes (e.g. `spec-editor stop`) and re-run `spec-editor migrate`."
+            "engine processes (e.g. `spec-editor agents stop`) and re-run `spec-editor migrate`."
         )
 
     plan: list[tuple[str, Path, Path, str]] = []

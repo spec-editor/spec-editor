@@ -680,7 +680,9 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
     try:
         assert jstore.canonical_store_path(tmp_path).is_file()
         assert jstore.is_unified_store(tmp_path)
-        assert (tmp_path / "runtime" / "tracestorage" / "receiver.json").is_file()
+        assert (
+            project_runtime_dir(tmp_path) / "tracestorage" / "receiver.json"
+        ).is_file()
 
         # Both Rust se-server and Python see the migrated journal & operation events.
         head_reply = _mcp_system(port, "journal_head")

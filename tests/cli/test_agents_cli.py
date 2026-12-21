@@ -2229,6 +2229,7 @@ def test_every_suggested_command_parses(tmp_path, monkeypatch):
         sampled = re.sub(r"\[(-[^\]|]*)(?:\|[^\]]*)?\]", r"\1", suggestion)
         # --ci takes a number, written as N or as a formatted value
         sampled = re.sub(r"(--ci )(?:N\b|\{[^{}]*\})", r"\g<1>0.5", sampled)
+        sampled = re.sub(r"^(spec-editor ops )\{[^{}]*\}", r"\g<1>stats", sampled)
         sampled = re.sub(r"\{[^{}]*\}|<[^<>]*>", _SAMPLE, sampled)
         sampled = re.sub(r"\b(?:ALIAS|RUN_ID|PID)\b", "1", sampled)
         sampled = re.sub(r"\bNAME\b", "codex", sampled)  # an agent client name

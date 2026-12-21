@@ -103,12 +103,12 @@ export class Tracer {
   private flushInFlight: Promise<void> | null = null;
   private syncInFlight: Promise<boolean> | null = null;
   private remoteCacheExpiresAt = 0;
-  private transportDepth = 0;
+  private readonly transportStorage = new AsyncLocalStorage<boolean>();
   private closed = false;
   private exitHookRegistered = false;
 
   private get inTransport(): boolean {
-    return this.transportDepth > 0;
+    return this.transportStorage.getStore() === true;
   }
 
   constructor(config: TracerConfig = {}) {
@@ -243,7 +243,6 @@ export class Tracer {
     }
 
     const run = async (): Promise<boolean> => {
-      this.transportDepth += 1;
       try {
         const overrides = await fetchTraceLevels(levelsUrl, {
           timeoutMs: this.config.timeoutMs,
@@ -278,12 +277,10 @@ export class Tracer {
           }
         }
         return false;
-      } finally {
-        this.transportDepth -= 1;
       }
     };
 
-    this.syncInFlight = run().finally(() => {
+    this.syncInFlight = this.transportStorage.run(true, run).finally(() => {
       this.syncInFlight = null;
     });
     return this.syncInFlight;
@@ -580,37 +577,32 @@ export class Tracer {
       return;
     }
     const run = async () => {
-      this.transportDepth += 1;
-      try {
-        while (this.buffer.length > 0) {
-          const endpoint = resolveEndpoint(
-            this.config.receiverUrl,
-            this.config.projectDir,
-            this.config.token,
-          );
-          if (!endpoint) {
-            // Unattached: drop queued events safely rather than growing unboundedly.
-            this.buffer.length = 0;
-            return;
-          }
-          const batch = this.buffer.splice(0, this.config.batchSize);
-          try {
-            await sendBatch(endpoint, batch, {
-              timeoutMs: this.config.timeoutMs,
-              httpFormat: this.config.httpFormat,
-            });
-            this.stats.sent += batch.length;
-          } catch {
-            this.stats.transportErrors += 1;
-            // Never crash or block host application on transport error.
-            break;
-          }
+      while (this.buffer.length > 0) {
+        const endpoint = resolveEndpoint(
+          this.config.receiverUrl,
+          this.config.projectDir,
+          this.config.token,
+        );
+        if (!endpoint) {
+          // Unattached: drop queued events safely rather than growing unboundedly.
+          this.buffer.length = 0;
+          return;
         }
-      } finally {
-        this.transportDepth -= 1;
+        const batch = this.buffer.splice(0, this.config.batchSize);
+        try {
+          await sendBatch(endpoint, batch, {
+            timeoutMs: this.config.timeoutMs,
+            httpFormat: this.config.httpFormat,
+          });
+          this.stats.sent += batch.length;
+        } catch {
+          this.stats.transportErrors += 1;
+          // Never crash or block host application on transport error.
+          break;
+        }
       }
     };
-    this.flushInFlight = run().finally(() => {
+    this.flushInFlight = this.transportStorage.run(true, run).finally(() => {
       this.flushInFlight = null;
     });
     return this.flushInFlight;

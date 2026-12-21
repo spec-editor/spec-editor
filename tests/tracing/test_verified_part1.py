@@ -6,6 +6,7 @@ from pathlib import Path as _Path
 
 import pytest
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.tracing import get_trace as _REAL_GET_TRACE  # noqa: N812
 from src.tracing import verifies
 
@@ -846,7 +847,7 @@ def test_end_event_stored_with_outcome_when_begin_end_option_off(
         tracing._operation_registry.pop("COM-9996.boom", None)
     tracing._op_event_queue.join()
 
-    conn = sqlite3.connect(project / "runtime" / "op_events.db")
+    conn = sqlite3.connect(project_runtime_dir(project) / "op_events.db")
     rows = conn.execute(
         "SELECT event, operation, outcome, duration_ms FROM op_events ORDER BY rowid"
     ).fetchall()

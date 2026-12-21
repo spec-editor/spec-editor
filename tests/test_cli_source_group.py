@@ -14,10 +14,15 @@ def _tree(root):
     # The operation-event store (runtime/op_events.db) is process telemetry that
     # any command that opens the project may write, at any moment; it is not
     # something the command imports. Other files under runtime/ still count.
+    excluded = {
+        root / "runtime",
+        root / ".spec-editor",
+        root / ".spec-editor" / "runtime",
+    }
     return sorted(
         (str(p.relative_to(root)), p.stat().st_mtime_ns, p.stat().st_size)
         for p in root.rglob("*")
-        if not p.name.startswith("op_events.db") and p != root / "runtime"
+        if not p.name.startswith("op_events.db") and p not in excluded
     )
 
 

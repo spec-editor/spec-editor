@@ -3,6 +3,7 @@
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal import store
 from src.journal.models import JournalEvent
 from src.tracing import implements_module
@@ -42,7 +43,7 @@ def test_journal_kind_index(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "JOURNAL_HOT_MAX_BYTES", 1)
     assert store._archive_journal_events(tmp_path) >= 1
-    archive = tmp_path / "runtime" / "journal_archive.db"
+    archive = project_runtime_dir(tmp_path) / "journal_archive.db"
     arch = sqlite3.connect(archive)
     before = arch.execute(
         "SELECT sql FROM sqlite_master WHERE name='journal_events_kind'"

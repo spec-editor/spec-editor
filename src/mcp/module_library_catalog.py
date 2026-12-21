@@ -9,8 +9,6 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
 from src.agents.evidence.ignored_paths import is_ignored
 from src.code_index import semantic_search
 from src.config.methodology import load_methodology
@@ -503,30 +501,28 @@ def _inspect_open_project(
 
     languages: set[str] = set()
     if root is not None and root.is_dir():
-        local_yaml = root / "local.yaml"
-        if local_yaml.is_file():
-            try:
-                local_data = (
-                    yaml.safe_load(local_yaml.read_text(encoding="utf-8")) or {}
-                )
-                if isinstance(local_data, dict):
-                    code_cfg = local_data.get("code")
-                    if isinstance(code_cfg, dict):
-                        for key in ("language", "stack"):
-                            val = _normalize_language(str(code_cfg.get(key) or ""))
-                            if val:
-                                languages.add(val)
-                        for key in ("languages", "file_types"):
-                            items = code_cfg.get(key)
-                            if isinstance(items, list):
-                                for item in items:
-                                    s = str(item or "").strip().lower()
-                                    if s.startswith(".") and s in _EXT_TO_LANGUAGE:
-                                        languages.add(_EXT_TO_LANGUAGE[s])
-                                    elif s:
-                                        languages.add(_normalize_language(s))
-            except Exception:
-                pass
+        try:
+            from src.config.layered_settings import read_project_settings
+
+            local_data = read_project_settings(root) or {}
+            if isinstance(local_data, dict):
+                code_cfg = local_data.get("code")
+                if isinstance(code_cfg, dict):
+                    for key in ("language", "stack"):
+                        val = _normalize_language(str(code_cfg.get(key) or ""))
+                        if val:
+                            languages.add(val)
+                    for key in ("languages", "file_types"):
+                        items = code_cfg.get(key)
+                        if isinstance(items, list):
+                            for item in items:
+                                s = str(item or "").strip().lower()
+                                if s.startswith(".") and s in _EXT_TO_LANGUAGE:
+                                    languages.add(_EXT_TO_LANGUAGE[s])
+                                elif s:
+                                    languages.add(_normalize_language(s))
+        except Exception:
+            pass
 
         scanned_files = 0
         for dirpath, dirnames, filenames in os.walk(root):

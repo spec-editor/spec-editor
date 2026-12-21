@@ -18,16 +18,18 @@ implements_module("COM-857", "COM-1329", "COM-1331")
 def test_cli_trace_group_set_get_list(tmp_path):
     runner = CliRunner()
     p = str(tmp_path)
-    res = runner.invoke(cli, ["trace", "set", "COM-1", "HOST-1", "warn", "-p", p])
+    res = runner.invoke(
+        cli, ["ops", "trace", "set", "COM-1", "HOST-1", "warn", "-p", p]
+    )
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["level"] == "warn"
 
-    res = runner.invoke(cli, ["trace", "list", "--host", "HOST-1", "-p", p])
+    res = runner.invoke(cli, ["ops", "trace", "list", "--host", "HOST-1", "-p", p])
     assert res.exit_code == 0, res.output
     entries = json.loads(res.output)["entries"]
     assert [(e["element"], e["origin"]) for e in entries] == [("COM-1", "own")]
 
-    res = runner.invoke(cli, ["trace", "get", "COM-1", "HOST-1", "-p", p])
+    res = runner.invoke(cli, ["ops", "trace", "get", "COM-1", "HOST-1", "-p", p])
     assert res.exit_code == 0, res.output
     assert "origin" in json.loads(res.output)
 
@@ -46,15 +48,17 @@ def test_cli_trace_group_two_levels_listed(tmp_path):
         ["COM-1", "HOST-1", "warn"],
         ["COM-2", "HOST-1", "debug", "--ttl", "60"],
     ):
-        assert runner.invoke(cli, ["trace", "set", *args, "-p", p]).exit_code == 0
-    res = runner.invoke(cli, ["trace", "list", "--host", "HOST-1", "-p", p])
+        assert (
+            runner.invoke(cli, ["ops", "trace", "set", *args, "-p", p]).exit_code == 0
+        )
+    res = runner.invoke(cli, ["ops", "trace", "list", "--host", "HOST-1", "-p", p])
     assert res.exit_code == 0, res.output
     entries = {e["element"]: e for e in json.loads(res.output)["entries"]}
     assert entries["COM-1"]["level"] == "warn"
     assert entries["COM-2"]["level"] == "debug"
     assert entries["COM-2"]["origin"] == "own"
     assert entries["COM-2"]["expires_ms"]
-    res = runner.invoke(cli, ["trace", "get", "COM-2", "HOST-1", "-p", p])
+    res = runner.invoke(cli, ["ops", "trace", "get", "COM-2", "HOST-1", "-p", p])
     got = json.loads(res.output)
     assert "level" in got and "origin" in got
 
@@ -125,6 +129,6 @@ def test_cli_element_log_follow_prints_each_event_once(tmp_path, monkeypatch):
     # Replace the module reference, not time.sleep itself: patching the shared
     # time module raised KeyboardInterrupt inside the xdist worker.
     monkeypatch.setattr(ct, "time", types.SimpleNamespace(sleep=stop))
-    res = CliRunner().invoke(cli, ["log", "--follow", "-p", str(tmp_path)])
+    res = CliRunner().invoke(cli, ["ops", "log", "--follow", "-p", str(tmp_path)])
     assert res.exit_code == 0
     assert len(res.output.splitlines()) == 2

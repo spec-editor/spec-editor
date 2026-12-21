@@ -40,13 +40,9 @@ _record_failure_logged = False
 
 
 def marker_path(project_path: str | Path) -> Path:
-    from src.config.project_runtime_paths import DOT_SPEC_EDITOR_DIR
+    from src.config.project_runtime_paths import project_runtime_dir
 
-    root = Path(project_path)
-    consolidated = root / DOT_SPEC_EDITOR_DIR / "runtime"
-    if consolidated.is_dir():
-        return consolidated / "journal_marker.json"
-    return root / "runtime" / "journal_marker.json"
+    return project_runtime_dir(project_path) / "journal_marker.json"
 
 
 def read_marker(project_path: str | Path) -> dict[str, int] | None:

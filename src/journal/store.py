@@ -4157,8 +4157,10 @@ def _engine_state_updates(
         pos = bisect_right(olds, old)
         return old_to_new[olds[pos - 1]] if pos else 0
 
+    from src.config.project_runtime_paths import project_runtime_dir
+
     updates = {}
-    runtime = Path(project_path) / "runtime"
+    runtime = project_runtime_dir(project_path)
     if previous is None:
         previous = {
             name: (runtime / name).read_text(encoding="utf-8")
@@ -4181,10 +4183,12 @@ def _engine_state_updates(
 
 
 def _write_engine_state(project_path: str | Path, updates: dict[str, str]) -> None:
+    from src.config.project_runtime_paths import project_runtime_dir
     from src.storage.atomic_write import atomic_write_text
 
+    runtime = project_runtime_dir(project_path)
     for name, contents in updates.items():
-        atomic_write_text(Path(project_path) / "runtime" / name, contents)
+        atomic_write_text(runtime / name, contents)
 
 
 def _migration_event(

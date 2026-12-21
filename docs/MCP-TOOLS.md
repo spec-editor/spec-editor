@@ -99,4 +99,8 @@ Public MCP tools of the core server, one line each: name and purpose. Checked ag
 - `claim_session_task` — List the open plan tasks, or claim one for a session
 - `handback_session_task` — Hand a claimed task back with its report through the coder_done gate
 - `show_task_holder` — Show which session holds which task
+- `propose_start_methodology` — [Spec] Read-only start-time methodology selection wizard tool: ranks installed methodologies (or generates one) for a product description or repo path.
+- `search_module_library` — [Spec] Read-only requirements module library catalog search with semantic ranking and project-fit scoring over RequirementsModule entries.
+- `suggest_related_sources` — [Inbox] Suggest related open sources for an Incoming signal using model relations first, then text similarity.
+- `triage_incoming_signal` — [Inbox] Perform a triage action on an Incoming signal in the source queue (accept, merge, decline, or ask_sender).
 - `wait_for_task_event` — Wait, polling the event file only, until a task has a new event

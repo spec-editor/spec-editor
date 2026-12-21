@@ -4,7 +4,7 @@ All notable changes to Spec Editor will be documented in this file.
 
 ## [2.1.0] — 2026-12-22
 
-Major minor release adding multi-language `@implements` runtime tracing SDKs, native Rust hot-path crates, the reorganized grouped CLI, declarative governance and routing DSL foundations, ArchiMate methodology support, and Web UI/reliability improvements.
+Release on the 2.1 line (where `spec-editor reengineer` remains part of the free version), adding multi-language `@implements` runtime tracing SDKs, native Rust hot-path crates, the reorganized grouped CLI, declarative governance and routing DSL foundations, ArchiMate methodology support, and Web UI/reliability improvements.
 
 ### Added
 - **Multi-language `@implements` runtime tracing SDKs**: Thin non-blocking runtime SDKs with zero-overhead no-op fallback when unattached for Python (`src/tracing.py`), TypeScript/JavaScript (`packages/sdk-ts/`), Rust (`crates/se-trace-sdk/`), Go (`packages/sdk-go/`), Java (`packages/sdk-java/`), and C# (`packages/sdk-csharp/`), plus cross-language trace parity tests.

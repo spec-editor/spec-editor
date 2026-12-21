@@ -374,7 +374,7 @@ def _working_copy(root: Path, copy: Path) -> None:
     def ignore(folder: str, names: list[str]) -> set[str]:
         skipped = set(build_output(folder, names))
         if Path(folder) == root:
-            skipped.add("runtime")
+            skipped.update(("runtime", ".spec-editor"))
         return skipped
 
     shutil.copytree(root, copy, symlinks=True, ignore=ignore)

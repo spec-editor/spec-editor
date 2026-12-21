@@ -13,6 +13,7 @@ from src.tracing import verifies
 pytestmark = pytest.mark.usefixtures("bound_project")
 from pydantic import ValidationError
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal import store
 from src.journal.models import (
     JournalEvent,
@@ -1264,7 +1265,7 @@ def test_dry_run_index_step_estimate_factor_two(bound_project) -> None:
 )
 def test_busy_timeout_all_connections(tmp_path):
     """"""
-    path = tmp_path / "runtime" / "events.db"
+    path = project_runtime_dir(tmp_path) / "events.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = store.open_journal_connection(path)
     expected = int(store._BUSY_TIMEOUT_S * 1000)
@@ -1288,7 +1289,7 @@ def test_busy_timeout_startup_lock(tmp_path):
     import threading
     import time
 
-    path = tmp_path / "runtime" / "events.db"
+    path = project_runtime_dir(tmp_path) / "events.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     setup = store.open_journal_connection(path)
     setup.execute("CREATE TABLE t (x INTEGER)")

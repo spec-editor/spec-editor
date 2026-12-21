@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from src.cli import menu
 from src.cli.commands import cli
 from src.cli.registry import COMMANDS, GROUPS, OPERATOR, PUBLIC, REDUNDANT
+from src.config.project_runtime_paths import project_runtime_dir
 from src.main import cli as main_cli  # noqa: F401  (registers plugin-free core)
 from src.tracing import implements_module, verifies
 
@@ -240,7 +241,7 @@ def test_agents_status_subprocess_clean_exit_and_op_finished(tmp_path):
         proc.stderr
     )
 
-    op_db = proj / "runtime" / "op_events.db"
+    op_db = project_runtime_dir(proj) / "op_events.db"
     assert op_db.is_file(), "expected op_events.db to be created by CLI tracing"
     with sqlite3.connect(op_db) as conn:
         rows = conn.execute(

@@ -82,7 +82,7 @@ agent skills that populate them. Create your own or use the built-in waterfall.
 - An **active memory layer** — AI agents debate, maintain, and evolve project knowledge
 - A methodology engine — define your own aspects, relationships, and agent skills in YAML
 - An architectural code generator — produces structured code from patterns (hexagonal, DDD, MVC)
-- An MCP server — 98+ tools for external AI agents to read, search, and drive your specification
+- An MCP server — 102+ tools for external AI agents to read, search, and drive your specification
 - A VS Code extension + web UI — tree view, diagrams, trace map, and inline validation, no terminal required
 
 **It is NOT:**
@@ -436,7 +436,7 @@ see [Commercial Plugin](#commercial-plugin) below.
 │                     ▼                                        │
 │  ┌──────────────────────────────────────┐                    │
 │  │           MCP SERVER                  │                    │
-│  │  98+ tools — read_element,           │                    │
+│  │  102+ tools — read_element,           │                    │
 │  │  search_elements, run_validate,      │                    │
 │  │  changeset_get, ...                   │                    │
 │  └──────────────────┬───────────────────┘                    │
@@ -464,7 +464,7 @@ see [Commercial Plugin](#commercial-plugin) below.
 | **Pluggable methodologies** | Define any set of aspects, relationships, and agent skills in YAML — not locked into one framework |
 | **Skill-based helpers** | Agents spawn specialised helpers: scenario decomposer, UI navigator, metrics linker |
 | **Architectural codegen** | Generates code following patterns: hexagonal, DDD, clean architecture, MVC |
-| **MCP server** | 98+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
+| **MCP server** | 102+ tools — connect to Claude Code, Cursor, Zed for context-aware code generation and specification access |
 | **Export formats** | SRS (IEEE 830), TRLC (BMW), OpenAPI 3.0, Jira CSV, styled HTML |
 | **Git-native** | Everything is Markdown + YAML in git — version, diff, merge, blame |
 | **Rust native core** | Hot-path crates in `crates/`: `se-model-index`, `tracestorage`, `se-loop`, `se-server`, `viz-core`, and `se-core-py` PyO3 bindings |

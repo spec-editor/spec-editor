@@ -26,6 +26,7 @@ public sealed class Span : IDisposable
     private readonly SpanContext? _previousContext;
     private readonly bool _restoreContext;
     private int _ended;
+    private Exception? _error;
 
     private Span()
     {
@@ -119,7 +120,12 @@ public sealed class Span : IDisposable
         }
     }
 
-    public void Dispose() => End(null);
+    /// <summary>
+    /// Attaches an exception to emit when the span is disposed.
+    /// </summary>
+    public void SetError(Exception error) => _error = error;
+
+    public void Dispose() => End(_error);
 }
 
 /// <summary>

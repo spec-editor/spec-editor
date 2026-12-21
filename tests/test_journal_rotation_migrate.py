@@ -2,6 +2,7 @@
 
 import json
 
+from src.config.project_runtime_paths import project_runtime_dir
 from src.journal import store
 from src.journal.reader import JournalReader
 from src.journal.rotation import split_monthly_journal
@@ -95,7 +96,7 @@ def test_migrate_cli_splits_monthly_and_is_idempotent(tmp_path):
     from zipfile import ZipFile
 
     with ZipFile(
-        tmp_path / "runtime/migrations/journal-store-rollback.zip"
+        project_runtime_dir(tmp_path) / "migrations/journal-store-rollback.zip"
     ) as snapshot:
         assert "journal/archive/2026-09.jsonl" in snapshot.namelist()
     assert [e.ts for e in JournalReader(tmp_path).iter_events() if e.kind == "x/y"] == [

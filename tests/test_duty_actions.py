@@ -134,6 +134,13 @@ BOUNDS = {
         "is_prerequisite": True,
         "has_plan": False,
     },
+    "restore-dead-role": {
+        "running": False,
+        "operator_stopped": False,
+        "provider_pause": False,
+        "pool_usable": True,
+        "open_dead_role_question": True,
+    },
 }
 
 

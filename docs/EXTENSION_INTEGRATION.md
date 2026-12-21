@@ -368,6 +368,6 @@ extension points are documented in docs/PLUGINS.md.
 ## References
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — system architecture
-- [readme_mcp.md](../readme_mcp.md) — MCP tools reference
+- [MCP.md](./MCP.md) — MCP tools reference
 - `src/ui/adapters/base.py` — Python adapter interface
 - `packages/frontend/src/adapters/IEditorAdapter.ts` — TypeScript adapter interface
