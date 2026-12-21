@@ -1249,7 +1249,7 @@ fn worker_loop(config: TracerConfig, shared: Arc<SharedState>) {
             let Ok(mut state) = shared.queue.lock() else {
                 return;
             };
-            while state.buffer.is_empty()
+            while state.buffer.len() < config.batch_size
                 && !state.closed
                 && state.flush_requested == state.flush_completed
             {
