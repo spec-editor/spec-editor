@@ -11,6 +11,7 @@ plugin loop.
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from src.agents.tools_traceability import (
     verify_implements_tool,
@@ -187,15 +188,27 @@ def add_code_tools_handlers(
     """
     del spawner
     sd = source_dir or ""
-    entries: dict[str, Callable] = {
-        "export_srs": lambda: export_srs_tool(storage, sd, srs_template_path),
-        "compact_context": lambda reason="": compact_context_tool(
-            agent_for_compact, reason
-        ),
-        "verify_traceability": lambda **kw: verify_traceability_tool(storage, **kw),
-        "verify_implements": lambda **kw: verify_implements_tool(storage, **kw),
-        "read_source_document": lambda filename=None: read_source_document(
-            sd, filename
-        ),
+
+    def _export_srs() -> Any:
+        return export_srs_tool(storage, sd, srs_template_path)
+
+    def _compact_context(reason: str = "") -> Any:
+        return compact_context_tool(agent_for_compact, reason)
+
+    def _verify_traceability(**kw: Any) -> Any:
+        return verify_traceability_tool(storage, **kw)
+
+    def _verify_implements(**kw: Any) -> Any:
+        return verify_implements_tool(storage, **kw)
+
+    def _read_source_document(filename: str | None = None) -> Any:
+        return read_source_document(sd, filename)
+
+    entries: dict[str, Callable[..., Any]] = {
+        "export_srs": _export_srs,
+        "compact_context": _compact_context,
+        "verify_traceability": _verify_traceability,
+        "verify_implements": _verify_implements,
+        "read_source_document": _read_source_document,
     }
     handlers.update(entries)

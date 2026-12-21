@@ -796,7 +796,7 @@ def _group_hosts(bucket: dict[str, Any], by_id: dict[str, Any]) -> None:
     hosts = [n for n in bucket["nodes"] if n["element_type"] == "host"]
     if not hosts:
         return
-    groups = []
+    groups: list[dict[str, Any]] = []
     for kind in HOST_KINDS:
         members = [
             n for n in hosts if (by_id[n["id"]].attributes or {}).get("kind") == kind
@@ -817,7 +817,7 @@ def _group_hosts(bucket: dict[str, Any], by_id: dict[str, Any]) -> None:
         "title": "hosts",
         "element_type": "host-group",
         "status": None,
-        "count": sum(g["count"] + 1 for g in groups),
+        "count": sum(int(g["count"]) + 1 for g in groups),
         "children": groups,
     }
     grouped = {n["id"] for n in hosts}

@@ -1970,7 +1970,7 @@ mod tests {
 
         let mut cfg = TracerConfig::from_framed_tcp(addr, expected_token);
         cfg.batch_size = 2;
-        cfg.flush_interval = Duration::from_millis(20);
+        cfg.flush_interval = Duration::from_secs(60);
         cfg.host = Some("HOST-rust-unit".to_owned());
         let tracer = Tracer::new(cfg);
 
@@ -2054,7 +2054,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/api/traces");
         let mut cfg = TracerConfig::from_http_url(&url, Some("bearer-xyz".to_owned()));
         cfg.batch_size = 2;
-        cfg.flush_interval = Duration::from_millis(20);
+        cfg.flush_interval = Duration::from_secs(60);
         let tracer = Tracer::new(cfg);
 
         let ok_res: Result<i32, &str> = tracer.trace_result("COM-3163", "ok_op", || Ok(7));

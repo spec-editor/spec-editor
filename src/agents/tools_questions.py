@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from src.providers.base import ToolDef
 from src.providers.base import make_tool_params as _params
@@ -564,25 +565,35 @@ def add_question_tools_handlers(
     sd = source_dir or ""
     proj_path = str(Path(sd).parent) if sd else ""
 
-    entries: dict[str, Callable] = {
-        "list_questions": lambda project_path="", status="open": list_questions_tool(
-            project_path or proj_path, status
-        ),
-        "get_question": lambda project_path="", question_id="": get_question_tool(
-            project_path or proj_path, question_id
-        ),
-        "request_clarification": lambda project_path="", agent="", question="", options=None: (
-            ask_question_tool(
-                project_path or proj_path,
-                agent,
-                question,
-                options,
-            )
-        ),
-        "answer_question": lambda project_path="", question_id="", answer="", actor="operator", correction="": (
-            answer_question_tool(
-                project_path or proj_path, question_id, answer, actor, correction
-            )
-        ),
+    def _list_questions(project_path: str = "", status: str = "open") -> Any:
+        return list_questions_tool(project_path or proj_path, status)
+
+    def _get_question(project_path: str = "", question_id: str = "") -> Any:
+        return get_question_tool(project_path or proj_path, question_id)
+
+    def _request_clarification(
+        project_path: str = "",
+        agent: str = "",
+        question: str = "",
+        options: Any = None,
+    ) -> Any:
+        return ask_question_tool(project_path or proj_path, agent, question, options)
+
+    def _answer_question(
+        project_path: str = "",
+        question_id: str = "",
+        answer: str = "",
+        actor: str = "operator",
+        correction: str = "",
+    ) -> Any:
+        return answer_question_tool(
+            project_path or proj_path, question_id, answer, actor, correction
+        )
+
+    entries: dict[str, Callable[..., Any]] = {
+        "list_questions": _list_questions,
+        "get_question": _get_question,
+        "request_clarification": _request_clarification,
+        "answer_question": _answer_question,
     }
     handlers.update(entries)
