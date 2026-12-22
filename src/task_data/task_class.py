@@ -31,7 +31,7 @@ from src.agents.role_alias import fold_role
 from src.task_data.task_record import UNKNOWN, FacetSource, TaskClass
 from src.tracing import implements, implements_module
 
-implements_module('COM-090')
+implements_module("COM-090")
 
 
 #: The facets of the key, in the one order the key is ever written in.

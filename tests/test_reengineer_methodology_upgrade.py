@@ -15,7 +15,6 @@ from src.config.methodology import (
 )
 from src.delegation.skill_md import load_skill_md
 from src.tracing import verifies
-from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture

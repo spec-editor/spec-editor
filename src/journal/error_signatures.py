@@ -49,7 +49,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -58,7 +58,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.tracing import implements, implements_module
 from src.utils.timeutil import _iso
 
-implements_module('COM-333')
+implements_module("COM-333")
 
 
 #: Where the memory lives by default, relative to the project root — beside
@@ -106,7 +106,7 @@ __all__ = [
 ]
 
 
-@implements('COM-333')
+@implements("COM-333")
 def signature_memory_file(project_path: str | Path | None = None) -> Path:
     """The memory's location for this project, relative to its root.
 
@@ -183,7 +183,7 @@ _NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
 _WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
-@implements('COM-333')
+@implements("COM-333")
 def normalize_error_text(text: str) -> str:
     """``text`` with everything that varies between two occurrences removed.
 
@@ -215,7 +215,7 @@ def _component(value: str) -> str:
     return cleaned or UNKNOWN_COMPONENT
 
 
-@implements('COM-333')
+@implements("COM-333")
 class SignatureComponents(BaseModel):
     """The three things a signature is computed from, and nothing else.
 
@@ -248,11 +248,9 @@ class SignatureComponents(BaseModel):
         }
 
 
-@implements('COM-333')
+@implements("COM-333")
 def signature_components(error_text: str, role: str, phase: str) -> SignatureComponents:
-    """The normalised triple of one failure.
-
-    """
+    """The normalised triple of one failure."""
     return SignatureComponents(
         error_text=normalize_error_text(error_text),
         role=_component(role),
@@ -260,7 +258,7 @@ def signature_components(error_text: str, role: str, phase: str) -> SignatureCom
     )
 
 
-@implements('COM-333')
+@implements("COM-333")
 def compute_signature(error_text: str, role: str, phase: str) -> str:
     """The signature of one failure — deterministic on the triple alone.
 
@@ -283,11 +281,9 @@ class SignatureOutcome(StrEnum):
     NOT_RESOLVED = "not_resolved"
 
 
-@implements('COM-333')
+@implements("COM-333")
 class ErrorSignatureRecord(BaseModel):
-    """One signature's memory: the triple, the action, the outcome, the count.
-
-    """
+    """One signature's memory: the triple, the action, the outcome, the count."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -318,7 +314,7 @@ class ErrorSignatureRecord(BaseModel):
         )
 
     @property
-    @implements('COM-333')
+    @implements("COM-333")
     def known_action(self) -> str | None:
         """The action code may re-apply for this signature, or ``None``.
 
@@ -338,7 +334,7 @@ class ErrorSignatureRecord(BaseModel):
 # ── The store ──
 
 
-@implements('COM-333')
+@implements("COM-333")
 class ErrorSignatureMemory:
     """The signature records of one project, in one JSON file.
 
@@ -379,7 +375,7 @@ class ErrorSignatureMemory:
 
     # ── writing ──
 
-    @implements('COM-333')
+    @implements("COM-333")
     def record_occurrence(
         self,
         components: SignatureComponents,
@@ -434,7 +430,7 @@ class ErrorSignatureMemory:
             )
         return self._store(record)
 
-    @implements('COM-333')
+    @implements("COM-333")
     def record_outcome(
         self,
         signature: str,

@@ -20,7 +20,6 @@ import pytest
 
 import src.tracing as tracing
 from src.agents.registry import AgentRegistry
-from src.config._data_path import data_path
 from src.extensions.symbols import PluginUnavailableError, plugin_symbol
 from src.journal import reset_journal_cache
 from src.journal.reader import JournalReader

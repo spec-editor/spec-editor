@@ -1057,7 +1057,6 @@ def test_headless_role_project_scope_without_path(tmp_path, monkeypatch):
     import json
 
     from src.agents.tools import _guard_write_identity, build_all_handlers
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
     from src.mcp.server import MCPHandler
     from src.storage.filesystem import shared_storage
@@ -1360,7 +1359,6 @@ def test_init_adds_screen_field_types(tmp_path, monkeypatch):
     from click.testing import CliRunner
 
     from src.cli.commands import cli
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology, missing_reengineer_types
     from src.extensions.symbols import plugin_symbol
     from src.journal.reader import JournalReader

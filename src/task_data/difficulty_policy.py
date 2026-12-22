@@ -59,7 +59,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from src.task_data.task_record import DifficultyBand
 from src.tracing import implements, implements_module
 
-implements_module('COM-340')
+implements_module("COM-340")
 
 
 #: Where the policy lives, relative to the project root. This module owns only
@@ -113,7 +113,7 @@ class DifficultyPolicySchemaError(DifficultyPolicyError):
     """The policy file does not describe a usable difficulty policy."""
 
 
-@implements('COM-340')
+@implements("COM-340")
 class ModuleWeight(BaseModel):
     """What a task touching at most ``up_to`` modules adds to the score.
 
@@ -130,7 +130,7 @@ class ModuleWeight(BaseModel):
     weight: int = Field(ge=0)
 
 
-@implements('COM-340')
+@implements("COM-340")
 class DifficultyBandPolicy(BaseModel):
     """One band, the highest score it holds, and the evidence it claims.
 
@@ -147,11 +147,9 @@ class DifficultyBandPolicy(BaseModel):
     success_floor: float = Field(gt=0.0, le=1.0)
 
 
-@implements('COM-340')
+@implements("COM-340")
 class DifficultyPolicy(BaseModel):
-    """Every number the pre-start difficulty estimate is computed with.
-
-    """
+    """Every number the pre-start difficulty estimate is computed with."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

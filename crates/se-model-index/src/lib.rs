@@ -1258,18 +1258,7 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
             }
             if matches!(
                 prev,
-                b'\n'
-                    | b'('
-                    | b','
-                    | b'='
-                    | b':'
-                    | b';'
-                    | b'!'
-                    | b'&'
-                    | b'|'
-                    | b'?'
-                    | b'['
-                    | b'{'
+                b'\n' | b'(' | b',' | b'=' | b':' | b';' | b'!' | b'&' | b'|' | b'?' | b'[' | b'{'
             ) {
                 let mut j = i + 1;
                 let mut in_class = false;
@@ -1326,7 +1315,8 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
         }
         // Rust char literal: 'x', '\n', '\'', '\x7f', '\u{1234}' — never swallow lifetimes ('a, 'static).
         if is_rs && b == b'\'' {
-            if i + 2 < n && bytes[i + 1] != b'\\' && bytes[i + 1] != b'\n' && bytes[i + 2] == b'\'' {
+            if i + 2 < n && bytes[i + 1] != b'\\' && bytes[i + 1] != b'\n' && bytes[i + 2] == b'\''
+            {
                 i += 3;
                 continue;
             }
@@ -1413,38 +1403,37 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
             continue;
         }
         // Module & decorator/call forms matching Python's `_MULTILANG_CALL_RE`.
-        let matched_call: Option<(&str, &str)> = if (b == b'i' || b == b'I')
-            && (i == 0 || !is_ident_char(bytes[i - 1]))
-        {
-            let rest = &text[i..];
-            if let Some(kw) = ["implements_module!", "implementsModule", "ImplementsModule"]
+        let matched_call: Option<(&str, &str)> =
+            if (b == b'i' || b == b'I') && (i == 0 || !is_ident_char(bytes[i - 1])) {
+                let rest = &text[i..];
+                if let Some(kw) = ["implements_module!", "implementsModule", "ImplementsModule"]
+                    .iter()
+                    .find(|kw| rest.starts_with(*kw))
+                    .copied()
+                {
+                    Some((kw, "module"))
+                } else if rest.starts_with("implementsElement") {
+                    Some(("implementsElement", "decorator"))
+                } else {
+                    None
+                }
+            } else if b == b'@' || b == b'#' || b == b'[' || b == b'.' {
+                let rest = &text[i..];
+                [
+                    "@implementsDecorator",
+                    "@implements",
+                    "@Implements",
+                    "#[implements",
+                    "[Implements",
+                    ".implements",
+                ]
                 .iter()
                 .find(|kw| rest.starts_with(*kw))
                 .copied()
-            {
-                Some((kw, "module"))
-            } else if rest.starts_with("implementsElement") {
-                Some(("implementsElement", "decorator"))
+                .map(|kw| (kw, "decorator"))
             } else {
                 None
-            }
-        } else if b == b'@' || b == b'#' || b == b'[' || b == b'.' {
-            let rest = &text[i..];
-            [
-                "@implementsDecorator",
-                "@implements",
-                "@Implements",
-                "#[implements",
-                "[Implements",
-                ".implements",
-            ]
-            .iter()
-            .find(|kw| rest.starts_with(*kw))
-            .copied()
-            .map(|kw| (kw, "decorator"))
-        } else {
-            None
-        };
+            };
         if let Some((kw, form)) = matched_call {
             let after_kw = i + kw.len();
             let call_line = line;

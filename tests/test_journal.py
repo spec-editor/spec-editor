@@ -1400,7 +1400,6 @@ def test_rule_reads_rows_only(bound_project, monkeypatch):
     import statistics
     import time
 
-    from src.config._data_path import data_path
     from src.extensions.symbols import PluginUnavailableError, plugin_symbol
     from src.journal import projections as projections_mod
     from src.journal import seq_cache

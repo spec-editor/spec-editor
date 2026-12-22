@@ -16,7 +16,6 @@ from src.cli.commands import (
     cli as _cli,  # noqa: F401 -- load the CLI root first: commands_ingest alone is a circular import
 )
 from src.cli.commands_ingest import _analyze_content
-from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.journal.context import run_context
 from src.storage.filesystem import FilesystemStorage

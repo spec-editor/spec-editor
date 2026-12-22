@@ -229,7 +229,6 @@ class TestMCPPromptDefinitions:
     def test_prompts_list_with_empty_project(self, tmp_path):
         import shutil
 
-        from src.config._data_path import data_path
         from src.mcp.server import MCPHandler
 
         # Initialized project with no elements — storage is empty.

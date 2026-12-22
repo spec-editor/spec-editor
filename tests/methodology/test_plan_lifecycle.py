@@ -6,7 +6,6 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from src.config._data_path import data_path
 from src.config.methodology import (
     PlanDeadlineDef,
     PlanDeadlineKind,

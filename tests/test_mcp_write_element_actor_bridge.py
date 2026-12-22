@@ -5,7 +5,6 @@ import pytest
 import src.storage.filesystem as fs_module
 from src import tracing
 from src.agents.tools import build_all_handlers, set_tool_caller
-from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.journal.context import run_context
 from src.storage.filesystem import FilesystemStorage

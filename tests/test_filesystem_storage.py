@@ -4712,7 +4712,6 @@ def _project_files(root: Path) -> list[tuple[str, bytes]]:
 
 async def _write_source(storage, root: Path, **identity) -> dict:
     from src.agents import tools
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
 
     methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
@@ -4932,7 +4931,6 @@ def test_refuse_self_violates(tmp_path):
         system_caller,
         write_element_tool,
     )
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
     from src.journal.reader import JournalReader
     from src.storage.models import RelationshipEntry, SelfViolatesRefusedError

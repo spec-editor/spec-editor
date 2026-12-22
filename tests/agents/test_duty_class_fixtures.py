@@ -738,7 +738,6 @@ def test_acceptance_failure_e10_conveyor_contract(tmp_path, monkeypatch):
     import asyncio
     import shutil
 
-    from src.config._data_path import data_path
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus
     from tests.needs_plugin import plugin_or_skip

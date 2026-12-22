@@ -61,7 +61,6 @@ def test_check_released_violates_validator_reports_released_bug_only(
     """Exercise real release evidence through the validator without mutating either bug."""
     import shutil
 
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
     from src.journal.context import emit
     from src.journal.reader import JournalReader

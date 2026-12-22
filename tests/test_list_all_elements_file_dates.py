@@ -7,7 +7,6 @@ import shutil
 from pathlib import Path
 
 from src.agents.tools import list_all_elements
-from src.config._data_path import data_path
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import implements_module

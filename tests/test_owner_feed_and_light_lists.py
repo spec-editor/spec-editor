@@ -22,7 +22,6 @@ import pytest
 from src.agents.questions import QuestionList
 from src.agents.tools import list_all_elements
 from src.agents.tools_questions import get_question_tool, list_questions_tool
-from src.config._data_path import data_path
 from src.mcp.journal_tools import inbox
 from src.mcp.server import MCPHandler, _accepts_gzip
 from src.storage.filesystem import FilesystemStorage

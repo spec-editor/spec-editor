@@ -570,7 +570,6 @@ def test_apply_external_changes_capabilities_p95(tmp_path):
     import time
     from http.server import ThreadingHTTPServer
 
-    from src.config._data_path import data_path
     from src.mcp.server import MCPHandler, _MCPHTTPHandler
     from src.storage.external_changes import ExternalChangeApplier
 

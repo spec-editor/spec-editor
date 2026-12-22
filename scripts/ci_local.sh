@@ -122,7 +122,7 @@ case "$JOB" in
     (
       cd "$RUNNER_TEMP"
       SPEC_EDITOR_HOME="$RUNNER_TEMP/smoke-home" "$smoke_cli" mcp install --help >/dev/null
-      SPEC_EDITOR_HOME="$RUNNER_TEMP/smoke-home" "$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" --non-interactive --methodology waterfall
+      SPEC_EDITOR_HOME="$RUNNER_TEMP/smoke-home" "$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" --non-interactive --methodology lean
     )
     test -n "$(ls -A "$RUNNER_TEMP/smoke-project")"
     ;;

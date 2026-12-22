@@ -20,7 +20,6 @@ from src.agents.org_governance_dsl import (
     GuardrailEvaluation,
     GuardrailPrecedenceError,
     GuardrailPredicate,
-    OperationReceiptError,
     OrgGovernanceConfig,
     OrgGovernanceDecision,
     OrgRole,
@@ -32,14 +31,10 @@ from src.agents.org_governance_dsl import (
     check_post_access,
     compute_group_dedup_key,
     evaluate_org_governance,
-    load_enterprise_preset,
     load_org_governance,
     load_solo_preset,
-    load_team_preset,
     resolve_delegation_authority,
-    sign_operation_receipt,
     verify_guardrail_precedence,
-    verify_operation_receipt,
 )
 from src.agents.questions import Question
 from src.config.layered_settings import PROJECT_KEYS, load_settings

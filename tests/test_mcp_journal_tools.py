@@ -3442,7 +3442,6 @@ def test_load_card_no_writer_lock_wait(tmp_path: Path, monkeypatch, indexed):
 async def test_write_elements_batch_ids_merged(tmp_path):
     """ """
     from src.agents.tools import write_elements_tool
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
 
     (tmp_path / "aspects").mkdir()

@@ -82,9 +82,7 @@ def first_created_times(
                         first[element_id] = (
                             event.seq,
                             to_utc(
-                                datetime.fromisoformat(
-                                    event.ts.replace("Z", "+00:00")
-                                )
+                                datetime.fromisoformat(event.ts.replace("Z", "+00:00"))
                             ),
                         )
                     break

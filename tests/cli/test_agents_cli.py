@@ -1328,9 +1328,7 @@ def test_reengineer_unstarted_task_removal_command(tmp_path, monkeypatch):
             pi = tokens.index("-p")
             if pi + 1 < len(tokens) and not Path(tokens[pi + 1]).exists():
                 tokens = [*tokens[: pi + 1], str(tmp_path)]
-        repaired = CliRunner().invoke(
-            cli, tokens, env={"SPEC_EDITOR_QUIET": "1"}
-        )
+        repaired = CliRunner().invoke(cli, tokens, env={"SPEC_EDITOR_QUIET": "1"})
     assert repaired.exit_code == 0, repaired.output
     assert calls == [
         {
@@ -1527,7 +1525,6 @@ def _skill_parent_listing(project, allowed_parents=None):
     methodology, and its ``{qualified type: allowed parents}`` listing."""
     import yaml
 
-    from src.config._data_path import data_path
     from src.config.methodology import MethodologyManager
     from src.delegation.skill_catalog_service import load_skill_prompts
 
@@ -1620,7 +1617,6 @@ def _reengineer_run(project, monkeypatch, one_pass):
     import asyncio
     import shutil
 
-    from src.config._data_path import data_path
     from src.extensions.symbols import PluginUnavailableError, plugin_symbol
     from src.providers.fake_provider import FakeEchoProvider
 
@@ -1902,8 +1898,6 @@ def _partial_hint(tmp_path, deep, connectivity=False, in_folder=False):
 def _core_hint(tmp_path, deep, connectivity, in_folder):
     """As ``_partial_hint``, on the core route: coverage or connectivity falls short."""
     import shutil
-
-    from src.config._data_path import data_path
 
     code = tmp_path if in_folder else tmp_path / "code dir"
     # the scripted model credits GET /a only: GET /b leaves coverage short

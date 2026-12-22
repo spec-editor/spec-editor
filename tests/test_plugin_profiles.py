@@ -36,7 +36,6 @@ from src.hooks import (
     get_plugins,
     load_profile,
 )
-from src.tracing import verifies
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

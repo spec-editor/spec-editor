@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from src.config._data_path import data_path
 from src.journal.reader import JournalReader
 from src.storage.content_store import ContentStore
 from src.storage.filesystem import FilesystemStorage

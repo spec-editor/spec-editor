@@ -677,7 +677,7 @@ jobs:
           cd "$RUNNER_TEMP"
           # @implements COM-1321 -- the built wheel ships `mcp install`.
           "$smoke_cli" mcp install --help
-          "$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" --non-interactive --methodology waterfall
+          "$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" --non-interactive --methodology lean
           test -n "$(ls -A "$RUNNER_TEMP/smoke-project")"
 
   # @implements COM-1527 — Atlas build: wasm32 artefact and dist-plugin.

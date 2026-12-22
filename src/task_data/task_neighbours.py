@@ -28,7 +28,7 @@ from typing import Any
 from src.task_data.task_record import Neighbour, TaskRecord, TaskRecordStore
 from src.tracing import implements_module
 
-implements_module('COM-091')
+implements_module("COM-091")
 
 
 _logger = logging.getLogger(__name__)

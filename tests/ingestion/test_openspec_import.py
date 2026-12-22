@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from src.config._data_path import data_path
 from src.ingestion.openspec_import import import_openspec, import_openspec_changes
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus

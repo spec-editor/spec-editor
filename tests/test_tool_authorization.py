@@ -8,7 +8,6 @@ import pytest
 
 from src.agents import tools
 from src.auth import NoopAuthProvider
-from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.config.project_identity import load_project_identity
 from src.storage.filesystem import FilesystemStorage

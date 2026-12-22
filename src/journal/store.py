@@ -4769,7 +4769,9 @@ def element_outcome_seqs(
                     if filter_set is not None and el not in filter_set:
                         continue
                     old_outcome, old_newest = result.get(el, (0, 0))
-                    new_outcome = max(old_outcome, event.seq) if is_outcome else old_outcome
+                    new_outcome = (
+                        max(old_outcome, event.seq) if is_outcome else old_outcome
+                    )
                     new_newest = max(old_newest, event.seq) if is_news else old_newest
                     result[el] = (new_outcome, new_newest)
         return result

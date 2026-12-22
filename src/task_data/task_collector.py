@@ -85,7 +85,16 @@ from pydantic import BaseModel
 
 from src.tracing import implements_module
 
-implements_module('MOD-017', 'COM-111', 'COM-040', 'MOD-023', 'COM-244', 'COM-245', 'COM-454', 'COM-091')
+implements_module(
+    "MOD-017",
+    "COM-111",
+    "COM-040",
+    "MOD-023",
+    "COM-244",
+    "COM-245",
+    "COM-454",
+    "COM-091",
+)
 
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -207,7 +216,7 @@ def _outcome(value: Any) -> Outcome | None:
         return None
 
 
-@implements('COM-111')
+@implements("COM-111")
 def _skill_source(value: Any) -> SkillSource | None:
     """Where the skill the attempt ran with came from, or ``None`` (COM-111).
 
@@ -227,7 +236,7 @@ def _skill_source(value: Any) -> SkillSource | None:
         return None
 
 
-@implements('COM-454')
+@implements("COM-454")
 def _coding_mode(value: Any) -> CodingMode | None:
     """The coder context mode of the attempt's plan, or ``None`` (COM-454).
 
@@ -517,7 +526,7 @@ def _files_changed(value: Any) -> list[str] | None:
     return sorted(entries) or None
 
 
-@implements('COM-260', 'COM-609', note="reached through the core's plugin_symbols")
+@implements("COM-260", "COM-609", note="reached through the core's plugin_symbols")
 def _failure_class_and_reason(payload: Mapping[str, Any]) -> dict[str, Any]:
     """The class of one failure and its refining reason, for the record.
 
@@ -621,7 +630,7 @@ def _task_class(payload: Mapping[str, Any], role: str) -> TaskClass | None:
     )
 
 
-@implements('COM-337', 'COM-340')
+@implements("COM-337", "COM-340")
 def _difficulty(
     payload: Mapping[str, Any],
     neighbours: Sequence[Neighbour],
@@ -686,7 +695,13 @@ def _verify(kind: str, payload: Mapping[str, Any]) -> VerifyResult | None:
     return VerifyResult(verdict=verdict, failed_ac=_strings(payload.get("failed_ac")))
 
 
-@implements('COM-2889', 'COM-2959', 'COM-040', 'MOD-023', note='the agent-composition budget the task spent.; the category task/attributed (COM-095) gave')
+@implements(
+    "COM-2889",
+    "COM-2959",
+    "COM-040",
+    "MOD-023",
+    note="the agent-composition budget the task spent.; the category task/attributed (COM-095) gave",
+)
 def record_from_event(
     event: JournalEvent, *, difficulty_policy: DifficultyPolicy | None = None
 ) -> TaskRecord | None:
@@ -810,7 +825,7 @@ def record_from_event(
     return TaskRecord.model_validate(fields)
 
 
-@implements('COM-408')
+@implements("COM-408")
 def _manager_runs(value: Any) -> dict[str, Any]:
     """The role-manager aggregate of a task's events, published with its attempt record.
 

@@ -4494,7 +4494,9 @@ def test_listed_tests_no_zombie_child(tmp_path):
             "tests/test_e2e_mcp.py",
             "tests/test_hotfix_restart.py",
             *(
-                ["tests/test_migrate.py::TestInsertMissingMethodologyBlocksParentSubStep::test_adds_six_parent_null_lines_and_reports_count"]
+                [
+                    "tests/test_migrate.py::TestInsertMissingMethodologyBlocksParentSubStep::test_adds_six_parent_null_lines_and_reports_count"
+                ]
                 if (_REPO / "tests/test_migrate.py").is_file()
                 else []
             ),

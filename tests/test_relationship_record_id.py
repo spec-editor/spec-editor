@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from src.agents.tools import element_attributes, read_element
-from src.config._data_path import data_path
 from src.storage.filesystem import (
     FilesystemStorage,
     derive_relationship_record_id,

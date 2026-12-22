@@ -9,7 +9,6 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from src.cli.commands import cli
-from src.config._data_path import data_path
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module
 from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH

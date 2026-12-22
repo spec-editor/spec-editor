@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from src.config._data_path import data_path
 from src.mcp.server import MCPHandler
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus

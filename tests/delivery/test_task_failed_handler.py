@@ -21,7 +21,6 @@ from typing import Any
 
 import pytest
 
-from src.config._data_path import data_path
 from src.extensions.symbols import PluginUnavailableError, plugin_symbol
 from src.journal.context import emit as journal_emit
 from src.journal.reader import JournalReader

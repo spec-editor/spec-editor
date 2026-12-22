@@ -1,7 +1,6 @@
 """Open-core analysis run and tools (COM-1950, COM-1951)."""
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 from src.agents import open_core_analysis as oca

@@ -146,7 +146,6 @@ class TestHeaderFields:
 class TestCheckKernel:
     def test_methodology_with_full_kernel_has_no_gaps(self):
         """The real waterfall.yaml template ships the kernel verbatim."""
-        from src.config._data_path import data_path
         from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
         m = load_methodology(SAMPLE_METHODOLOGY_PATH)
@@ -186,7 +185,6 @@ class TestCheckKernel:
 
     @verifies("COM-3046", "COM-3046.declare_source_kind")
     def test_check_kernel_enforces_source_kind_values(self):
-        from src.config._data_path import data_path
         from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
         waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
@@ -288,7 +286,6 @@ class TestValidateCommandKernelWarning:
 
         from click.testing import CliRunner
 
-        from src.config._data_path import data_path
         from src.main import cli
 
         proj = tmp_path / "proj"

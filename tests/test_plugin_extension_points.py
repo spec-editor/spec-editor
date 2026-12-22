@@ -24,7 +24,6 @@ from types import SimpleNamespace
 import pytest
 
 import src.mcp.server as server_mod
-from src.config._data_path import data_path
 from src.hooks import (
     PluginProfile,
     PluginRoute,

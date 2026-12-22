@@ -1,6 +1,5 @@
 """"""
 
-from src.config._data_path import data_path
 from src.config.methodology import check_kernel, load_methodology
 from src.mcp.kpi import lint_kpi_formula, propose_starting_kpis
 from src.storage.models import Element

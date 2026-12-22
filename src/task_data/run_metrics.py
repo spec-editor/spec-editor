@@ -82,7 +82,7 @@ from src.task_data.task_class import class_key
 from src.task_data.task_record import UNKNOWN, Arm, Outcome, TaskRecord
 from src.tracing import implements, implements_module
 
-implements_module('COM-217', 'COM-092', 'COM-408', 'REQ-009', 'REQ-020', 'COM-609')
+implements_module("COM-217", "COM-092", "COM-408", "REQ-009", "REQ-020", "COM-609")
 
 
 #: A coder replay run of the attribution extension (COM-638). The core never
@@ -175,7 +175,7 @@ class RunMetricsCell(BaseModel):
     partial_share: Estimate = Field(default_factory=Estimate)
 
 
-@implements('REQ-009')
+@implements("REQ-009")
 class RoleModelRow(BaseModel):
     """One ``(role, model, effort)`` rung, over every attempt that ran on it.
 
@@ -214,7 +214,7 @@ class RoleModelRow(BaseModel):
         return f"{self.model}/{self.effort}"
 
 
-@implements('COM-217')
+@implements("COM-217")
 class AttributionCategoryCount(BaseModel):
     """How many completed attempts a given attribution category was folded
     into (COM-217).
@@ -233,7 +233,7 @@ class AttributionCategoryCount(BaseModel):
     count: int
 
 
-@implements('COM-408')
+@implements("COM-408")
 class ManagerCostByClass(BaseModel):
     """Cost of the role-manager, attributed to tasks of one class (COM-408).
 
@@ -266,7 +266,7 @@ class ReplayRunType(StrEnum):
     LEARNING = "learning"
 
 
-@implements('REQ-020')
+@implements("REQ-020")
 class ReplayCostEntry(BaseModel):
     """One COM-114 replay run's cost, kept apart from live task costs (REQ-020).
 
@@ -291,7 +291,9 @@ class ReplayCostEntry(BaseModel):
     interrupted: bool
 
 
-@implements('REQ-020', 'COM-638', note="the plugin's StrEnums compared by value, so the")
+@implements(
+    "REQ-020", "COM-638", note="the plugin's StrEnums compared by value, so the"
+)
 def replay_cost_entries(
     runs: Iterable[CoderReplayRun],
     *,
@@ -328,7 +330,7 @@ def replay_cost_entries(
     return entries
 
 
-@implements('COM-408')
+@implements("COM-408")
 class RunMetricsTable(BaseModel):
     """The whole table, in a fixed cell order, and its rungs (REQ-009)."""
 
@@ -371,18 +373,16 @@ class RunMetricsTable(BaseModel):
                 return cell
         return None
 
-    @implements('REQ-009')
+    @implements("REQ-009")
     def rung(self, role: str, model: str, effort: str = UNKNOWN) -> RoleModelRow | None:
-        """One rung's row, or ``None`` if that rung never ran.
-
-        """
+        """One rung's row, or ``None`` if that rung never ran."""
 
         for row in self.by_role_model:
             if row.role == role and row.model == model and row.effort == effort:
                 return row
         return None
 
-    @implements('REQ-009')
+    @implements("REQ-009")
     def rungs(self, role: str) -> list[RoleModelRow]:
         """Every rung one role ran on, in the table's own order: by model,
         and within a model by rising effort — which is what puts
@@ -493,7 +493,7 @@ def _effort_rank(effort: str) -> int:
         return len(_EFFORT_ORDER)
 
 
-@implements('REQ-009')
+@implements("REQ-009")
 def role_model_metrics(records: Iterable[TaskRecord]) -> list[RoleModelRow]:
     """The ``(role, model, effort)`` rows over ``records`` (REQ-009).
 
@@ -539,7 +539,7 @@ def role_model_metrics(records: Iterable[TaskRecord]) -> list[RoleModelRow]:
     return rows
 
 
-@implements('COM-217')
+@implements("COM-217")
 def attribution_category_counts(
     records: Iterable[TaskRecord],
 ) -> list[AttributionCategoryCount]:
@@ -569,7 +569,7 @@ def attribution_category_counts(
     ]
 
 
-@implements('COM-408')
+@implements("COM-408")
 def manager_cost_by_class(records: Iterable[TaskRecord]) -> list[ManagerCostByClass]:
     """The role-manager cost per task, aggregated by class (COM-408).
 

@@ -3,7 +3,6 @@
 import pytest
 
 from src.agents.tools import write_elements_tool
-from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module

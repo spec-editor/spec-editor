@@ -21,7 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from src.config._data_path import data_path
 from src.journal import reset_journal_cache
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus

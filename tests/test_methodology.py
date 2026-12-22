@@ -2105,8 +2105,6 @@ def test_validate_strict_warnings_consistent(tmp_path):
     # 1. Clean project (0 errors, 0 warnings): exits 0 in both text and --json modes with --strict
     import shutil
 
-    from src.config._data_path import data_path
-
     clean_proj = tmp_path / "clean_proj"
     clean_proj.mkdir()
     shutil.copy(SAMPLE_METHODOLOGY_PATH, clean_proj / "methodology.yaml")

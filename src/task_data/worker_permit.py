@@ -54,7 +54,8 @@ def journal_emit(
         project_path=project_path,
     )
 
-implements_module('COM-379')
+
+implements_module("COM-379")
 
 
 #: The section and the key of ``local.yaml`` the pool size is read from.
@@ -97,7 +98,7 @@ __all__ = [
 ]
 
 
-@implements('COM-379')
+@implements("COM-379")
 class WorkerPermitConfig(BaseModel):
     """How many units of work may hold a permit at once.
 
@@ -114,7 +115,7 @@ class WorkerPermitConfig(BaseModel):
     max_concurrent: int | None = Field(default=None, ge=1)
 
 
-@implements('COM-379')
+@implements("COM-379")
 def load_worker_permit_config(
     project_path: str | Path | None = None,
 ) -> WorkerPermitConfig:
@@ -163,7 +164,7 @@ def current_permit_unit_id() -> str | None:
     return _current_permit_unit.get()
 
 
-@implements('COM-379')
+@implements("COM-379")
 class WorkerPermitPool:
     """A pool of worker permits, held per unit of work.
 
@@ -198,7 +199,7 @@ class WorkerPermitPool:
         # private attribute; this pool owns that counter exclusively.
         return self._semaphore._value  # noqa: SLF001
 
-    @implements('COM-380')
+    @implements("COM-380")
     def acquire_start(
         self,
         *,
@@ -252,18 +253,16 @@ class WorkerPermitPool:
                 }
         return PermitOutcome(held=held, wait_seconds=wait_seconds, unit_id=unit_id)
 
-    @implements('COM-380')
+    @implements("COM-380")
     def release_end(self, outcome: PermitOutcome) -> None:
-        """Release a permit taken by :meth:`acquire_start`, if it was held.
-
-        """
+        """Release a permit taken by :meth:`acquire_start`, if it was held."""
         if outcome.held:
             with self._holders_lock:
                 self._holders.pop(outcome.unit_id, None)
             self._semaphore.release()
 
     @contextmanager
-    @implements('COM-379')
+    @implements("COM-379")
     def acquire(
         self,
         *,
@@ -306,7 +305,7 @@ _in_process_workers = 0
 _configured_size: int | None = None
 
 
-@implements('COM-1056')
+@implements("COM-1056")
 def register_in_process_worker(project_path: str | Path | None = None) -> None:
     """Count one more in-process worker; with no explicit
     ``max_concurrent`` the default pool grows to workers + 1 (COM-1056).
@@ -333,7 +332,7 @@ class PermitPoolUndersizedError(RuntimeError):
 _undersized_journalled = False
 
 
-@implements('COM-1056')
+@implements("COM-1056")
 def size_permit_pool(
     config: WorkerPermitConfig,
     in_process_workers: int,
@@ -369,7 +368,7 @@ def size_permit_pool(
     return config.max_concurrent
 
 
-@implements('COM-1437')
+@implements("COM-1437")
 def resize_permit_pool(
     pool: WorkerPermitPool,
     cpu_wait_ratio: float,
@@ -403,11 +402,9 @@ def resize_permit_pool(
     return new
 
 
-@implements('COM-1057')
+@implements("COM-1057")
 def current_permit_holders() -> list[dict[str, str]]:
-    """Holders of the process-wide pool (empty before its first use).
-
-    """
+    """Holders of the process-wide pool (empty before its first use)."""
     return _default_pool.holders() if _default_pool is not None else []
 
 
@@ -440,7 +437,7 @@ _det_sem: threading.Semaphore | None = None
 _det_sem_lock = threading.Lock()
 
 
-@implements('COM-1356')
+@implements("COM-1356")
 def deterministic_semaphore(
     project_path: str | Path | None = None,
 ) -> threading.Semaphore:
@@ -470,7 +467,7 @@ def deterministic_semaphore(
         return _det_sem
 
 
-@implements('COM-999')
+@implements("COM-999")
 class PermitBackoff:
     """Exponential back-off of one worker after permit timeouts (COM-999).
 
@@ -539,7 +536,7 @@ class PermitBackoff:
 
 
 @contextmanager
-@implements('COM-379')
+@implements("COM-379")
 def acquire_permit(
     *,
     role: str,
@@ -561,7 +558,7 @@ def acquire_permit(
         yield outcome
 
 
-@implements('COM-380')
+@implements("COM-380")
 def acquire_permit_start(
     *,
     role: str,
@@ -589,14 +586,12 @@ def acquire_permit_start(
     )
 
 
-@implements('COM-380')
+@implements("COM-380")
 def release_permit_end(
     outcome: PermitOutcome,
     *,
     project_path: str | Path | None = None,
     pool: WorkerPermitPool | None = None,
 ) -> None:
-    """Release a permit taken by :func:`acquire_permit_start`, if held.
-
-    """
+    """Release a permit taken by :func:`acquire_permit_start`, if held."""
     (pool or _pool(project_path)).release_end(outcome)

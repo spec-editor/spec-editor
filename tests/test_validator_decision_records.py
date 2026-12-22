@@ -52,7 +52,6 @@ def test_run_validate_reports_a_planted_decisions_folder(
 
     from src.agents.tools import run_validate_tool
     from src.cli import commands_migrate
-    from src.config._data_path import data_path
     from src.config.methodology import load_methodology
     from src.mcp.journal_tools import tree
     from src.storage.filesystem import FilesystemStorage
@@ -108,7 +107,6 @@ def test_migrate_removes_decision_records(tmp_path: Path, monkeypatch) -> None:
     import shutil
 
     from src.cli import commands_migrate
-    from src.config._data_path import data_path
 
     shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     aspects = tmp_path / "aspects"

@@ -52,7 +52,16 @@ from typing import Any
 
 from src.tracing import implements, implements_module
 
-implements_module('REQ-031', 'REQ-032', 'REQ-033', 'REQ-051', 'REQ-052', 'COM-2218', 'COM-2219', 'COM-2220')
+implements_module(
+    "REQ-031",
+    "REQ-032",
+    "REQ-033",
+    "REQ-051",
+    "REQ-052",
+    "COM-2218",
+    "COM-2219",
+    "COM-2220",
+)
 
 
 #: Matches an id already present in questions.jsonl, to recover the
@@ -118,7 +127,7 @@ def _closed_at(row: dict[str, Any]) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-@implements('REQ-420')
+@implements("REQ-420")
 def _stat_stamp(path: Path) -> tuple[int, int, int] | None:
     """The file's (inode, mtime_ns, size).
 
@@ -147,7 +156,7 @@ class QuestionIdCollisionError(RuntimeError):
         self.question_id = question_id
 
 
-@implements('REQ-031', 'REQ-032', 'REQ-033', 'REQ-051', 'REQ-052')
+@implements("REQ-031", "REQ-032", "REQ-033", "REQ-051", "REQ-052")
 class QuestionStore:
     """Persistent, lock-protected store for question records.
 
@@ -279,16 +288,14 @@ class QuestionStore:
             row = self._archived_by_id().get(question_id)
         return dict(row) if row is not None else None
 
-    @implements('COM-2218')
+    @implements("COM-2218")
     def list_history(self) -> list[dict[str, Any]]:
-        """Every record ever stored: archived ones first, then the active file.
-
-        """
+        """Every record ever stored: archived ones first, then the active file."""
         if self._migrated():
             return self.list_all()
         return [dict(r) for r in self._read_archive()] + self.list_all()
 
-    @implements('COM-2127')
+    @implements("COM-2127")
     def open_rows(self) -> list[dict[str, Any]]:
         """Every open record, in file order, from a list kept beside the cached
         rows: closed rows are not walked again until ``questions.jsonl``
@@ -303,7 +310,7 @@ class QuestionStore:
             _OPEN_ROWS_CACHE[key] = cached
         return [dict(r) for r in cached[1]]
 
-    @implements('COM-1551')
+    @implements("COM-1551")
     def open_rows_about(self, element_id: str) -> list[dict[str, Any]]:
         """Open records whose context ``element_ids`` contain ``element_id``,
         in file order, from an index keyed by element id.
@@ -335,7 +342,7 @@ class QuestionStore:
                 _OPEN_INDEX_CACHE[key] = cached
         return [dict(r) for r in cached[2].get(element_id, [])]
 
-    @implements('COM-1012', note=') never takes the lock: rewrites are one')
+    @implements("COM-1012", note=") never takes the lock: rewrites are one")
     def _rows_cached(
         self, *, dirty: bool = False
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -397,7 +404,7 @@ class QuestionStore:
                 self._rewrite_locked(rows)
         return found
 
-    @implements('COM-2039')
+    @implements("COM-2039")
     def update_many(
         self, updates: dict[str, dict[str, Any]]
     ) -> dict[str, dict[str, Any]]:
@@ -429,7 +436,7 @@ class QuestionStore:
 
     # ── Archive (COM-2218) ──
 
-    @implements('COM-2218')
+    @implements("COM-2218")
     def archive_closed_questions(
         self, *, window: timedelta = INBOX_WINDOW, now: datetime | None = None
     ) -> int:
@@ -517,7 +524,7 @@ class QuestionStore:
         finally:
             conn.close()
 
-    @implements('COM-2219')
+    @implements("COM-2219")
     def update_question_row(
         self, question_id: str, **fields: Any
     ) -> dict[str, Any] | None:
@@ -606,7 +613,7 @@ class QuestionStore:
             self._log_collision_incident(collided_id, record["id"], record)
         return record
 
-    @implements('COM-2220')
+    @implements("COM-2220")
     def migrate_questions_to_sqlite(self) -> dict[str, Any]:
         """Run once: move every question (active and archived), the id counter
         and each record into ``questions.sqlite``. Ids and records are copied
@@ -698,7 +705,7 @@ class QuestionStore:
         )
         return result
 
-    @implements('COM-2220')
+    @implements("COM-2220")
     def rollback_questions_migration(self) -> bool:
         """Undo :meth:`migrate_questions_to_sqlite`: restore questions.jsonl,
         the archive and questions.counter byte for byte and drop the database.
@@ -731,11 +738,9 @@ class QuestionStore:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    @implements('COM-2173')
+    @implements("COM-2173")
     def _remove_dead_tmp_files(self) -> None:
-        """Delete ``questions.jsonl.<pid>.tmp`` left by a process that no longer exists.
-
-        """
+        """Delete ``questions.jsonl.<pid>.tmp`` left by a process that no longer exists."""
         prefix = f"{self._jsonl_path.name}."
         for tmp in self._project_path.glob(f"{self._jsonl_path.name}.*.tmp"):
             pid_text = tmp.name[len(prefix) : -len(".tmp")]
@@ -839,11 +844,9 @@ class QuestionStore:
     def _existing_ids_locked(self) -> set[str]:
         return {row["id"] for row in self._read_all_locked() if row.get("id")}
 
-    @implements('COM-2173')
+    @implements("COM-2173")
     def _rewrite_locked(self, rows: list[dict[str, Any]]) -> None:
-        """Replace questions.jsonl by one atomic rename of a complete temp file.
-
-        """
+        """Replace questions.jsonl by one atomic rename of a complete temp file."""
         tmp = self._jsonl_path.with_name(f"{self._jsonl_path.name}.{os.getpid()}.tmp")
         try:
             with open(tmp, "w", encoding="utf-8") as f:

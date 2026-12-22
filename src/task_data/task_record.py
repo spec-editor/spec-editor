@@ -61,7 +61,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.tracing import implements, implements_module
 
-implements_module('ENT-009', 'MOD-017', 'COM-033', 'COM-111', 'COM-282', 'COM-345', 'COM-408', 'COM-454')
+implements_module(
+    "ENT-009",
+    "MOD-017",
+    "COM-033",
+    "COM-111",
+    "COM-282",
+    "COM-345",
+    "COM-408",
+    "COM-454",
+)
 
 
 #: Value of a class facet that could not be derived from the available data.
@@ -91,7 +100,7 @@ __all__ = [
 ]
 
 
-@implements('COM-454')
+@implements("COM-454")
 class CodingMode(StrEnum):
     """The coder context mode of the plan this attempt's task belongs to
     (COM-361, COM-454): ``shared_session`` — the plan's subtasks run in one
@@ -132,7 +141,7 @@ class FacetSource(StrEnum):
     LLM = "llm"
 
 
-@implements('COM-337')
+@implements("COM-337")
 class DifficultyBand(StrEnum):
     """How hard a task looked before its first attempt (COM-337).
 
@@ -148,7 +157,7 @@ class DifficultyBand(StrEnum):
     HIGH = "high"
 
 
-@implements('COM-337')
+@implements("COM-337")
 class TaskDifficulty(BaseModel):
     """The pre-start difficulty estimate of a task and what it was read from.
 
@@ -180,7 +189,7 @@ class TaskDifficulty(BaseModel):
     code_level_hints: bool | None = None
 
 
-@implements('COM-111')
+@implements("COM-111")
 class SkillSource(StrEnum):
     """Where the skill the attempt was run with was taken from (COM-111).
 
@@ -196,7 +205,7 @@ class SkillSource(StrEnum):
     GENERATED = "generated"
 
 
-@implements('COM-345', 'COM-408')
+@implements("COM-345", "COM-408")
 class ManagerRunReason(StrEnum):
     """Why one prompted run of the role-manager was launched for a task (COM-345, COM-408).
 
@@ -213,7 +222,7 @@ class ManagerRunReason(StrEnum):
     GATE_CD = "gate_cd"
 
 
-@implements('COM-282')
+@implements("COM-282")
 class NextAction(StrEnum):
     """What a task in status ``failed`` was assigned as its next action (COM-282).
 
@@ -312,7 +321,7 @@ class Arm(BaseModel):
     brief_version: str | None = None
 
     @classmethod
-    @implements('COM-123')
+    @implements("COM-123")
     def from_pool_entry(cls, entry: Any, **fields: Any) -> Arm:
         """The arm of a pool selection — account, provider and model (COM-123).
 
@@ -377,7 +386,7 @@ class Neighbour(BaseModel):
     similarity: float | None = None
 
 
-@implements('COM-2959', 'COM-454', 'FIE-029', 'MOD-023', 'COM-040', 'COM-408')
+@implements("COM-2959", "COM-454", "FIE-029", "MOD-023", "COM-040", "COM-408")
 class TaskRecord(BaseModel):
     """One attempt of one task, with all seven mandatory field groups.
 
@@ -557,7 +566,7 @@ class TaskRecord(BaseModel):
 
     @field_validator("manager_runs", "manager_cost_usd", mode="before")
     @classmethod
-    @implements('COM-408')
+    @implements("COM-408")
     def _null_manager_cost_is_zero(cls, value: Any) -> Any:
         """An explicit ``null`` for the manager aggregate is a task with no
         manager runs: 0, never a validation error that fails the whole
@@ -567,7 +576,7 @@ class TaskRecord(BaseModel):
 
         return 0 if value is None else value
 
-    @implements('COM-408')
+    @implements("COM-408")
     def record_manager_run(self, cost_usd: float, reason: ManagerRunReason) -> None:
         """Charge one completed role-manager run to this attempt (COM-408).
 
@@ -587,7 +596,7 @@ class TaskRecord(BaseModel):
         return (self.task_id, self.attempt)
 
     @property
-    @implements('COM-040')
+    @implements("COM-040")
     def compose_budget_spent(self) -> int:
         """How much of the task's agent-composition budget this attempt
         spent — the number of agents composed for it (COM-040).
@@ -601,7 +610,7 @@ class TaskRecord(BaseModel):
         return len(self.composed_agents)
 
     @property
-    @implements('COM-282')
+    @implements("COM-282")
     def next_action_assigned(self) -> bool:
         """Whether this attempt was assigned a next action that counts (COM-282).
 
@@ -755,7 +764,7 @@ def merge_records(existing: TaskRecord, incoming: TaskRecord) -> TaskRecord:
 _COM111_KEYS: frozenset[str] = frozenset({"skill_source", "trial_run"})
 
 
-@implements('COM-111')
+@implements("COM-111")
 def migrate_attempt_history(path: str | Path) -> tuple[tuple[str, int], ...]:
     """Write the current schema's defaults into attempt rows stored without them.
 

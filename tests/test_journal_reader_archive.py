@@ -116,14 +116,20 @@ def test_element_outcome_seqs_tracestorage_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
     now = datetime.now(UTC).isoformat()
     seeded = [
-        JournalEvent(seq=1, ts=now, kind="delivery/blocked-noop", elements=["COM-1", "COM-2"]),
+        JournalEvent(
+            seq=1, ts=now, kind="delivery/blocked-noop", elements=["COM-1", "COM-2"]
+        ),
         JournalEvent(seq=2, ts=now, kind="delivery/blocked-swept", elements=["COM-1"]),
         JournalEvent(
             seq=3,
             ts=now,
             kind="task/done",
             elements=["COM-1"],
-            payload={"role": "delivery-coordinator", "action": "resume_blocked", "status": "ok"},
+            payload={
+                "role": "delivery-coordinator",
+                "action": "resume_blocked",
+                "status": "ok",
+            },
         ),
         JournalEvent(seq=4, ts=now, kind="element/changed", elements=["COM-1"]),
     ]

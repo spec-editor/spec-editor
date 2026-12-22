@@ -19,7 +19,12 @@ implements_module("COM-2095.declare_engine_attributes", "COM-2099.check_estimate
 pytestmark = [
     pytest.mark.usefixtures("identified_tool_caller"),
     pytest.mark.skipif(
-        not (Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml").is_file(),
+        not (
+            Path(__file__).resolve().parents[1]
+            / "data"
+            / "methodologies"
+            / "waterfall.yaml"
+        ).is_file(),
         reason="waterfall methodology pack is not installed",
     ),
 ]

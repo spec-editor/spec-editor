@@ -18,9 +18,7 @@ from src.config.methodology import (
     load_methodology,
 )
 from src.mcp.module_library_catalog import (
-    default_requirements_modules,
     discover_requirements_modules,
-    load_module_library_catalog,
     score_module_project_fit,
     search_module_library,
     search_module_library_tool,

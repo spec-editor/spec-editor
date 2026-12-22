@@ -11,7 +11,6 @@ _HERE = str(_Path(__file__).resolve().parent)
 if _HERE not in _sys.path:
     _sys.path.insert(0, _HERE)
 from _tracing_helpers import (
-    _REPO_ROOT,
     _bare,
     _exit_env,
     _record_admitted,

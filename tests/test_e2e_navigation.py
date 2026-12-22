@@ -50,7 +50,6 @@ from pathlib import Path
 
 import pytest
 
-from src.config._data_path import data_path
 from src.tracing import verifies
 from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 

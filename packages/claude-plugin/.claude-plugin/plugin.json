@@ -1,6 +1,6 @@
 {
   "name": "spec-editor",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Active memory layer for AI coding over MCP: reverse-engineer requirements from existing code, evolve structured specs, and verify @implements traceability.",
   "author": {
     "name": "Spec Editor Team",
