@@ -346,7 +346,7 @@ spec-editor vscode status
 Or install a downloaded release `.vsix` explicitly from GitHub Releases (or via the VS Code Extensions view → **Install from VSIX…**):
 
 ```bash
-spec-editor vscode install --vsix /path/to/spec-editor-vscode-2.1.0.vsix
+spec-editor vscode install --vsix /path/to/spec-editor-vscode-2.2.0.vsix
 ```
 
 **What you get:**
@@ -700,7 +700,7 @@ claude plugin install spec-editor@spec-editor
 start the local MCP server with an exact package version:
 
 ```bash
-uvx --from spec-editor==2.1.0 spec-editor mcp -p "${CLAUDE_PROJECT_DIR}"
+uvx --from spec-editor==2.2.0 spec-editor mcp -p "${CLAUDE_PROJECT_DIR}"
 ```
 
 `${CLAUDE_PROJECT_DIR}` is the project directory supplied by Claude Code.
@@ -724,7 +724,7 @@ project.
 
 **What it fetches.** The install commands fetch the marketplace and plugin
 files from `spec-editor/spec-editor` on GitHub. At launch, `uvx` fetches
-`spec-editor==2.1.0` and its dependencies from PyPI (or your configured Python
+`spec-editor==2.2.0` and its dependencies from PyPI (or your configured Python
 package index) when they are absent from its cache. It may also download a
 compatible Python interpreter if one is unavailable locally.
 

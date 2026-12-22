@@ -2,6 +2,20 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.2.0] — 2026-12-23
+
+Release on the 2.2 line (where `spec-editor reengineer` remains part of the free version), consolidating the OSS feedback widget (`@spec-editor/sdk-web`), moving the solo execution loop and lean methodology cleanly into OSS core, adding board/features card freshness and Atlas loading/layout optimizations, and tightening vertical-split boundaries.
+
+### Added
+- **Unified OSS feedback widget (`packages/sdk-web/`)**: Canonical `@spec-editor/sdk-web` capture/feedback widget mounted in the OSS web shell (`OssFeedbackWidget`), supporting DOM element picking, captured app state context, scrollable submitted-items list with formatted timestamps, and `tested`/`confirmed` mapped to `done`.
+- **Solo OSS loop & KPIs CLI**: Added `spec-editor fix` (using `presets/solo.yaml` and `FileTaskQueue`, routed through `gateway_complete`), `spec-editor stats kpis` with fixed-width terminal tables, and `data/methodologies/lean.yaml` (with localized overlays).
+- **Board & Features freshness indicators**: Added card time-in-lane mini-bar and recently-changed spotlight on Delivery Board and Features views.
+- **Atlas loading spinner & performance**: Added visible loading spinners for both initial compilation and layout calculation, reused a persistent `atlas.worker.js` with `jobId` queuing, coalesced SSE snapshot bursts, removed O(N²) loops in `buildAtlas`, memoized `_code_locations()` `is_file()` checks, and replaced maps/string keys/object heaps in `orthogonalRoute` with flat typed arrays (~43% faster layout).
+
+### Fixed & Changed
+- **Vertical split cleanup**: Separated enterprise/team presets, ArchiMate/Waterfall methodologies, and commercial spec packs out of OSS core; updated CI smoke init to use `lean` and synced all extension/plugin versions to `2.2.0`.
+- **Atlas & CI hygiene**: Fixed `undefined-names` (`F401`), `ruff format`, `cargo fmt`, and `scripts/sync_agent_plugins.py` checks.
+
 ## [2.1.0] — 2026-12-22
 
 Release on the 2.1 line (where `spec-editor reengineer` remains part of the free version), adding multi-language `@implements` runtime tracing SDKs, native Rust hot-path crates, the reorganized grouped CLI, declarative governance and routing DSL foundations, ArchiMate methodology support, and Web UI/reliability improvements.

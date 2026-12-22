@@ -59,7 +59,7 @@ def test_wheel_install_smoke_checks_version_and_initializes_a_project():
     assert 'cd "$RUNNER_TEMP"' in commands
     assert (
         '"$smoke_cli" init --path "$RUNNER_TEMP/smoke-project" '
-        "--non-interactive --methodology waterfall"
+        "--non-interactive --methodology lean"
     ) in commands
     assert 'test -n "$(ls -A "$RUNNER_TEMP/smoke-project")"' in commands
 
