@@ -4894,9 +4894,16 @@ def delivery_board(
 
 
     """
-    from data.role_pause import held_pushes
     from src.agents.questions import QuestionList
+    from src.extensions.symbols import PluginUnavailableError, plugin_symbol
     from src.journal.seq_cache import cached_events
+
+    try:
+        held_pushes = plugin_symbol("pipeline_data.role_pause", "held_pushes")
+    except PluginUnavailableError:
+
+        def held_pushes(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
 
     # Batch-warm the hot-window kinds this call reads so a cold server does one
     # archive query instead of dozens of sequential queries on journal_archive.db.

@@ -27,6 +27,7 @@ from src.journal.context import emit as journal_emit
 from src.journal.reader import JournalReader
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-169")
@@ -46,9 +47,7 @@ def _symbol(module: str, name: str) -> Any:
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("SPEC_EDITOR_JOURNAL", raising=False)
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "local.yaml").write_text(
         "llm:\n  provider: fake\n  model: echo\n"
         "delivery:\n  workers:\n    auto_start: false\n",

@@ -149,11 +149,8 @@ export function StallKpis() {
     return v === null ? "—" : `${v}${rec?.unit ? ` ${rec.unit}` : ""}`;
   };
   return (
-    <div data-testid="stall-kpis">
-      <button type="button" data-testid="stall-kpis-refresh" onClick={() => void load()}>
-        Refresh
-      </button>
-      <ul>
+    <div className="stall-kpis-inline" data-testid="stall-kpis">
+      <ul className="duty-kpi-list">
         <li data-testid="stall-kpi" data-kpi-id="stalls_per_day">
           Stalls per day: <span data-testid="stall-kpi-value">{line("stalls_per_day")}</span>
         </li>
@@ -161,6 +158,9 @@ export function StallKpis() {
           Time to recovery: <span data-testid="stall-kpi-value">{line("time_to_recovery")}</span>
         </li>
       </ul>
+      <button type="button" className="toolbar-btn" data-testid="stall-kpis-refresh" onClick={() => void load()}>
+        Refresh
+      </button>
     </div>
   );
 }
@@ -178,7 +178,7 @@ export function OperatorDutyKpis() {
   );
   if (!values || ids.length === 0) return null;
   return (
-    <ul data-spec-id="CON-198" data-testid="operator-duty-kpis">
+    <ul className="duty-kpi-list" data-spec-id="CON-198" data-testid="operator-duty-kpis">
       {ids.map((id) => (
         <li key={id} data-testid="operator-duty-kpi" data-kpi-id={id} data-status={kpiStatus(values[id])}>
           {id}: <span data-testid="operator-duty-kpi-value">{valueLine(values[id])}</span>

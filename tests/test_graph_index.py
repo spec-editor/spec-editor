@@ -472,7 +472,9 @@ def test_day_of_updates(tmp_path, monkeypatch):
         assert "COM-005" in {s.id for s in graph.find_related("COM-004")}
         assert [s.id for s in graph.search(f"body 7 v{last}")] == ["COM-007"]
 
-        methodology = load_methodology(ROOT / "data/methodologies/waterfall.yaml")
+        from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+
+        methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
         report = validate(graph, methodology, fix=False)
         assert report.total_checks > 0
         broken = [

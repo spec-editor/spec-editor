@@ -808,8 +808,11 @@ class RestartController:
         to wait for in the first place.
         """
         try:
-            from data.restart_drain import get_drain_coordinator
+            from src.extensions.symbols import plugin_symbol
 
+            get_drain_coordinator = plugin_symbol(
+                "pipeline_data.restart_drain", "get_drain_coordinator"
+            )
             return get_drain_coordinator(self.project_path)
         except Exception:
             logger.debug("drain_coordinator_unavailable", exc_info=True)

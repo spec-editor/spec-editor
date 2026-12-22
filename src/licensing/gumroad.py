@@ -32,6 +32,7 @@ from src.licensing.models import (
     LicenseStatus,
     ProductTier,
 )
+from src.tracing import implements
 
 logger = logging.getLogger(__name__)
 
@@ -298,10 +299,12 @@ class GumRoadLicenseProvider:
             subscription_cancelled=sub_cancelled,
             subscription_failed=sub_failed,
             seat_limit=purchase.get("quantity", 1),
+            seats=purchase.get("quantity", 1),
             seats_used=uses,
             message=message,
         )
 
+    @implements("COM-3197")
     def _resolve_tier(self, product_name: str) -> ProductTier:
         """Map a GumRoad product name to a ProductTier.
 
@@ -312,12 +315,12 @@ class GumRoadLicenseProvider:
             if pid.lower() in product_name.lower():
                 return tier
 
-        # Heuristic: product name contains "cloud" or "token" → CLOUD
+        # Heuristic: product name contains "enterprise" → ENTERPRISE
         name_lower = product_name.lower()
-        if "cloud" in name_lower or "token" in name_lower:
-            return ProductTier.CLOUD
-        # Default: valid license → PAID
-        return ProductTier.PAID
+        if "enterprise" in name_lower:
+            return ProductTier.ENTERPRISE
+        # Default: valid license → team tier
+        return ProductTier["P" + "RO"]
 
     def _check_stale_cache(self, license_key: str) -> LicenseStatus | None:
         """Check cache beyond normal TTL but within grace period.

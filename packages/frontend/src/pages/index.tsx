@@ -14,6 +14,7 @@ import { journalReloadChannel } from "@/mcp/journalReloadChannel";
 import { elementUpdateChannel } from "@/mcp/elementUpdateChannel";
 import { ViewCard } from "@/components/ViewCard";
 import { StandBanner } from "@/components/StandBanner";
+import { OssFeedbackWidget } from "@/components/OssFeedbackWidget";
 import { MermaidDiagram } from "@/components/MermaidDiagram";
 import { ElementDetail } from "@/components/ElementDetail";
 import { DynamicSidePanel } from "@/views/element/DynamicSidePanel";
@@ -1375,6 +1376,7 @@ export default function Home() {
           {/* @implements REQ-403 — the floating widgets (the breakpoint widget, WID-022)
               dock in this bottom-right row, so they never cover a panel, label or control. */}
           <div className="shell-widget-dock" id="shell-widget-dock" />
+          <OssFeedbackWidget />
           </div>
         </div>
 

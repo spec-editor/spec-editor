@@ -1198,12 +1198,16 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
     if template_path is None or not template_path.is_file():
         aspect_names = {a.get("name") for a in project_data.get("aspects") or []}
         if {"implementation", "sources"} <= aspect_names:
-            template_path = _BUILTIN_METHODOLOGIES / "waterfall.yaml"
+            from src.config.methodology import MethodologyManager
+
+            template_path = MethodologyManager().find("waterfall") or (
+                _BUILTIN_METHODOLOGIES / "lean.yaml"
+            )
         else:
             emit(
                 "SKIP",
                 f"methodology — no template for methodology '{name}' and project "
-                "lacks 'implementation'/'sources' aspects to fall back to waterfall",
+                "lacks 'implementation'/'sources' aspects to fall back to default",
             )
             return
 
@@ -1613,7 +1617,7 @@ def _migrate_question_counter(
     existing ``questions.jsonl``. A no-op when the counter already covers
     every id on disk (including a project with no ``questions.jsonl`` yet).
     """
-    from data.question_ids import QuestionStore
+    from src.agents.question_ids import QuestionStore
 
     result = QuestionStore(project_path).migrate(dry_run=dry_run)
     if result["new_value"] == result["old_value"]:

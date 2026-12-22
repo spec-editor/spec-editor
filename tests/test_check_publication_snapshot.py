@@ -421,7 +421,7 @@ def test_export_of_plugin_checkout_takes_core_modules_from_core(tmp_path):
     plugin = tmp_path / "plugin"
     (plugin / "src").mkdir(parents=True)
     (plugin / "src/entry.py").write_text(
-        "from src.tracing import implements\nimport data.task_class\n"
+        "from src.tracing import implements\nimport src.task_data.task_class\n"
     )
     mod.export_snapshot(tmp_path / "out", plugin)
 

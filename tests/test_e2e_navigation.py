@@ -52,6 +52,7 @@ import pytest
 
 from src.config._data_path import data_path
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 pytestmark = pytest.mark.usefixtures("loopback_listener")
 
@@ -95,7 +96,7 @@ def _build_navigation_project(target_dir: Path) -> Path:
     (project / "source").mkdir(exist_ok=True)
     source = REPO_ROOT / "methodology.yaml"
     if not source.is_file():  # the project model is not published
-        source = data_path("methodologies/waterfall.yaml")
+        source = SAMPLE_METHODOLOGY_PATH
     shutil.copy(source, project / "methodology.yaml")
     # The server is started by the project key (COM-1361).
     (project / "project.yaml").write_text("key: t\n", encoding="utf-8")

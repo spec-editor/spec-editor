@@ -12,6 +12,7 @@ from src.config.methodology import load_methodology
 from src.mcp.atlas_snapshot import build_snapshot_content
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.own_model import skip_if_no_own_model, skip_without_own_model
 
 implements_module("COM-1585", "COM-3183")
@@ -41,7 +42,7 @@ def _contract_fields() -> tuple[set[str], set[str]]:
 def _snapshot(project: Path) -> dict:
     method = project / "methodology.yaml"
     if not method.is_file():
-        method = ROOT / "data/methodologies/waterfall.yaml"
+        method = SAMPLE_METHODOLOGY_PATH
     return json.loads(
         json.dumps(
             build_snapshot_content(
@@ -177,7 +178,7 @@ def test_code_location_cache(tmp_path, monkeypatch) -> None:
     storage.write_element(
         Element(id="MOD-1", aspect="modules", element_type="module", title="Module")
     )
-    method = load_methodology(ROOT / "data/methodologies/waterfall.yaml")
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     scans = []
     scan = bindings.scan_markers
 
@@ -241,7 +242,7 @@ class _FixtureStorage:
 
 def _fixture_snapshot(storage: _FixtureStorage) -> dict:
     return build_snapshot_content(
-        storage, load_methodology(ROOT / "data/methodologies/waterfall.yaml"), ROOT
+        storage, load_methodology(SAMPLE_METHODOLOGY_PATH), ROOT
     )
 
 
@@ -565,7 +566,7 @@ def test_snapshot_trace_events(tmp_path) -> None:
     append_op_events(tmp_path, events)
     snap = build_snapshot_content(
         _FixtureStorage(),
-        load_methodology(ROOT / "data/methodologies/waterfall.yaml"),
+        load_methodology(SAMPLE_METHODOLOGY_PATH),
         tmp_path,
     )
     assert snap["operationEvents"] == [
@@ -643,7 +644,7 @@ def test_warmup_first_request_from_cache(monkeypatch):
     )
     monkeypatch.setattr(mod, "_CACHE", {})
     storage = _FixtureStorage()
-    method = load_methodology(ROOT / "data/methodologies/waterfall.yaml")
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     warm = mod.snapshot_bytes(storage, method, ROOT)  # the start-up phase
     assert mod.snapshot_bytes(storage, method, ROOT) == warm
     assert len(builds) == 1
@@ -1199,6 +1200,8 @@ def _build_archimate_demo_project(project_dir: Path) -> tuple[Path, object]:
 
 @verifies("COM-3183", "COM-3183.verify_archimate_demo_visualization")
 def test_archimate_demo_snapshot_schema_valid(tmp_path: Path) -> None:
+    if not (ROOT / "data/methodologies/archimate.yaml").is_file():
+        pytest.skip("archimate methodology pack is not installed")
     """build_snapshot_content produces a schema-valid Atlas snapshot for the ArchiMate 3.2 demo project."""
     from src.mcp.atlas_snapshot import validate_snapshot
 

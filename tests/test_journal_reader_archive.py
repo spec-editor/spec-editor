@@ -107,6 +107,110 @@ def test_archive_file_without_table_reads_as_empty(tmp_path, monkeypatch):
     assert store.load_account_calls(tmp_path, ["a"], since_ts="2020") == []
 
 
+def test_element_outcome_seqs_tracestorage_fallback(tmp_path, monkeypatch):
+    """element_outcome_seqs falls back cleanly when legacy SQLite connect() is blocked."""
+    from src import tracing
+    from src.legacy_db import LegacyDatabaseReadError
+
+    (tmp_path / "project.yaml").write_text("key: t\nname: t\n")
+    monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
+    now = datetime.now(UTC).isoformat()
+    seeded = [
+        JournalEvent(seq=1, ts=now, kind="delivery/blocked-noop", elements=["COM-1", "COM-2"]),
+        JournalEvent(seq=2, ts=now, kind="delivery/blocked-swept", elements=["COM-1"]),
+        JournalEvent(
+            seq=3,
+            ts=now,
+            kind="task/done",
+            elements=["COM-1"],
+            payload={"role": "delivery-coordinator", "action": "resume_blocked", "status": "ok"},
+        ),
+        JournalEvent(seq=4, ts=now, kind="element/changed", elements=["COM-1"]),
+    ]
+    for ev in seeded:
+        store.append_event(tmp_path, ev)
+
+    def blocked_connect(*_args, **_kwargs):
+        raise LegacyDatabaseReadError("legacy SQLite blocked under Tracestorage")
+
+    monkeypatch.setattr(store, "connect", blocked_connect)
+    # In production, spec_editor_core_bridge replaces JournalReader.iter_events
+    # with native Tracestorage reads; emulate that here.
+    from src.journal.reader import JournalReader
+
+    def native_iter_events(_self, *, element=None, min_seq=None, **_kwargs):
+        for ev in seeded:
+            if min_seq is not None and ev.seq < min_seq:
+                continue
+            if element is not None and element not in (ev.elements or ()):
+                continue
+            yield ev
+
+    monkeypatch.setattr(JournalReader, "iter_events", native_iter_events)
+
+    full = store.element_outcome_seqs(
+        tmp_path, ["delivery/blocked-noop"], ["delivery/blocked-swept"], 1
+    )
+    assert full["COM-1"] == (1, 4)
+    assert full["COM-2"] == (1, 1)
+
+    filtered = store.element_outcome_seqs(
+        tmp_path,
+        ["delivery/blocked-noop"],
+        ["delivery/blocked-swept"],
+        1,
+        elements=["COM-1"],
+    )
+    assert filtered == {"COM-1": (1, 4)}
+
+
+def test_first_created_times_tracestorage_fallback(tmp_path, monkeypatch):
+    """first_created_times falls back cleanly when legacy SQLite is blocked."""
+    from src import tracing
+    from src.journal.created_events import first_created_times
+    from src.journal.reader import JournalReader
+    from src.legacy_db import LegacyDatabaseReadError
+
+    (tmp_path / "project.yaml").write_text("key: t\nname: t\n")
+    monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
+    ts_created = "2026-12-20T08:00:00+00:00"
+    ts_updated = "2026-12-21T09:00:00+00:00"
+    seeded = [
+        JournalEvent(
+            seq=1,
+            ts=ts_created,
+            kind="element/changed",
+            elements=["COM-1"],
+            payload={"element_id": "COM-1", "action": "created"},
+        ),
+        JournalEvent(
+            seq=2,
+            ts=ts_updated,
+            kind="element/changed",
+            elements=["COM-1"],
+            payload={"element_id": "COM-1", "action": "updated"},
+        ),
+    ]
+    store.append_event(tmp_path, seeded[0])
+
+    def blocked_open(*_args, **_kwargs):
+        raise LegacyDatabaseReadError("legacy SQLite blocked under Tracestorage")
+
+    def native_iter_events(_self, *, kinds=None, element=None, **_kwargs):
+        for ev in seeded:
+            if kinds is not None and ev.kind not in kinds:
+                continue
+            if element is not None and element not in (ev.elements or ()):
+                continue
+            yield ev
+
+    monkeypatch.setattr(store, "open_journal_connection", blocked_open)
+    monkeypatch.setattr(JournalReader, "iter_events", native_iter_events)
+
+    result = first_created_times(tmp_path, ["COM-1", "COM-MISSING"])
+    assert result == {"COM-1": datetime.fromisoformat(ts_created)}
+
+
 @verifies("COM-3112")
 def test_compressed_monthly_archive_on_demand_read(tmp_path, monkeypatch):
     """read_compressed_archive, load_archived_events, read_events, iter_events and

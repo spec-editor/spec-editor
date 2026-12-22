@@ -6,6 +6,7 @@ from pathlib import Path
 
 from src.storage.models import ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.test_validator_requirement_form import _element, _run
 
 
@@ -56,9 +57,7 @@ def test_run_validate_reports_a_planted_decisions_folder(
     from src.mcp.journal_tools import tree
     from src.storage.filesystem import FilesystemStorage
 
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     aspects = tmp_path / "aspects"
     planted = {
         "modules/MOD-001.md": "aspect: modules\nelement_type: module\n",
@@ -111,9 +110,7 @@ def test_migrate_removes_decision_records(tmp_path: Path, monkeypatch) -> None:
     from src.cli import commands_migrate
     from src.config._data_path import data_path
 
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     aspects = tmp_path / "aspects"
     (aspects / "decisions").mkdir(parents=True)
     (aspects / "modules").mkdir()

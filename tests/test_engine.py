@@ -9,6 +9,7 @@ from src.config.engine import MethodologyEngine
 from src.config.methodology import Methodology, load_methodology
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 def _write_yaml(path: Path, data: dict) -> None:
@@ -465,12 +466,7 @@ def test_traceability_dangling_target(tmp_path, required, target_status):
     from src.config.methodology import RelationshipTypeDef
     from src.storage.filesystem import FilesystemStorage
 
-    methodology = load_methodology(
-        Path(__file__).resolve().parent.parent
-        / "data"
-        / "methodologies"
-        / "waterfall.yaml"
-    )
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     methodology = methodology.model_copy(deep=True)
     methodology.aspects[-1].relationship_types.append(
         RelationshipTypeDef(
@@ -569,12 +565,7 @@ def test_traceability_findings(tmp_path, fields, kind, link, required):
     from src.config.methodology import RelationshipTypeDef
     from src.storage.filesystem import FilesystemStorage
 
-    methodology = load_methodology(
-        Path(__file__).resolve().parent.parent
-        / "data"
-        / "methodologies"
-        / "waterfall.yaml"
-    ).model_copy(deep=True)
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH).model_copy(deep=True)
     values = {
         "id": "MOD-1",
         "aspect": "modules",
@@ -669,12 +660,7 @@ def test_traceability_isolated_element_skips_deprecated_and_sources(
     """Deprecated elements get no finding; sources need no derived_from."""
     from src.storage.filesystem import FilesystemStorage
 
-    methodology = load_methodology(
-        Path(__file__).resolve().parent.parent
-        / "data"
-        / "methodologies"
-        / "waterfall.yaml"
-    )
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     values = {
         "id": "MOD-1",
         "aspect": "modules",
@@ -932,7 +918,9 @@ def test_run_metrics_live_p95(tmp_path, loopback_listener):
     (tmp_path / "project.yaml").write_text(
         "key: metrics-p95\nid: metrics-p95\nname: Metrics p95\n"
     )
-    methodology = Path(__file__).resolve().parents[1] / "data" / "methodology.yaml"
+    from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+
+    methodology = SAMPLE_METHODOLOGY_PATH
     (tmp_path / "methodology.yaml").write_text(methodology.read_text())
     storage = FilesystemStorage(tmp_path)
     for n in range(1, 201):

@@ -15,10 +15,9 @@ from src.storage import trace_config as tc
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-_WATERFALL_YAML = (
-    Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml"
-)
+_WATERFALL_YAML = SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture

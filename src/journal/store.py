@@ -4704,26 +4704,77 @@ _NON_NEWS_TASK_DONE_SQL = (
 )
 
 
+def _is_non_news_task_done(event: Any) -> bool:
+    """Python twin of ``_NON_NEWS_TASK_DONE_SQL`` for Tracestorage fallback."""
+    if event.kind != "task/done":
+        return False
+    payload = event.payload or {}
+    if payload.get("role") == "delivery-coordinator" and payload.get("action") in (
+        None,
+        "resume_blocked",
+    ):
+        return True
+    status = payload.get("status")
+    if status == "noop":
+        return True
+    if status == "ok" and payload.get("num_turns") in (None, 0, ""):
+        return True
+    return False
+
+
 @implements("COM-2137")
 def element_outcome_seqs(
     project_path: str | Path,
     outcome_kinds: Iterable[str],
     sweep_kinds: Iterable[str],
     min_seq: int = 1,
+    *,
+    elements: Iterable[str] | None = None,
 ) -> dict[str, tuple[int, int]]:
     """Per element: (newest ``outcome_kinds`` seq, newest seq of an event that is
-    neither a ``sweep_kinds`` record nor a no-news ``task/done``), by SQL aggregate.
+    neither a ``sweep_kinds`` record nor a no-progress ``task/done``), by SQL aggregate.
 
     Reads the live store and the attached cold archive from ``min_seq``; the
     newest-seq side runs over the element side table, so only the rows of the
-    outcome kinds and the excluded kinds are ever decoded.
-
-
+    outcome kinds and the excluded kinds are ever decoded. When legacy SQLite
+    access is disabled (native Tracestorage active), falls back to
+    :func:`src.journal.reader.read_events`.
     """
+    from src.legacy_db import LegacyDatabaseReadError
+
     outcome, sweep = tuple(outcome_kinds), tuple(sweep_kinds)
-    conn = connect(project_path)
+    target_elements = (
+        sorted({str(e) for e in elements if e}) if elements is not None else None
+    )
+    try:
+        conn = connect(project_path)
+    except LegacyDatabaseReadError:
+        from src.journal.reader import JournalReader
+
+        outcome_set, sweep_set = set(outcome), set(sweep)
+        filter_set = set(target_elements) if target_elements is not None else None
+        reader = JournalReader(Path(project_path))
+        result: dict[str, tuple[int, int]] = {}
+        queries = target_elements if target_elements is not None else [None]
+        for el_filter in queries:
+            for event in reader.iter_events(element=el_filter, min_seq=min_seq):
+                ev_elements = event.elements or ()
+                is_outcome = event.kind in outcome_set
+                is_news = event.kind not in sweep_set and not _is_non_news_task_done(
+                    event
+                )
+                if not is_outcome and not is_news:
+                    continue
+                for el in ev_elements:
+                    if filter_set is not None and el not in filter_set:
+                        continue
+                    old_outcome, old_newest = result.get(el, (0, 0))
+                    new_outcome = max(old_outcome, event.seq) if is_outcome else old_outcome
+                    new_newest = max(old_newest, event.seq) if is_news else old_newest
+                    result[el] = (new_outcome, new_newest)
+        return result
     assert conn is not None
-    result: dict[str, tuple[int, int]] = {}
+    result = {}
 
     def merge(rows: Iterable[Any], slot: int) -> None:
         for element, seq in rows:

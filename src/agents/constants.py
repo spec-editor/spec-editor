@@ -178,7 +178,7 @@ CONFIG_KEY_MAX_TIME_MINUTES = "max_time_minutes"
 # Methodology
 # ──────────────────────────────────────────────────────────────────
 
-DEFAULT_METHODOLOGY = "waterfall"
+DEFAULT_METHODOLOGY = "lean"
 
 # ──────────────────────────────────────────────────────────────────
 # Aspect identifiers

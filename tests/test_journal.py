@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 pytestmark = pytest.mark.usefixtures("bound_project")
 from pydantic import ValidationError
@@ -649,9 +650,9 @@ class TestRunMetricsFold:
     def test_run_metrics_fold_validates_touched_only(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from data.task_record import TaskRecord
         from src.journal.projections import run_metrics as mod
         from src.journal.projections.base import apply
+        from src.task_data.task_record import TaskRecord
 
         proj = mod.RunMetricsProjection()
         state = apply(proj, self._events(50))
@@ -1418,7 +1419,7 @@ def test_rule_reads_rows_only(bound_project, monkeypatch):
 
     (bound_project / "aspects").mkdir(parents=True, exist_ok=True)
     shutil.copy(
-        data_path("methodologies/waterfall.yaml"),
+        SAMPLE_METHODOLOGY_PATH,
         bound_project / "methodology.yaml",
     )
     (bound_project / "local.yaml").write_text(

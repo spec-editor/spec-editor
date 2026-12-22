@@ -939,3 +939,242 @@ def test_collect_trace_closure_kpis(
     )
     legacy_metrics = model_kpis.collect_trace_closure_kpis(tmp_path, since_hours=24.0)
     assert legacy_metrics["trace_evidence_attached_events"] == 1
+
+
+def test_learning_loop_counts_skill_used_and_rule_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+    ts = lambda mins: (now - timedelta(minutes=mins)).strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+
+    events = [
+        _event(ts(20), "learning/skill-used", run_id="run-a", payload={"skill": "s1"}),
+        _event(ts(18), "learning/rule-rolled-back", payload={"rule_id": "r-1"}),
+        _event(ts(16), "learning/rollback", payload={"rule_id": "r-2"}),
+        _event(
+            ts(10), "run/end", agent="coding", run_id="run-a", payload={"status": "ok"}
+        ),
+        _event(
+            ts(5), "run/end", agent="coding", run_id="run-b", payload={"status": "ok"}
+        ),
+    ]
+    _patch_learning_reader(monkeypatch, events)
+
+    metrics = model_kpis.collect_learning_loop_kpis(tmp_path, since_hours=1.0)
+
+    assert metrics["skill_used_runs"] == 1
+    assert metrics["skill_utilization_rate_pct"] == 50.0
+    assert metrics["rollback_count"] == 2
+
+
+def test_shared_storage_reused_and_trace_closure_avoids_read_element(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_kpis = _load_model_kpis()
+    (tmp_path / "methodology.yaml").write_text(
+        "name: demo\nversion: '1.0'\n", encoding="utf-8"
+    )
+
+    bug_summary = SimpleNamespace(
+        id="SRC-BUG-10",
+        status="draft",
+        attributes={
+            "trace_evidence": {
+                "trace_id": "tr-10",
+                "operations": [{"element_id": "COM-1", "operation": "op"}],
+            }
+        },
+        relationships={},
+        covered_by=[],
+        tags=[],
+    )
+    exp_summary = SimpleNamespace(id="EXP-1", status="running", attributes={})
+
+    class _FakeStorage:
+        def __init__(self) -> None:
+            self.read_calls = 0
+
+        def list_aspect(self, aspect: str):
+            if aspect == "sources":
+                return [bug_summary]
+            if aspect == "experiments":
+                return [exp_summary]
+            return []
+
+        def read_element(self, _element_id: str):
+            self.read_calls += 1
+            raise AssertionError(
+                "collect_trace_closure_kpis must not call read_element"
+            )
+
+    fake_storage = _FakeStorage()
+    open_calls = 0
+
+    import src.storage.backend as storage_backend
+
+    def _fake_select(_path: Path):
+        nonlocal open_calls
+        open_calls += 1
+        return fake_storage
+
+    monkeypatch.setattr(storage_backend, "select_storage_backend", _fake_select)
+    _patch_learning_reader(monkeypatch, [])
+    monkeypatch.setattr(model_kpis, "collect_model_kpis", lambda _p, since_hours: [])
+    # Avoid triggering read_element inside collect_hygiene_kpis by filtering on summary attrs.
+    old_ts = (datetime.now(UTC) - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+    bug_summary.attributes["created_at"] = old_ts
+
+    rc = model_kpis.main(["--project-path", str(tmp_path), "--since-hours", "24"])
+
+    assert rc == 0
+    assert open_calls == 1
+    assert fake_storage.read_calls == 0
+
+
+def test_hermes_adaptives_kpis_and_formatting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+    recent_ts = (now - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S")
+    old_ts = (now - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    events = [
+        _event(recent_ts, "delegation/skill-catalog-loaded"),
+        _event(recent_ts, "delegation/skill-catalog-loaded"),
+        _event(recent_ts, "learning/skill-used"),
+        _event(recent_ts, "delegation/skill-choice"),
+        _event(recent_ts, "skill/trial-started"),
+        _event(recent_ts, "experiment/eligible"),
+        _event(recent_ts, "experiment/eligible"),
+        _event(recent_ts, "experiment/eligible"),
+        _event(recent_ts, "experiment/eligible"),
+        _event(recent_ts, "experiment/assigned"),
+        _event(recent_ts, "observer/run-started"),
+        _event(recent_ts, "observer/run-stopped"),
+        _event(recent_ts, "observer/no-findings"),
+        _event(old_ts, "delegation/skill-catalog-loaded"),
+        _event(old_ts, "experiment/assigned"),
+    ]
+    _patch_learning_reader(monkeypatch, events)
+    monkeypatch.setattr(model_kpis, "collect_model_kpis", lambda _p, since_hours: [])
+
+    class _FakeStorage:
+        def list_aspect(self, aspect: str):
+            if aspect == "experiments":
+                return [
+                    SimpleNamespace(id="EXP-1", status="running"),
+                    SimpleNamespace(id="EXP-2", status="draft"),
+                    SimpleNamespace(id="EXP-3", status="closed"),
+                    SimpleNamespace(id="SRC-9", status="draft"),
+                ]
+            return []
+
+    fake_storage = _FakeStorage()
+    metrics = model_kpis.collect_hermes_adaptives_kpis(
+        tmp_path, since_hours=24.0, storage=fake_storage
+    )
+
+    assert metrics["skill_catalog_loads"] == 2
+    assert metrics["skill_activations"] == 3
+    assert metrics["experiment_eligible"] == 4
+    assert metrics["experiment_assigned"] == 1
+    assert metrics["experiment_assignment_rate_pct"] == 25.0
+    assert metrics["active_experiments"] == 2
+    assert metrics["total_experiments"] == 3
+    assert metrics["observer_runs"] == 1
+    assert metrics["observer_completed"] == 1
+    assert metrics["observer_no_findings"] == 1
+
+    table = model_kpis.format_hermes_adaptives_table(metrics)
+    assert "Skills" in table
+    assert "Experiments" in table
+    assert "Observer" in table
+    assert "25.0%" in table
+    assert "2 / 3" in table
+
+    monkeypatch.setattr(model_kpis, "_open_storage", lambda _p: fake_storage)
+    rc = model_kpis.main(["--project-path", str(tmp_path), "--since-hours", "24"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Hermes Adaptives KPIs" in out
+    assert "Catalog loads (delegation/skill-catalog-loaded)" in out
+
+    rc = model_kpis.main(
+        ["--project-path", str(tmp_path), "--since-hours", "24", "--json"]
+    )
+    raw = capsys.readouterr().out
+    payload = json.loads(raw[raw.index("{") :])
+    assert rc == 0
+    assert payload["hermes_adaptives"]["experiment_assignment_rate_pct"] == 25.0
+    assert payload["hermes_adaptives"]["active_experiments"] == 2
+
+
+def test_hygiene_kpis_filters_abstract_storage_via_element_changed_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+    recent_ts = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+    old_ts = (now - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    summaries = [
+        SimpleNamespace(
+            id="SRC-IN-1",
+            status="draft",
+            attributes={},
+            relationships={},
+            covered_by=[],
+            tags=[],
+        ),
+        SimpleNamespace(
+            id="SRC-OUT-1",
+            status="draft",
+            attributes={},
+            relationships={},
+            covered_by=[],
+            tags=[],
+        ),
+    ]
+    elements = {
+        "SRC-IN-1": SimpleNamespace(
+            id="SRC-IN-1",
+            content="short",
+            parent=None,
+            derived_from=[],
+            covered_by=[],
+            relationships={},
+            provenance=None,
+            attributes={},
+        ),
+    }
+
+    class _AbstractStorage:
+        def __init__(self) -> None:
+            self.read_ids: list[str] = []
+
+        def list_aspect(self, aspect: str):
+            return summaries if aspect == "sources" else []
+
+        def read_element(self, element_id: str):
+            self.read_ids.append(element_id)
+            return elements[element_id]
+
+    fake_storage = _AbstractStorage()
+    events = [
+        _event(recent_ts, "element/changed", payload={"element_id": "SRC-IN-1"}),
+        _event(old_ts, "element/changed", payload={"element_id": "SRC-OUT-1"}),
+    ]
+    _patch_learning_reader(monkeypatch, events)
+
+    metrics = model_kpis.collect_hygiene_kpis(
+        tmp_path, since_hours=24.0, storage=fake_storage
+    )
+
+    assert fake_storage.read_ids == ["SRC-IN-1"]
+    assert metrics["recent_sources"] == 1
+    assert metrics["micro_sources"] == 1
+    assert metrics["micro_source_ratio"] == 100.0

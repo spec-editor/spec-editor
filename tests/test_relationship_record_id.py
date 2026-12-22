@@ -16,6 +16,7 @@ from src.storage.filesystem import (
 )
 from src.storage.models import Element, ElementStatus, RelationshipEntry
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1520")
 
@@ -36,9 +37,7 @@ def _element(entries: list[RelationshipEntry]) -> Element:
 
 
 def _storage(tmp_path: Path, entries: list[RelationshipEntry]) -> FilesystemStorage:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir(exist_ok=True)
     storage = FilesystemStorage(tmp_path)
     for rid in ("REQ-002", "REQ-003"):

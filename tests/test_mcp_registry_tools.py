@@ -741,7 +741,7 @@ class TestAgentHealthWorkerPermits:
         assert emitted == []
 
     def test_agent_health_worker_permit_shows_each_holder(self, tmp_path, monkeypatch):
-        import data.worker_permit as permit
+        import src.task_data.worker_permit as permit
 
         monkeypatch.setattr(permit, "journal_emit", lambda *a, **k: None)
         pool = permit.WorkerPermitPool(2)

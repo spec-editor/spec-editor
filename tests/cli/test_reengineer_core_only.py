@@ -26,6 +26,7 @@ from src.providers.claude_code_provider import ClaudeCodeProvider
 from src.providers.provider_setup import setup_account_login
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-2730")
 
@@ -83,6 +84,10 @@ def test_reengineer_no_model_account(tmp_path, monkeypatch):
         return out
 
     for profile in ("", "oss"):
+        from src import tracing as _tracing
+
+        with _tracing._dropped_lock:
+            _tracing._dropped_tally.clear()
         monkeypatch.setenv("SPEC_EDITOR_PROFILE", profile)
         before = files()
         out = reengineer()
@@ -121,8 +126,7 @@ def test_reengineer_repeat_and_interrupt(tmp_path):
     the second batch ends the run and the model call, keeps the first batch's
     element readable; later runs add elements and delete none.
     """
-    template = REPO / "data" / "methodologies" / "waterfall.yaml"
-    shutil.copy(template, tmp_path / "methodology.yaml")
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "claude-config").mkdir()
     # what the CLI itself writes on login; holds no credentials here
     (tmp_path / "claude-config" / ".claude.json").write_text(
@@ -237,8 +241,7 @@ def test_reengineer_public_core_end_to_end(tmp_path):
     an end reason (E4).
 
     """
-    template = REPO / "data" / "methodologies" / "waterfall.yaml"
-    shutil.copy(template, tmp_path / "methodology.yaml")
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "claude-config").mkdir()
     # what the CLI itself writes on login; holds no credentials here
     (tmp_path / "claude-config" / ".claude.json").write_text(
@@ -376,7 +379,7 @@ def test_core_run_takes_further_passes(
     from src.config.methodology import load_methodology
 
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     code = tmp_path / "code"
@@ -513,7 +516,7 @@ def test_in_process_runner(tmp_path, monkeypatch):
         "src.cli.commands_agents.require_usable_model_pool", lambda *a, **k: None
     )
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     code = tmp_path / "code"
@@ -782,7 +785,7 @@ def test_reengineer_derived_from_and_parent_folder(tmp_path):
     from src.mcp.validator import validate
 
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     methodology = load_methodology(tmp_path / "methodology.yaml")
@@ -1241,7 +1244,7 @@ def test_reengineer_unnamed_source_files_repeated_run(tmp_path):
             f"key: {name}\nid: {name}\n", encoding="utf-8"
         )
         shutil.copy(
-            REPO / "data" / "methodologies" / "waterfall.yaml",
+            SAMPLE_METHODOLOGY_PATH,
             project / "methodology.yaml",
         )
         methodology = load_methodology(project / "methodology.yaml")
@@ -1606,8 +1609,8 @@ def test_in_process_reengineer_records_kpis_findings_and_blocks_tool_own_writes(
                 (
                     "write_element",
                     {
-                        "aspect": "modules",
-                        "element_type": "module",
+                        "aspect": "backlog",
+                        "element_type": "item",
                         "title": "Shop",
                         "content": "Handles purchases.",
                         "provenance_source": "shop.py:1",
@@ -1643,7 +1646,7 @@ def test_in_process_reengineer_records_kpis_findings_and_blocks_tool_own_writes(
     )
     assert not list((project / "aspects").rglob("*reengineer*"))
     assert not list((project / "aspects").rglob("KPI-*.md"))
-    assert any(e.aspect == "modules" and e.title == "Shop" for e in all_elements)
+    assert any(e.aspect == "backlog" and e.title == "Shop" for e in all_elements)
 
     # Reengineer KPIs are readable from the installation store outside the project.
     store = _tool_store_dir(project)
@@ -1679,7 +1682,7 @@ def test_in_process_reengineer_blocks_tool_own_json_doc_elements(tmp_path):
     from src.roles.self_improvement import role_kpi_values
 
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     methodology = load_methodology(tmp_path / "methodology.yaml")
@@ -1855,7 +1858,7 @@ def test_reengineer_writes_symbol_anchor(tmp_path, monkeypatch):
     tool_proj = tmp_path / "tool_proj"
     tool_proj.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tool_proj / "methodology.yaml",
     )
     methodology = load_methodology(tool_proj / "methodology.yaml")
@@ -1957,7 +1960,7 @@ def test_reengineer_writes_symbol_anchor(tmp_path, monkeypatch):
     doc_proj = tmp_path / "doc_proj"
     doc_proj.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         doc_proj / "methodology.yaml",
     )
 
@@ -2031,7 +2034,7 @@ def test_reengineer_writes_symbol_anchor(tmp_path, monkeypatch):
     mcp_proj = tmp_path / "mcp_proj"
     mcp_proj.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         mcp_proj / "methodology.yaml",
     )
     monkeypatch.setenv("SPEC_EDITOR_MCP_ROLE", "reengineer")
@@ -2144,7 +2147,7 @@ def test_reengineer_markers_require_consent(tmp_path, monkeypatch):
     project = tmp_path / "proj"
     project.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     code = tmp_path / "code"
@@ -2230,7 +2233,7 @@ def test_reengineer_markers_require_consent(tmp_path, monkeypatch):
     run_proj = tmp_path / "run_proj"
     run_proj.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         run_proj / "methodology.yaml",
     )
     run_code = tmp_path / "run_code"
@@ -2297,7 +2300,7 @@ def test_reengineer_markers_require_consent(tmp_path, monkeypatch):
     cli_proj = tmp_path / "cli_proj"
     cli_proj.mkdir()
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         cli_proj / "methodology.yaml",
     )
     cli_code = tmp_path / "cli_code"
@@ -2646,7 +2649,7 @@ def test_reengineer_repeated_run_quality_gap_pass(tmp_path):
     project.mkdir()
     (project / "project.yaml").write_text("key: qgap\nid: qgap\n", encoding="utf-8")
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     methodology = load_methodology(project / "methodology.yaml")
@@ -2843,7 +2846,7 @@ def test_reengineer_quality_metrics_summary_and_journal(tmp_path, capsys):
     project.mkdir()
     (project / "project.yaml").write_text("key: demo\nid: demo\n", encoding="utf-8")
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     store = FilesystemStorage(project)
@@ -3098,7 +3101,7 @@ def test_reengineer_quality_metrics_diff_previous_run(tmp_path, capsys):
         "key: diffdemo\nid: diffdemo\n", encoding="utf-8"
     )
     shutil.copy(
-        REPO / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     store = FilesystemStorage(project)
@@ -3312,7 +3315,7 @@ def test_reengineer_detailed_scenario_links_screens_endpoints(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
     shutil.copy(
-        Path(__file__).resolve().parents[2] / "data" / "methodology.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     methodology = load_methodology(project / "methodology.yaml")

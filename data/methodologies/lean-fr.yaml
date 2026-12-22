@@ -1,0 +1,17 @@
+base: lean.yaml
+language: fr
+texts:
+  description: Méthodologie OSS lean par défaut contenant le noyau invariant et un
+    aspect backlog minimal.
+  aspects.backlog.title: Backlog
+  aspects.backlog.description: Éléments de backlog produit lean (fonctionnalités,
+    tâches, anomalies).
+  aspects.sources.title: Exigences sources
+  aspects.sources.description: Exigences originales extraites de sources externes
+    servant d'ancres de traçabilité.
+  aspects.implementation.title: Implémentation (Code)
+  aspects.implementation.description: 'Traçabilité des exigences au code : artefacts
+    de code, points de terminaison API, tests et hôtes.'
+  aspects.metrics.title: Métriques métier et événements
+  aspects.metrics.description: Jauges, événements, tableaux de bord, alertes et indicateurs
+    clés de performance (KPI).

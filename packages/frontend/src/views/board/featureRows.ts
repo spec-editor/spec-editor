@@ -7,10 +7,171 @@
  * @implements CON-173 — Show / Type / search filters, source-kind tabs, milestone alignment and the Done today fold.
  * @implements CON-173.filter_delivery_sources
  * @implements CON-174 — sources that are not approved sit in the Backlog.
+ * @implements CON-222 — propagate stage durations and time_in_stage_s for segmented stage-time mini-bar.
+ * @implements CON-222.render_stage_time_minibar
+ * @implements CON-224 — shared freshness tiers, logarithmic lane-SLA fill and Recently changed spotlight helpers.
+ * @implements CON-225 — per-feature freshness metadata, spotlight dimming/mover pill data and segmented stage-time durations.
+ * @implements CON-225.render_features_freshness_and_minibar
  */
 import { whereNowLabel } from "./DeliveryBoard";
 import { orderByRank } from "./ownerRank";
 import type { Usage } from "./usage";
+
+export type FreshnessTier = "fresh" | "neutral" | "warm" | "stale";
+
+export const FRESHNESS_THRESHOLDS_S = {
+  fresh: 15 * 60,
+  neutral: 2 * 3600,
+  warm: 12 * 3600,
+} as const;
+
+export const LANE_SLA_SECONDS: Record<string, number> = {
+  coding: 4 * 3600,
+  testing: 1 * 3600,
+  devops: 2 * 3600,
+  analysis: 2 * 3600,
+  manager: 2 * 3600,
+  owner: 24 * 3600,
+};
+
+export const SPOTLIGHT_OPTIONS = [
+  { value: "off", label: "Off", seconds: null },
+  { value: "15m", label: "15m", seconds: 15 * 60 },
+  { value: "1h", label: "1h", seconds: 3600 },
+  { value: "24h", label: "24h", seconds: 24 * 3600 },
+] as const;
+
+export type SpotlightWindow = (typeof SPOTLIGHT_OPTIONS)[number]["value"];
+
+export const MINI_BAR_STAGES = ["analysis", "coding", "testing", "devops"] as const;
+export type MiniBarStage = (typeof MINI_BAR_STAGES)[number];
+
+export interface StageDurations {
+  analysis: number;
+  coding: number;
+  testing: number;
+  devops: number;
+}
+
+export interface FeatureFlowBudget {
+  stage: string;
+  time_in_stage_s: number;
+  budget_s?: number | null;
+  overrun_s?: number;
+  is_over_budget?: boolean;
+  prev_stage?: string | null;
+  previous_stage?: string | null;
+  stage_durations_s?: Partial<Record<string, number>> | null;
+  stage_durations?: Partial<Record<string, number>> | null;
+  stage_times_s?: Partial<Record<string, number>> | null;
+  time_by_stage_s?: Partial<Record<string, number>> | null;
+}
+
+// @implements CON-224
+// @implements CON-225
+export function classifyFreshnessTier(timeInStageS: number | null | undefined): FreshnessTier | null {
+  if (timeInStageS == null || !Number.isFinite(timeInStageS) || timeInStageS < 0) return null;
+  if (timeInStageS < FRESHNESS_THRESHOLDS_S.fresh) return "fresh";
+  if (timeInStageS < FRESHNESS_THRESHOLDS_S.neutral) return "neutral";
+  if (timeInStageS <= FRESHNESS_THRESHOLDS_S.warm) return "warm";
+  return "stale";
+}
+
+// @implements CON-224
+// @implements CON-225
+export function formatCompactAge(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m`;
+  if (total < 86400) return `${Math.floor(total / 3600)}h`;
+  return `${Math.floor(total / 86400)}d`;
+}
+
+// @implements CON-224
+// @implements CON-225
+export function computeLogSlaFillPct(timeInStageS: number | null | undefined, laneOrStage: string): number {
+  const key = laneOrStage.trim().toLowerCase();
+  const sla = LANE_SLA_SECONDS[key] ?? 2 * 3600;
+  if (timeInStageS == null || !Number.isFinite(timeInStageS) || timeInStageS <= 0 || sla <= 0) return 0;
+  if (timeInStageS >= sla) return 100;
+  return Math.min(100, Math.max(0, (Math.log1p(timeInStageS) / Math.log1p(sla)) * 100));
+}
+
+// @implements CON-224
+// @implements CON-225
+export function spotlightWindowSeconds(window: SpotlightWindow): number | null {
+  return SPOTLIGHT_OPTIONS.find((o) => o.value === window)?.seconds ?? null;
+}
+
+// @implements CON-224
+// @implements CON-225
+export function isSpotlightDimmed(timeInStageS: number | null | undefined, window: SpotlightWindow): boolean {
+  const limit = spotlightWindowSeconds(window);
+  if (limit == null) return false;
+  return timeInStageS == null || !Number.isFinite(timeInStageS) || timeInStageS > limit;
+}
+
+// @implements CON-225
+export function normalizeMiniBarStage(raw: string | null | undefined): MiniBarStage | null {
+  if (!raw || typeof raw !== "string") return null;
+  const norm = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (
+    norm === "analysis" ||
+    norm === "incoming" ||
+    norm === "waiting_for_analysis" ||
+    norm === "analyzing" ||
+    norm === "manager" ||
+    norm === "planning" ||
+    norm === "waiting_for_plan" ||
+    norm === "waiting_for_dispatch" ||
+    norm === "planned"
+  ) {
+    return "analysis";
+  }
+  if (norm === "coding" || norm === "waiting_for_coding" || norm === "in_progress" || norm === "implementing") {
+    return "coding";
+  }
+  if (
+    norm === "testing" ||
+    norm === "tested" ||
+    norm === "verification" ||
+    norm === "waiting_for_verification" ||
+    norm === "verifying"
+  ) {
+    return "testing";
+  }
+  if (
+    norm === "devops" ||
+    norm === "deploy" ||
+    norm === "deploying" ||
+    norm === "release" ||
+    norm === "owner" ||
+    norm === "closed_unconfirmed" ||
+    norm === "waiting_for_promotion" ||
+    norm === "promoted"
+  ) {
+    return "devops";
+  }
+  return null;
+}
+
+function stageToMiniBarStage(stage: Stage): MiniBarStage | null {
+  switch (stage) {
+    case "Analysis":
+    case "Planned":
+      return "analysis";
+    case "Coding":
+      return "coding";
+    case "Testing":
+    case "Tested":
+      return "testing";
+    case "Release":
+      return "devops";
+    case "Done":
+      return null;
+  }
+}
 
 export interface FeatureSourceRow {
   element: string;
@@ -50,6 +211,18 @@ export interface FeatureSourceRow {
   milestones?: string[] | null;
   /** CON-170: source kind supplied by delivery_board (feature, bug, technical, check). */
   source_kind?: string | null;
+  /** CON-225: flow stage, time in stage, optional previous stage and stage durations. */
+  flow_budget?: FeatureFlowBudget | null;
+  time_in_stage_s?: number | null;
+  stage_time_s?: number | null;
+  age?: string | null;
+  prev_stage?: string | null;
+  previous_stage?: string | null;
+  stage_durations_s?: Partial<Record<string, number>> | null;
+  stage_durations?: Partial<Record<string, number>> | null;
+  stage_times_s?: Partial<Record<string, number>> | null;
+  time_by_stage_s?: Partial<Record<string, number>> | null;
+  stage_times_min?: Partial<Record<string, number>> | null;
 }
 
 export const SOURCE_KINDS = ["feature", "bug", "technical", "check"] as const;
@@ -85,6 +258,10 @@ export interface FeatureElement {
   whereReason: string | null;
   lastEvent: string | null;
   usage: Usage | null;
+  timeInStageS: number | null;
+  freshnessTier: FreshnessTier | null;
+  freshnessAge: string | null;
+  previousStage: string | null;
 }
 
 export interface FeatureRow {
@@ -116,6 +293,20 @@ export interface FeatureRow {
   release: string | null;
   /** Optional milestone ids including this source (SRC-1257 / COM-3041). */
   milestones: string[];
+  /** CON-225: seconds in current stage for the freshest active movement on this feature, or null when unknown. */
+  timeInStageS: number | null;
+  /** CON-225: freshness tier (<15m fresh, 15m–2h neutral, 2h–12h warm, >12h stale), or null when unknown. */
+  freshnessTier: FreshnessTier | null;
+  /** CON-225: compact relative age string (e.g. "45s", "5m", "3h") for the breathing dot and spotlight mover pill. */
+  freshnessAge: string | null;
+  /** CON-225: previous stage of the most recent mover when known (for "from <prev_stage> · <age>"). */
+  previousStage: string | null;
+  /** CON-225: segmented stage durations (seconds) across analysis | coding | testing | devops. */
+  stageDurations: StageDurations;
+  /** CON-225: true when explicit multi-stage durations were provided; false when falling back to time_in_stage_s. */
+  hasStageDurations: boolean;
+  /** CON-225: active mini-bar stage key (analysis | coding | testing | devops), or null when Done. */
+  activeMiniBarStage: MiniBarStage | null;
 }
 
 export interface ReleaseGroup {
@@ -271,12 +462,99 @@ const sameDay = (iso: string | null | undefined, now: Date): boolean => {
   return !!t && !Number.isNaN(t.getTime()) && t.toDateString() === now.toDateString();
 };
 
+function extractRowTimeInStageS(row: FeatureSourceRow, now: Date): number | null {
+  const candidates = [row.flow_budget?.time_in_stage_s, row.time_in_stage_s, row.stage_time_s];
+  for (const val of candidates) {
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) return val;
+  }
+  if (
+    row.where_now?.state === "between_steps" &&
+    typeof row.where_now.minutes === "number" &&
+    Number.isFinite(row.where_now.minutes)
+  ) {
+    return Math.max(0, row.where_now.minutes * 60);
+  }
+  const tsCandidates = [row.last_plan_event, row.age, row.confirmed_at];
+  for (const rawTs of tsCandidates) {
+    if (typeof rawTs === "string" && /^\d{4}-\d{2}-\d{2}T/.test(rawTs.trim())) {
+      const parsed = Date.parse(rawTs.trim());
+      if (!Number.isNaN(parsed)) {
+        return Math.max(0, (now.getTime() - parsed) / 1000);
+      }
+    }
+  }
+  return null;
+}
+
+// @implements CON-224
+// @implements CON-225
+export function extractRowPreviousStage(
+  row: Pick<FeatureSourceRow, "prev_stage" | "previous_stage" | "flow_budget" | "where_now">,
+): string | null {
+  const candidates = [
+    row.prev_stage,
+    row.previous_stage,
+    row.flow_budget?.prev_stage,
+    row.flow_budget?.previous_stage,
+    typeof row.where_now?.prev_stage === "string" ? row.where_now.prev_stage : null,
+    typeof row.where_now?.previous_stage === "string" ? row.where_now.previous_stage : null,
+  ];
+  for (const val of candidates) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
+function extractMemberStageDurations(row: FeatureSourceRow): { durations: StageDurations; found: boolean } {
+  const durations: StageDurations = { analysis: 0, coding: 0, testing: 0, devops: 0 };
+  let found = false;
+  const secMaps = [
+    row.stage_durations_s,
+    row.stage_durations,
+    row.stage_times_s,
+    row.time_by_stage_s,
+    row.flow_budget?.stage_durations_s,
+    row.flow_budget?.stage_durations,
+    row.flow_budget?.stage_times_s,
+    row.flow_budget?.time_by_stage_s,
+  ];
+  for (const map of secMaps) {
+    if (!map || typeof map !== "object") continue;
+    let mapUsed = false;
+    for (const [k, v] of Object.entries(map)) {
+      const stage = normalizeMiniBarStage(k);
+      if (stage && typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        durations[stage] += v;
+        mapUsed = true;
+      }
+    }
+    if (mapUsed) {
+      found = true;
+      break;
+    }
+  }
+  if (!found && row.stage_times_min && typeof row.stage_times_min === "object") {
+    for (const [k, v] of Object.entries(row.stage_times_min)) {
+      const stage = normalizeMiniBarStage(k);
+      if (stage && typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        durations[stage] += v * 60;
+        found = true;
+      }
+    }
+  }
+  return { durations, found };
+}
+
 /**
  * One row per source: its elements grouped, stage and progress derived.
  * Elements without a source are dropped; source kind comes from delivery_board.
  */
 // @implements CON-170
 // @implements CON-171
+// @implements CON-222
+// @implements CON-222.render_stage_time_minibar
+// @implements CON-225
+// @implements CON-225.render_features_freshness_and_minibar
 export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourceRow[] }>, now: Date = new Date(), featureUsage: Record<string, Usage> = {}): FeatureRow[] {
   const groups = new Map<string, Array<{ lane: string; row: FeatureSourceRow }>>();
   for (const l of lanes) {
@@ -293,6 +571,7 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
     const elements: FeatureElement[] = members.map(({ lane, row }) => {
       const confirmed = row.status === "confirmed";
       const tested = row.status === "tested";
+      const elTimeInStageS = extractRowTimeInStageS(row, now);
       return {
         id: row.element,
         lane,
@@ -308,6 +587,10 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
         lastEvent: row.last_plan_event,
         usage: row.usage ?? null,
         blockedBy: ([] as unknown[]).concat(row.where_now.blocked_by ?? []).filter((b): b is string => typeof b === "string"),
+        timeInStageS: elTimeInStageS,
+        freshnessTier: classifyFreshnessTier(elTimeInStageS),
+        freshnessAge: formatCompactAge(elTimeInStageS),
+        previousStage: extractRowPreviousStage(row),
       };
     });
     const least = elements.reduce((a, b) => (STAGES.indexOf(b.stage) < STAGES.indexOf(a.stage) ? b : a));
@@ -327,6 +610,57 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
       ),
     );
     const sourceKind = resolveSourceKind(id, members, own, title);
+
+    const activePool = elements.filter((e) => !e.confirmed && !e.tested && e.timeInStageS != null);
+    const openPool = activePool.length > 0 ? activePool : elements.filter((e) => !e.confirmed && e.timeInStageS != null);
+    const timedPool = openPool.length > 0 ? openPool : elements.filter((e) => e.timeInStageS != null);
+    const freshest = timedPool.length > 0
+      ? timedPool.reduce((a, b) => ((b.timeInStageS ?? Infinity) < (a.timeInStageS ?? Infinity) ? b : a))
+      : null;
+    const timeInStageS = freshest?.timeInStageS ?? null;
+    const freshnessTier = done ? null : classifyFreshnessTier(timeInStageS);
+    const freshnessAge = formatCompactAge(timeInStageS);
+    const previousStage =
+      freshest?.previousStage ??
+      elements.find((e) => e.previousStage)?.previousStage ??
+      null;
+
+    const leastMember = members.find((m) => m.row.element === least.id);
+    const activeMiniBarStage: MiniBarStage | null = done
+      ? null
+      : (normalizeMiniBarStage(leastMember?.row.flow_budget?.stage) ?? stageToMiniBarStage(least.stage));
+
+    const stageDurations: StageDurations = { analysis: 0, coding: 0, testing: 0, devops: 0 };
+    let explicitDurationFound = false;
+    const seenMaps = new Set<object>();
+    for (const { row } of members) {
+      const candidateMaps = [
+        row.stage_durations_s,
+        row.stage_durations,
+        row.stage_times_s,
+        row.time_by_stage_s,
+        row.flow_budget?.stage_durations_s,
+        row.flow_budget?.stage_durations,
+        row.flow_budget?.stage_times_s,
+        row.flow_budget?.time_by_stage_s,
+        row.stage_times_min,
+      ].filter((m): m is Record<string, number> => Boolean(m && typeof m === "object"));
+      if (candidateMaps.length > 0 && candidateMaps.every((m) => seenMaps.has(m))) continue;
+      for (const m of candidateMaps) seenMaps.add(m);
+      const { durations, found } = extractMemberStageDurations(row);
+      if (found) {
+        explicitDurationFound = true;
+        for (const s of MINI_BAR_STAGES) {
+          stageDurations[s] += durations[s];
+        }
+      }
+    }
+    const totalExplicitS = MINI_BAR_STAGES.reduce((acc, s) => acc + stageDurations[s], 0);
+    const hasStageDurations = explicitDurationFound && totalExplicitS > 0;
+    if (!hasStageDurations && activeMiniBarStage && timeInStageS != null) {
+      stageDurations[activeMiniBarStage] = timeInStageS;
+    }
+
     out.push({
       id,
       title,
@@ -352,6 +686,13 @@ export function buildFeatureRows(lanes: Array<{ lane: string; rows: FeatureSourc
       usage: featureUsage[id] ?? null,
       release: deriveReleaseGroup(explicitRelease, allTags, title),
       milestones: rowMilestones,
+      timeInStageS,
+      freshnessTier,
+      freshnessAge,
+      previousStage,
+      stageDurations,
+      hasStageDurations,
+      activeMiniBarStage,
     });
   }
   return out;

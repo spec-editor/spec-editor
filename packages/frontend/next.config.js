@@ -64,6 +64,7 @@ const nextConfig = {
   // Bundle everything into fewer chunks
   experimental: {
     optimizePackageImports: ["mermaid"],
+    externalDir: true,
   },
 
   // @implements REQ-006 — "the attribute MUST be present in production
@@ -100,6 +101,10 @@ const nextConfig = {
   serverExternalPackages: ["@xyflow/react"],
   webpack: (config, { isServer }) => {
     if (isServer) config.resolve.symlinks = false;
+    config.resolve.alias = {
+      ...(config.resolve.alias || {}),
+      "@spec-editor/sdk-web": require("node:path").resolve(__dirname, "../sdk-web/src/index.ts"),
+    };
     // The verify copy preserves Node import paths through linked packages.
     // Loaders must use those paths too: resolving them back to the live tree
     // loads a second mini-css-extract-plugin with a different context symbol.

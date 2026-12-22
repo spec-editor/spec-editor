@@ -1,5 +1,5 @@
 // @vitest-environment node
-/** @implements CON-071 — AxisMatrix tile styling contract, read from globals.css. */
+/** @implements CON-071 @implements CON-103 @implements CON-103.render_inbox_tile @implements CON-134 — AxisMatrix tile styling contract, read from globals.css. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -49,5 +49,14 @@ describe("AxisMatrix tiles (CON-071)", () => {
     const m = css.slice(css.indexOf("@media (max-width: 899px)"));
     expect(m).toMatch(/\.axis-switcher-path \{ display: flex/);
     expect(m).toMatch(/\.axis-switcher:not\(\.expanded\) \.axis-switcher-group \{ display: none/);
+  });
+  // @implements CON-103 @implements CON-103.render_inbox_tile @implements CON-134
+  it("inbox tile centers label when counter empty", () => {
+    expect(css).not.toMatch(/\.axis-inbox-tile[^{]*::(?:after|before)/);
+    expect(css).toMatch(/\.axis-switcher-inbox \{ display: grid; grid-template-columns: minmax\(max-content, 1fr\); \}/);
+    expect(css).toMatch(/\.axis-switcher-inbox > \.axis-inbox-tile \{ grid-column: 1; grid-row: 1; text-align: center; \}/);
+    const src = readFileSync(join(__dirname, "../AxisMatrix.tsx"), "utf8");
+    expect(src).toMatch(/className="axis-switcher-group axis-switcher-inbox"/);
+    expect(src).toMatch(/<span className="section-tab axis-cell-sizer" aria-hidden="true">\s*\{uiText\("axisInboxLabel"\)\}\s*<span className="axis-inbox-count">00<\/span>\s*<\/span>/);
   });
 });

@@ -360,7 +360,7 @@ KNOWN_KINDS: frozenset[str] = frozenset(
         # action, a human's answer recorded against the signature they were
         # shown, and the moment a stored action stops counting as a successful
         # one because the failure came back; see
-        # delivery.failed_task_remedy and data.error_signatures
+        # delivery.failed_task_remedy and src.journal.error_signatures
         # (
         "delivery/error-signature-action-applied",
         "delivery/error-signature-recorded",

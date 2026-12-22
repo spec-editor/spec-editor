@@ -1,0 +1,12 @@
+base: lean.yaml
+language: zh
+texts:
+  description: 默认的精简 OSS 方法论，包含不变内核和最小待办事项维度。
+  aspects.backlog.title: 待办事项
+  aspects.backlog.description: 精简产品待办事项（功能、任务、缺陷）。
+  aspects.sources.title: 来源需求
+  aspects.sources.description: 从外部来源提取的原始需求，作为可追溯锚点。
+  aspects.implementation.title: 实现（代码）
+  aspects.implementation.description: 需求到代码的可追溯性：代码制品、API 端点、测试与主机。
+  aspects.metrics.title: 业务指标与事件
+  aspects.metrics.description: 仪表、事件、看板、告警与关键绩效指标（KPI）。

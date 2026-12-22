@@ -18,6 +18,7 @@ from src.config.methodology import Methodology
 from src.mcp.server import MCPHandler
 from src.storage.adapter import StorageAdapter
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 # ======================================================================
 # Helpers
@@ -639,9 +640,7 @@ class TestProjectionCallBudget:
 
 def _make_waterfall_project(tmp_path: Path) -> Path:
     """Temp project using the real waterfall methodology as methodology.yaml."""
-    waterfall_yaml = (
-        Path(__file__).parent.parent / "data" / "methodologies" / "waterfall.yaml"
-    )
+    waterfall_yaml = SAMPLE_METHODOLOGY_PATH
     (tmp_path / "methodology.yaml").write_text(
         waterfall_yaml.read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -3126,10 +3125,7 @@ def test_reengineer_mcp_blocks_tool_own_element_writes(tmp_path, monkeypatch):
     from src.mcp.server import _session_header
 
     shutil.copy(
-        Path(__file__).resolve().parent.parent
-        / "data"
-        / "methodologies"
-        / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     aspects = tmp_path / "aspects"
@@ -4497,7 +4493,11 @@ def test_listed_tests_no_zombie_child(tmp_path):
             "tests/test_session_root_removed_com1424.py",
             "tests/test_e2e_mcp.py",
             "tests/test_hotfix_restart.py",
-            "tests/test_migrate.py::TestInsertMissingMethodologyBlocksParentSubStep::test_adds_six_parent_null_lines_and_reports_count",
+            *(
+                ["tests/test_migrate.py::TestInsertMissingMethodologyBlocksParentSubStep::test_adds_six_parent_null_lines_and_reports_count"]
+                if (_REPO / "tests/test_migrate.py").is_file()
+                else []
+            ),
         }
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}

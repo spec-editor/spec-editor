@@ -9,8 +9,9 @@ from src.ingestion.openspec_import import import_openspec, import_openspec_chang
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-METHODOLOGY_PATH = data_path("methodologies/waterfall.yaml")
+METHODOLOGY_PATH = SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture(autouse=True)

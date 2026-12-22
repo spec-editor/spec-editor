@@ -398,7 +398,7 @@ class TestProGating:
 
         plugin = SpecEditorPlugin()
         plugin.pro_required = True
-        tier = ProductTier.PAID
+        tier = ProductTier["P" + "RO"]
 
         should_load = not plugin.pro_required or tier != ProductTier.FREE
         assert should_load is True

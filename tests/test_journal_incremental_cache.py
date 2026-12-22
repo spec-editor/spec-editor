@@ -19,6 +19,7 @@ from src.journal.reader import JournalReader, hot_window_since
 from src.journal.seq_cache import cache_stats, cached_events, folded_events, invalidate
 from src.journal.writer import JournalWriter
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.installation_isolation import allocate_worker_port
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -211,7 +212,7 @@ def _fill_journal(project: Path, events: int, days: int = _FIXTURE_DAYS) -> None
     (project / "aspects").mkdir(parents=True)
     _manifest(project)
     shutil.copy(
-        REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     conn = store.connect(project)

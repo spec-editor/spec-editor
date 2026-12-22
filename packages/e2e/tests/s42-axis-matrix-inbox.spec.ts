@@ -14,6 +14,7 @@ import { openElementViewByUrl, stubInboxFeed } from "./helpers.js";
  *
  * @implements WID-012
  * @implements CON-103
+ * @implements CON-103.render_inbox_tile
  * @implements CON-104
  * @implements CON-105
  * @implements CON-114
@@ -290,6 +291,84 @@ test("inbox tile screenshot @axis-inbox", async ({ page }) => {
   await openElementViewByUrl(page, open);
   await expect(matrix(page).getByTestId("axis-inbox-count")).toHaveText("1");
   await expect(matrix(page)).toHaveScreenshot("axis-matrix-inbox-tile.png");
+});
+
+/** @implements CON-103 @implements CON-103.render_inbox_tile @implements CON-134 */
+test("inbox tile centers INBOX label when counter is empty and preserves column widths @axis-inbox @axis-inbox-empty-centered", async ({ page }) => {
+  let ownerCount = 2;
+  await page.route("**/mcp", async (route) => {
+    let req: { id?: unknown; params?: { name?: string } } | undefined;
+    try {
+      req = route.request().postDataJSON();
+    } catch {
+      req = undefined;
+    }
+    if (req?.params?.name !== "inbox") return route.fallback();
+    await route.fulfill({
+      contentType: "application/json",
+      json: {
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          content: [{
+            type: "text",
+            text: JSON.stringify({ open_count: ownerCount + 7, open_count_owner: ownerCount, open_count_team: 7, questions: [] }),
+          }],
+        },
+      },
+    });
+  });
+
+  const measureGeometry = () =>
+    matrix(page).evaluate((root) => {
+      const tile = root.querySelector<HTMLElement>('[data-testid="axis-inbox-tile"]')!;
+      const tileBox = tile.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(tile);
+      const labelBox = range.getBoundingClientRect();
+      const columnWidths = [...root.querySelectorAll(":scope > .axis-switcher-group")].map(
+        (col) => col.getBoundingClientRect().width,
+      );
+      return {
+        tileWidth: tileBox.width,
+        labelWidth: labelBox.width,
+        leftMargin: labelBox.left - tileBox.left,
+        rightMargin: tileBox.right - labelBox.right,
+        columnWidths,
+      };
+    });
+
+  await openElementViewByUrl(page, open);
+  await expect(matrix(page).getByTestId("axis-inbox-count")).toHaveText("2");
+  await page.evaluate(() => document.fonts.ready);
+  const nonZero = await measureGeometry();
+  expect(nonZero.columnWidths).toHaveLength(3);
+
+  ownerCount = 0;
+  await openElementViewByUrl(page, open);
+  const tile = matrix(page).getByTestId("axis-inbox-tile");
+  await tile.click();
+  // Confirm the zero-count inbox feed response has rendered in React.
+  await expect(page.getByTestId("inbox-owner-count")).toContainText("(0)");
+  await expect(tile.getByTestId("axis-inbox-count")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  const emptyInboxOpen = await measureGeometry();
+  expect(emptyInboxOpen.columnWidths).toEqual(nonZero.columnWidths);
+  expect(emptyInboxOpen.tileWidth).toBe(nonZero.tileWidth);
+  expect(emptyInboxOpen.labelWidth).toBeGreaterThan(0);
+  expect(Math.abs(emptyInboxOpen.leftMargin - emptyInboxOpen.rightMargin)).toBeLessThanOrEqual(1.5);
+
+  // Return to Design x Text so the matrix screenshot matches the reference layout with an empty counter.
+  await matrix(page).getByTestId("axis-time-design").click();
+  await expect(matrix(page).getByTestId("axis-time-design")).toHaveAttribute("aria-selected", "true");
+  await expect(tile.getByTestId("axis-inbox-count")).toHaveCount(0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(0, 600);
+  const emptyDesign = await measureGeometry();
+  expect(emptyDesign.columnWidths).toEqual(nonZero.columnWidths);
+  expect(emptyDesign.tileWidth).toBe(nonZero.tileWidth);
+  expect(Math.abs(emptyDesign.leftMargin - emptyDesign.rightMargin)).toBeLessThanOrEqual(1.5);
+  await expect(matrix(page)).toHaveScreenshot("axis-matrix-inbox-tile-empty.png");
 });
 
 test.describe("project ticker geometry 1280x720 @axis-inbox", () => {

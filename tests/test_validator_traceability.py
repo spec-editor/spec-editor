@@ -10,10 +10,9 @@ from src.config.methodology import load_methodology
 from src.mcp.validator import ValidationReport, _check_traceability
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-METHODOLOGY = load_methodology(
-    Path(__file__).resolve().parent.parent / "data" / "methodologies" / "waterfall.yaml"
-)
+METHODOLOGY = load_methodology(SAMPLE_METHODOLOGY_PATH)
 
 
 def _el(**kw) -> Element:

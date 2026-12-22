@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from data.task_class import class_key, classify, is_complete, unknown_facets
-from data.task_record import UNKNOWN, FacetSource, TaskClass
+from src.task_data.task_class import (
+    class_key,
+    classify,
+    is_complete,
+    unknown_facets,
+)
+from src.task_data.task_record import UNKNOWN, FacetSource, TaskClass
 
 PLAN_TASK = {
     "aspect": "modules",

@@ -16,7 +16,13 @@ from src.tracing import implements_module
 implements_module("COM-2095.declare_engine_attributes", "COM-2099.check_estimate_scope")
 
 
-pytestmark = pytest.mark.usefixtures("identified_tool_caller")
+pytestmark = [
+    pytest.mark.usefixtures("identified_tool_caller"),
+    pytest.mark.skipif(
+        not (Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml").is_file(),
+        reason="waterfall methodology pack is not installed",
+    ),
+]
 
 _DIR = Path(__file__).resolve().parents[1] / "data" / "methodologies"
 _NAMES = ["waterfall", *(p.stem for p in sorted(_DIR.glob("waterfall-*.yaml")))]

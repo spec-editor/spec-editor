@@ -19,6 +19,7 @@ from src.storage.filesystem import FilesystemStorage
 from src.storage.models import DependencyCycleRefusedError, Element, RelationshipEntry
 from src.storage.parser import write_md_file
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1103")
 
@@ -211,6 +212,10 @@ async def test_add_relationship_refusal_leaves_allowed_relationship_written(tmp_
 
 
 async def test_waterfall_next_step_cardinality_is_many_to_many(tmp_path):
+    from src.config.methodology import MethodologyManager
+
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack is not installed")
     for name in ("waterfall.yaml", "waterfall-ru.yaml"):
         methodology = load_methodology(data_path("methodologies") / name)
         assert methodology.version == "1.4"
@@ -224,7 +229,7 @@ async def test_waterfall_next_step_cardinality_is_many_to_many(tmp_path):
 
 
 async def test_waterfall_next_step_cardinality_accepts_second_incoming(tmp_path):
-    methodology = load_methodology(data_path("methodologies/waterfall.yaml"))
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     storage = FilesystemStorage(tmp_path)
     for element_type, element_id, parent_id in (
         ("high_level_scenario", "HSC-1", None),

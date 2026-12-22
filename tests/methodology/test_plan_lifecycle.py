@@ -18,6 +18,7 @@ from src.config.methodology import (
     load_plan_lifecycle,
 )
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 EXPECTED_STATES = {
     "analysis_applied",
@@ -257,7 +258,7 @@ def test_plan_lifecycle_integrity_validation_errors(tmp_path: Path):
 @verifies("COM-3005")
 def test_waterfall_methodology_loads_plan_lifecycle():
     """Bundled waterfall methodology loads cleanly with all 11 plan lifecycle states."""
-    waterfall = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
     assert waterfall.plan_lifecycle is not None
     assert set(waterfall.plan_lifecycle.states_by_name) == EXPECTED_STATES
     assert waterfall.unknown_fields == ()

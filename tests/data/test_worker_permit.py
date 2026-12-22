@@ -20,7 +20,7 @@ import threading
 
 import pytest
 
-from data.worker_permit import (
+from src.task_data.worker_permit import (
     WORKER_PERMIT_ACQUIRED_KIND,
     WORKER_PERMIT_TIMEOUT_KIND,
     WorkerPermitPool,
@@ -34,7 +34,7 @@ implements_module("COM-379", "COM-380")
 def test_sequential_units_on_different_threads_do_not_block(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
     pool = WorkerPermitPool(max_permits=1)
@@ -61,7 +61,9 @@ def test_sequential_units_on_different_threads_do_not_block(monkeypatch):
 
 
 def test_permit_released_after_exception(monkeypatch):
-    monkeypatch.setattr("data.worker_permit.journal_emit", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "src.task_data.worker_permit.journal_emit", lambda *a, **kw: None
+    )
     pool = WorkerPermitPool(max_permits=1)
 
     def run_unit() -> None:
@@ -81,7 +83,7 @@ def test_permit_released_after_exception(monkeypatch):
 def test_acquire_times_out_when_permit_unavailable(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
     pool = WorkerPermitPool(max_permits=1)
@@ -117,7 +119,7 @@ def test_five_expired_deadlines_journal_one_record(monkeypatch):
     no unit of work runs without a permit."""
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
     pool = WorkerPermitPool(max_permits=1)

@@ -1,0 +1,17 @@
+base: lean.yaml
+language: de
+texts:
+  description: Schlanke Standard-OSS-Methodik mit dem invarianten Kernel und einem
+    minimalen Backlog-Aspekt.
+  aspects.backlog.title: Backlog
+  aspects.backlog.description: Schlanke Produkt-Backlog-Elemente (Funktionen, Aufgaben,
+    Fehler).
+  aspects.sources.title: Quellanforderungen
+  aspects.sources.description: Ursprüngliche Anforderungen aus externen Quellen als
+    Rückverfolgbarkeitsanker.
+  aspects.implementation.title: Implementierung (Code)
+  aspects.implementation.description: 'Rückverfolgbarkeit von Anforderungen zu Code:
+    Code-Artefakte, API-Endpunkte, Tests und Hosts.'
+  aspects.metrics.title: Geschäftsmetriken und Ereignisse
+  aspects.metrics.description: Messgrößen, Ereignisse, Dashboards, Warnungen und Leistungskennzahlen
+    (KPI).

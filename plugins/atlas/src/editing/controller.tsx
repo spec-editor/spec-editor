@@ -8,13 +8,14 @@ import {allowedRelationships,createTypes} from './methodology';
 const hostSource=(source:KnowledgeSource):HostKnowledgeSource|null=>'host' in source&&'applySnapshot' in source?source as HostKnowledgeSource:null;
 const summary=(packet:HostSnapshot,id:string)=>packet.snapshot.elements.find(e=>e.id===id);
 function synchronize(packet:HostSnapshot){for(const aspect of packet.snapshot.aspects)aspect.elementCount=packet.snapshot.elements.filter(e=>e.aspect===aspect.id).length;return packet;}
+function samePins(a:Record<string,Point>,b:Record<string,Point>){const keys=Object.keys(a);if(keys.length!==Object.keys(b).length)return false;for(const k of keys){const p=a[k],q=b[k];if(!q||p.x!==q.x||p.y!==q.y)return false;}return true;}
 export interface StaleRefusal {changed:{id:string;title:string}[];repeat():Promise<boolean>;}
 /** @implements COM-2212 -- a stale_revision refusal reloads the touched elements, adopts their revision and offers a one-click repeat. */
 export function useCanvasEditing(source:KnowledgeSource,snapshot:Snapshot,navigationVersion:()=>number=()=>0,enabled=true){
   const adapter=hostSource(source),port=adapter?.host.editing;
   const [pending,setPending]=useState(false),[error,setError]=useState(''),[pins,setPins]=useState<Record<string,Point>>({}),[created,setCreated]=useState<{id:string;navigation:number}|null>(null),[deletedId,setDeletedId]=useState<string|null>(null),[stale,setStale]=useState<StaleRefusal|null>(null);
   const locked=useRef(false),pinRef=useRef(pins);pinRef.current=pins;
-  useEffect(()=>{let active=true;if(port)port.loadPins({profile:'atlas',scope:'project'}).then(value=>{if(active)setPins(value.positions);}).catch(e=>{if(active)setError('Pins could not be loaded: '+String(e));});return()=>{active=false;};},[port]);
+  useEffect(()=>{let active=true;if(port)port.loadPins({profile:'atlas',scope:'project'}).then(value=>{if(active)setPins(prev=>samePins(prev,value.positions)?prev:value.positions);}).catch(e=>{if(active)setError('Pins could not be loaded: '+String(e));});return()=>{active=false;};},[port]);
   if(!adapter||!port)return {controller:null,pins};
   const run=async(patch:(packet:HostSnapshot)=>void,send:(base:HostSnapshot)=>Promise<WriteAcknowledgement>):Promise<boolean>=>{
     setStale(null);return attempt(patch,send);

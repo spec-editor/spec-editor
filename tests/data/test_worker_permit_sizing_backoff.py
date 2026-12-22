@@ -6,10 +6,10 @@ import threading
 
 import pytest
 
-from data.worker_permit import (
+from src.task_data.worker_permit import (
     BACKOFF_STEPS_SECONDS,
     PermitBackoff,
-    PermitPoolUndersized,
+    PermitPoolUndersizedError,
     WorkerPermitConfig,
     WorkerPermitPool,
     resize_permit_pool,
@@ -27,7 +27,9 @@ def test_per_role_default_pool_is_workers_plus_one():
 
 
 def test_per_role_long_unit_does_not_block_other_role(monkeypatch):
-    monkeypatch.setattr("data.worker_permit.journal_emit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "src.task_data.worker_permit.journal_emit", lambda *a, **k: None
+    )
     pool = WorkerPermitPool(size_permit_pool(WorkerPermitConfig(), 2))
     release = threading.Event()
     held = threading.Event()
@@ -56,7 +58,7 @@ def test_grow_to_adds_permits():
 def test_backoff_steps_gate_and_throttled_journal(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append(payload),
     )
     now = [0.0]
@@ -79,7 +81,8 @@ def test_backoff_steps_gate_and_throttled_journal(monkeypatch):
 def test_resize_aimd_journals_each_change(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit", lambda kind, **k: events.append((kind, k))
+        "src.task_data.worker_permit.journal_emit",
+        lambda kind, **k: events.append((kind, k)),
     )
     pool = WorkerPermitPool(8)
     assert resize_permit_pool(pool, 0.05) == 9
@@ -93,7 +96,7 @@ def test_resize_aimd_journals_each_change(monkeypatch):
 def test_thirteen_workers_default_pool_14_no_timeout(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
     size = size_permit_pool(WorkerPermitConfig(), 13)
@@ -112,13 +115,13 @@ def test_thirteen_workers_default_pool_14_no_timeout(monkeypatch):
 def test_explicit_below_worker_count_refused_with_one_event(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
-    monkeypatch.setattr("data.worker_permit._undersized_journalled", False)
+    monkeypatch.setattr("src.task_data.worker_permit._undersized_journalled", False)
     cfg = WorkerPermitConfig(max_concurrent=8)
     for _ in range(2):
-        with pytest.raises(PermitPoolUndersized):
+        with pytest.raises(PermitPoolUndersizedError):
             size_permit_pool(cfg, 13)
     assert events == [
         ("worker/permit-undersized", {"workers": 13, "max_concurrent": 8})

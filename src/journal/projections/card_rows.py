@@ -51,14 +51,14 @@ _HELPERS: tuple[Any, ...] | None = None
 def _card_helpers() -> tuple[Any, ...]:
     global _HELPERS
     if _HELPERS is None:
-        from data.task_collector import (
+        from src.journal.projections.card_details import CardDetailsProjection
+        from src.journal.projections.element_versions import ElementVersionsProjection
+        from src.task_data.task_collector import (
             _NOT_TASK_ATTEMPT_KINDS,
             collects,
             record_from_event,
         )
-        from data.task_record import TaskRecord, merge_records
-        from src.journal.projections.card_details import CardDetailsProjection
-        from src.journal.projections.element_versions import ElementVersionsProjection
+        from src.task_data.task_record import TaskRecord, merge_records
 
         _HELPERS = (
             collects,

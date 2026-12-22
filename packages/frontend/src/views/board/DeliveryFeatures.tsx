@@ -11,24 +11,192 @@
  * @implements CON-173.filter_delivery_sources
  * @implements CON-174
  * @implements CON-204 — the priority notice names only the moved item, its new position and followers.
+ * @implements CON-219 — Features freshness, progress/stage-time bars and spotlight respect prefers-reduced-motion: reduce.
+ * @implements CON-222 — Features row segmented stage-time mini-bar with active-stage fallback and pulsing tip.
+ * @implements CON-222.render_stage_time_minibar
+ * @implements CON-225 — Features freshness indicator, Recently changed spotlight toggle and 80×6px segmented stage-time mini-bar.
+ * @implements CON-225.render_features_freshness_and_minibar
  * @implements WID-143 — drag or row menu (To top, Raise, Lower, Pause), Undo notice, Priority log.
  */
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
 import { LoadingState, ErrorBanner } from "@/components/ui";
-import { nextStepLabel, type MilestoneOption, type MilestoneSummary } from "./DeliveryBoard";
+import { formatStageTime, nextStepLabel, type MilestoneOption, type MilestoneSummary } from "./DeliveryBoard";
 import { moveRanks, writeOwnerAttrs, type RankAction, type RankChange } from "./ownerRank";
 import { fmtCost, fmtTime, type Usage } from "./usage";
 import {
   buildFeatureRows,
+  computeLogSlaFillPct,
   groupFeaturesByRelease,
+  isSpotlightDimmed,
+  MINI_BAR_STAGES,
   splitFeatures,
+  SPOTLIGHT_OPTIONS,
   DEFAULT_FILTERS,
   STAGES,
   type FeatureFilters,
   type FeatureRow,
   type FeatureSourceRow,
+  type FreshnessTier,
+  type MiniBarStage,
+  type SpotlightWindow,
 } from "./featureRows";
+
+const FRESHNESS_BORDER_COLOR: Record<FreshnessTier, string> = {
+  fresh: "var(--success)",
+  neutral: "var(--border)",
+  warm: "var(--warning)",
+  stale: "var(--error)",
+};
+
+const MINI_BAR_STAGE_COLOR: Record<MiniBarStage, string> = {
+  analysis: "var(--accent)",
+  coding: "var(--lifecycle-progress, var(--accent))",
+  testing: "var(--warning)",
+  devops: "var(--success)",
+};
+
+// @implements CON-222
+// @implements CON-222.render_stage_time_minibar
+// @implements CON-225
+// @implements CON-225.render_features_freshness_and_minibar
+function FeatureStageMiniBar({ row }: { row: FeatureRow }) {
+  const totalS = MINI_BAR_STAGES.reduce((acc, s) => acc + row.stageDurations[s], 0);
+  const activeStage = row.activeMiniBarStage;
+  const activeHasSegment = Boolean(row.hasStageDurations && activeStage && row.stageDurations[activeStage] > 0);
+  const fallbackFillPct = activeStage
+    ? row.timeInStageS != null && row.timeInStageS > 0
+      ? Math.max(12, computeLogSlaFillPct(row.timeInStageS, activeStage))
+      : row.timeInStageS === 0
+        ? 12
+        : 25
+    : row.done
+      ? 100
+      : 0;
+
+  const summaryParts = row.hasStageDurations
+    ? MINI_BAR_STAGES
+        .filter((s) => row.stageDurations[s] > 0)
+        .map((s) => `${s}: ${formatStageTime(row.stageDurations[s])}`)
+    : activeStage && row.timeInStageS != null
+      ? [`${activeStage}: ${formatStageTime(row.timeInStageS)}`]
+      : [row.stage];
+  const label = `Stage time — ${summaryParts.join(", ")}`;
+
+  return (
+    <span
+      className="features-stage-minibar"
+      data-spec-id="CON-222"
+      data-testid="features-stage-minibar"
+      data-fallback={row.hasStageDurations ? undefined : "true"}
+      data-active-stage={activeStage ?? undefined}
+      role="img"
+      aria-label={label}
+      title={label}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        width: 80,
+        height: 6,
+        borderRadius: 999,
+        overflow: "hidden",
+        background: "var(--bg-input)",
+        border: "1px solid var(--border)",
+        verticalAlign: "middle",
+        flexShrink: 0,
+        position: "relative",
+      }}
+    >
+      {row.hasStageDurations && totalS > 0 ? (
+        <>
+          {MINI_BAR_STAGES.map((stage) => {
+            const dur = row.stageDurations[stage];
+            if (dur <= 0) return null;
+            const pct = (dur / totalS) * 100;
+            const isActive = !row.done && activeStage === stage;
+            return (
+              <span
+                key={stage}
+                className={`features-stage-minibar-segment features-stage-minibar-segment--${stage}${isActive ? " features-stage-minibar-segment--active" : ""}`}
+                data-testid={`features-stage-segment-${stage}`}
+                data-stage={stage}
+                data-active={isActive ? "true" : undefined}
+                style={{
+                  width: `${pct}%`,
+                  height: "100%",
+                  background: MINI_BAR_STAGE_COLOR[stage],
+                  position: "relative",
+                  display: "inline-block",
+                }}
+              >
+                {isActive && (
+                  <span
+                    className="features-stage-minibar-tip"
+                    data-testid="features-stage-minibar-tip"
+                    data-stage={stage}
+                    style={{
+                      position: "absolute",
+                      right: 0,
+                      top: 0,
+                      width: 3,
+                      height: "100%",
+                      borderRadius: 999,
+                      background: "var(--text)",
+                    }}
+                  />
+                )}
+              </span>
+            );
+          })}
+          {!row.done && activeStage && !activeHasSegment && (
+            <span
+              className="features-stage-minibar-tip"
+              data-testid="features-stage-minibar-tip"
+              data-stage={activeStage}
+              style={{
+                display: "inline-block",
+                width: 3,
+                height: "100%",
+                borderRadius: 999,
+                background: MINI_BAR_STAGE_COLOR[activeStage],
+                flexShrink: 0,
+              }}
+            />
+          )}
+        </>
+      ) : activeStage ? (
+        <span
+          className={`features-stage-minibar-segment features-stage-minibar-segment--${activeStage} features-stage-minibar-segment--active`}
+          data-testid={`features-stage-segment-${activeStage}`}
+          data-stage={activeStage}
+          data-active="true"
+          style={{
+            width: `${fallbackFillPct}%`,
+            height: "100%",
+            background: MINI_BAR_STAGE_COLOR[activeStage],
+            position: "relative",
+            display: "inline-block",
+          }}
+        >
+          <span
+            className="features-stage-minibar-tip"
+            data-testid="features-stage-minibar-tip"
+            data-stage={activeStage}
+            style={{
+              position: "absolute",
+              right: 0,
+              top: 0,
+              width: 3,
+              height: "100%",
+              borderRadius: 999,
+              background: "var(--text)",
+            }}
+          />
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 type GroupByMode = "none" | "release";
 const GROUP_BY_STORAGE_KEY = "specEditor.featuresGroupBy";
@@ -104,6 +272,12 @@ interface Payload {
 
 // @implements CON-173
 // @implements CON-173.filter_delivery_sources
+// @implements CON-219
+// @implements CON-219.render_delivery_reduced_motion
+// @implements CON-222
+// @implements CON-222.render_stage_time_minibar
+// @implements CON-225
+// @implements CON-225.render_features_freshness_and_minibar
 export function DeliveryFeatures({
   window,
   sourceKind,
@@ -129,6 +303,7 @@ export function DeliveryFeatures({
   const activeMilestoneId = controlledMilestoneId ?? internalMilestoneId;
   const [groupBy, setGroupBy] = useState<GroupByMode>(loadGroupByMode);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [spotlight, setSpotlight] = useState<SpotlightWindow>("off");
   const [open, setOpen] = useState<string | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
   // WID-143: the last change awaiting Undo, the Priority log, and the dragged row.
@@ -232,24 +407,72 @@ export function DeliveryFeatures({
   if (error) return <ErrorBanner message={error} hint="delivery_board" onRetry={load} />;
   if (!payload) return <LoadingState source="delivery_board" onRetry={load} />;
 
-  const renderRow = (r: FeatureRow, rank: number) => (
+  const renderRow = (r: FeatureRow, rank: number) => {
+    const dimmed = isSpotlightDimmed(r.timeInStageS, spotlight);
+    const showMoverPill = spotlight !== "off" && !dimmed && Boolean(r.previousStage && r.freshnessAge);
+    return (
     <Fragment key={r.id}>
       <tr
-        data-testid="features-row" data-feature={r.id} data-paused={r.paused ? "true" : undefined}
+        className={r.freshnessTier ? `features-row features-row--freshness-${r.freshnessTier}` : "features-row"}
+        data-testid="features-row"
+        data-feature={r.id}
+        data-paused={r.paused ? "true" : undefined}
+        data-freshness={r.freshnessTier ?? undefined}
+        data-spotlight-state={spotlight === "off" ? undefined : dimmed ? "dimmed" : "mover"}
+        style={dimmed ? { opacity: 0.35 } : undefined}
         draggable={!r.done}
         onDragStart={() => setDragId(r.id)}
         onDragOver={(e) => e.preventDefault()}
         onDrop={() => { if (dragId && dragId !== r.id) move(dragId, "drag", table.findIndex((t) => t.id === r.id)); setDragId(null); }}
         onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
-        <td data-testid="features-rank" title={r.ownerRank == null ? "no owner rank: wave, severity, age" : `owner rank ${r.ownerRank}`}>{rank}</td>
+        <td
+          data-testid="features-rank"
+          data-freshness-accent={r.freshnessTier ?? undefined}
+          style={r.freshnessTier ? { borderLeft: `3px solid ${FRESHNESS_BORDER_COLOR[r.freshnessTier]}` } : undefined}
+          title={r.ownerRank == null ? "no owner rank: wave, severity, age" : `owner rank ${r.ownerRank}`}
+        >
+          {rank}
+        </td>
         <td>
           <button type="button" className="toolbar-btn" data-testid="features-title" style={{ display: "block", textAlign: "left", maxWidth: "100%", whiteSpace: "normal" }} onClick={(e) => { e.stopPropagation(); onOpenPath?.(r.id); }}>
             <code data-testid="features-id" style={{ display: "block", fontFamily: "monospace" }}>{r.id}</code>
             <span>{r.title !== r.id ? r.title : "—"}</span>
           </button>
+          {r.freshnessTier === "fresh" && r.freshnessAge && (
+            <span
+              className="features-freshness-dot"
+              data-testid="features-freshness-dot"
+              style={{ display: "inline-block", marginRight: 6, fontSize: 11, color: "var(--success)", whiteSpace: "nowrap" }}
+            >
+              • {r.freshnessAge}
+            </span>
+          )}
+          {showMoverPill && (
+            <span
+              className="features-mover-pill"
+              data-testid="features-mover-pill"
+              style={{
+                display: "inline-block",
+                marginRight: 6,
+                padding: "1px 6px",
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--bg-panel)",
+                fontSize: 11,
+                whiteSpace: "nowrap",
+              }}
+            >
+              from {r.previousStage} · {r.freshnessAge}
+            </span>
+          )}
           {r.paused && <span data-testid="features-paused"> paused</span>}
         </td>
-        <td><span data-testid="features-stage" style={{ borderRadius: 999, padding: "1px 8px", border: "1px solid currentColor", fontSize: 12 }}>{r.stage}</span></td>
+        <td>
+          <div style={{ display: "inline-flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+            <span data-testid="features-stage" style={{ borderRadius: 999, padding: "1px 8px", border: "1px solid currentColor", fontSize: 12 }}>{r.stage}</span>
+            <FeatureStageMiniBar row={r} />
+          </div>
+        </td>
         <td data-testid="features-progress">
           <FeatureProgressBar confirmed={r.confirmed} tested={r.tested} total={r.total} />
         </td>
@@ -280,7 +503,8 @@ export function DeliveryFeatures({
         </tr>
       ))}
     </Fragment>
-  );
+    );
+  };
 
   return (
     <div data-spec-id="CON-170" data-testid="delivery-features">
@@ -333,6 +557,29 @@ export function DeliveryFeatures({
           <option value="release">Group by Release</option>
         </select>
         <input type="search" aria-label="Search" placeholder="ID or title" data-testid="features-search" value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} />
+        <div
+          role="group"
+          aria-label="Recently changed"
+          data-spec-id="CON-225"
+          data-testid="features-spotlight-toggle"
+          data-spotlight={spotlight}
+          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+        >
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Recently changed</span>
+          {SPOTLIGHT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`toolbar-btn${spotlight === opt.value ? " active" : ""}`}
+              aria-pressed={spotlight === opt.value}
+              data-testid={`features-spotlight-${opt.value}`}
+              data-spotlight-option={opt.value}
+              onClick={() => setSpotlight(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
       {activeMilestoneId && payload.milestone && (
         <div

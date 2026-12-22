@@ -179,13 +179,15 @@ _COMMENT_REGIONS = re.compile(
     r"(?P<comment>\#[^\n]*|//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->"
     r'|"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\')'
     r'|(?<![A-Za-z0-9_])r#+"[\s\S]*?"#+|@"(?:""|[^"])*"'
-    r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`'
+    r'|"(?:\\[\s\S]|[^"\\\n])*"|\'(?:\\[\s\S]|[^\'\\\n])*\'|`(?:\\[\s\S]|[^`\\])*`'
+    r"|(?<=[\n(,=:;!&|?\[{>])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/[a-zA-Z]*"
 )
 _QUOTED_ID_RE = re.compile(rf"""["']({_ID})["']""")
 _MULTILANG_CALL_RE = re.compile(
     r"(?P<comment>//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->)"
     r'|(?P<string>(?<![A-Za-z0-9_])r#+"[\s\S]*?"#+|@"(?:""|[^"])*"'
-    r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`)'
+    r'|"(?:\\[\s\S]|[^"\\\n])*"|(?<![A-Za-z0-9_<])\'(?:\\[\s\S]|[^\'\\\n])*\'|`(?:\\[\s\S]|[^`\\])*`)'
+    r"|(?P<regex>(?<=[\n(,=:;!&|?\[{>])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/[a-zA-Z]*)"
     r"|(?P<jsx>" + rf"""data-spec-id\s*=\s*["'](?P<jsx_id>{_ID})["']""" + r")"
     r"|(?P<module>\b(?:implements_module!|implementsModule|ImplementsModule)\s*\(\s*(?P<module_args>[^)]*)\))"
     r"|(?P<decorator>(?:@implementsDecorator|@implements|@Implements|#\[implements|\[Implements|\bimplementsElement|\.implements)\s*\(\s*(?P<decorator_args>[^)]*)\))"
@@ -297,7 +299,7 @@ def scan_multilang_bindings(text: str, path: str = "") -> list[Marker]:
     found: list[Marker] = []
     for match in _MULTILANG_CALL_RE.finditer(text):
         kind = match.lastgroup
-        if kind in ("comment", "string"):
+        if kind in ("comment", "string", "regex"):
             continue
         line = text.count("\n", 0, match.start()) + 1
         if kind == "jsx" and in_jsx:

@@ -98,7 +98,14 @@ def test_plugins_enable_disable(tmp_path, stub_plugins):
 def test_init_writes_modules_section(tmp_path, stub_plugins):
     result = CliRunner().invoke(cli, ["init", "-p", str(tmp_path), "--non-interactive"])
     assert result.exit_code == 0, result.output
-    assert _local(tmp_path)["modules"] == {"store": "a"}
+    assert _local(tmp_path)["modules"] == {
+        "execution": "solo",
+        "governance": "basic",
+        "placement": "local_only",
+        "skills_memory": "static",
+        "store": "a",
+        "widget_bridge": "local",
+    }
 
 
 def test_init_dry_run_prints_modules_section(tmp_path, stub_plugins):

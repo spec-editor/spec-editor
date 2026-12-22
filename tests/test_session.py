@@ -31,7 +31,7 @@ class TestSessionRecord:
     def test_defaults(self):
         sr = SessionRecord(session_id="sess-001")
         assert sr.session_id == "sess-001"
-        assert sr.methodology == "waterfall"
+        assert sr.methodology == "lean"
         assert sr.files_processed == []
         assert sr.elements_created == 0
         assert sr.elements_updated == 0

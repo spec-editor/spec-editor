@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from data.error_signatures import (
+from src.journal.error_signatures import (
     ERROR_SIGNATURE_STATE_FILE,
     UNKNOWN_COMPONENT,
     ErrorSignatureMemory,

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from data.task_neighbours import DEFAULT_K, NeighbourIndex, neighbour_text
-from data.task_record import Arm, Outcome, TaskRecord, TaskRecordStore
+from src.task_data.task_neighbours import DEFAULT_K, NeighbourIndex, neighbour_text
+from src.task_data.task_record import Arm, Outcome, TaskRecord, TaskRecordStore
 from src.tracing import implements_module
 
 implements_module("COM-091")

@@ -11,20 +11,22 @@ from __future__ import annotations
 import concurrent.futures
 import threading
 
-from data.worker_permit import (
+from src.mcp.interactive_priority import yield_to_interactive
+from src.task_data.worker_permit import (
     WORKER_PERMIT_TIMEOUT_KIND,
     WorkerPermitPool,
     acquire_permit_start,
     release_permit_end,
 )
-from src.mcp.interactive_priority import yield_to_interactive
 from src.tracing import implements_module
 
 implements_module("COM-379", "COM-380")
 
 
 def test_work_unit_slot_survives_different_pool_threads(monkeypatch):
-    monkeypatch.setattr("data.worker_permit.journal_emit", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "src.task_data.worker_permit.journal_emit", lambda *a, **kw: None
+    )
     pool = WorkerPermitPool(max_permits=1)
 
     def run_unit(unit_id: str) -> None:
@@ -45,7 +47,9 @@ def test_work_unit_slot_survives_different_pool_threads(monkeypatch):
 
 
 def test_work_unit_slot_released_after_exception_on_another_thread(monkeypatch):
-    monkeypatch.setattr("data.worker_permit.journal_emit", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "src.task_data.worker_permit.journal_emit", lambda *a, **kw: None
+    )
     pool = WorkerPermitPool(max_permits=1)
 
     def run_unit() -> None:
@@ -70,7 +74,7 @@ def test_work_unit_slot_released_after_exception_on_another_thread(monkeypatch):
 def test_acquire_timeout_journals_and_lets_unit_proceed(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "data.worker_permit.journal_emit",
+        "src.task_data.worker_permit.journal_emit",
         lambda kind, payload=None, **kw: events.append((kind, payload)),
     )
     pool = WorkerPermitPool(max_permits=1)

@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import pytest
 
-from data.run_metrics import role_model_metrics, run_metrics
-from data.task_class import class_key
-from data.task_collector import run_log_metrics
-from data.task_record import Arm, Outcome, TaskClass, TaskRecord
 from src.providers.base import LLMUsage
 from src.providers.pricing import PriceTable
+from src.task_data.run_metrics import role_model_metrics, run_metrics
+from src.task_data.task_class import class_key
+from src.task_data.task_collector import run_log_metrics
+from src.task_data.task_record import Arm, Outcome, TaskClass, TaskRecord
 
 RUNG_1 = Arm(provider="claude-code", model="sonnet", effort="medium")
 RUNG_2 = Arm(provider="claude-code", model="opus", effort="medium")

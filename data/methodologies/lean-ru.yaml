@@ -1,0 +1,16 @@
+base: lean.yaml
+language: ru
+texts:
+  description: Облегчённая OSS-методология по умолчанию, содержащая инвариантное ядро
+    и минимальный аспект бэклога.
+  aspects.backlog.title: Бэклог
+  aspects.backlog.description: Элементы продуктового бэклога (функции, задачи, дефекты).
+  aspects.sources.title: Исходные требования
+  aspects.sources.description: Исходные требования из внешних источников, служащие
+    якорями трассируемости.
+  aspects.implementation.title: Реализация (код)
+  aspects.implementation.description: 'Трассируемость требований к коду: артефакты
+    кода, API-эндпоинты, тесты и хосты.'
+  aspects.metrics.title: Бизнес-метрики и события
+  aspects.metrics.description: Метрики, события, дашборды, оповещения и ключевые показатели
+    эффективности (KPI).

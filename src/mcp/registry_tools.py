@@ -1453,7 +1453,7 @@ def _worker_permits_view(project_path: str | Path, now: datetime) -> dict[str, A
 
 
     """
-    from data.worker_permit import current_permit_holders
+    from src.task_data.worker_permit import current_permit_holders
 
     cutoff = (now - timedelta(minutes=1)).isoformat()
     if _use_seq_cache_fast_path():

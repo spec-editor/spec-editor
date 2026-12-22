@@ -263,9 +263,17 @@ def resolve_routing_policy(
     project = Path(project_path)
     settings = load_settings(project)
     if settings.get("org_governance") is not None:
-        from src.agents.org_governance_policy import mount_org_governance_routing
+        from src.extensions.symbols import plugin_symbol
 
-        return mount_org_governance_routing(project, ql)
+        try:
+            mount = plugin_symbol(
+                "governance.org_governance_policy",
+                "mount_org_governance_routing",
+            )
+        except Exception:
+            mount = None
+        if mount is not None:
+            return mount(project, ql)
     return _resolve_base_routing_policy(project, settings)
 
 

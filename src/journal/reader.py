@@ -222,10 +222,12 @@ class JournalReader:
         outcome_kinds: Iterable[str],
         sweep_kinds: Iterable[str],
         min_seq: int = 1,
+        *,
+        elements: Iterable[str] | None = None,
     ) -> dict[str, tuple[int, int]]:
         """Per element (newest outcome seq, newest non-sweep seq), one SQL aggregate."""
         return store.element_outcome_seqs(
-            self._project_path, outcome_kinds, sweep_kinds, min_seq
+            self._project_path, outcome_kinds, sweep_kinds, min_seq, elements=elements
         )
 
     def _use_store(self) -> bool:

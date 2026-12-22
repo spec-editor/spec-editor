@@ -1,0 +1,40 @@
+{
+  "name": "@spec-editor/sdk-web",
+  "version": "0.1.0",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "description": "Framework-agnostic, dependency-free MIT-licensed web SDK for capturing spec-editor feedback in local or webhook mode.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "pretest": "node build.mjs",
+    "test": "node --test test/*.test.ts",
+    "test:unit": "node --test test/*.test.ts",
+    "test:e2e": "npx playwright test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.9.2",
+    "vitest": "^5.0.3"
+  }
+}

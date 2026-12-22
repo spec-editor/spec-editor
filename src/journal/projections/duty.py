@@ -44,11 +44,24 @@ class DutyProjection:
             "element_limit_hit": {},
         }
 
-    @implements("COM-3033")
+    @implements("COM-2353", "COM-3033")
     def fold(self, state: dict[str, Any], event: JournalEvent) -> dict[str, Any]:
         # The cache watermark advances on every event, or a journal without
         # duty events is refolded from scratch on each read (REQ-216).
         state["last_seq"] = event.seq
+        if event.kind == "task/done":
+            p = event.payload or {}
+            plan_id = str(p.get("plan_id") or "").strip()
+            if not plan_id:
+                task_id = str(p.get("task_id") or "")
+                if "::" in task_id:
+                    plan_id = task_id.split("::", 1)[0].strip()
+            if plan_id:
+                ek = f"re-dispatch|{plan_id}"
+                state["element_applied_counts"].pop(ek, None)
+                state["element_limit_hit"].pop(ek, None)
+                state["no_effect"].pop(ek, None)
+            return state
         if not event.kind.startswith("duty/") and event.kind != "operator/intervention":
             return state
         p = event.payload or {}

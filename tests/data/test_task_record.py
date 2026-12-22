@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from data.task_record import (
+from src.task_data.task_record import (
     Arm,
     CodingMode,
     Neighbour,

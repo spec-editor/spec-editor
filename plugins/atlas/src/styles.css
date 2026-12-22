@@ -103,9 +103,12 @@ h1 { font-size: 27px; font-weight: 600; letter-spacing: -.7px; margin: 0; }
 .welcome-symbol { width: 42px; height: 42px; background: #edf5f6; color: #7ca6b0; display: grid; place-items: center; border-radius: 11px; font-size: 30px; }
 .statusbar { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 15px; padding: 9px 16px; background: #fff; border-top: 1px solid #dfe7ec; font-size: 8px; color: #8b9ca6; white-space: nowrap; overflow: hidden; }
 .show-more, .canvas-notice { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 12px; border: 1px solid #d9e6ea; background: #fff; border-radius: 7px; font-size: 10px; box-shadow: 0 3px 14px #243e4d10; z-index: 2; }
-.boot-screen { height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: #607f8f; }
-.boot-screen h1 { color: #244552; }
+.boot-screen { height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--se-atlas-text, #607f8f); }
+.boot-screen h1 { color: var(--se-atlas-text, #244552); }
 .boot-screen p { font-size: 13px; }
+@keyframes atlas-spin { to { transform: rotate(360deg); } }
+.atlas-spinner { width: 24px; height: 24px; border: 2.5px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: var(--se-atlas-accent, #087f8c); border-radius: 50%; animation: atlas-spin 0.8s linear infinite; flex-shrink: 0; }
+.atlas-loading-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; z-index: 6; pointer-events: none; color: var(--se-atlas-text, #607f8f); font-size: 13px; }
 @media (max-width: 1250px) { .app { grid-template-columns: 185px minmax(0, 1fr) 265px; } .app.inspector-hidden { grid-template-columns: 185px minmax(0, 1fr); } .topbar { gap: 15px; padding: 0 15px; } .project-label { padding-left: 15px; } .canvas-footer > span:last-child { display: none; } .inspector { padding: 18px; } .nav-item { font-size: 10px; } }
 @media (max-width: 950px) { .app { grid-template-columns: 155px minmax(0, 1fr); } .app.inspector-hidden { grid-template-columns: 155px minmax(0, 1fr); } .inspector { position: absolute; top: 70px; bottom: 31px; right: 0; width: 280px; z-index: 4; box-shadow: -8px 0 20px #243e4d10; } .project-label { display: none; } .canvas-header { padding: 20px; } .scope-label { font-size: 8px; } .canvas-toolbar { padding: 10px 15px; } .statusbar > span:last-child { display: none; } }
 @media (pointer: coarse) { .nav-item { min-height: 48px; } .breadcrumbs button, .inspector-toggle { min-width: 44px; min-height: 44px; } .inspector summary { padding: 5px 0; } .card-open { min-height: 44px; } }

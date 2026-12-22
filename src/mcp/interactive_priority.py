@@ -6,7 +6,7 @@
   in flight; holds nothing.
 
 The worker permit itself (one permit per unit of work, COM-379/COM-380)
-lives in :mod:`data.worker_permit`; callers use
+lives in :mod:`src.task_data.worker_permit`; callers use
 ``acquire_permit_start``/``release_permit_end`` from there directly.
 
 
@@ -57,7 +57,7 @@ def yield_to_interactive(
 ) -> None:
     """Sleep in short slices while an interactive call is in flight, bounded
     by ``max_wait_seconds`` so a worker under steady interactive traffic still
-    gets to run. Holds no slot — see ``data.worker_permit.acquire_permit_start``."""
+    gets to run. Holds no slot — see ``src.task_data.worker_permit.acquire_permit_start``."""
     deadline = time.monotonic() + max_wait_seconds
     while interactive_calls_in_flight() > 0 and time.monotonic() < deadline:
         time.sleep(poll_seconds)

@@ -565,16 +565,6 @@ def toggle_product_feedback_widget(
     dry_run: bool,
 ) -> dict[str, Any]:
     """Show or toggle the product feedback widget for this project."""
-    from src.cli.commands_agents import (
-        PLUGIN_MISSING_EXIT,
-        PLUGIN_MISSING_NOTICE,
-        commercial_plugin_present,
-    )
-
-    if not commercial_plugin_present():
-        click.echo(PLUGIN_MISSING_NOTICE)
-        raise SystemExit(PLUGIN_MISSING_EXIT)
-
     project_path = Path(path).resolve()
     current = show_feedback_widget_status(project_path)
 

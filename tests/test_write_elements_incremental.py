@@ -7,6 +7,7 @@ from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-923")
 
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.usefixtures("identified_tool_caller")
 async def test_write_elements_incremental(tmp_path, monkeypatch):
     (tmp_path / "aspects").mkdir()
     storage = FilesystemStorage(tmp_path)
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     rebuilds = []
     monkeypatch.setattr(storage, "_rebuild_index", lambda *a, **k: rebuilds.append(1))
     items = [

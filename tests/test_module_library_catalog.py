@@ -18,7 +18,9 @@ from src.config.methodology import (
     load_methodology,
 )
 from src.mcp.module_library_catalog import (
+    default_requirements_modules,
     discover_requirements_modules,
+    load_module_library_catalog,
     score_module_project_fit,
     search_module_library,
     search_module_library_tool,
@@ -471,3 +473,176 @@ def test_search_module_library_mcp_handler_readonly_tool(
         catalog_dir=str(project / "modules"),
     )
     assert [m["id"] for m in direct["modules"]] == ["custom-feedback"]
+
+
+@verifies("COM-3216")
+def test_spec_pack_manifest_and_cli_install(tmp_path: Path):
+    """pack.yaml bundles all four parts and `spec-editor pack install <name>` installs them."""
+    from click.testing import CliRunner
+
+    from src.agents.org_governance_dsl import load_org_governance
+    from src.cli.commands import cli
+    from src.config.methodology import MethodologyManager
+    from src.config.requirements_module import load_requirements_module
+    from src.config.spec_pack import PACK_MANIFEST_FILENAME
+    from src.delegation.skill_md import load_skill_catalog
+
+    project = _write_sample_project(tmp_path)
+    catalog_dir = tmp_path / "catalog"
+    pack_dir = catalog_dir / "sample-pack"
+    (pack_dir / "overlays").mkdir(parents=True)
+    (pack_dir / "catalog").mkdir(parents=True)
+    (pack_dir / "skills").mkdir(parents=True)
+    (pack_dir / "governance").mkdir(parents=True)
+
+    (pack_dir / "overlays" / "methodology.yaml").write_text(
+        _PROJECT_METHODOLOGY_YAML, encoding="utf-8"
+    )
+    (pack_dir / "catalog" / "module.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "id": "sample-pack-mod",
+                "name": "Sample Pack Module",
+                "version": "1.0.0",
+                "methodology": "waterfall",
+                "methodology_modification": 2,
+                "elements": [
+                    {
+                        "id": "COM-SP-100",
+                        "aspect": "modules",
+                        "element_type": "component",
+                        "title": "Sample Pack Service",
+                        "content": "Service component shipped in sample pack.",
+                    }
+                ],
+                "reference_code": [
+                    {
+                        "path": "src/sample_pack.py",
+                        "language": "python",
+                        "content": "def run() -> bool:\n    return True\n",
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (pack_dir / "skills" / "SKILL.md").write_text(
+        "---\n"
+        "name: sample-pack-skill\n"
+        "description: Domain skill shipped with sample pack.\n"
+        "triggers:\n"
+        "  - sample pack\n"
+        "metadata:\n"
+        "  tools:\n"
+        "    - read_element\n"
+        "---\n"
+        "Validate sample pack components before approval.\n",
+        encoding="utf-8",
+    )
+    (pack_dir / "governance" / "gate.yaml").write_text(
+        "org_governance:\n"
+        "  version: '1.0'\n"
+        "  org:\n"
+        "    circles:\n"
+        "      - id: sample-circle\n"
+        "        team_type: stream-aligned\n"
+        "        driver: 'Sample pack governance'\n"
+        "    roles:\n"
+        "      - id: sample-owner\n"
+        "        circle: sample-circle\n"
+        "        purpose: 'Approve sample pack rules'\n"
+        "        domains: ['aspects/**']\n"
+        "    posts:\n"
+        "      - id: post-sample-owner\n"
+        "        post_kind: human_owner\n"
+        "        role: sample-owner\n"
+        "        scope: oss_only\n"
+        "        authority_cap: approve_product\n"
+        "  guardrails:\n"
+        "    max_delegation_depth: 1\n"
+        "    enforce_chain_custody: true\n"
+        "    no_borrowed_authority: true\n"
+        "    rules:\n"
+        "      - id: g-sample-lock\n"
+        "        effect: require_human\n"
+        "        when:\n"
+        "          category: product\n"
+        "  routing:\n"
+        "    hit_policy: first\n"
+        "    rules:\n"
+        "      - id: r-sample-gate\n"
+        "        match: { category: product }\n"
+        "        owner: human\n"
+        "        mode: escalate_owner\n"
+        "        never_auto: true\n"
+        "        escalate_to: sample-ladder\n"
+        "    fallback:\n"
+        "      id: r-sample-fallback\n"
+        "      owner: human\n"
+        "      mode: escalate_owner\n"
+        "      never_auto: true\n"
+        "      escalate_to: sample-ladder\n"
+        "  escalation:\n"
+        "    ladders:\n"
+        "      sample-ladder:\n"
+        "        tiers:\n"
+        "          - { level: 1, owner: human, max_attempts: 0, interrupting: true }\n"
+        "        daci:\n"
+        "          driver: sample-owner\n"
+        "          approver: human\n"
+        "          contributor: [analyst]\n"
+        "          informed: [sample-owner]\n",
+        encoding="utf-8",
+    )
+    (pack_dir / PACK_MANIFEST_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "name": "sample-pack",
+                "version": "1.0.0",
+                "description": "Sample installable spec pack",
+                "methodology_overlay": "overlays/methodology.yaml",
+                "catalog_subgraph": "catalog/module.yaml",
+                "domain_skill": "skills/SKILL.md",
+                "governance_gate": "governance/gate.yaml",
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        [
+            "pack",
+            "install",
+            "sample-pack",
+            "--path",
+            str(project),
+            "--catalog-dir",
+            str(catalog_dir),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output.strip().splitlines()[-1])
+    assert payload["pack_name"] == "sample-pack"
+    assert payload["version"] == "1.0.0"
+
+    mgr = MethodologyManager(modules_dirs=[project / "modules"])
+    assert "sample-pack" in mgr.list_available()
+
+    installed_mod = load_requirements_module(
+        Path(payload["catalog_module_path"]),
+        target_methodology=project / "methodology.yaml",
+    )
+    assert installed_mod.id == "sample-pack-mod"
+
+    loaded_skills = load_skill_catalog([project / "skills"], [payload["skill_id"]])
+    assert "sample-pack-skill" in loaded_skills
+
+    gov = load_org_governance(
+        Path(payload["governance_gate_path"]).read_text(encoding="utf-8")
+    )
+    assert gov.version == "1.0"

@@ -28,6 +28,7 @@ from src.journal import reset_journal_cache
 from src.journal.reader import JournalReader
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-175")
@@ -50,9 +51,7 @@ def project(tmp_path: Path):
     reset_journal_cache()
     engines.clear()
     managers.clear()
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "local.yaml").write_text(
         "llm:\n  provider: fake\n  model: echo\n"
         "queue_url: file://tasks\n"

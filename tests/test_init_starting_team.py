@@ -153,8 +153,12 @@ class TestAMethodologyThatStaffsItself:
     def test_nothing_is_composed_without_a_coverage_gap(
         self, runner: CliRunner, tmp_path: Path
     ):
+        from src.config.methodology import MethodologyManager
+
+        if MethodologyManager().find("waterfall") is None:
+            pytest.skip("waterfall methodology pack is not installed")
         proj = tmp_path / "proj"
-        _init(runner, proj)
+        _init(runner, proj, "--methodology", "waterfall")
 
         # Every skill waterfall requires is held by a role it declares.
         assert not composed_roles_path(proj).exists()
@@ -183,7 +187,7 @@ class TestTheModulesAspectIsAnInput:
         self, runner: CliRunner, tmp_path: Path
     ):
         proj = tmp_path / "proj"
-        _init(runner, proj)
+        _init(runner, proj, "--methodology", "lean")
         assert not composed_roles_path(proj).exists()
 
         modules = proj / "aspects" / "modules"

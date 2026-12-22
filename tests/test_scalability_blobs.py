@@ -25,15 +25,14 @@ from src.config._data_path import data_path
 from src.journal import reset_journal_cache
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 _N_WRITES = 1000
 
 
 def _make_project(project_dir: Path) -> Path:
     project_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), project_dir / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, project_dir / "methodology.yaml")
     (project_dir / "source").mkdir(exist_ok=True)
     return project_dir
 

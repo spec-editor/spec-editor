@@ -101,6 +101,7 @@ class NoopLicenseProvider(LicenseProvider):
 # ── Factory ─────────────────────────────────────────────────────────
 
 
+@implements("COM-3199")
 def create_license_provider(
     project_path: str | Path,
     settings: Any | None = None,
@@ -192,7 +193,7 @@ def _positive_number(value: Any) -> float:
     return float(value) if value > 0 else 0.0
 
 
-@implements("COM-1254")
+@implements("COM-1254", "COM-3199")
 def check_confirmed_bonus_months(
     license_cfg: dict[str, Any] | None,
     *,
@@ -244,7 +245,7 @@ def check_confirmed_bonus_months(
 
     return LicenseStatus(
         valid=True,
-        tier=ProductTier.PAID,
+        tier=ProductTier.ENTERPRISE,
         product_name="Spec Editor Bonus Programme",
         message=(
             f"Vendor-confirmed bonus period active "

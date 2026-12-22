@@ -29,6 +29,7 @@ from src.journal.reader import JournalReader
 from src.mcp.server import restore_projections_on_start
 from src.storage.content_store import ContentStore
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.installation_isolation import allocate_worker_port, start_mcp_http
 
 implements_module("COM-990")
@@ -137,7 +138,7 @@ def test_restore_projections_on_start_startup_budget_1gb(tmp_path, loopback_list
     project = tmp_path / "proj"
     (project / "aspects").mkdir(parents=True)
     shutil.copy(
-        REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     conn = store.connect(project)
@@ -512,7 +513,7 @@ def test_three_restarts_journal_fold_under_30s(tmp_path):
     project = tmp_path / "proj"
     (project / "aspects").mkdir(parents=True)
     shutil.copy(
-        REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     (project / "project.yaml").write_text("key: restore-restarts\n", encoding="utf-8")

@@ -9,6 +9,7 @@ import yaml
 
 from src.config.project_identity import load_project_identity, validate_project_key
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-1241", "COM-2817", "COM-385", "COM-609")
@@ -478,7 +479,7 @@ def test_init_preserves_existing(tmp_path, monkeypatch, code_path):
     )
     result = CliRunner().invoke(
         init,
-        ["-p", str(project), "--non-interactive", "-m", "waterfall", "--with-example"],
+        ["-p", str(project), "--non-interactive", "-m", "lean", "--with-example"],
     )
     assert result.exit_code == 0, result.output
     assert f"Name clash: {skills}" in result.output
@@ -539,7 +540,7 @@ def test_init_preserves_existing_skills_clashes(tmp_path, monkeypatch, skills_ki
         else (skills / "SKILL.md").read_bytes()
     )
     result = CliRunner().invoke(
-        init, ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+        init, ["-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
     assert f"Name clash: {skills}" in result.output
@@ -571,7 +572,7 @@ def test_init_preserves_existing_settings_and_model(tmp_path, monkeypatch, inter
     for record in registry["models"]:
         record["allowed_roles"] = ["reengineer"]
     files = {
-        "methodology.yaml": (_BUILTIN_METHODOLOGIES / "waterfall.yaml").read_bytes(),
+        "methodology.yaml": SAMPLE_METHODOLOGY_PATH.read_bytes(),
         "agents.yaml": (
             b"# Owner agents\nversion: 2\nagents:\n"
             b"  owner: {name: Owner, role: analyst, skills: [system_analyst]}\n"
@@ -603,7 +604,7 @@ def test_init_preserves_existing_settings_and_model(tmp_path, monkeypatch, inter
 
         monkeypatch.setattr("click.prompt", answer)
         monkeypatch.setattr("click.confirm", lambda *args, **kwargs: False)
-    args = ["-p", str(project), "-m", "waterfall", "--with-example"]
+    args = ["-p", str(project), "-m", "lean", "--with-example"]
     if not interactive:
         args.append("--non-interactive")
     result = CliRunner().invoke(
@@ -653,7 +654,7 @@ def _init_in(project, monkeypatch):
 
     monkeypatch.setattr("src.cli.commands_init._init_git_repo", lambda path: None)
     result = CliRunner().invoke(
-        init, ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+        init, ["-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
     return result
@@ -745,7 +746,7 @@ def test_init_preserves_existing_partial_identity(tmp_path):
     identity.write_bytes(b"# Owner identity, deliberately without an id\nkey: app\n")
     before = identity.read_bytes()
     result = CliRunner().invoke(
-        init, ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+        init, ["-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
     assert identity.read_bytes() == before
@@ -768,7 +769,7 @@ def test_init_preserves_existing_dry_run_and_empty_project(tmp_path, monkeypatch
     monkeypatch.setattr("src.cli.commands_init._init_git_repo", lambda path: None)
     result = runner.invoke(
         init,
-        ["-p", str(project), "--non-interactive", "-m", "waterfall", "--with-example"],
+        ["-p", str(project), "--non-interactive", "-m", "lean", "--with-example"],
     )
     assert result.exit_code == 0, result.output
     assert (project / "aspects").is_dir()
@@ -790,7 +791,7 @@ def test_init_fresh_project_quiet(tmp_path, monkeypatch):
     monkeypatch.setattr("src.cli.commands_init._init_git_repo", lambda path: None)
     project = tmp_path / "fresh"
     result = CliRunner().invoke(
-        init, ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+        init, ["-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
 
@@ -843,7 +844,7 @@ def test_init_ignore_covers_runtime_files(
         (project / "main.py").write_text("print()\n")
     monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
     runner = CliRunner()
-    args = ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+    args = ["-p", str(project), "--non-interactive", "-m", "lean"]
     result = runner.invoke(init, args)
     assert result.exit_code == 0, result.output
     required = {
@@ -995,7 +996,7 @@ def test_init_no_error_reporting(tmp_path, monkeypatch, interactive):
 
     monkeypatch.setattr("click.prompt", answer)
     monkeypatch.setattr("click.confirm", confirm)
-    args = ["-p", str(project), "-m", "waterfall"]
+    args = ["-p", str(project), "-m", "lean"]
     if not interactive:
         args.append("--non-interactive")
     result = CliRunner().invoke(init, args, input="\n" if interactive else "")
@@ -1063,7 +1064,7 @@ def test_headless_role_project_scope_without_path(tmp_path, monkeypatch):
 
     identity = load_project_identity(tmp_path)
     storage = shared_storage(tmp_path)
-    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     handlers = build_all_handlers(storage, method)
     monkeypatch.setattr(MCPHandler, "_get_state", lambda *a: {"handlers": handlers})
     server = MCPHandler(project_path=tmp_path, project_key=identity.key)
@@ -1172,14 +1173,17 @@ async def test_run_identity_model_account(tmp_path):
 )
 def test_methodology_api_endpoint_links(name):
     """"""
-    from src.config._data_path import data_path
     from src.config.methodology import (
+        MethodologyManager,
         get_aspect,
         get_relationship_type,
         load_methodology,
     )
 
-    methodology = load_methodology(data_path(f"methodologies/{name}"))
+    wf_path = MethodologyManager().find(name.removesuffix(".yaml"))
+    if wf_path is None:
+        pytest.skip(f"{name} methodology pack not installed")
+    methodology = load_methodology(wf_path)
     endpoint = get_aspect(methodology, "implementation")
     assert "api_endpoint" in {t.name for t in endpoint.element_types}
     assert "screen" in {
@@ -1366,7 +1370,12 @@ def test_init_adds_screen_field_types(tmp_path, monkeypatch):
 
     project = tmp_path / "app"
     project.mkdir()
-    text = (data_path("methodologies") / "waterfall.yaml").read_text(encoding="utf-8")
+    from src.config.methodology import MethodologyManager
+
+    wf_path = MethodologyManager().find("waterfall")
+    if wf_path is None:
+        pytest.skip("waterfall methodology pack not installed")
+    text = wf_path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
     root = yaml.compose(text)
     nodes = []
@@ -1399,7 +1408,7 @@ def test_init_adds_screen_field_types(tmp_path, monkeypatch):
     monkeypatch.setattr("src.cli.commands_init._init_git_repo", lambda path: None)
 
     offered = CliRunner().invoke(
-        cli, ["init", "-p", str(project), "--non-interactive", "-m", "waterfall"]
+        cli, ["init", "-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert offered.exit_code == 0, offered.output
     shown = " ".join(offered.output.split())
@@ -1408,7 +1417,7 @@ def test_init_adds_screen_field_types(tmp_path, monkeypatch):
     assert "Unchanged: everything methodology.yaml already declares" in shown
 
     accepted = CliRunner().invoke(
-        cli, ["init", "-p", str(project), "-m", "waterfall"], input="y\n"
+        cli, ["init", "-p", str(project), "-m", "lean"], input="y\n"
     )
     assert "methodology.yaml upgraded." in " ".join(accepted.output.split()), (
         accepted.output
@@ -1507,7 +1516,14 @@ def test_init_reconciles_role_routes(tmp_path, monkeypatch):
     from src.providers.role_llm import load_role_llm_config
 
     project = tmp_path / "app"
-    args = ["init", "--path", str(project), "--non-interactive"]
+    args = [
+        "init",
+        "--path",
+        str(project),
+        "--methodology",
+        "lean",
+        "--non-interactive",
+    ]
     first = CliRunner().invoke(cli, args)
     assert first.exit_code == 0, first.output
     routed = yaml.safe_load((project / "local.yaml").read_text())["roles"]
@@ -1516,7 +1532,7 @@ def test_init_reconciles_role_routes(tmp_path, monkeypatch):
         for name, route in routed.items()
         if route["llm"]["model"] == "subscription-fast"
     ][:4]
-    assert len(disallowed) == 4
+    assert len(disallowed) == 3
     registry = project / "config" / "llm.models.yaml"
     data = yaml.safe_load(registry.read_text())
     fast = next(r for r in data["models"] if r["id"] == "subscription-fast")
@@ -1806,7 +1822,7 @@ def test_init_ignore_covers_tasks_dir(tmp_path, monkeypatch):
     project = tmp_path / "fresh"
     monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
     result = CliRunner().invoke(
-        init, ["-p", str(project), "--non-interactive", "-m", "waterfall"]
+        init, ["-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
 
@@ -1853,7 +1869,7 @@ def test_init_creates_dot_spec_editor_dirs_only(tmp_path, monkeypatch):
     monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
 
     result = CliRunner().invoke(
-        cli, ["init", "-p", str(project), "--non-interactive", "-m", "waterfall"]
+        cli, ["init", "-p", str(project), "--non-interactive", "-m", "lean"]
     )
     assert result.exit_code == 0, result.output
 

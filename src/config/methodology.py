@@ -958,7 +958,11 @@ def _resolve_language_base_path(path: Path, layer_data: dict[str, Any]) -> Path:
     base_ref = layer_data.get("base")
     if isinstance(base_ref, str) and base_ref.strip():
         ref = base_ref.strip()
-        for root in (path.parent, data_path("methodologies")):
+        for root in (
+            path.parent,
+            data_path("methodologies"),
+            *_plugin_methodology_dirs(),
+        ):
             candidate = root / ref
             if candidate.is_file():
                 return candidate
@@ -972,7 +976,11 @@ def _resolve_language_base_path(path: Path, layer_data: dict[str, Any]) -> Path:
 
     base_stem, sep, lang = path.stem.rpartition("-")
     if sep and base_stem and lang in SUPPORTED_LANGUAGES and lang != "en":
-        for root in (path.parent, data_path("methodologies")):
+        for root in (
+            path.parent,
+            data_path("methodologies"),
+            *_plugin_methodology_dirs(),
+        ):
             candidate = root / f"{base_stem}.yaml"
             if candidate.is_file():
                 return candidate
@@ -1452,32 +1460,54 @@ def _read_template_text(path: Path) -> str:
     return text
 
 
+def _plugin_methodology_dirs() -> list[Path]:
+    """Discover optional methodology directories supplied by installed plugins."""
+    plugins_dir = Path(__file__).resolve().parents[2] / "plugins"
+    if not plugins_dir.is_dir():
+        return []
+    return sorted(
+        p / "methodologies"
+        for p in plugins_dir.iterdir()
+        if p.is_dir() and (p / "methodologies").is_dir()
+    )
+
+
 def _template_for(
     project_raw: dict[str, Any], templates_dir: Path, language: str | None
 ) -> Path:
     """The product template of the project's methodology name and language."""
+    from src.config._data_path import data_path
+
     name = str(project_raw.get("name", ""))
+    search_dirs = [templates_dir]
+    try:
+        if templates_dir.resolve() == data_path("methodologies").resolve():
+            search_dirs.extend(_plugin_methodology_dirs())
+    except OSError:
+        pass
     if language:
-        candidate = templates_dir / f"{name}-{language}.yaml"
-        if not candidate.is_file() and language == "en":
-            candidate = templates_dir / f"{name}.yaml"
-        if not candidate.is_file():
-            raise FileNotFoundError(
-                f"No template of methodology '{name}' for language '{language}'"
-            )
-        return candidate
+        for base in search_dirs:
+            candidate = base / f"{name}-{language}.yaml"
+            if not candidate.is_file() and language == "en":
+                candidate = base / f"{name}.yaml"
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(
+            f"No template of methodology '{name}' for language '{language}'"
+        )
     # No language given: take the template whose aspect titles match the copy best.
     titles = {str(a.get("title")) for a in project_raw.get("aspects", [])}
     best: tuple[int, Path] | None = None
-    for candidate in sorted(templates_dir.glob(f"{name}*.yaml")):
-        if candidate.stem != name and not candidate.stem.startswith(f"{name}-"):
-            continue
-        raw = _read_raw_methodology(candidate)
-        if raw.get("name") != name:
-            continue
-        score = len(titles & {str(a.get("title")) for a in raw.get("aspects", [])})
-        if best is None or score > best[0]:
-            best = (score, candidate)
+    for base in search_dirs:
+        for candidate in sorted(base.glob(f"{name}*.yaml")):
+            if candidate.stem != name and not candidate.stem.startswith(f"{name}-"):
+                continue
+            raw = _read_raw_methodology(candidate)
+            if raw.get("name") != name:
+                continue
+            score = len(titles & {str(a.get("title")) for a in raw.get("aspects", [])})
+            if best is None or score > best[0]:
+                best = (score, candidate)
     if best is None:
         raise FileNotFoundError(
             f"No product template of methodology '{name}' in {templates_dir}"
@@ -1951,6 +1981,8 @@ def _kernel_host_attrs(kernel: Methodology) -> set[str]:
     "COM-3039",
     "COM-3046",
     "COM-3046.declare_source_kind",
+    "COM-3202",
+    "COM-3202.ship_oss_lean_methodology",
     note="a name the placement reads must be declared with a stated absent-case meaning",
 )
 def check_kernel(methodology: Methodology) -> list[str]:
@@ -2809,6 +2841,22 @@ class MethodologyManager:
                     continue
                 discovered[path.stem] = path
 
+        try:
+            from src.config._data_path import data_path
+
+            is_default_dir = (
+                self._methodologies_dir.resolve()
+                == data_path("methodologies").resolve()
+            )
+        except OSError:
+            is_default_dir = False
+        if is_default_dir:
+            for plugin_dir in _plugin_methodology_dirs():
+                for path in sorted(plugin_dir.glob("*.yaml")):
+                    if path.stem.startswith("_"):
+                        continue
+                    discovered.setdefault(path.stem, path)
+
         for root in self._module_roots():
             for entry in sorted(root.iterdir()):
                 if entry.name.startswith("_"):
@@ -2875,9 +2923,50 @@ class MethodologyManager:
             )
         return load_methodology(path)
 
+    @implements("COM-3203")
     def get_default(self) -> Methodology:
-        """Load the default methodology (waterfall)."""
-        return self.load("waterfall")
+        """Load the lean OSS default methodology."""
+        return self.load(OSS_DEFAULT_METHODOLOGY)
+
+
+OSS_DEFAULT_METHODOLOGY = "lean"
+COMMERCIAL_SPEC_PACK_METHODOLOGIES: tuple[str, ...] = (
+    "waterfall",
+    "archimate",
+    "1c",
+    "trlc",
+)
+
+
+@implements("COM-3203")
+def resolve_oss_methodology_bundle(
+    methodologies_dir: Path | None = None,
+    modules_dirs: Iterable[Path] | None = None,
+) -> dict[str, Any]:
+    """Resolve the OSS methodology bundle and commercial Spec-Pack paths.
+
+    Returns the kernel path, the lean OSS default methodology name and path,
+    and any heavyweight methodologies (waterfall, archimate, 1c, trlc)
+    discovered as Spec-Packs under ``modules_dirs``.
+    """
+    mgr = MethodologyManager(
+        methodologies_dir=methodologies_dir,
+        modules_dirs=modules_dirs,
+    )
+    kernel_path = mgr.methodologies_dir / "_kernel.yaml"
+    default_path = mgr.find(OSS_DEFAULT_METHODOLOGY)
+    discovered = mgr._discover_files()
+    spec_packs: dict[str, Path] = {}
+    for name, path in discovered.items():
+        if name in COMMERCIAL_SPEC_PACK_METHODOLOGIES and mgr.is_module_path(path):
+            spec_packs[name] = path
+    return {
+        "kernel": kernel_path if kernel_path.is_file() else None,
+        "default_methodology": OSS_DEFAULT_METHODOLOGY,
+        "default_path": default_path,
+        "spec_packs": spec_packs,
+        "heavyweight_methodologies": COMMERCIAL_SPEC_PACK_METHODOLOGIES,
+    }
 
 
 # Reviewed storage-read seams; policy remains in the functions above.

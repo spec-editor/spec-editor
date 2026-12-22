@@ -1,17 +1,17 @@
 """run_metrics projection — the class × arm cost table, live-readable (COM-217).
 
-:mod:`data.run_metrics` and :func:`~src.journal.projections.task_records.run_metrics_table`
-already compute this table from the stored :class:`~data.task_record.TaskRecord`
+:mod:`src.task_data.run_metrics` and :func:`~src.journal.projections.task_records.run_metrics_table`
+already compute this table from the stored :class:`~src.task_data.task_record.TaskRecord`
 history; what was missing was a way to read it the same live way
 ``task_records`` and ``task_attribution`` are read — through
 ``projection_get`` (:mod:`src.mcp.journal_tools`) — without a caller having
-to import the cost-layer modules and assemble a :class:`~data.task_record.TaskRecordStore`
+to import the cost-layer modules and assemble a :class:`~src.task_data.task_record.TaskRecordStore`
 itself. This projection folds the journal into the same per-attempt records
 :class:`~src.journal.projections.task_records.TaskRecordsProjection` does
-(:func:`~data.task_collector.record_from_event`, merged by
-:func:`~data.task_record.merge_records`) and republishes
-:func:`~data.run_metrics.run_metrics`'s dump of them under the key
-``run_metrics``, including :attr:`~data.run_metrics.RunMetricsTable.attribution_categories`
+(:func:`~src.task_data.task_collector.record_from_event`, merged by
+:func:`~src.task_data.task_record.merge_records`) and republishes
+:func:`~src.task_data.run_metrics.run_metrics`'s dump of them under the key
+``run_metrics``, including :attr:`~src.task_data.run_metrics.RunMetricsTable.attribution_categories`
 (COM-217) — the category a completed attempt's ``task/attributed`` event
 folded onto it, aggregated per category.
 
@@ -30,10 +30,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from data.run_metrics import run_metrics
-from data.task_collector import record_from_event
-from data.task_record import TaskRecord, merge_records
 from src.journal.models import JournalEvent
+from src.task_data.run_metrics import run_metrics
+from src.task_data.task_collector import record_from_event
+from src.task_data.task_record import TaskRecord, merge_records
 from src.tracing import implements, implements_module
 
 implements_module("COM-217")

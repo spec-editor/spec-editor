@@ -22,7 +22,9 @@ from src.tracing import implements_module, verifies
 
 implements_module("COM-3066", "COM-3067")
 
-METHODOLOGY = Path(__file__).resolve().parents[1] / "data" / "methodology.yaml"
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+
+METHODOLOGY = SAMPLE_METHODOLOGY_PATH
 
 _EXACT_BLOCK = """\
 def compute_shipping_fee(weight_kg: float, zone: str) -> float:

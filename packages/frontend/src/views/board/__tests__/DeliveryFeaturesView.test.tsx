@@ -1,12 +1,23 @@
 // @vitest-environment jsdom
 /**
- * DOM tests for DeliveryFeatures: single stacked progress bar (CON-171) and
- * collapsible on-screen Release grouping.
+ * DOM tests for DeliveryFeatures: single stacked progress bar (CON-171),
+ * collapsible on-screen Release grouping, freshness indicator, Recently changed
+ * spotlight toggle, and 80×6px segmented stage-time mini-bar (CON-225).
+ *
+ * @implements CON-225
+ * @implements CON-225.render_features_freshness_and_minibar
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeliveryFeatures } from "../DeliveryFeatures";
+import {
+  buildFeatureRows,
+  classifyFreshnessTier,
+  computeLogSlaFillPct,
+  formatCompactAge,
+  isSpotlightDimmed,
+} from "../featureRows";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -208,5 +219,189 @@ describe("DeliveryFeatures UI", () => {
     const backlogItems = Array.from(container.querySelectorAll('[data-testid="features-backlog-item"]')).map((el) => el.textContent);
     expect(backlogItems).toHaveLength(1);
     expect(backlogItems[0]).toContain("SRC-5");
+  });
+
+  // @implements CON-225
+  // @implements CON-225.render_features_freshness_and_minibar
+  it("features freshness spotlight and segmented stage-time mini-bar", async () => {
+    // 1. Unit tests for buildFeatureRows freshness metadata, SLA fill, and segmented stage durations.
+    expect(classifyFreshnessTier(300)).toBe("fresh");
+    expect(classifyFreshnessTier(1800)).toBe("neutral");
+    expect(classifyFreshnessTier(14400)).toBe("warm");
+    expect(classifyFreshnessTier(50000)).toBe("stale");
+    expect(classifyFreshnessTier(null)).toBeNull();
+    expect(formatCompactAge(45)).toBe("45s");
+    expect(formatCompactAge(300)).toBe("5m");
+    expect(formatCompactAge(14400)).toBe("4h");
+
+    // Logarithmic SLA fill scales monotonically against lane SLA (testing 1h > coding 4h > owner 24h).
+    expect(computeLogSlaFillPct(1800, "testing")).toBeGreaterThan(computeLogSlaFillPct(1800, "coding"));
+    expect(computeLogSlaFillPct(1800, "coding")).toBeGreaterThan(computeLogSlaFillPct(1800, "owner"));
+    expect(computeLogSlaFillPct(14400, "coding")).toBe(100);
+    expect(isSpotlightDimmed(300, "15m")).toBe(false);
+    expect(isSpotlightDimmed(1800, "15m")).toBe(true);
+    expect(isSpotlightDimmed(1800, "1h")).toBe(false);
+
+    const payloadLanes = [
+      {
+        lane: "coding",
+        rows: [
+          {
+            element: "COM-FRESH",
+            source: "SRC-FRESH",
+            source_kind: "feature",
+            owner_approved: true,
+            plan: "PLAN-FRESH",
+            where_now: { state: "running" },
+            last_plan_event: null,
+            title: "Fresh mover feature",
+            next_step: "finish_task",
+            question_id: null,
+            status: "reviewed",
+            flow_budget: {
+              stage: "coding",
+              time_in_stage_s: 300,
+              prev_stage: "Analysis",
+              stage_durations_s: { analysis: 600, coding: 1200, testing: 600, devops: 0 },
+            },
+          },
+          {
+            element: "COM-WARM",
+            source: "SRC-WARM",
+            source_kind: "feature",
+            owner_approved: true,
+            plan: "PLAN-WARM",
+            where_now: { state: "waiting" },
+            last_plan_event: null,
+            title: "Warm active-only feature",
+            next_step: "claim_task",
+            question_id: null,
+            status: "reviewed",
+            flow_budget: {
+              stage: "coding",
+              time_in_stage_s: 14400,
+              prev_stage: "Planned",
+            },
+          },
+        ],
+      },
+      {
+        lane: "testing",
+        rows: [
+          {
+            element: "COM-STALE",
+            source: "SRC-STALE",
+            source_kind: "feature",
+            owner_approved: true,
+            plan: "PLAN-STALE",
+            where_now: { state: "waiting" },
+            last_plan_event: null,
+            title: "Stale verification feature",
+            next_step: "verify",
+            question_id: null,
+            status: "reviewed",
+            flow_budget: {
+              stage: "testing",
+              time_in_stage_s: 90000,
+            },
+          },
+        ],
+      },
+    ];
+
+    const computedRows = buildFeatureRows(payloadLanes);
+    const freshMeta = computedRows.find((r) => r.id === "SRC-FRESH")!;
+    expect(freshMeta.freshnessTier).toBe("fresh");
+    expect(freshMeta.timeInStageS).toBe(300);
+    expect(freshMeta.freshnessAge).toBe("5m");
+    expect(freshMeta.previousStage).toBe("Analysis");
+    expect(freshMeta.hasStageDurations).toBe(true);
+    expect(freshMeta.stageDurations).toEqual({ analysis: 600, coding: 1200, testing: 600, devops: 0 });
+    expect(freshMeta.activeMiniBarStage).toBe("coding");
+
+    const warmMeta = computedRows.find((r) => r.id === "SRC-WARM")!;
+    expect(warmMeta.freshnessTier).toBe("warm");
+    expect(warmMeta.hasStageDurations).toBe(false);
+    expect(warmMeta.stageDurations).toEqual({ analysis: 0, coding: 14400, testing: 0, devops: 0 });
+    expect(warmMeta.activeMiniBarStage).toBe("coding");
+
+    const staleMeta = computedRows.find((r) => r.id === "SRC-STALE")!;
+    expect(staleMeta.freshnessTier).toBe("stale");
+    expect(staleMeta.freshnessAge).toBe("1d");
+    expect(staleMeta.activeMiniBarStage).toBe("testing");
+
+    // 2. DOM tests for DeliveryFeatures freshness accent + dot, spotlight toggle, and 80×6px mini-bar.
+    callToolJson.mockResolvedValue({ lanes: payloadLanes });
+    await renderFeatures();
+
+    // Spotlight toggle options: Off | 15m | 1h | 24h (Off active by default).
+    const toggle = container.querySelector('[data-testid="features-spotlight-toggle"]')!;
+    expect(toggle).not.toBeNull();
+    const toggleButtons = Array.from(toggle.querySelectorAll("button"));
+    expect(toggleButtons.map((b) => b.textContent)).toEqual(["Off", "15m", "1h", "24h"]);
+    expect(toggle.querySelector('[data-testid="features-spotlight-off"]')?.getAttribute("aria-pressed")).toBe("true");
+
+    const freshRow = container.querySelector<HTMLTableRowElement>('[data-feature="SRC-FRESH"]')!;
+    const warmRow = container.querySelector<HTMLTableRowElement>('[data-feature="SRC-WARM"]')!;
+    const staleRow = container.querySelector<HTMLTableRowElement>('[data-feature="SRC-STALE"]')!;
+
+    // Freshness left-border accents and <15m breathing dot.
+    expect(freshRow.getAttribute("data-freshness")).toBe("fresh");
+    expect((freshRow.querySelector('[data-testid="features-rank"]') as HTMLElement).style.borderLeft).toContain("3px solid");
+    expect(freshRow.querySelector('[data-testid="features-freshness-dot"]')?.textContent).toBe("• 5m");
+
+    expect(warmRow.getAttribute("data-freshness")).toBe("warm");
+    expect(warmRow.querySelector('[data-testid="features-freshness-dot"]')).toBeNull();
+
+    expect(staleRow.getAttribute("data-freshness")).toBe("stale");
+    expect(staleRow.querySelector('[data-testid="features-freshness-dot"]')).toBeNull();
+
+    // 80×6px segmented stage-time mini-bar (E18): proportional segments when stage durations exist,
+    // graceful active-stage fallback when only time_in_stage_s exists, pulsing tip on active stage.
+    const freshMiniBar = freshRow.querySelector<HTMLElement>('[data-testid="features-stage-minibar"]')!;
+    expect(freshMiniBar).not.toBeNull();
+    expect(freshMiniBar.style.width).toBe("80px");
+    expect(freshMiniBar.style.height).toBe("6px");
+    expect(freshMiniBar.getAttribute("data-fallback")).toBeNull();
+    expect((freshMiniBar.querySelector('[data-testid="features-stage-segment-analysis"]') as HTMLElement).style.width).toBe("25%");
+    expect((freshMiniBar.querySelector('[data-testid="features-stage-segment-coding"]') as HTMLElement).style.width).toBe("50%");
+    expect((freshMiniBar.querySelector('[data-testid="features-stage-segment-testing"]') as HTMLElement).style.width).toBe("25%");
+    expect(freshMiniBar.querySelector('[data-testid="features-stage-segment-devops"]')).toBeNull();
+    expect(freshMiniBar.querySelector('[data-testid="features-stage-minibar-tip"]')?.getAttribute("data-stage")).toBe("coding");
+
+    const warmMiniBar = warmRow.querySelector<HTMLElement>('[data-testid="features-stage-minibar"]')!;
+    expect(warmMiniBar.style.width).toBe("80px");
+    expect(warmMiniBar.style.height).toBe("6px");
+    expect(warmMiniBar.getAttribute("data-fallback")).toBe("true");
+    expect(warmMiniBar.querySelector('[data-testid="features-stage-segment-coding"]')).not.toBeNull();
+    expect(warmMiniBar.querySelector('[data-testid="features-stage-minibar-tip"]')?.getAttribute("data-stage")).toBe("coding");
+
+    // Spotlight 15m: freshRow (5m) stays full contrast with mover pill; warmRow (4h) and staleRow (25h) dim to 0.35.
+    await act(async () => {
+      (toggle.querySelector('[data-testid="features-spotlight-15m"]') as HTMLButtonElement).click();
+    });
+    expect(freshRow.style.opacity).toBe("");
+    expect(freshRow.querySelector('[data-testid="features-mover-pill"]')?.textContent).toBe("from Analysis · 5m");
+    expect(warmRow.style.opacity).toBe("0.35");
+    expect(warmRow.querySelector('[data-testid="features-mover-pill"]')).toBeNull();
+    expect(staleRow.style.opacity).toBe("0.35");
+
+    // Spotlight 24h: freshRow (5m) and warmRow (4h) stay full contrast with mover pills; staleRow (25h) dims to 0.35.
+    await act(async () => {
+      (toggle.querySelector('[data-testid="features-spotlight-24h"]') as HTMLButtonElement).click();
+    });
+    expect(freshRow.style.opacity).toBe("");
+    expect(warmRow.style.opacity).toBe("");
+    expect(warmRow.querySelector('[data-testid="features-mover-pill"]')?.textContent).toBe("from Planned · 4h");
+    expect(staleRow.style.opacity).toBe("0.35");
+
+    // Spotlight Off: restores all rows to full contrast and hides mover pills.
+    await act(async () => {
+      (toggle.querySelector('[data-testid="features-spotlight-off"]') as HTMLButtonElement).click();
+    });
+    expect(freshRow.style.opacity).toBe("");
+    expect(warmRow.style.opacity).toBe("");
+    expect(staleRow.style.opacity).toBe("");
+    expect(freshRow.querySelector('[data-testid="features-mover-pill"]')).toBeNull();
   });
 });

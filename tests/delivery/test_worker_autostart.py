@@ -23,6 +23,7 @@ from src.journal import reset_journal_cache
 from src.journal.reader import JournalReader
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-411")
@@ -42,9 +43,7 @@ def _symbol(module: str, name: str) -> Any:
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     engines = _symbol("pipeline.engine", "_ENGINES")
     managers = _symbol("pipeline.workers", "_MANAGERS")
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "local.yaml").write_text(
         "llm:\n  provider: fake\n  model: echo\n"
         "queue_url: file://tasks\n"

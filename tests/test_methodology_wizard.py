@@ -99,7 +99,7 @@ def test_propose_start_methodology_mcp_handler_dispatch(tmp_path: Path):
     """MCPHandler exposes propose_start_methodology in tools/list and serves read-only tools/call."""
     project = tmp_path / "proj"
     project.mkdir()
-    default_method = MethodologyManager().find("waterfall")
+    default_method = MethodologyManager().find("lean")
     assert default_method is not None
     shutil.copy(default_method, project / "methodology.yaml")
 

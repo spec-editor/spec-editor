@@ -946,7 +946,7 @@ def test_stdio_stdout_and_no_leftover(env, tmp_path):
     register_project(reg, "pure", env)
     root = Path(__file__).resolve().parents[2]
     (env / "methodology.yaml").write_bytes(
-        (root / "data/methodology.yaml").read_bytes()
+        (root / "data/methodologies/lean.yaml").read_bytes()
     )
     child_env = {**os.environ, "PYTHONPATH": str(root)}
     for name in ("SPEC_EDITOR_QUIET", "SPEC_EDITOR_PROJECT"):

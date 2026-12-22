@@ -29,7 +29,7 @@ _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
 #: The catalog name ``select_methodology`` falls back to for an empty/blank
 #: domain description — matches ``MethodologyManager.get_default()``.
-DEFAULT_NAME = "waterfall"
+DEFAULT_NAME = "lean"
 
 
 #: Canonical industry domains supported by modular industry methodologies.

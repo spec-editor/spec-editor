@@ -17,6 +17,8 @@ const { mockCallToolJson, mockMcpClient } = vi.hoisted(() => {
   return { mockCallToolJson, mockMcpClient: { callToolJson: mockCallToolJson } };
 });
 vi.mock("@/mcp/McpContext", () => ({ useMcp: () => mockMcpClient }));
+vi.mock("@/views/interaction/InteractionView", () => ({ InteractionView: () => null, RunInteractionView: () => null }));
+vi.mock("@/views/RunImageView", () => ({ RunImageView: () => null }));
 
 import { writeOwnerAttrs } from "../ownerRank";
 import { uiText } from "@/config/uiPresentation";

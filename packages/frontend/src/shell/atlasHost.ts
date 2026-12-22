@@ -519,8 +519,40 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
       if (typeof EventSource === "undefined") return () => {};
       const es = new EventSource(route("/api/model/events"));
       let last = "";
-      let chain: Promise<void> = Promise.resolve();
-      // One patch or reload event per revision: refetch the snapshot, in revision order, dropping repeats.
+      let lastFetchAt = 0;
+      let inFlight = false;
+      let pendingRev: string | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const COOLDOWN_MS = 1000;
+      const runFetch = () => {
+        timer = undefined;
+        if (inFlight || pendingRev === null) return;
+        const rev = pendingRev;
+        pendingRev = null;
+        if (rev && rev === last) return;
+        inFlight = true;
+        lastFetchAt = Date.now();
+        void loadSnapshot()
+          .then((snap) => {
+            last = snap.snapshot.revision;
+            listener(snap);
+          })
+          .catch(() => {})
+          .finally(() => {
+            inFlight = false;
+            if (pendingRev !== null) schedule();
+          });
+      };
+      const schedule = () => {
+        if (inFlight || timer !== undefined) return;
+        const elapsed = Date.now() - lastFetchAt;
+        if (elapsed >= COOLDOWN_MS) {
+          runFetch();
+        } else {
+          timer = setTimeout(runFetch, COOLDOWN_MS - elapsed);
+        }
+      };
+      // One patch or reload event per revision: coalesce rapid bursts while firing the first event after idle immediately.
       const onEvent = (e: Event) => {
         const event = JSON.parse((e as MessageEvent).data) as { revision?: string; ops?: { id?: string }[]; reason?: string };
         const rev = String(event.revision ?? "");
@@ -528,18 +560,16 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
         // changes, and a reload for another kind of element or relationship event adds none.
         if (event.ops) forgetHistory(mcp, event.ops.map((op) => String(op.id ?? "")));
         else if (event.reason === "element/changed" || !/^(element|relationship)\//.test(event.reason ?? "")) forgetHistory(mcp);
-        chain = chain
-          .then(async () => {
-            if (rev && rev === last) return;
-            const snap = await loadSnapshot();
-            last = snap.snapshot.revision;
-            listener(snap);
-          })
-          .catch(() => {});
+        if (rev && rev === last) return;
+        pendingRev = rev;
+        schedule();
       };
       es.addEventListener("patch", onEvent);
       es.addEventListener("reload", onEvent);
-      return () => es.close();
+      return () => {
+        if (timer !== undefined) clearTimeout(timer);
+        es.close();
+      };
     },
     // Read pins in navigation mode too; every mutation enforces the Edit gate.
     editing,

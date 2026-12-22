@@ -936,8 +936,8 @@ def test_provider_agnostic_layers_never_hardcode_agy_or_gemini() -> None:
 
 @verifies("COM-196")
 def test_arm_model_canonical_registry_id() -> None:
-    from data.task_record import Arm
     from src.providers.factory import ProviderDecision
+    from src.task_data.task_record import Arm
 
     decision_with_account_model = ProviderDecision(
         role="tester",

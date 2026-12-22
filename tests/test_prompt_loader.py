@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from src.config.prompt_loader import PromptLoader
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 def _write_yaml(path: Path, data: dict) -> None:
@@ -232,9 +233,7 @@ class TestMCPPromptDefinitions:
         from src.mcp.server import MCPHandler
 
         # Initialized project with no elements — storage is empty.
-        shutil.copy(
-            data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-        )
+        shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
         handler = MCPHandler(project_path=tmp_path, writable=False)
         caps = handler.handle_request("initialize", {})["capabilities"]
         assert "prompts" in caps

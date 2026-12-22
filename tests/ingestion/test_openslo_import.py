@@ -7,8 +7,9 @@ import pytest
 from src.config._data_path import data_path
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-METHODOLOGY_PATH = data_path("methodologies/waterfall.yaml")
+METHODOLOGY_PATH = SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture(autouse=True)

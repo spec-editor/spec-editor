@@ -17,13 +17,12 @@ from src.config._data_path import data_path
 from src.mcp.server import MCPHandler
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir(exist_ok=True)
     return tmp_path
 

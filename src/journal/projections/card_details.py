@@ -26,7 +26,7 @@ class CardDetailsProjection:
 
     def fold(self, state: dict[str, Any], event: JournalEvent) -> dict[str, Any]:
         payload = event.payload
-        from data.task_collector import record_from_event
+        from src.task_data.task_collector import record_from_event
 
         record = record_from_event(event)
         if record is not None:

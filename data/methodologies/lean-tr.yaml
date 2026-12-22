@@ -1,0 +1,16 @@
+base: lean.yaml
+language: tr
+texts:
+  description: Değişmez çekirdeği ve minimal bir backlog boyutunu içeren varsayılan
+    yalın OSS metodolojisi.
+  aspects.backlog.title: Backlog
+  aspects.backlog.description: Yalın ürün backlog öğeleri (özellikler, görevler, hatalar).
+  aspects.sources.title: Kaynak Gereksinimler
+  aspects.sources.description: İzlenebilirlik çapası görevi gören harici kaynaklardan
+    çıkarılmış orijinal gereksinimler.
+  aspects.implementation.title: Uygulama (Kod)
+  aspects.implementation.description: 'Gereksinimlerden koda izlenebilirlik: kod yapıtları,
+    API uç noktaları, testler ve ana bilgisayarlar.'
+  aspects.metrics.title: İş Metrikleri ve Olaylar
+  aspects.metrics.description: Göstergeler, olaylar, panolar, uyarılar ve temel performans
+    göstergeleri (KPI).

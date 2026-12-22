@@ -12,6 +12,14 @@ import { currentValue, kpisOfRole, kpiStatus, trendOf, variantChange, type KpiVa
 const STATUS_COLOR = { ok: "var(--log-info)", deviating: "var(--log-error)", "no-data": "var(--log-trace)" };
 const TREND_MARK = { up: "↑", down: "↓", flat: "→" };
 
+function formatKpiNum(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "-";
+  if (Number.isInteger(value)) return String(value);
+  const abs = Math.abs(value);
+  const digits = abs > 0 && abs < 0.1 ? 3 : 2;
+  return String(Number(value.toFixed(digits)));
+}
+
 const boxStyle = {
   fontSize: "0.65em",
   background: "var(--bg)",
@@ -45,9 +53,9 @@ export function RoleKpis({ role, values }: { role: string; values: KpiValues | n
             >
               {id}
             </a>{" "}
-            <span data-testid="role-kpi-value">{currentValue(rec)}</span>
+            <span data-testid="role-kpi-value">{formatKpiNum(currentValue(rec))}</span>
             {" / "}
-            <span data-testid="role-kpi-target">{rec.target}</span>
+            <span data-testid="role-kpi-target">{formatKpiNum(rec.target)}</span>
             {rec.unit ? ` ${rec.unit}` : ""}{" "}
             <span data-testid="role-kpi-trend" data-trend={trend ?? "none"}>
               {trend ? TREND_MARK[trend] : "·"}
@@ -55,7 +63,7 @@ export function RoleKpis({ role, values }: { role: string; values: KpiValues | n
             {change && (
               <span data-testid="role-kpi-variant" data-variant-id={change.id}>
                 {" "}
-                {change.id}: {change.before} → {change.after}
+                {change.id}: {formatKpiNum(change.before)} → {formatKpiNum(change.after)}
               </span>
             )}
           </span>

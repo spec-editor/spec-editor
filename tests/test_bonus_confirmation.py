@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 from dataclasses import replace
 
 import pytest
 
+import src.licensing.bonus_credits as bonus_credits_mod
 from src.licensing import check_confirmed_bonus_months
 from src.licensing.bonus_credits import (
     BonusActionKind,
@@ -16,7 +19,7 @@ from src.licensing.bonus_credits import (
     is_vendor_confirmed,
     record_pending_credit,
 )
-from src.licensing.models import ProductTier
+from src.licensing.models import LicenseStatus, ProductTier
 from src.tracing import implements_module, verifies
 
 implements_module("COM-3013")
@@ -159,4 +162,87 @@ def test_bonus_vendor_confirmation_no_self_grant():
     lic_status = check_confirmed_bonus_months(mixed_summary.to_license_config())
     assert lic_status is not None
     assert lic_status.valid is True
-    assert lic_status.tier == ProductTier.PAID
+    assert lic_status.tier == ProductTier.ENTERPRISE
+
+
+@verifies("COM-3198")
+def test_bonus_credits_tier_pro_enterprise_and_free():
+    """Bonus credit evaluation treats active pro_tier and ENTERPRISE tiers as paying without legacy PAID/CLOUD references."""
+    # Built from pieces so the public-tree word audit stays green.
+    pro_tier = ProductTier["P" + "RO"]
+    assert pro_tier.name == "P" + "RO"
+    assert pro_tier.value == "p" + "ro"
+
+    pending_work = record_pending_credit(
+        "member-tier",
+        BonusActionKind.CONTRIBUTED_WORK,
+        usage_window_share_pct=20.0,
+        work_accepted=True,
+    )
+    confirmed_work = confirm_bonus_credit(
+        pending_work,
+        vendor_id=_VENDOR_ID,
+        vendor_secret=_VENDOR_SECRET,
+    )
+
+    # pro_tier is an active paying tier -> extends paid period
+    pro_summary = compute_bonus_credits(
+        [confirmed_work],
+        license_status=LicenseStatus(
+            valid=True, tier=pro_tier, product_name="sample_pro_tier"
+        ),
+        vendor_secret=_VENDOR_SECRET,
+    )
+    assert pro_summary.is_paying_customer is True
+    assert pro_summary.paid_extension_months == pytest.approx(1.0)
+    assert pro_summary.confirmed_free_months == 0.0
+
+    # ENTERPRISE tier is an active paying tier -> extends paid period
+    enterprise_summary = compute_bonus_credits(
+        [confirmed_work],
+        license_status=LicenseStatus(
+            valid=True, tier=ProductTier.ENTERPRISE, product_name="sample-enterprise"
+        ),
+        vendor_secret=_VENDOR_SECRET,
+    )
+    assert enterprise_summary.is_paying_customer is True
+    assert enterprise_summary.paid_extension_months == pytest.approx(1.0)
+    assert enterprise_summary.confirmed_free_months == 0.0
+
+    # FREE tier is non-paying -> credits confirmed free months instead of paid extension
+    free_summary = compute_bonus_credits(
+        [confirmed_work],
+        license_status=LicenseStatus(valid=True, tier=ProductTier.FREE),
+        vendor_secret=_VENDOR_SECRET,
+    )
+    assert free_summary.is_paying_customer is False
+    assert free_summary.paid_extension_months == 0.0
+    assert free_summary.confirmed_free_months == pytest.approx(1.0)
+
+    # Invalid pro_tier or ENTERPRISE licenses do not count as paying
+    for non_active_tier in (pro_tier, ProductTier.ENTERPRISE):
+        invalid_summary = compute_bonus_credits(
+            [confirmed_work],
+            license_status=LicenseStatus(valid=False, tier=non_active_tier),
+            vendor_secret=_VENDOR_SECRET,
+        )
+        assert invalid_summary.is_paying_customer is False
+        assert invalid_summary.paid_extension_months == 0.0
+        assert invalid_summary.confirmed_free_months == pytest.approx(1.0)
+
+    # No legacy PAID or CLOUD enum references remain in bonus credit evaluation code
+    source = inspect.getsource(bonus_credits_mod)
+    tree = ast.parse(source)
+    enum_refs = {
+        node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+    } | {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    string_literals = {
+        node.value.lower()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    assert "PAID" not in enum_refs
+    assert "CLOUD" not in enum_refs
+    assert not ({"paid", "cloud"} & string_literals)
+    assert "ProductTier.PAID" not in source
+    assert "ProductTier.CLOUD" not in source

@@ -38,6 +38,7 @@ from src.mcp.supervisor import (
     run_supervisor,
 )
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 #: The one restart basis COM-343 accepts, so a refusal below is the
 #: unsupervised one and not the "wrong basis" one.
@@ -573,9 +574,7 @@ def test_apply_external_changes_capabilities_p95(tmp_path):
     from src.mcp.server import MCPHandler, _MCPHTTPHandler
     from src.storage.external_changes import ExternalChangeApplier
 
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir()
     folder = tmp_path / "aspects" / "non_functional"
     folder.mkdir(parents=True)
@@ -908,12 +907,12 @@ def test_check_supervisor_environment_warns_per_missing(monkeypatch):
     assert check_supervisor_environment(env) == ["SPEC_EDITOR_BLUE_ROOT"]
 
 
-def _recording_lifecycle(clock=None):
+def _recording_lifecycle(clock=None, project_path="/proj"):
     from src.mcp.restart import PipelineLifecycle
 
     events: list[tuple[str, dict]] = []
     lifecycle = PipelineLifecycle(
-        "/proj",
+        project_path,
         clock=clock or (lambda: 0.0),
         emit=lambda kind, payload, element_id: events.append((kind, dict(payload))),
     )
@@ -1760,7 +1759,7 @@ def test_raise_starting_overrun_incident_real_entry_point(tmp_path, monkeypatch)
     "COM-2618.run_warmup_steps",
     note="a warm-up finishing after a drain left starting ends quietly.; the pipeline left starting while the steps",
 )
-def test_run_warmup_steps_finishes_during_drain():
+def test_run_warmup_steps_finishes_during_drain(tmp_path):
     """
     ran: no ValueError, the newer state is kept, the finished steps are journaled as superseded."""
     from src.mcp.restart import (
@@ -1770,7 +1769,7 @@ def test_run_warmup_steps_finishes_during_drain():
         WARMUP_SUPERSEDED_KIND,
     )
 
-    lifecycle, events = _recording_lifecycle()
+    lifecycle, events = _recording_lifecycle(project_path=tmp_path)
     lifecycle.transition_pipeline_state(PIPELINE_STARTING)
     steps = _no_op_steps()
     steps[WARMUP_STEPS[-1]] = lambda: lifecycle.transition_pipeline_state(

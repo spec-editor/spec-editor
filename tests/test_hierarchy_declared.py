@@ -283,9 +283,10 @@ class TestWriteElementToolWithRealTemplate:
 
     @pytest.fixture
     def project(self, tmp_path: Path) -> Path:
-        template_text = (_METHODOLOGIES_DIR / "waterfall.yaml").read_text(
-            encoding="utf-8"
-        )
+        wf = _METHODOLOGIES_DIR / "waterfall.yaml"
+        if not wf.is_file():
+            pytest.skip("waterfall methodology pack is not installed")
+        template_text = wf.read_text(encoding="utf-8")
         (tmp_path / "methodology.yaml").write_text(template_text, encoding="utf-8")
         return tmp_path
 
@@ -365,6 +366,8 @@ class TestShippedTemplatesLoad:
         ids=lambda p: p.name,
     )
     def test_loads_and_implementation_types_are_roots(self, path: Path):
+        if not path.is_file():
+            pytest.skip("waterfall methodology pack is not installed")
         m = load_methodology(path)
         hierarchy = get_hierarchy(m, "implementation")
         assert all(parent is None for parent in hierarchy.values()), hierarchy
@@ -472,6 +475,8 @@ class TestGetLeafTypes:
         ids=lambda p: p.name,
     )
     def test_shipped_waterfall_leaves(self, path: Path):
+        if not path.is_file():
+            pytest.skip("waterfall methodology pack is not installed")
         m = load_methodology(path)
         assert get_leaf_types(m, "modules") == {"component"}
         assert get_leaf_types(m, "user_scenarios") == {"step"}

@@ -24,7 +24,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from data.question_ids import QuestionStore
+from src.agents.question_ids import QuestionStore
 from src.tracing import implements_module, verifies
 
 implements_module("REQ-031", "REQ-032", "REQ-033", "REQ-051", "REQ-052")

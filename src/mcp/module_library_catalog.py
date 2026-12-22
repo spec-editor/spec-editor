@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.agents.evidence.ignored_paths import is_ignored
+from src.agents.org_governance_dsl import (
+    OrgGovernanceConfig,
+    load_org_governance,
+    verify_guardrail_precedence,
+)
 from src.code_index import semantic_search
+from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.config.requirements_module import (
     RequirementsModule,
@@ -19,13 +25,19 @@ from src.config.requirements_module import (
     load_requirements_module,
     validate_requirements_module,
 )
+from src.config.spec_pack import (
+    PACK_MANIFEST_FILENAME,
+    SpecPackBundle,
+    validate_spec_pack,
+)
+from src.delegation.skill_md import Skill, load_skill_catalog
 from src.storage.filesystem import shared_storage
 from src.tracing import implements, implements_module
 
 if TYPE_CHECKING:
     from src.config.methodology import Methodology
 
-implements_module("WID-168")
+implements_module("WID-168", "COM-3217")
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
@@ -99,10 +111,89 @@ def _normalize_language(raw: str) -> str:
     return _LANGUAGE_ALIASES.get(cleaned, cleaned)
 
 
-@implements("WID-168", read_only=True)
+DEFAULT_SPEC_PACKS_DIR = data_path("spec_packs")
+INITIAL_SPEC_PACK_IDS: tuple[str, ...] = ()
+
+
+def _spec_pack_roots(packs_dir: str | Path | None = None) -> list[Path]:
+    if packs_dir is not None:
+        return [Path(packs_dir)]
+    roots = [DEFAULT_SPEC_PACKS_DIR]
+    repo_root = Path(__file__).resolve().parents[2]
+    plugins_dir = repo_root / "plugins"
+    if plugins_dir.is_dir():
+        for pdir in sorted(plugins_dir.iterdir()):
+            candidate = pdir / "spec_packs"
+            if candidate.is_dir():
+                roots.append(candidate)
+    return roots
+
+
+@implements("COM-3217", "MOD-005", read_only=True)
+def load_initial_spec_packs(
+    packs_dir: str | Path | None = None,
+) -> list[SpecPackBundle]:
+    """Load and validate installed Spec-Packs from ``pack.yaml`` manifests."""
+    loaded: list[SpecPackBundle] = []
+    seen_ids: set[str] = set()
+
+    for root in _spec_pack_roots(packs_dir):
+        if not root.is_dir():
+            continue
+        for pack_dir in sorted(root.iterdir()):
+            if not pack_dir.is_dir() or not (pack_dir / "pack.yaml").is_file():
+                continue
+            pack_id = pack_dir.name
+            if pack_id in seen_ids:
+                continue
+            seen_ids.add(pack_id)
+            bundle = validate_spec_pack(pack_dir)
+            if bundle.manifest.name != pack_id:
+                raise ValueError(
+                    f"Spec-Pack '{pack_id}' manifest name '{bundle.manifest.name}' does not match directory"
+                )
+
+            overlay_methodology = load_methodology(bundle.methodology_overlay_path)
+            mod_validation = validate_requirements_module(
+                bundle.catalog_module,
+                overlay_methodology,
+                package_dir=bundle.catalog_subgraph_path.parent,
+            )
+            if not mod_validation.valid:
+                raise ValueError(
+                    f"Spec-Pack '{pack_id}' catalog_subgraph is incompatible with its methodology_overlay: "
+                    + "; ".join(mod_validation.errors)
+                )
+
+            skills: dict[str, Skill] = load_skill_catalog(
+                [pack_dir / "skills"], [bundle.skill_id]
+            )
+            if bundle.skill_id not in skills:
+                raise ValueError(
+                    f"Spec-Pack '{pack_id}' is missing loadable SKILL.md for '{bundle.skill_id}'"
+                )
+
+            governance: OrgGovernanceConfig = load_org_governance(
+                bundle.governance_gate_path.read_text(encoding="utf-8")
+            )
+            verify_guardrail_precedence(governance)
+
+            loaded.append(
+                bundle.model_copy(
+                    update={
+                        "skill": skills[bundle.skill_id],
+                        "governance_config": governance,
+                    }
+                )
+            )
+
+    return loaded
+
+
+@implements("WID-168", "COM-3217", read_only=True)
 def default_requirements_modules() -> list[RequirementsModule]:
     """Return built-in reference entries for the requirements module library catalog."""
-    return [
+    base_modules = [
         RequirementsModule(
             id="owner-feedback-widget",
             name="Owner Feedback Drawer Widget",
@@ -321,6 +412,13 @@ def default_requirements_modules() -> list[RequirementsModule]:
             ],
         ),
     ]
+    seen_ids = {m.id for m in base_modules}
+    for pack in load_initial_spec_packs():
+        mod = pack.catalog_module
+        if mod.id not in seen_ids:
+            base_modules.append(mod)
+            seen_ids.add(mod.id)
+    return base_modules
 
 
 def _load_manifest_file(manifest_path: Path) -> RequirementsModule | None:
@@ -350,15 +448,16 @@ def _load_manifest_file(manifest_path: Path) -> RequirementsModule | None:
         return None
 
 
-@implements("WID-168", read_only=True)
+@implements("WID-168", "COM-3217", read_only=True)
 def discover_requirements_modules(directory: str | Path) -> list[RequirementsModule]:
-    """Discover valid ``RequirementsModule`` packages inside ``directory``."""
+    """Discover valid ``RequirementsModule`` and Spec-Pack packages inside ``directory``."""
     root = Path(directory)
     if not root.is_dir():
         return []
     resolved_root = root.resolve()
     candidates: list[Path] = []
     seen_files: set[Path] = set()
+    spec_pack_dirs: list[Path] = []
 
     def _add_candidate(path: Path) -> None:
         try:
@@ -371,22 +470,40 @@ def discover_requirements_modules(directory: str | Path) -> list[RequirementsMod
             seen_files.add(real)
             candidates.append(real)
 
-    for name in _MANIFEST_NAMES:
-        _add_candidate(resolved_root / name)
+    if (resolved_root / PACK_MANIFEST_FILENAME).is_file():
+        spec_pack_dirs.append(resolved_root)
+    else:
+        for name in _MANIFEST_NAMES:
+            _add_candidate(resolved_root / name)
 
-    for child in sorted(resolved_root.iterdir()):
-        if child.is_file() and child.suffix.lower() in {".yaml", ".yml", ".json"}:
-            _add_candidate(child)
-        elif child.is_dir() and not child.name.startswith("."):
-            for name in _MANIFEST_NAMES:
-                _add_candidate(child / name)
-            for sub in sorted(child.iterdir()):
-                if sub.is_dir() and not sub.name.startswith("."):
-                    for name in _MANIFEST_NAMES:
-                        _add_candidate(sub / name)
+        for child in sorted(resolved_root.iterdir()):
+            if child.is_file() and child.suffix.lower() in {".yaml", ".yml", ".json"}:
+                _add_candidate(child)
+            elif child.is_dir() and not child.name.startswith("."):
+                if (child / PACK_MANIFEST_FILENAME).is_file():
+                    spec_pack_dirs.append(child)
+                    continue
+                for name in _MANIFEST_NAMES:
+                    _add_candidate(child / name)
+                for sub in sorted(child.iterdir()):
+                    if sub.is_dir() and not sub.name.startswith("."):
+                        for name in _MANIFEST_NAMES:
+                            _add_candidate(sub / name)
 
     discovered: list[RequirementsModule] = []
     seen_keys: set[tuple[str, str]] = set()
+
+    for pack_dir in spec_pack_dirs:
+        try:
+            bundle = validate_spec_pack(pack_dir)
+        except Exception:
+            continue
+        pack_mod = bundle.catalog_module
+        key = (pack_mod.id, pack_mod.version)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            discovered.append(pack_mod)
+
     for manifest in candidates:
         mod = _load_manifest_file(manifest)
         if mod is None:
@@ -398,7 +515,7 @@ def discover_requirements_modules(directory: str | Path) -> list[RequirementsMod
     return discovered
 
 
-@implements("WID-168", read_only=True)
+@implements("WID-168", "COM-3217", read_only=True)
 def load_module_library_catalog(
     *,
     modules: Sequence[RequirementsModule | Mapping[str, Any]] | None = None,
@@ -841,7 +958,7 @@ def _lexical_similarity(module: RequirementsModule, query: str) -> float:
     return round(min(1.0, overlap * 0.85 + phrase_hit), 4)
 
 
-@implements("WID-168", read_only=True)
+@implements("WID-168", "COM-3217", read_only=True)
 def search_module_library(
     project_path: str | Path | None = None,
     query: str = "",

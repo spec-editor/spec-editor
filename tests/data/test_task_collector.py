@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from data.task_collector import (
+from src.journal.models import JournalEvent
+from src.task_data.task_collector import (
     COLLECTED_KINDS,
     TaskRecordCollector,
     collects,
     record_from_event,
     run_log_metrics,
 )
-from data.task_record import CodingMode, Outcome, SkillSource, content_hash
-from src.journal.models import JournalEvent
+from src.task_data.task_record import CodingMode, Outcome, SkillSource, content_hash
 from src.tracing import verifies
 
 

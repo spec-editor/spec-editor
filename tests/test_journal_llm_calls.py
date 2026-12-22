@@ -115,8 +115,8 @@ from src.tracing import verifies  # noqa: E402
 
 @verifies("COM-699")
 def test_attach_run_log_subscription_equivalent_cost_and_tokens(tmp_path: Path) -> None:
-    from data.task_collector import TaskRecordCollector, run_log_metrics
     from src.journal.models import JournalEvent
+    from src.task_data.task_collector import TaskRecordCollector, run_log_metrics
 
     # Subscription call 1 (gateway shape: cost_usd=None, equivalent_cost_usd set,
     # cache_read_tokens + cache_write_tokens + cache_tokens)

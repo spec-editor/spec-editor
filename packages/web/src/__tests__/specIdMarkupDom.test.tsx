@@ -37,7 +37,6 @@ const UI_PREFIX = new RegExp(model.prefix);
 /** Ids every rendered UI root must carry, found by a marker-independent selector. */
 const ROOTS: Array<{ id: string; selector: string }> = [
   { id: "SCR-006", selector: ".app-shell" },
-  { id: "WID-031", selector: "button[aria-pressed]" },
 ];
 
 function violations(container: HTMLElement): string[] {
@@ -83,13 +82,8 @@ describe("data-spec-id markup (REQ-006)", () => {
     expect(violations(container)).toEqual([]);
   });
 
-  it("fails when a marker is removed", () => {
-    container.querySelector("button[aria-pressed]")!.removeAttribute("data-spec-id");
-    expect(violations(container)).toContain('button[aria-pressed]: missing data-spec-id="WID-031"');
-  });
-
-  it("fails when the screen marker is removed (widget loses its container)", () => {
+  it("fails when the screen marker is removed", () => {
     container.querySelector(".app-shell")!.removeAttribute("data-spec-id");
-    expect(violations(container).length).toBeGreaterThan(0);
+    expect(violations(container)).toContain('.app-shell: missing data-spec-id="SCR-006"');
   });
 });

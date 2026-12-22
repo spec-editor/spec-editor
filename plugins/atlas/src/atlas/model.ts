@@ -37,8 +37,25 @@ export function buildAtlas(data: AtlasRequest): Atlas {
   const tasks=new Map([...processes.values()].flatMap(p=>p.tasks.map(t=>[t.id,{...t,processId:p.id}] as const)));
   for(const [id,task] of tasks){const element=elements.get(id);if(element)elements.set(id,{...element,parent:task.processId});}
   const children = new Map<string, string[]>();
-  for (const e of elements.values()) if (e.parent && e.kind !== 'property') {
-    const list = children.get(e.parent) ?? []; list.push(e.id); children.set(e.parent, list);
+  const byAspect = new Map<string, UmlElement[]>();
+  for (const e of elements.values()) {
+    if (e.kind !== 'property') {
+      let aspectList = byAspect.get(e.aspect);
+      if (!aspectList) { aspectList = []; byAspect.set(e.aspect, aspectList); }
+      aspectList.push(e);
+    }
+    if (e.parent && e.kind !== 'property') {
+      let list = children.get(e.parent);
+      if (!list) { list = []; children.set(e.parent, list); }
+      list.push(e.id);
+    }
+  }
+  const relNeighbors = new Map<string, string[]>();
+  for (const r of data.relationships ?? []) {
+    if (r.source === r.target) continue;
+    let list = relNeighbors.get(r.source);
+    if (!list) { list = []; relNeighbors.set(r.source, list); }
+    list.push(r.target);
   }
   const GROUP_THRESHOLD = 20;
   /**
@@ -64,9 +81,10 @@ export function buildAtlas(data: AtlasRequest): Atlas {
       let at = level;
       while (withFolder.length && withFolder.every(id => paths.get(id)!.length > at + 1 && paths.get(id)![at] === paths.get(withFolder[0])![at])) at++;
       const groups = new Map<string, string[]>();
-      for (const id of withFolder) { const key = paths.get(id)![at]; groups.set(key, [...(groups.get(key) ?? []), id]); }
+      for (const id of withFolder) { const key = paths.get(id)![at]; let list = groups.get(key); if (!list) { list = []; groups.set(key, list); } list.push(id); }
       if (groups.size < 2) return null;
-      const loose = members.filter(id => !withFolder.includes(id));
+      const withFolderSet = new Set(withFolder);
+      const loose = members.filter(id => !withFolderSet.has(id));
       const result = [...groups].map(([key, list]) => makePackage(`dir:${[...paths.get(list[0])!.slice(0, at + 1)].join('/')}`, key, list,
         (pkg, nested) => list.length > GROUP_THRESHOLD ? (byFolder(list, at + 1, pkg, nested) ?? addMembers(list, pkg, nested, aspect)) : addMembers(list, pkg, nested, aspect)));
       return [...result, ...(loose.length ? byCluster(loose, owner, d) : [])];
@@ -74,11 +92,15 @@ export function buildAtlas(data: AtlasRequest): Atlas {
     const byCluster = (members: string[], owner: string, d: number): string[] => {
       const set = new Set(members), root = new Map<string, string>(members.map(id => [id, id])), degree = new Map<string, number>(members.map(id => [id, 0]));
       const find = (id: string): string => { while (root.get(id) !== id) { root.set(id, root.get(root.get(id)!)!); id = root.get(id)!; } return id; };
-      for (const r of data.relationships ?? []) if (r.source !== r.target && set.has(r.source) && set.has(r.target)) {
-        root.set(find(r.source), find(r.target)); degree.set(r.source, degree.get(r.source)! + 1); degree.set(r.target, degree.get(r.target)! + 1);
+      for (const u of members) {
+        const targets = relNeighbors.get(u);
+        if (!targets) continue;
+        for (const v of targets) if (set.has(v)) {
+          root.set(find(u), find(v)); degree.set(u, degree.get(u)! + 1); degree.set(v, degree.get(v)! + 1);
+        }
       }
       const clusters = new Map<string, string[]>();
-      for (const id of members) { const key = find(id); clusters.set(key, [...(clusters.get(key) ?? []), id]); }
+      for (const id of members) { const key = find(id); let list = clusters.get(key); if (!list) { list = []; clusters.set(key, list); } list.push(id); }
       if (clusters.size === 1) return addMembers(members, owner, d, aspect);
       const out: string[] = [], singles: string[] = [];
       for (const list of clusters.values()) {
@@ -181,7 +203,7 @@ export function buildAtlas(data: AtlasRequest): Atlas {
     const tile: AtlasTile = { id, sourceId:null, aspect:a.id, name:a.title, kind:'package', parent:null, children:[], depth:0,count:a.elementCount,viewGroup:false,
       bounds:{x:0,y:0,width:420,height:300},unitWidth:340,unitHeight:243 };
     tiles[id] = tile;
-    const members = [...elements.values()].filter(e => e.aspect === a.id && e.kind !== 'property' && (a.id==='data_entities'&&erLayout||!e.parent || !elements.has(e.parent))).map(e => e.id);
+    const members = (byAspect.get(a.id) ?? []).filter(e => (a.id==='data_entities'&&erLayout||!e.parent || !elements.has(e.parent))).map(e => e.id);
     tile.children = !data.generic&&a.id==='implementation' ? implementationMembers(id,1) : addMembers(members, id, 1, a.id);
     return id;
   });
@@ -241,7 +263,14 @@ export function buildAtlas(data: AtlasRequest): Atlas {
     const x=Math.min(...rectangles.map(r=>r.x))-padding,y=Math.min(...rectangles.map(r=>r.y))-padding;
     erRegions.push({id,entityIds,bounds:{x,y,width:Math.max(...rectangles.map(r=>r.x+r.width))+padding-x,height:Math.max(...rectangles.map(r=>r.y+r.height))+padding-y}});
   }
-  const all=Object.values(tiles).map(t=>t.bounds);
-  const extents={x:Math.min(bounds.x,...all.map(b=>b.x)),y:Math.min(bounds.y,...all.map(b=>b.y)),width:0,height:0};extents.width=Math.max(bounds.width,...all.map(b=>b.x+b.width))-extents.x;extents.height=Math.max(bounds.height,...all.map(b=>b.y+b.height))-extents.y;
+  let minX = bounds.x, minY = bounds.y, maxX = bounds.x + bounds.width, maxY = bounds.y + bounds.height;
+  for (const t of Object.values(tiles)) {
+    const b = t.bounds;
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.width > maxX) maxX = b.x + b.width;
+    if (b.y + b.height > maxY) maxY = b.y + b.height;
+  }
+  const extents = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   return {sourceRevision:data.sourceRevision,baseBounds,tiles,roots,elementTiles,bounds:extents,bpmnRoutes,bpmnRouteFailures,erRoutes,erRouteFailures,erAssociationCounts,erRegions,erRouteQuality:routeQuality(erRoutes)};
 }

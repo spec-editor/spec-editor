@@ -89,6 +89,10 @@ class TestNonInteractiveDomainSelection:
     def test_domain_text_matching_waterfall_picks_it(
         self, runner: CliRunner, tmp_path: Path
     ):
+        from src.config.methodology import MethodologyManager
+
+        if MethodologyManager().find("waterfall") is None:
+            pytest.skip("waterfall methodology pack is not installed")
         proj = tmp_path / "proj"
         result = runner.invoke(
             cli,
@@ -124,7 +128,7 @@ class TestNonInteractiveDomainSelection:
         )
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
-        assert data["name"] == "waterfall"
+        assert data["name"] == "lean"
 
     def test_no_domain_no_methodology_is_unchanged_default(
         self, runner: CliRunner, tmp_path: Path
@@ -133,7 +137,7 @@ class TestNonInteractiveDomainSelection:
         result = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
-        assert data["name"] == "waterfall"
+        assert data["name"] == "lean"
 
     def test_explicit_methodology_flag_skips_domain_selection_entirely(
         self, runner: CliRunner, tmp_path: Path
@@ -148,20 +152,17 @@ class TestNonInteractiveDomainSelection:
                 str(proj),
                 "--non-interactive",
                 "--methodology",
-                "waterfall-ru",
+                "lean-ru",
                 "--domain",
                 "irrelevant",
             ],
         )
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
-        assert "waterfall-ru" not in str(proj)  # sanity: not checking the path
-        # waterfall-ru.yaml's own description is Russian.
-        assert (
-            "\u043a\u0430\u0441\u043a\u0430\u0434\u043d\u0430\u044f"
-            in data["description"]
-            or "waterfall" in data["name"]
-        )
+        assert "lean-ru" not in str(proj)  # sanity: not checking the path
+        assert "lean" in data["name"]
+        # lean-ru.yaml's own description/title is Russian (Cyrillic).
+        assert any("\u0400" <= ch <= "\u04ff" for ch in data["description"])
 
 
 # ======================================================================

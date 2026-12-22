@@ -487,9 +487,7 @@ def _write_pause(project_path, *, resume_at):
     """A ``coding`` pause on disk that holds the push of ``P-idle::T1``."""
     import json
 
-    from data.role_pause import PAUSE_STATE_FILE
-
-    path = project_path / PAUSE_STATE_FILE
+    path = project_path / ".spec-editor" / "provider_pauses.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
@@ -520,6 +518,12 @@ def _write_pause(project_path, *, resume_at):
 @verifies("COM-1469")
 def test_delivery_board_held_marker_in_the_role_lane(tmp_path, board_state):
     """A push a role pause holds sits in the role's lane, marked as held."""
+    from src.extensions.symbols import PluginUnavailableError, plugin_symbol
+
+    try:
+        plugin_symbol("pipeline_data.role_pause", "held_pushes")
+    except PluginUnavailableError:
+        pytest.skip("provider-pause held marker requires delivery plugin")
     resume_at = NOW + timedelta(hours=2)
     _write_pause(tmp_path, resume_at=resume_at)
 

@@ -402,6 +402,49 @@ environment (`SPEC_EDITOR__<KEY>`). `validate` reports misplaced keys
 (`check_misplaced_settings`); `spec-editor migrate settings` moves them and
 journals the move.
 
+## Directory Layout: Three Tiers
+
+Spec Editor separates the **single installed package**, **host-level user
+state**, and **each independent project workspace** so multiple projects can
+share one installation without mixing read-only defaults, user credentials, or
+ephemeral runtime data:
+
+```text
+A. Installed spec-editor package (single read-only instance)
+   <install_root>/
+   ├── src/                                  # Runtime, CLI, MCP server, engine
+   └── data/                                 # Shipped read-only catalog defaults
+       ├── roles/<role>/SOUL.md              # Default role identities (read-through fallback)
+       ├── skills/<skill>/SKILL.md           # Shipped skills
+       ├── methodologies/                    # _kernel.yaml, lean.yaml default
+       ├── profiles/                         # oss.yaml, full.yaml, and tier profile presets
+       └── spec_packs/                       # Bundled Spec-Pack catalog
+
+B. User-global home (single host, shared across projects)
+   ~/.spec-editor/
+   ├── user.yaml                             # Accounts by alias, licence key, UI preferences
+   ├── credentials/                          # Provider keys/tokens (never committed)
+   ├── spec_packs/                           # Installed Spec-Pack cache
+   └── adaptive/                             # Optional cross-project promoted skills (governed mode)
+
+C. Per-project workspace (<project_root>/, N independent projects)
+   ├── methodology.yaml                      # Git-tracked project methodology selection
+   ├── aspects/                              # Git-tracked specification elements
+   └── .spec-editor/                         # Gitignored per-project overrides & runtime state
+       ├── roles/<role>/SOUL.md              # Optional role identity override (falls back to A/data/roles/)
+       ├── skills/<skill>/SKILL.md           # Optional project-local skills
+       ├── logs/                             # project_logs_dir()
+       ├── cache/                            # project_cache_dir()
+       └── runtime/                          # project_runtime_dir()
+           ├── tracestorage/events.sqlite    # Unified journal & trace store
+           └── adaptive/                     # live_stats, adaptation_journal, reflection/observer state
+```
+
+> **Legacy compatibility:** `src.config.project_runtime_paths.project_runtime_dir()`
+> resolves to `<project>/.spec-editor/runtime/` for all new projects. Top-level
+> `<project>/runtime/` (and `<project>/logs/`) are used only as a fallback when
+> they already exist and `.spec-editor/runtime/` does not.
+
 ## Old trace map (TraceMapView)
 
 Under REQ-178 and REQ-180, Design × Graph offers Traces (`view=trace`) and

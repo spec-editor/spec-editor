@@ -1,0 +1,16 @@
+base: lean.yaml
+language: id
+texts:
+  description: Metodologi OSS lean bawaan yang berisi kernel invarian dan aspek backlog
+    minimal.
+  aspects.backlog.title: Backlog
+  aspects.backlog.description: Item backlog produk lean (fitur, tugas, bug).
+  aspects.sources.title: Kebutuhan Sumber
+  aspects.sources.description: Kebutuhan asli dari sumber eksternal yang menjadi jangkar
+    keterlacakan.
+  aspects.implementation.title: Implementasi (Kode)
+  aspects.implementation.description: 'Keterlacakan kebutuhan ke kode: artefak kode,
+    endpoint API, pengujian, dan host.'
+  aspects.metrics.title: Metrik Bisnis dan Peristiwa
+  aspects.metrics.description: Pengukur, peristiwa, dasbor, peringatan, dan indikator
+    kinerja utama (KPI).

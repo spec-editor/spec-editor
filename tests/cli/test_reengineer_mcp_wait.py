@@ -16,14 +16,13 @@ from click.testing import CliRunner
 
 from src.cli.commands import cli
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 pytestmark = pytest.mark.usefixtures("agent_runtime", "usable_model_pool")
 
 #: Seconds after ``worker_start`` returns at which the server starts listening.
 _LISTEN_DELAY_SECONDS = 10.0
-_METHODOLOGY = (
-    Path(__file__).resolve().parents[2] / "data" / "methodologies" / "waterfall.yaml"
-)
+_METHODOLOGY = SAMPLE_METHODOLOGY_PATH
 
 
 def _free_port() -> int:

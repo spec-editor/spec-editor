@@ -12,8 +12,8 @@ implements_module("COM-1544")
 
 def test_language_selection_files():
     m, p = select_language_files("de", Path("data"))
-    assert m.name == "waterfall-de.yaml" and p.name == "de.yaml"
-    assert select_language_files("en", Path("data"))[0].name == "waterfall.yaml"
+    assert m.name == "lean-de.yaml" and p.name == "de.yaml"
+    assert select_language_files("en", Path("data"))[0].name == "lean.yaml"
 
 
 def test_language_selection_refuses_unsupported():

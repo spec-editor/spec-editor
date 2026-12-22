@@ -18,10 +18,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from data.run_metrics import EstimateLevel
-from data.task_class import class_key
-from data.task_neighbours import NeighbourIndex
-from data.task_record import Outcome, TaskClass
 from src.journal.models import JournalEvent, is_known_kind
 from src.journal.projections import PROJECTIONS, get_projection, save_projection
 from src.journal.projections import cache as projection_cache
@@ -36,6 +32,10 @@ from src.journal.projections.task_records import (
 )
 from src.journal.reader import JournalReader
 from src.journal.writer import JournalWriter
+from src.task_data.run_metrics import EstimateLevel
+from src.task_data.task_class import class_key
+from src.task_data.task_neighbours import NeighbourIndex
+from src.task_data.task_record import Outcome, TaskClass
 from src.tracing import verifies
 
 ARM = {"provider": "claude-code", "model": "sonnet", "effort": "medium"}

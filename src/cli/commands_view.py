@@ -229,6 +229,8 @@ def demo(output: str | None, json_output: bool = False, dry_run: bool = False) -
     # Copy methodology.yaml for validate/export/run commands
     builtin_methods = resources.files("data") / "methodologies"
     method_file = builtin_methods / "waterfall.yaml"
+    if not method_file.is_file():
+        method_file = builtin_methods / "lean.yaml"
     if method_file.is_file():
         with resources.as_file(method_file) as method_path:
             shutil.copy(method_path, demo_dir / "methodology.yaml")

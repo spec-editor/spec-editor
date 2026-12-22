@@ -17,6 +17,7 @@ from src.storage.code_locations import (
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, Provenance
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1803")
 
@@ -37,9 +38,7 @@ def _el(eid, locs):
 
 @pytest.fixture
 def storage(tmp_path):
-    shutil.copy(
-        ROOT / "data/methodologies/waterfall.yaml", tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     return FilesystemStorage(tmp_path)
 
 

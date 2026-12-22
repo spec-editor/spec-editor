@@ -7,12 +7,12 @@ and a gate decided on it (``gate/decision``), an agent may have been composed
 for it (``team/composed`` — COM-040), and the coder's run log came
 back with what it cost. This projection is where those scattered facts become
 the one row the cost layer learns from —
-:class:`~data.task_record.TaskRecord`, published under ``(task_id, attempt)``
+:class:`~src.task_data.task_record.TaskRecord`, published under ``(task_id, attempt)``
 and nothing else.
 
-Folding is idempotent by construction. :func:`~data.task_collector.record_from_event`
+Folding is idempotent by construction. :func:`~src.task_data.task_collector.record_from_event`
 is a pure function of one event and
-:func:`~data.task_record.merge_records` ignores what an incoming record does
+:func:`~src.task_data.task_record.merge_records` ignores what an incoming record does
 not carry, so replaying a stream — a cache thrown away, a journal re-read, the
 same event delivered twice — converges on exactly the same entry instead of a
 second one beside it. That is the guarantee the projection exists to give:
@@ -37,7 +37,7 @@ into a plan's/task's records, so a reader bounded to a time window skips
 whole plans and tasks that went quiet before it (COM-378,
 :func:`records_in_window`).
 
-where ``<record>`` is a :class:`~data.task_record.TaskRecord` dumped by alias
+where ``<record>`` is a :class:`~src.task_data.task_record.TaskRecord` dumped by alias
 (so the class group is spelled ``class``, as ENT-009 names it). That dump is
 also the DTO every reader of the attempt history gets — the ``projection_get``
 MCP tool (:mod:`src.mcp.journal_tools`) serves this state as it stands — so
@@ -47,10 +47,10 @@ row carrying ``skill_source`` and ``trial_run`` beside its ``attempt`` number
 
 Reading it back is what the rest of the cost layer does:
 :func:`task_record_store` hands the records to the neighbour search
-(:class:`~data.task_neighbours.NeighbourIndex`),
+(:class:`~src.task_data.task_neighbours.NeighbourIndex`),
 :func:`run_metrics_table` folds them into the class × arm table
-(:func:`~data.run_metrics.run_metrics`), and :func:`records_by_class_key`
-groups them by the classifier's key (:func:`~data.task_class.class_key`). The
+(:func:`~src.task_data.run_metrics.run_metrics`), and :func:`records_by_class_key`
+groups them by the classifier's key (:func:`~src.task_data.task_class.class_key`). The
 projection decides nothing itself — which arm to pull next is read *from* this
 table, never written into it.
 
@@ -60,9 +60,9 @@ delivery-board projection (:mod:`src.journal.projections` documents the
 split) — this module never reads or writes it. A cache folded before the
 COM-111 fields existed keeps loading as well — a row without them is an
 attempt that picked no skill and was not a trial run, which is what
-:class:`~data.task_record.TaskRecord` defaults it to; the file-backed
+:class:`~src.task_data.task_record.TaskRecord` defaults it to; the file-backed
 history is brought up to the current schema by
-:func:`~data.task_record.migrate_attempt_history`.
+:func:`~src.task_data.task_record.migrate_attempt_history`.
 
 
 
@@ -77,12 +77,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from data.difficulty_policy import DifficultyPolicy
-from data.run_metrics import DEFAULT_MIN_OBSERVATIONS, RunMetricsTable, run_metrics
-from data.task_class import class_key
-from data.task_collector import record_from_event
-from data.task_record import TaskRecord, TaskRecordStore, merge_records
 from src.journal.models import JournalEvent
+from src.task_data.difficulty_policy import DifficultyPolicy
+from src.task_data.run_metrics import (
+    DEFAULT_MIN_OBSERVATIONS,
+    RunMetricsTable,
+    run_metrics,
+)
+from src.task_data.task_class import class_key
+from src.task_data.task_collector import record_from_event
+from src.task_data.task_record import TaskRecord, TaskRecordStore, merge_records
 from src.tracing import implements, implements_module
 
 implements_module("MOD-017", "COM-111", "COM-2889")
@@ -564,7 +568,7 @@ def composed_agents_for_task(project_path: str | Path, task_id: str) -> list[str
 
     This is the durable answer to the compose-before-escalate gate's "may I
     still compose for this task?": the budget lives in the task's own
-    records (:attr:`~data.task_record.TaskRecord.composed_agents`, folded
+    records (:attr:`~src.task_data.task_record.TaskRecord.composed_agents`, folded
     from ``team/composed``), so a gate pass that runs after an engine
     restart, or after the same ``task_failed`` event is delivered a second
     time, reads the spent budget rather than remembering it — and composes

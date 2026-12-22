@@ -581,6 +581,7 @@ from src.cli import (
     commands_edit,  # noqa: E402, F401
     commands_export,  # noqa: E402, F401
     commands_export_helpers,  # noqa: E402, F401
+    commands_fix,  # noqa: E402, F401
     commands_gate,  # noqa: E402, F401
     commands_impact,  # noqa: E402, F401
     commands_ingest,  # noqa: E402, F401
@@ -642,6 +643,10 @@ cli.add_command(account_group)
 from src.cli.commands_profile import profile_group  # noqa: E402
 
 cli.add_command(profile_group)
+
+from src.cli.commands_pack import pack_group  # noqa: E402
+
+cli.add_command(pack_group)
 
 from src.cli.commands_contribution import configure_contribution_cli  # noqa: E402
 

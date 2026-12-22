@@ -46,6 +46,8 @@ export interface AxisMatrixProps {
 }
 
 /** @implements WID-012
+ * @implements CON-103
+ * @implements CON-103.render_inbox_tile
  * @implements CON-114
  * @implements CON-070
  * @implements COM-510
@@ -356,8 +358,13 @@ export function AxisMatrix({ value, onChange, onOpenInbox, className }: AxisMatr
       <div className="axis-switcher-group" data-spec-id="CON-075">
         {/* Keep the Inbox wrapper in the tile layout too: an inline button's
             baseline would otherwise add space below the first row. */}
-        <div className="axis-switcher-group" role="tablist" aria-label={uiText("axisInboxLabel")} data-spec-id="CON-130">
-        {/* @implements CON-103 @implements CON-104 @implements CON-105 @implements CON-114 — Inbox tile on top of column 1:
+        <div className="axis-switcher-group axis-switcher-inbox" role="tablist" aria-label={uiText("axisInboxLabel")} data-spec-id="CON-130">
+        {/* @implements CON-103 @implements CON-103.render_inbox_tile @implements CON-134 — sizer reserves the count slot in row 1 so column geometry stays stable when the badge is absent and the Inbox label stays centered. */}
+        <span className="section-tab axis-cell-sizer" aria-hidden="true">
+          {uiText("axisInboxLabel")}
+          <span className="axis-inbox-count">00</span>
+        </span>
+        {/* @implements CON-103 @implements CON-103.render_inbox_tile @implements CON-104 @implements CON-105 @implements CON-114 — Inbox tile on top of column 1:
             in the roving tabindex (data-axis-cell) but not a time-axis cell (no data-axis-column,
             so no press arrows and no stroke), count = owner open questions, hidden at zero. */}
         <button

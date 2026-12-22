@@ -1,0 +1,93 @@
+# Declarative Solo single-shot execution preset (COM-3204, COM-3209).
+# Compatible with both load_solo_preset() and layered load_settings().
+# Runs in OSS mode with an in-core FileTaskQueue, zero Redis, and zero background daemons.
+
+org_governance:
+  version: "1.0"
+  org:
+    circles:
+      - id: solo-circle
+        team_type: stream-aligned
+        driver: "Run single-shot source-to-spec-delta-to-code-to-AC verification in-process"
+
+    roles:
+      - id: solo-owner
+        circle: solo-circle
+        purpose: "Approve product scope and oversee single-shot solo fixes"
+        domains: ["aspects/**", "src/**", "tests/**"]
+      - id: solo-worker
+        circle: solo-circle
+        purpose: "Execute single-shot analysis, one CLI coder pass, and deterministic AC checks"
+        domains: ["src/**", "tests/**"]
+
+    posts:
+      - id: post-solo-human-owner
+        post_kind: human_owner
+        role: solo-owner
+        scope: oss_only
+        authority_cap: approve_product
+      - id: post-solo-cli-worker
+        post_kind: ai_worker
+        role: solo-worker
+        scope: oss_only
+        authority_cap: implement_and_test
+
+  guardrails:
+    max_delegation_depth: 1
+    enforce_chain_custody: true
+    no_borrowed_authority: true
+    rules:
+      - id: g-solo-human-product-lock
+        effect: require_human
+        when:
+          any_of:
+            - { category: product }
+            - { audience: owner }
+
+  routing:
+    hit_policy: first
+    rules:
+      - id: r-solo-product-human-gate
+        match: { category: product }
+        owner: human
+        mode: escalate_owner
+        never_auto: true
+        escalate_to: solo-escalation-ladder
+      - id: r-solo-owner-audience-gate
+        match: { audience: owner }
+        owner: human
+        mode: escalate_owner
+        never_auto: true
+        escalate_to: solo-escalation-ladder
+      - id: r-solo-local-implementation
+        match: { audience: team, agent_in: [coding, analyst, verifier] }
+        owner: delivery-coordinator
+        mode: answer
+        escalate_to: solo-escalation-ladder
+    fallback:
+      id: r-solo-fallback
+      owner: human
+      mode: escalate_owner
+      never_auto: true
+      escalate_to: solo-escalation-ladder
+
+  escalation:
+    ladders:
+      solo-escalation-ladder:
+        tiers:
+          - { level: 1, owner: human, max_attempts: 0, interrupting: true }
+        daci:
+          driver: solo-worker
+          approver: human
+          contributor: [analyst, coding, verifier]
+          informed: [solo-owner]
+
+delivery:
+  mode: solo_one_shot
+  queue_backend: file
+  redis: false
+  daemons: false
+  max_coder_passes: 1
+  zero_inference_cogs: true
+  edit_mode: in_tree
+  manual_confirm: true

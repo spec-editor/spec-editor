@@ -52,6 +52,7 @@ COMMANDS: dict[str, CommandClass] = {
     "account": _public(G_PROJECT, "spec-editor account status"),
     "update": _public(G_PROJECT, "spec-editor update"),
     "reengineer": _public(G_AGENTS, "spec-editor reengineer"),
+    "fix": _public(G_AGENTS, "spec-editor fix --source SRC-001"),
     "agents": _public(G_AGENTS, "spec-editor agents start"),
     "questions": _public(G_AGENTS, "spec-editor questions list"),
     "source": _public(G_SOURCES, "spec-editor source add --file FILE"),

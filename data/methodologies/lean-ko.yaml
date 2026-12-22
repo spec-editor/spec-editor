@@ -1,0 +1,13 @@
+base: lean.yaml
+language: ko
+texts:
+  description: 불변 커널과 최소 백로그 관점을 포함하는 기본 린 OSS 방법론입니다.
+  aspects.backlog.title: 백로그
+  aspects.backlog.description: 린 제품 백로그 항목(기능, 작업, 버그).
+  aspects.sources.title: 소스 요구사항
+  aspects.sources.description: 추적성 기준점 역할을 하는 외부 출처의 원본 요구사항.
+  aspects.implementation.title: 구현(코드)
+  aspects.implementation.description: '요구사항에서 코드까지의 추적성: 코드 아티팩트, API 엔드포인트, 테스트 및
+    호스트.'
+  aspects.metrics.title: 비즈니스 지표 및 이벤트
+  aspects.metrics.description: 게이지, 이벤트, 대시보드, 알림 및 핵심 성과 지표(KPI).

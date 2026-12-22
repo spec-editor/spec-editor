@@ -32,10 +32,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.licensing.models import LicenseStatus, ProductTier
+from src.tracing import implements
 
 logger = logging.getLogger(__name__)
 
 
+def is_offline_jwt(token: str) -> bool:
+    """Return True when ``token`` looks like a compact JWS/JWT string."""
+    parts = token.strip().split(".")
+    if len(parts) != 3 or not all(parts):
+        return False
+    try:
+        header_b64 = parts[0]
+        padding = "=" * (-len(header_b64) % 4)
+        header = json.loads(base64.urlsafe_b64decode(header_b64 + padding))
+    except (ValueError, json.JSONDecodeError):
+        return False
+    return isinstance(header, dict) and isinstance(header.get("alg"), str)
+
+
+@implements("COM-3199")
 class FileLicenseProvider:
     """Validates licenses from a signed local .license file."""
 
@@ -58,7 +74,10 @@ class FileLicenseProvider:
         license_key: str,
         product: str = "paid",
     ) -> LicenseStatus:
-        """Read and validate the .license file."""
+        """Read and validate the .license file or an Ed25519-signed offline JWT."""
+        if is_offline_jwt(license_key):
+            return self._validate_jwt(license_key.strip())
+
         if not self._path.exists():
             return LicenseStatus(
                 valid=False,
@@ -131,11 +150,11 @@ class FileLicenseProvider:
                 )
 
         # 5. Build status
-        tier_str = data.get("tier", "paid")
+        tier_str = data.get("tier", "enterprise")
         try:
             tier = ProductTier(tier_str)
         except ValueError:
-            tier = ProductTier.PAID
+            tier = ProductTier.ENTERPRISE
 
         return LicenseStatus(
             valid=True,
@@ -153,6 +172,115 @@ class FileLicenseProvider:
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _load_ed25519_public_key(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+
+        raw = self._public_key.strip()
+        if raw.startswith("-----BEGIN"):
+            key = serialization.load_pem_public_key(raw.encode("utf-8"))
+            if not isinstance(key, ed25519.Ed25519PublicKey):
+                raise ValueError("Public key is not an Ed25519 key.")
+            return key
+        public_key_bytes = base64.b64decode(raw)
+        return ed25519.Ed25519PublicKey.from_public_bytes(public_key_bytes)
+
+    def _validate_jwt(self, token: str) -> LicenseStatus:
+        """Verify an Ed25519-signed offline JWT license with zero network access."""
+        if not self._public_key or not self._public_key.strip():
+            return LicenseStatus(
+                valid=False,
+                tier=ProductTier.FREE,
+                message="Ed25519 public key is not configured for offline JWT verification.",
+            )
+
+        try:
+            import jwt
+        except ImportError:
+            return LicenseStatus(
+                valid=False,
+                tier=ProductTier.FREE,
+                message="PyJWT package is required for offline JWT validation.",
+            )
+
+        try:
+            public_key = self._load_ed25519_public_key()
+            claims = jwt.decode(
+                token,
+                public_key,
+                algorithms=["EdDSA"],
+                options={"require": []},
+            )
+        except Exception as exc:
+            return LicenseStatus(
+                valid=False,
+                tier=ProductTier.FREE,
+                message=f"Offline JWT validation failed: {exc}",
+            )
+
+        offline_until_raw = claims.get("offline_until")
+        offline_until: str | None = (
+            str(offline_until_raw) if offline_until_raw is not None else None
+        )
+        if offline_until:
+            try:
+                normalized = offline_until.replace("Z", "+00:00")
+                offline_expiry = datetime.fromisoformat(normalized)
+                if offline_expiry.tzinfo is None:
+                    offline_expiry = offline_expiry.replace(tzinfo=UTC)
+                if datetime.now(UTC) > offline_expiry:
+                    return LicenseStatus(
+                        valid=False,
+                        tier=ProductTier.FREE,
+                        offline_until=offline_until,
+                        message=f"Offline license expired at {offline_until}.",
+                    )
+            except ValueError:
+                return LicenseStatus(
+                    valid=False,
+                    tier=ProductTier.FREE,
+                    offline_until=offline_until,
+                    message=f"Invalid offline_until timestamp: {offline_until}.",
+                )
+
+        tier_str = str(claims.get("tier", "enterprise")).lower()
+        try:
+            tier = ProductTier(tier_str)
+        except ValueError:
+            return LicenseStatus(
+                valid=False,
+                tier=ProductTier.FREE,
+                message=f"Unsupported license tier in offline JWT: {tier_str}",
+            )
+
+        raw_packs = claims.get("packs", [])
+        packs = [str(p) for p in raw_packs] if isinstance(raw_packs, list) else []
+        raw_seats = claims.get("seats", claims.get("seat_limit", 1))
+        try:
+            seats = int(raw_seats)
+        except (TypeError, ValueError):
+            seats = 1
+
+        return LicenseStatus(
+            valid=True,
+            tier=tier,
+            product_name=str(
+                claims.get("product_name") or claims.get("product") or tier.value
+            ),
+            email=str(
+                claims.get("issued_to")
+                or claims.get("email")
+                or claims.get("sub")
+                or ""
+            ),
+            purchase_date=str(claims.get("issued_at") or ""),
+            seat_limit=seats,
+            seats=seats,
+            packs=packs,
+            offline_until=offline_until,
+            message="Offline Ed25519 JWT license validated.",
+        )
 
     def _verify_signature(self, data: dict, signature_b64: str) -> bool:
         """Verify Ed25519 signature of the license data.

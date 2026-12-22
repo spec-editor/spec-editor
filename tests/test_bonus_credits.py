@@ -123,8 +123,8 @@ def test_bonus_credit_rates_cap_and_paid_extension():
     # 5. Paying customer: accepted work extends paid period at the same rate; opting out is allowed
     paid_status = LicenseStatus(
         valid=True,
-        tier=ProductTier.PAID,
-        product_name="Paid Plugin",
+        tier=ProductTier.ENTERPRISE,
+        product_name="sample-enterprise",
     )
     paid_extension = compute_bonus_credits(
         work_records,

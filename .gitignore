@@ -344,6 +344,8 @@ dist-native/
 
 # Local native-core wheel builds (SRC-BUG-1030); never part of the public tree
 /.local/
+crates/se-core-py/python/spec_editor_core/_native*.so
+*.abi3.so
 
 # Local handoff / status notes
 /current-status.MD
@@ -361,4 +363,7 @@ dist-native/
 /duty_classes.json
 /packages/frontend/.atlas_smoke_promoted
 /Product/
+/.blue
+/team-composed.jsonl
+/skills/_adaptive/
 

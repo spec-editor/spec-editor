@@ -110,7 +110,7 @@ def test_unhandled_error_signature_capture(
 
     monkeypatch.setattr("click.confirm", _confirm)
     init_res = CliRunner().invoke(
-        init_cmd, ["-p", str(project), "-m", "waterfall", "--non-interactive"]
+        init_cmd, ["-p", str(project), "-m", "lean", "--non-interactive"]
     )
     assert init_res.exit_code == 0, init_res.output
     for text in [init_res.output, *asked]:
@@ -631,7 +631,7 @@ def test_first_run_step_journal_events(
     # 2. init records funnel/init-completed at the end of init.
     project = tmp_path / "first-run-proj"
     init_res = CliRunner().invoke(
-        init_cmd, ["-p", str(project), "-m", "waterfall", "--non-interactive"]
+        init_cmd, ["-p", str(project), "-m", "lean", "--non-interactive"]
     )
     assert init_res.exit_code == 0, init_res.output
 
@@ -704,8 +704,15 @@ def test_first_run_step_journal_events(
     engine_available = _run_engine_startup_pool_check(project)
     repo_root = Path(__file__).resolve().parent.parent
     plugins_root = repo_root / "plugins"
-    has_engine_plugin_dir = plugins_root.is_dir() and any(
-        d.is_dir() and d.name not in {"atlas", "bonus"} for d in plugins_root.iterdir()
+    from src.hooks import get_plugins
+
+    has_engine_plugin_dir = (
+        plugins_root.is_dir()
+        and any(
+            d.is_dir() and d.name not in {"atlas", "bonus"}
+            for d in plugins_root.iterdir()
+        )
+        and bool(get_plugins())
     )
     if (
         has_engine_plugin_dir

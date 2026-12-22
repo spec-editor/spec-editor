@@ -12,14 +12,13 @@ from src.cli.commands import cli
 from src.config._data_path import data_path
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1337", "COM-1338")
 
 
 def _project(tmp_path: Path) -> str:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "project.yaml").write_text("name: t\nkey: t\n")
     return str(tmp_path)
 

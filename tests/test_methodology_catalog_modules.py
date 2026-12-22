@@ -153,16 +153,17 @@ def test_industry_methodology_modules_and_paid_metadata(tmp_path: Path):
 
     # Bundled waterfall versions (COM-1313) remain discoverable and loadable alongside modules.
     all_entries = describe_catalog(manager)
-    waterfall_entries = [
-        e for e in all_entries if e.title == "waterfall" and e.error is None
-    ]
-    assert {e.language for e in waterfall_entries} >= {"en", "ru"}
-    assert all(not e.is_module and not e.paid for e in waterfall_entries)
+    if manager.find("waterfall") is not None:
+        waterfall_entries = [
+            e for e in all_entries if e.title == "waterfall" and e.error is None
+        ]
+        assert {e.language for e in waterfall_entries} >= {"en", "ru"}
+        assert all(not e.is_module and not e.paid for e in waterfall_entries)
 
-    versions = list_methodology_versions(manager)
-    assert any(v.title == "waterfall" and v.language == "en" for v in versions)
-    waterfall_ru = load_methodology_version(manager, "waterfall", "ru")
-    assert "ru" in waterfall_ru.tags
+        versions = list_methodology_versions(manager)
+        assert any(v.title == "waterfall" and v.language == "en" for v in versions)
+        waterfall_ru = load_methodology_version(manager, "waterfall", "ru")
+        assert "ru" in waterfall_ru.tags
 
     # Industry methodology modules are discovered with domain, aspects, languages, and paid metadata.
     modules = list_industry_methodologies(manager)

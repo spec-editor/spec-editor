@@ -688,7 +688,7 @@ class MCPHandler:
             # never this one), not by giving this call thread priority over
             # in-process work. The call is only bracketed so any in-process
             # worker's yield_to_interactive() backs off (bounded, no slot held);
-            # concurrency stays capped by data.worker_permit.
+            # concurrency stays capped by src.task_data.worker_permit.
             from src.mcp.interactive_priority import mark_interactive_call
 
             started = _server_attr("time", time).perf_counter()

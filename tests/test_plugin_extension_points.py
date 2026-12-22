@@ -40,6 +40,7 @@ from src.journal.projections import PROJECTIONS, get_merged_projections, get_pro
 from src.mcp.server import MCPHandler, _MCPHTTPHandler
 from src.mcp.system_tools import _get_plugin_system_commands, handle_system_command
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 # ======================================================================
 # Isolation: never let a test-injected plugin/service leak into another test
@@ -64,9 +65,7 @@ def _clean_plugin_state():
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir(exist_ok=True)
     return tmp_path
 

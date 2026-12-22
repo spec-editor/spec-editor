@@ -11,6 +11,7 @@ from src.journal.context import run_context
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1463")
 
@@ -28,7 +29,7 @@ def bridge(tmp_path, monkeypatch):
             calls.append(payload) if kind == "status/transition" else None
         ),
     )
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     handlers = build_all_handlers(storage, methodology)
     storage.write_element(
         Element(

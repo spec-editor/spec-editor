@@ -476,7 +476,7 @@ def translation_findings() -> list[tuple[str, str]]:
         elif lang != "en":
             found.extend(
                 (rel, f"methodology structure: {d}")
-                for d in methodology_differences(methods / "waterfall.yaml", path)
+                for d in methodology_differences(methods / "lean.yaml", path)
             )
     return found
 
@@ -690,7 +690,7 @@ def _is_runtime_state_file(rel: str) -> bool:
     )
 
 
-@implements("COM-608", "COM-2856", "COM-2864")
+@implements("COM-608", "COM-2856", "COM-2864", "COM-3201")
 def public_tree_files() -> list[str]:
     """Existing, non-ignored files of the working tree outside private paths.
 
@@ -706,6 +706,22 @@ def public_tree_files() -> list[str]:
         and not f.startswith(PRIVATE_PARTS + BUILD_OUTPUT_PREFIXES)
         and not _is_runtime_state_file(f)
     )
+
+
+@implements("COM-3201", "COM-3201.publish_open_sdk_web")
+def publish_open_sdk_web(root: Path = ROOT) -> dict[str, object]:
+    """Validate and return manifest metadata for the public @spec-editor/sdk-web package."""
+    pkg_json_path = root / "packages" / "sdk-web" / "package.json"
+    if not pkg_json_path.is_file():
+        raise FileNotFoundError(f"Missing open SDK package manifest: {pkg_json_path}")
+    manifest = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+    if manifest.get("private") is not False:
+        raise ValueError("packages/sdk-web/package.json must set private: false")
+    if manifest.get("license") not in ("MIT", "Apache-2.0"):
+        raise ValueError(
+            "packages/sdk-web/package.json must declare MIT or Apache-2.0 license"
+        )
+    return manifest
 
 
 def snapshot_findings(snapshot: list[str], public: list[str]) -> list[tuple[str, str]]:
@@ -821,7 +837,7 @@ def check_translation_completeness() -> list[tuple[str, str]]:
         (path.relative_to(ROOT).as_posix(), "missing translation reference")
         for path in (
             prompts / "en.yaml",
-            meth / "waterfall.yaml",
+            meth / "lean.yaml",
             meth / "_kernel.yaml",
         )
         if not path.is_file()
@@ -829,10 +845,10 @@ def check_translation_completeness() -> list[tuple[str, str]]:
     if missing:
         return missing
     ref_prompts = _yaml_load(prompts / "en.yaml")
-    ref_meth = meth / "waterfall.yaml"
+    ref_meth = meth / "lean.yaml"
     for lang in LANGUAGES:
         p = prompts / f"{lang}.yaml"
-        m = meth / ("waterfall.yaml" if lang == "en" else f"waterfall-{lang}.yaml")
+        m = meth / ("lean.yaml" if lang == "en" else f"lean-{lang}.yaml")
         for path, check in (
             (p, lambda p, r: prompt_findings(lang, ref_prompts, _yaml_load(p), r)),
             (m, lambda p, r: methodology_findings(ref_meth, p, r)),
@@ -852,7 +868,7 @@ def check_translation_completeness() -> list[tuple[str, str]]:
     # Each other canonical methodology has its own language counterparts.
     for ref in sorted(meth.glob("*.yaml")):
         base, _, lang = ref.stem.rpartition("-")
-        if ref.stem in ("waterfall", "_kernel") or (base and lang in LANGUAGES):
+        if ref.stem in ("lean", "_kernel") or (base and lang in LANGUAGES):
             continue
         for lang in LANGUAGES[1:]:
             path = meth / f"{ref.stem}-{lang}.yaml"
@@ -869,7 +885,7 @@ def translation_artefacts(rel: str) -> list[str]:
     prompts = [f"data/prompts/{lang}.yaml" for lang in LANGUAGES]
     meth = [
         "data/methodologies/"
-        + ("waterfall.yaml" if lang == "en" else f"waterfall-{lang}.yaml")
+        + ("lean.yaml" if lang == "en" else f"lean-{lang}.yaml")
         for lang in LANGUAGES
     ]
     for group in (prompts, meth):

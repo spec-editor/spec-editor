@@ -20,6 +20,7 @@ from src.agents.org_governance_dsl import (
     GuardrailEvaluation,
     GuardrailPrecedenceError,
     GuardrailPredicate,
+    OperationReceiptError,
     OrgGovernanceConfig,
     OrgGovernanceDecision,
     OrgRole,
@@ -31,9 +32,14 @@ from src.agents.org_governance_dsl import (
     check_post_access,
     compute_group_dedup_key,
     evaluate_org_governance,
+    load_enterprise_preset,
     load_org_governance,
+    load_solo_preset,
+    load_team_preset,
     resolve_delegation_authority,
+    sign_operation_receipt,
     verify_guardrail_precedence,
+    verify_operation_receipt,
 )
 from src.agents.questions import Question
 from src.config.layered_settings import PROJECT_KEYS, load_settings
@@ -2164,3 +2170,61 @@ def test_guardrail_forbid_precedence_effects_and_dao_unprivileged_env():
         context={"verification_env": "privileged", "privileged": True},
     )
     assert worker_ok.allowed is True
+
+
+@verifies("COM-3209")
+def test_solo_preset_loads_and_validates(tmp_path: Path):
+    preset_path = Path(__file__).resolve().parents[2] / "presets" / "solo.yaml"
+    assert preset_path.is_file()
+
+    # Load and validate through load_solo_preset (org_governance + guardrail precedence).
+    config = load_solo_preset()
+    assert isinstance(config, OrgGovernanceConfig)
+    assert config.version == "1.0"
+    assert load_solo_preset(preset_path) == config
+
+    raw_preset = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    assert isinstance(raw_preset, dict)
+    assert load_org_governance(raw_preset["org_governance"]) == config
+    verify_guardrail_precedence(config)
+
+    # Single circle with one human owner and one local CLI coder.
+    assert [c.id for c in config.org.circles] == ["solo-circle"]
+    assert len(config.org.posts) == 2
+    posts_by_kind = {p.post_kind: p for p in config.org.posts}
+    assert set(posts_by_kind) == {"human_owner", "ai_worker"}
+    assert posts_by_kind["human_owner"].id == "post-solo-human-owner"
+    assert posts_by_kind["human_owner"].authority_cap == "approve_product"
+    assert posts_by_kind["ai_worker"].id == "post-solo-cli-worker"
+    assert posts_by_kind["ai_worker"].authority_cap == "implement_and_test"
+
+    # Guardrail safety settings and escalation ladder with manual human approval.
+    assert config.guardrails.enforce_chain_custody is True
+    assert config.guardrails.no_borrowed_authority is True
+    assert config.guardrails.max_delegation_depth == 1
+    assert "g-solo-human-product-lock" in {g.id for g in config.guardrails.rules}
+    assert config.routing.fallback.owner == "human"
+    assert config.routing.fallback.never_auto is True
+    ladder = config.escalation.ladders["solo-escalation-ladder"]
+    assert ladder.daci is not None
+    assert ladder.daci.driver != ladder.daci.approver
+    assert ladder.daci.approver == "human"
+
+    # FileTaskQueue execution configuration, in-tree edit mode, and manual confirm gate.
+    delivery_cfg = raw_preset["delivery"]
+    assert delivery_cfg["mode"] == "solo_one_shot"
+    assert delivery_cfg["queue_backend"] == "file"
+    assert delivery_cfg["redis"] is False
+    assert delivery_cfg["daemons"] is False
+    assert delivery_cfg["max_coder_passes"] == 1
+    assert delivery_cfg["edit_mode"] == "in_tree"
+    assert delivery_cfg["manual_confirm"] is True
+
+    # Clean validation through load_settings using presets/solo.yaml as local.yaml.
+    (tmp_path / "local.yaml").write_text(
+        preset_path.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    settings = load_settings(tmp_path, home_project=tmp_path, user_home=tmp_path)
+    assert settings.get("org_governance") == config
+    assert settings.get("delivery") == delivery_cfg

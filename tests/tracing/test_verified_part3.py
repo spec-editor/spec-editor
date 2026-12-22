@@ -5,6 +5,7 @@ from pathlib import Path as _Path
 import pytest
 
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 _HERE = str(_Path(__file__).resolve().parent)
 if _HERE not in _sys.path:
@@ -32,7 +33,7 @@ def test_stop_event_writer_write_element_e2e(tmp_path):
     project = tmp_path / "p"
     (project / "aspects").mkdir(parents=True)
     shutil.copy(
-        _REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project / "methodology.yaml",
     )
     (project / "project.yaml").write_text("key: exit-probe\n")

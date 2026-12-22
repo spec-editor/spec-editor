@@ -38,6 +38,7 @@ def first_created_times(
     No event history is decoded or folded by the report.
     """
     from src.journal import store
+    from src.legacy_db import LegacyDatabaseReadError
     from src.tracing import drain_op_events
 
     wanted = set(element_ids)
@@ -46,10 +47,15 @@ def first_created_times(
     drain_op_events()
     first: dict[str, tuple[int, datetime]] = {}
     live = store.db_path(project_path)
+    legacy_blocked = False
     for path in (live.with_name("journal_archive.db"), live):
         if not path.is_file():
             continue
-        conn = store.open_journal_connection(path)
+        try:
+            conn = store.open_journal_connection(path)
+        except LegacyDatabaseReadError:
+            legacy_blocked = True
+            break
         try:
             conn.execute(CREATED_INDEX_SQL)
             for element_id in wanted:
@@ -63,6 +69,25 @@ def first_created_times(
                     )
         finally:
             conn.close()
+    if legacy_blocked:
+        from src.journal.reader import JournalReader
+
+        reader = JournalReader(Path(project_path))
+        for element_id in wanted:
+            for event in reader.iter_events(
+                kinds=["element/changed"], element=element_id
+            ):
+                if (event.payload or {}).get("action") == "created":
+                    if element_id not in first or event.seq < first[element_id][0]:
+                        first[element_id] = (
+                            event.seq,
+                            to_utc(
+                                datetime.fromisoformat(
+                                    event.ts.replace("Z", "+00:00")
+                                )
+                            ),
+                        )
+                    break
     # Deferred writes are readable in this process before the writer stores them.
     for event in list(store._pending.get(store._pending_key(project_path), ())):
         pending_id = event.payload.get("element_id")

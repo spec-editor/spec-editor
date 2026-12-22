@@ -1063,7 +1063,10 @@ mod raw_mode_tests {
 
 /// File extensions supported by the Phase 1 multi-language static binding scanner.
 /// @implements COM-3162
-pub const PHASE1_FILE_TYPES: &[&str] = &[".ts", ".tsx", ".js", ".mjs", ".cjs", ".rs", ".go"];
+pub const PHASE1_FILE_TYPES: &[&str] = &[
+    ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".html", ".rs", ".go", ".java",
+    ".cs",
+];
 
 /// A single static binding extracted from a Phase 1 source file.
 /// @implements COM-3162
@@ -1198,8 +1201,12 @@ fn scan_comment_body(comment: &str, base_line: usize, out: &mut Vec<(String, usi
 pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String)> {
     let bytes = text.as_bytes();
     let n = bytes.len();
-    let is_go = path.to_ascii_lowercase().ends_with(".go");
-    let is_rs = path.to_ascii_lowercase().ends_with(".rs");
+    let lower = path.to_ascii_lowercase();
+    let is_go = lower.ends_with(".go");
+    let is_rs = lower.ends_with(".rs");
+    let is_js_ts = [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
     let mut found = Vec::new();
     let mut i = 0usize;
     let mut line = 1usize;
@@ -1237,6 +1244,59 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
             i = end;
             continue;
         }
+        // JS/TS regex literal: /.../[flags] (avoids backticks/quotes inside regexes like /[#`|]/).
+        if is_js_ts && b == b'/' && i + 1 < n && bytes[i + 1] != b'/' && bytes[i + 1] != b'*' {
+            let mut p = i;
+            let mut prev = b'\n';
+            while p > 0 {
+                p -= 1;
+                let c = bytes[p];
+                if c != b' ' && c != b'\t' && c != b'\r' {
+                    prev = c;
+                    break;
+                }
+            }
+            if matches!(
+                prev,
+                b'\n'
+                    | b'('
+                    | b','
+                    | b'='
+                    | b':'
+                    | b';'
+                    | b'!'
+                    | b'&'
+                    | b'|'
+                    | b'?'
+                    | b'['
+                    | b'{'
+            ) {
+                let mut j = i + 1;
+                let mut in_class = false;
+                let mut closed = false;
+                while j < n && bytes[j] != b'\n' {
+                    let c = bytes[j];
+                    if c == b'\\' {
+                        j = (j + 2).min(n);
+                        continue;
+                    }
+                    if c == b'[' {
+                        in_class = true;
+                    } else if c == b']' {
+                        in_class = false;
+                    } else if c == b'/' && !in_class {
+                        closed = true;
+                        j += 1;
+                        break;
+                    }
+                    j += 1;
+                }
+                if closed {
+                    i = j;
+                    continue;
+                }
+            }
+        }
         // Rust raw string literal: r"..." or r#"..."#
         if is_rs && b == b'r' && (i == 0 || !is_ident_char(bytes[i - 1])) {
             let mut j = i + 1;
@@ -1264,14 +1324,78 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
                 continue;
             }
         }
+        // Rust char literal: 'x', '\n', '\'', '\x7f', '\u{1234}' — never swallow lifetimes ('a, 'static).
+        if is_rs && b == b'\'' {
+            if i + 2 < n && bytes[i + 1] != b'\\' && bytes[i + 1] != b'\n' && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+            if i + 3 < n && bytes[i + 1] == b'\\' {
+                let mut j = i + 2;
+                while j < n && bytes[j] != b'\'' && bytes[j] != b'\n' && j - i <= 12 {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'\'' {
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
         // Quoted string literals: "...", '...', `...`
         if b == b'"' || b == b'\'' || b == b'`' {
             let quote = b;
             let backslash_escapes = !(is_go && quote == b'`');
+            let allow_multiline = quote == b'`';
+            if quote == b'\'' {
+                // Only treat '\'' as a string literal if a matching quote closes on the same line
+                // (avoids JSX/HTML prose apostrophes like "don't" swallowing the line).
+                let mut j = i + 1;
+                let mut closed = false;
+                while j < n && bytes[j] != b'\n' {
+                    if backslash_escapes && bytes[j] == b'\\' {
+                        j = (j + 2).min(n);
+                        continue;
+                    }
+                    if bytes[j] == b'\'' {
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    i += 1;
+                    continue;
+                }
+            } else if quote == b'`' {
+                // Only consume a backtick literal if a closing unescaped backtick exists
+                // (matches Python regex semantics and prevents regex literals like /[`]/ swallowing EOF).
+                let mut j = i + 1;
+                let mut closed = false;
+                while j < n {
+                    if backslash_escapes && bytes[j] == b'\\' {
+                        j = (j + 2).min(n);
+                        continue;
+                    }
+                    if bytes[j] == b'`' {
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    i += 1;
+                    continue;
+                }
+            }
             i += 1;
             while i < n {
                 let c = bytes[i];
                 if c == b'\n' {
+                    if !allow_multiline {
+                        break;
+                    }
                     line += 1;
                 }
                 if backslash_escapes && c == b'\\' {
@@ -1287,6 +1411,89 @@ pub fn scan_phase1_markers(text: &str, path: &str) -> Vec<(String, usize, String
                 }
             }
             continue;
+        }
+        // Module & decorator/call forms matching Python's `_MULTILANG_CALL_RE`.
+        let matched_call: Option<(&str, &str)> = if (b == b'i' || b == b'I')
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let rest = &text[i..];
+            if let Some(kw) = ["implements_module!", "implementsModule", "ImplementsModule"]
+                .iter()
+                .find(|kw| rest.starts_with(*kw))
+                .copied()
+            {
+                Some((kw, "module"))
+            } else if rest.starts_with("implementsElement") {
+                Some(("implementsElement", "decorator"))
+            } else {
+                None
+            }
+        } else if b == b'@' || b == b'#' || b == b'[' || b == b'.' {
+            let rest = &text[i..];
+            [
+                "@implementsDecorator",
+                "@implements",
+                "@Implements",
+                "#[implements",
+                "[Implements",
+                ".implements",
+            ]
+            .iter()
+            .find(|kw| rest.starts_with(*kw))
+            .copied()
+            .map(|kw| (kw, "decorator"))
+        } else {
+            None
+        };
+        if let Some((kw, form)) = matched_call {
+            let after_kw = i + kw.len();
+            let call_line = line;
+            let mut j = after_kw;
+            while j < n && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j < n && bytes[j] == b'(' {
+                j += 1;
+                let args_start = j;
+                let mut depth = 1usize;
+                while j < n && depth > 0 {
+                    if bytes[j] == b'\n' {
+                        line += 1;
+                    } else if bytes[j] == b'(' {
+                        depth += 1;
+                    } else if bytes[j] == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                if depth == 0 {
+                    let args = &bytes[args_start..j];
+                    let mut k = 0usize;
+                    while k < args.len() {
+                        if args[k] == b'"' || args[k] == b'\'' {
+                            let q = args[k];
+                            let val_start = k + 1;
+                            if let Some(id_len) = match_element_id(args, val_start) {
+                                let val_end = val_start + id_len;
+                                if val_end < args.len() && args[val_end] == q {
+                                    let id = &text[args_start + val_start..args_start + val_end];
+                                    if !id.starts_with("SRC-") {
+                                        found.push((id.to_owned(), call_line, form.to_owned()));
+                                    }
+                                    k = val_end + 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        k += 1;
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
         }
         // JSX attribute: data-spec-id="..." or data-spec-id='...'
         if b == b'd' && text[i..].starts_with("data-spec-id") {

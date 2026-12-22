@@ -16,6 +16,7 @@ import pytest
 
 from src.mcp.validation_requests import ValidationNotStartedError, ValidationRequests
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module(
     "CON-020",
@@ -395,9 +396,7 @@ def test_continuous_validation_uses_run_validate_rules(bound_project):
     from src.storage.models import Element
 
     root = Path(__file__).resolve().parents[2]
-    definition = yaml.safe_load(
-        (root / "data/methodologies/waterfall.yaml").read_text()
-    )
+    definition = yaml.safe_load((SAMPLE_METHODOLOGY_PATH).read_text())
     for aspect in definition["aspects"]:
         for link in aspect.get("relationship_types", []):
             link["required"] = link["name"] == "applies_to"
@@ -1599,7 +1598,7 @@ def _port_holder(project):
 def test_start_names_port_holder(bound_project):
     """@implements pytest -q -rA tests/mcp/test_validation_requests.py -k start_names_port_holder"""
     shutil.copy(
-        _REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         bound_project / "methodology.yaml",
     )
     with _port_holder(bound_project) as (holder, port):

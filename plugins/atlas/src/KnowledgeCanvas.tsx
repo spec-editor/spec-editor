@@ -14,7 +14,7 @@ import {KnowledgeSourceContext} from './sources/source-context';
 import { Inspector } from './ui/Inspector';
 import { UmlNode, type UmlCanvasNode } from './renderers/UmlNode';
 import { UmlEdge, type UmlCanvasEdge } from './renderers/UmlEdge';
-import type { Atlas, AtlasResult } from './atlas/model';
+import type { Atlas, AtlasRequest, AtlasResult } from './atlas/model';
 import { visibleAtlas } from './atlas/visibility';
 import {projectGenericAtlas} from './projections/generic';
 import { renderScene } from './atlas/scene';
@@ -76,7 +76,7 @@ function CanvasLoader(props:KnowledgeCanvasProps) {
     }).catch(error=>{if(!controller.signal.aborted&&current===generation)setError(String(error));});};
     load();const unsubscribe=source.subscribe?.(load);return()=>{controller.abort();unsubscribe?.();};
   },[source]);
-  if(!model) return <main className="boot-screen">{props.chrome!=='host'&&<><span className="brand-mark">⌘</span><h1>Spec Editor Viz</h1></>}<p>{error||'Opening your knowledge graph…'}</p>{error&&<p>Reopen this view after restoring its data source.</p>}</main>;
+  if(!model) return <main className="boot-screen" role="status" aria-live="polite">{props.chrome!=='host'&&<><span className="brand-mark">⌘</span><h1>Spec Editor Viz</h1></>}{!error&&<span className="atlas-spinner" aria-hidden="true"/>}<p>{error||'Opening your knowledge graph…'}</p>{error&&<p>Reopen this view after restoring its data source.</p>}</main>;
   const violations=model.snapshot.diagnostics.filter(d=>d.code==='invalid_element'||d.code==='invalid_relationship');
   return <ReactFlowProvider>{error&&<div className="atlas-update-error" role="alert">Model update rejected: {error}</div>}{violations.length>0&&<details className="atlas-validation-errors" open role="alert"><summary>Some records need attention · {violations.length} validation errors</summary><ul>{violations.map((d,i)=><li key={i}><strong>{d.sourcePath}</strong>: {d.message}</li>)}</ul></details>}<Workspace {...model} options={props}/></ReactFlowProvider>;
 }
@@ -152,14 +152,48 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
     if(canvas.current){observer.observe(canvas.current);const b=canvas.current.getBoundingClientRect();initialViewport.current={width:b.width,height:b.height};}
     return ()=>{observer.disconnect();cancelAnimationFrame(cameraRaf.current);};
   },[]);
+  const atlasWorkerRef=useRef<Worker|null>(null);
+  const layoutJobRef=useRef(0);
+  const workerBusyRef=useRef(false);
+  const pendingLayoutRef=useRef<AtlasRequest|null>(null);
+  const workerFailedRef=useRef(false);
+  const mountedRef=useRef(true);
+  useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;atlasWorkerRef.current?.terminate();atlasWorkerRef.current=null;workerBusyRef.current=false;pendingLayoutRef.current=null;};},[]);
   useEffect(()=>{
-    let active=true,worker:Worker|undefined,fallbackStarted=false;
-    const request={sourceRevision:snapshot.revision,generic,previous:atlasRef.current,jobId:1,aspects:snapshot.aspects,elements:uml.elements,relationships:uml.relationships,bpmn,er,pins,viewport:initialViewport.current};
-    const fallback=()=>{if(fallbackStarted)return;fallbackStarted=true;worker?.terminate();setLayoutError('Worker unavailable; layout uses the main-thread fallback.');
-      void import('./atlas/model').then(({buildAtlas})=>{if(!active)return;const start=performance.now(),next=buildAtlas(request);if(active){setAtlas(next);setLayoutMs(performance.now()-start);}}).catch(e=>{if(active)setLayoutError(String(e));});
+    const jobId=++layoutJobRef.current;
+    const request:AtlasRequest={sourceRevision:snapshot.revision,generic,previous:atlasRef.current,jobId,aspects:snapshot.aspects,elements:uml.elements,relationships:uml.relationships,bpmn,er,pins,viewport:initialViewport.current};
+    const fallback=()=>{
+      workerFailedRef.current=true;
+      atlasWorkerRef.current?.terminate();
+      atlasWorkerRef.current=null;
+      workerBusyRef.current=false;
+      pendingLayoutRef.current=null;
+      setLayoutError('Worker unavailable; layout uses the main-thread fallback.');
+      void import('./atlas/model').then(({buildAtlas})=>{
+        if(!mountedRef.current||(atlasRef.current!==null&&jobId!==layoutJobRef.current))return;
+        const start=performance.now(),next=buildAtlas(request);
+        if(mountedRef.current&&(atlasRef.current===null||jobId===layoutJobRef.current)){atlasRef.current=next;setAtlas(next);setLayoutMs(performance.now()-start);}
+      }).catch(e=>{if(mountedRef.current)setLayoutError(String(e));});
     };
-    setLayoutError('');try{worker=moduleWorker(new URL(atlasWorkerUrl,import.meta.url));worker.onmessage=({data}:MessageEvent<AtlasResult>)=>{if(active){setAtlas(data.atlas);setLayoutMs(data.durationMs);}};worker.onerror=fallback;worker.postMessage(request);}catch{fallback();}
-    return()=>{active=false;worker?.terminate();};
+    if(workerFailedRef.current){fallback();return;}
+    setLayoutError('');
+    if(!atlasWorkerRef.current){
+      try{
+        const worker=moduleWorker(new URL(atlasWorkerUrl,import.meta.url));
+        worker.onmessage=({data}:MessageEvent<AtlasResult>)=>{
+          workerBusyRef.current=false;
+          if(!mountedRef.current)return;
+          if(atlasRef.current===null||data.jobId===layoutJobRef.current){atlasRef.current=data.atlas;setAtlas(data.atlas);setLayoutMs(data.durationMs);}
+          const queued=pendingLayoutRef.current;
+          if(queued){pendingLayoutRef.current=null;workerBusyRef.current=true;try{worker.postMessage({...queued,previous:atlasRef.current});}catch{fallback();}}
+        };
+        worker.onerror=fallback;
+        atlasWorkerRef.current=worker;
+      }catch{fallback();return;}
+    }
+    if(workerBusyRef.current){pendingLayoutRef.current=request;return;}
+    workerBusyRef.current=true;
+    try{atlasWorkerRef.current.postMessage(request);}catch{fallback();}
   },[snapshot,uml,bpmn,er,pins,generic]);
   const scheduleCamera=useCallback((next:Viewport)=>{
     pendingCamera.current=next;
@@ -507,6 +541,7 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
       </>}
       {!hostChrome&&investigationControls}
       <div className={'canvas-surface '+(showingInvestigation?'coverage-active':'')} data-testid="canvas" data-edit-state={editor?.pending?'saving':'ready'} data-layout-state={atlas?.sourceRevision===snapshot.revision?'ready':'loading'} data-camera-state={!navigation.target||settledTransition===navigation.transition?'ready':'moving'} tabIndex={-1} ref={canvas}>
+        {!atlas&&!layoutError&&<div className="atlas-loading-overlay" role="status" aria-live="polite" data-testid="atlas-loading-overlay"><span className="atlas-spinner" aria-hidden="true"/><span>Building diagram layout…</span></div>}
       {viewReport&&<div className="atlas-view-report" role="status" data-testid="host-view-report"><span>{viewReport}</span><button aria-label="Dismiss view report" onClick={()=>setViewReport('')}>×</button></div>}
         {hostChrome&&showStatus&&<div className="atlas-status-legend-row"><StatusLegend counts={legendCounts} palette={statusPalette}/></div>}
         <div className="map-layer" inert={showingInvestigation} aria-hidden={showingInvestigation}>

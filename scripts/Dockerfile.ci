@@ -4,26 +4,34 @@ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-ENV PATH="/home/ci/venv/bin:${PATH}"
+ENV RUSTUP_HOME=/opt/rustup
+ENV CARGO_HOME=/opt/cargo
+ENV PATH="/home/ci/venv/bin:/opt/cargo/bin:${PATH}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
         ca-certificates \
         curl \
         git \
         gnupg \
         libatomic1 \
+        libssl-dev \
         make \
+        pkg-config \
         python3.12 \
         python3.12-venv \
         python3-pip \
         ripgrep \
+        zstd \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
+    && curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+    && chmod -R a+rX /opt/rustup /opt/cargo \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1001 -s /bin/bash ci \
     && python3.12 -m venv /home/ci/venv \
-    && /home/ci/venv/bin/pip install --no-cache-dir --upgrade pip build ruff mypy pytest-cov playwright \
+    && /home/ci/venv/bin/pip install --no-cache-dir --upgrade pip setuptools wheel build ruff mypy pytest-cov playwright zstandard maturin \
     && /home/ci/venv/bin/python -m playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ms-playwright \
     && chown -R ci:ci /home/ci/venv \

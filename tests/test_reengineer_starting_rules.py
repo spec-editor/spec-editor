@@ -12,6 +12,7 @@ from src.delegation.skill_md import build_reengineer_skill_text, load_skill_md
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +21,7 @@ def _make_sample_project(tmp_path: Path) -> tuple[Path, FilesystemStorage, objec
     project_dir = tmp_path / "project"
     project_dir.mkdir(parents=True)
     shutil.copy(
-        REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         project_dir / "methodology.yaml",
     )
     methodology = load_methodology(project_dir / "methodology.yaml")

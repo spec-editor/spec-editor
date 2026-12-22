@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from src.cli.commands_license import license_group
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("FIE-028", "FIE-029")
 
@@ -90,3 +90,103 @@ def test_license_cli_surface_runner(home):
     assert "No such command" in res.output
     res = runner.invoke(license_group, ["activate", "--product", "cloud", KEY])
     assert res.exit_code != 0 and "No such option" in res.output
+
+
+@verifies("COM-3200")
+def test_license_cli_offline_ed25519_jwt(tmp_path, monkeypatch):
+    import base64
+    import socket
+    from datetime import UTC, datetime, timedelta
+
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
+
+    def _forbid_network(*args, **kwargs):
+        raise AssertionError("Outbound network access is forbidden for offline JWT")
+
+    class _ForbidGumRoad:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("GumRoad provider must not be used for offline JWT")
+
+    monkeypatch.setattr(socket, "create_connection", _forbid_network)
+    monkeypatch.setattr("src.licensing.gumroad.GumRoadLicenseProvider", _ForbidGumRoad)
+
+    private_key = ed25519.Ed25519PrivateKey.generate()
+    pub_raw = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    pub_b64 = base64.b64encode(pub_raw).decode("ascii")
+
+    license_file = h / ".spec-editor" / "license.json"
+    license_file.parent.mkdir(parents=True, exist_ok=True)
+    license_file.write_text(json.dumps({"public_key": pub_b64}), encoding="utf-8")
+
+    now = datetime.now(UTC)
+    offline_until = (now + timedelta(days=30)).isoformat().replace("+00:00", "Z")
+    valid_token = jwt.encode(
+        {
+            "tier": "enterprise",
+            "product": "enterprise",
+            "issued_to": "acme@example.com",
+            "issued_at": now.isoformat().replace("+00:00", "Z"),
+            "packs": ["governance", "audit"],
+            "seats": 25,
+            "offline_until": offline_until,
+            "exp": int((now + timedelta(days=30)).timestamp()),
+        },
+        private_key,
+        algorithm="EdDSA",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        license_group, ["activate", valid_token], catch_exceptions=False
+    )
+    assert res.exit_code == 0, res.output
+    assert "enterprise" in res.output.lower()
+
+    stored = json.loads(license_file.read_text(encoding="utf-8"))
+    assert stored["key"] == valid_token
+    assert stored["backend"] == "file"
+    assert stored["public_key"] == pub_b64
+
+    status_res = runner.invoke(license_group, ["status"], catch_exceptions=False)
+    assert status_res.exit_code == 0, status_res.output
+    assert "Valid" in status_res.output
+    assert "enterprise" in status_res.output
+    assert "governance" in status_res.output
+    assert "audit" in status_res.output
+    assert "25" in status_res.output
+    assert offline_until[:10] in status_res.output
+
+    # Tampered JWT must be rejected and must not overwrite stored valid token.
+    header, payload, sig = valid_token.split(".")
+    bad_sig = ("A" if sig[0] != "A" else "B") + sig[1:]
+    tampered = f"{header}.{payload}.{bad_sig}"
+    bad_res = runner.invoke(license_group, ["activate", tampered])
+    assert bad_res.exit_code != 0
+    assert json.loads(license_file.read_text(encoding="utf-8"))["key"] == valid_token
+
+    # Expired offline_until JWT must be rejected.
+    expired_until = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    expired_token = jwt.encode(
+        {
+            "tier": "enterprise",
+            "product": "enterprise",
+            "offline_until": expired_until,
+            "exp": int((now + timedelta(days=30)).timestamp()),
+        },
+        private_key,
+        algorithm="EdDSA",
+    )
+    exp_res = runner.invoke(license_group, ["activate", expired_token])
+    assert exp_res.exit_code != 0
+    assert "expired" in exp_res.output.lower()
+    assert json.loads(license_file.read_text(encoding="utf-8"))["key"] == valid_token

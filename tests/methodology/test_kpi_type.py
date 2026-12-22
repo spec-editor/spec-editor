@@ -5,6 +5,7 @@ from src.config.methodology import check_kernel, load_methodology
 from src.mcp.kpi import lint_kpi_formula, propose_starting_kpis
 from src.storage.models import Element
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1156")
 
@@ -20,7 +21,7 @@ def _kpi(formula: str) -> Element:
 
 
 def test_waterfall_declares_kpi():
-    m = load_methodology(data_path("methodologies/waterfall.yaml"))
+    m = load_methodology(SAMPLE_METHODOLOGY_PATH)
     assert any(
         et.name == "kpi"
         for a in m.aspects
@@ -36,8 +37,6 @@ def test_lint_flags_undeclared_measure():
 
 
 def test_templates_carry_provenance():
-    proposals = propose_starting_kpis(
-        load_methodology(data_path("methodologies/waterfall.yaml"))
-    )
+    proposals = propose_starting_kpis(load_methodology(SAMPLE_METHODOLOGY_PATH))
     assert proposals and all(p.attributes["template"] for p in proposals)
     assert not [p for e in proposals for p in lint_kpi_formula(e)]

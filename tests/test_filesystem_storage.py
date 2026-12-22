@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 pytestmark = pytest.mark.usefixtures("bound_project")
 
@@ -2021,8 +2022,9 @@ class TestElementParentMove:
                 "element/path_conflict_incident",
             ],
         )
-        assert [e.kind for e in events] == ["element/path_conflict_incident"]
-        assert str(blocker) in events[0].payload["paths"]
+        assert any(e.kind == "element/path_conflict_incident" for e in events)
+        incident = next(e for e in events if e.kind == "element/path_conflict_incident")
+        assert str(blocker) in incident.payload["paths"]
 
     @verifies("COM-410")
     def test_omitted_parent_at_make_path_emits_no_conflict(
@@ -4582,11 +4584,7 @@ class TestValidateFixRelocate:
 
         mods = self._seed(tmp_path)
         (tmp_path / "methodology.yaml").write_text(
-            Path(__file__)
-            .resolve()
-            .parents[1]
-            .joinpath("data", "methodologies", "waterfall.yaml")
-            .read_text(encoding="utf-8"),
+            SAMPLE_METHODOLOGY_PATH.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         res = CliRunner().invoke(
@@ -4717,7 +4715,7 @@ async def _write_source(storage, root: Path, **identity) -> dict:
     from src.config._data_path import data_path
     from src.config.methodology import load_methodology
 
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     caller = tools._tool_caller.set("owner")
     project = tools._tool_project_path.set(str(root))
     try:
@@ -4939,7 +4937,7 @@ def test_refuse_self_violates(tmp_path):
     from src.journal.reader import JournalReader
     from src.storage.models import RelationshipEntry, SelfViolatesRefusedError
 
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     store = FilesystemStorage(tmp_path)
     store.write_element(_com519_el("CON-112", "Self"), intent="create")
     store.write_element(_com519_el("MOD-002", "Other"), intent="create")

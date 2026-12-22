@@ -22,6 +22,7 @@ from src.journal.context import run_context
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-702")
 
@@ -71,7 +72,7 @@ def _seed(
 @verifies("COM-702", note="src/agents/tools.py write_element names agent:<role>.")
 async def test_actor_mcp_write_element_status_change_names_agent(storage, transitions):
     """"""
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     _seed(storage, "MOD-001", "modules", "module", ElementStatus.DRAFT)
 
     with run_context(agent="agent:analyst", run_id="run-42"):
@@ -90,7 +91,7 @@ async def test_actor_mcp_write_element_status_without_actor_refused(
     storage, transitions
 ):
     """"""
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
     _seed(storage, "MOD-001", "modules", "module", ElementStatus.DRAFT)
 
     r = await write_element_tool(

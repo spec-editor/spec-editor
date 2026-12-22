@@ -28,7 +28,7 @@ from src.cli.options import (
     installation_path_option,
     json_output_option,
 )
-from src.tracing import implements_module
+from src.tracing import implements, implements_module
 
 implements_module("COM-600", "FIE-028", "FIE-029")
 
@@ -62,6 +62,24 @@ def _write_license_config(data: dict) -> None:
         pass
 
 
+@implements("COM-3200")
+def activate_offline_jwt_license(token: str, *, dry_run: bool = False):
+    """Validate an Ed25519-signed offline JWT locally and store it in ~/.spec-editor/license.json."""
+    from src.licensing.file_backend import FileLicenseProvider
+
+    license_cfg = read_license_config()
+    public_key = str(license_cfg.get("public_key", ""))
+    provider = FileLicenseProvider(
+        license_file=license_key_path(),
+        public_key=public_key,
+    )
+    status = asyncio.run(provider.validate_key(token.strip()))
+    if status.valid and not dry_run:
+        license_cfg.update({"key": token.strip(), "backend": "file"})
+        _write_license_config(license_cfg)
+    return status
+
+
 @click.group(name="license")
 def license_group():
     """Manage the Spec Editor license."""
@@ -71,11 +89,21 @@ def license_group():
 @license_group.command(name="status")
 @json_output_option
 @installation_path_option
+@implements("COM-3200")
 def license_status():
     """Show current license status, tier, and expiry info."""
+    from src.licensing.file_backend import FileLicenseProvider, is_offline_jwt
+
     license_cfg = read_license_config()
     license_key = license_cfg.get("key", "")
-    backend = license_cfg.get("backend", "noop") if license_key else "noop"
+    is_jwt = bool(license_key) and (
+        license_cfg.get("backend") == "file" or is_offline_jwt(license_key)
+    )
+    backend = (
+        license_cfg.get("backend", "file" if is_jwt else "noop")
+        if license_key
+        else "noop"
+    )
 
     if not license_key:
         console.print(
@@ -94,6 +122,38 @@ def license_status():
 
     console.print()
     console.print("[bold]Validating license...[/bold]")
+
+    if is_jwt:
+        try:
+            provider = FileLicenseProvider(
+                license_file=license_key_path(),
+                public_key=str(license_cfg.get("public_key", "")),
+            )
+            status = asyncio.run(provider.validate_key(license_key))
+
+            result_table = Table(title="Validation Result")
+            result_table.add_column("Field", style="cyan")
+            result_table.add_column("Value", style="white")
+            color = "green" if status.valid else "red"
+            result_table.add_row(
+                "Status", f"[{color}]{'Valid' if status.valid else 'Invalid'}[/{color}]"
+            )
+            result_table.add_row("Tier", status.tier.value)
+            result_table.add_row(
+                "Packs", ", ".join(status.packs) if status.packs else "-"
+            )
+            result_table.add_row("Seats", str(status.seats))
+            result_table.add_row("Offline Until", status.offline_until or "-")
+            result_table.add_row("Product", status.product_name or "-")
+            result_table.add_row("Email", status.email or "-")
+            result_table.add_row("Purchased", status.purchase_date or "-")
+            if status.message:
+                result_table.add_row("Message", status.message)
+            console.print(result_table)
+        except Exception as exc:
+            console.print(f"[red]Validation failed:[/red] {exc}")
+        return
+
     try:
         from src.licensing.gumroad import GumRoadLicenseProvider
     except ImportError:
@@ -134,13 +194,17 @@ def license_status():
 @dry_run_option
 @json_output_option
 @installation_path_option
+@implements("COM-3200")
 def license_activate(license_key: str, dry_run: bool = False):
-    """Activate a license key.
+    """Activate a license key or Ed25519-signed offline JWT.
 
-    LICENSE_KEY: Your GumRoad license key (format: XXXX-XXXX-XXXX-XXXX)
+    LICENSE_KEY: Your license key (format: XXXX-XXXX-XXXX-XXXX) or Ed25519 JWT.
 
-    Validates the key against GumRoad, then saves it to ~/.spec-editor/.
+    Validates the key locally (for offline JWT) or against GumRoad, then saves
+    it to ~/.spec-editor/.
     """
+    from src.licensing.file_backend import is_offline_jwt
+
     key = license_key.strip()
     if not key or len(key) < 10:
         console.print("[red]Error:[/red] Invalid license key format.")
@@ -153,6 +217,19 @@ def license_activate(license_key: str, dry_run: bool = False):
         return
 
     console.print("[bold]Activating license...[/bold]")
+
+    if is_offline_jwt(key):
+        status = activate_offline_jwt_license(key, dry_run=False)
+        if not status.valid:
+            console.print(f"[red]✗ License invalid:[/red] {status.message}")
+            raise SystemExit(1)
+        console.print(
+            f"[green]✓ License valid![/green] "
+            f"Tier: {status.tier.value}, "
+            f"Product: {status.product_name}"
+        )
+        console.print(f"[green]✓[/green] License key saved to {license_key_path()}")
+        return
 
     license_cfg = read_license_config()
     product_id = license_cfg.get("product_id", "")

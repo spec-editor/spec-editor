@@ -1,7 +1,7 @@
 id = "spec-editor"
 name = "Spec Editor"
 # @implements COM-613
-version = "2.1.0"
+version = "2.2.0"
 schema_version = 1
 authors = ["Spec Editor Team"]
 description = "AI-powered requirements engineering with structured specs. Connects to spec-editor MCP server for spec browsing, diagram generation, and git history."

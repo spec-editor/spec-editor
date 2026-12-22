@@ -28,6 +28,7 @@ from src.providers.base import LLMProvider
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-089")
@@ -117,9 +118,7 @@ def _clean_journal_cache():
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     # Storage op events and the journal need a bound, keyed project (COM-1371).
     (tmp_path / "project.yaml").write_text("key: tst\n", encoding="utf-8")
     monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())

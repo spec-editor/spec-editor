@@ -130,3 +130,186 @@ def resume(class_key: str, path: str, dry_run: bool = False) -> None:
         console.print(
             f"Class {class_key!r} was not paused; its failure count is reset."
         )
+
+
+_BOOTSTRAP_NOISE_PREFIXES = ("superseded", "empty candidate set")
+
+
+def _normalize_failure_sig(payload: dict[str, object]) -> str:
+    """Extract a concise recurring failure signature from explicit or live payloads."""
+    raw = str(
+        payload.get("failure_signature")
+        or payload.get("signature")
+        or payload.get("reason")
+        or ""
+    ).strip()
+    if not raw:
+        err = str(payload.get("error") or "").strip()
+        if err:
+            raw = err.splitlines()[0][:80].strip()
+    low = raw.lower()
+    if not raw or any(low.startswith(p) for p in _BOOTSTRAP_NOISE_PREFIXES):
+        return ""
+    return raw
+
+
+def collect_bootstrap_candidates(
+    project_path: Path, *, since_days: float = 7.0
+) -> list[dict[str, object]]:
+    """Derive bounded learned-rule candidates from historical journal failures."""
+    from datetime import UTC, datetime, timedelta
+
+    from src.journal.reader import JournalReader
+    from src.journal.store import is_unified_store
+
+    if not is_unified_store(project_path):
+        return []
+
+    cutoff_iso = (datetime.now(UTC) - timedelta(days=since_days)).strftime(
+        "%Y-%m-%dT%H:%M:%S"
+    )
+    events = list(
+        JournalReader(project_path).iter_events(
+            kinds=["task/attributed", "task/failed", "task/verify"],
+            since_ts=cutoff_iso,
+        )
+    )
+
+    sig_tasks: dict[tuple[str, str], set[str]] = {}
+    attr_tasks: dict[tuple[str, str], set[str]] = {}
+    for ev in events:
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        role = str(payload.get("role") or ev.agent or "coding").strip() or "coding"
+        task_id = str(payload.get("task_id") or ev.run_id or "").strip()
+        if not task_id:
+            continue
+        if ev.kind == "task/attributed":
+            cat = str(payload.get("category") or "").strip().lower()
+            if cat in {"prompt_skill", "brief_spec"}:
+                attr_tasks.setdefault((role, cat), set()).add(task_id)
+        if ev.kind in {"task/failed", "task/verify"}:
+            if ev.kind == "task/verify" and str(payload.get("verdict") or "") != "fail":
+                continue
+            sig = _normalize_failure_sig(payload)
+            if sig:
+                sig_tasks.setdefault((role, sig), set()).add(task_id)
+
+    candidates: list[dict[str, object]] = []
+    for (role, sig), tasks in sig_tasks.items():
+        if len(tasks) < 2:
+            continue
+        sorted_tasks = sorted(tasks)
+        candidates.append(
+            {
+                "role": role,
+                "reason": "recurring_failure_signature",
+                "failure_signature": sig,
+                "task_count": len(sorted_tasks),
+                "task_ids": sorted_tasks[:10],
+                "rule_text": (
+                    f"Guard against recurring failure signature '{sig}' "
+                    f"in {role} tasks (bootstrapped from {len(sorted_tasks)} historical failures)."
+                ),
+            }
+        )
+    for (role, cat), tasks in attr_tasks.items():
+        if len(tasks) < 2:
+            continue
+        sorted_tasks = sorted(tasks)
+        candidates.append(
+            {
+                "role": role,
+                "reason": f"{cat}_attribution",
+                "failure_signature": "",
+                "task_count": len(sorted_tasks),
+                "task_ids": sorted_tasks[:10],
+                "rule_text": (
+                    f"Check {cat} checklist before completing {role} tasks "
+                    f"(bootstrapped from {len(sorted_tasks)} {cat} attributions)."
+                ),
+            }
+        )
+    candidates.sort(
+        key=lambda c: (
+            -(c["task_count"] if isinstance(c["task_count"], int) else 0),
+            str(c["role"]),
+            str(c["reason"]),
+        )
+    )
+    return candidates[:10]
+
+
+@adaptation_group.command(name="bootstrap")
+@click.option(
+    "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
+)
+@click.option(
+    "--since-days",
+    default=7.0,
+    type=float,
+    help="Historical lookback window in days (default: 7)",
+)
+@dry_run_option
+@json_output_option
+@implements("COM-101", "COM-3165", "COM-3172")
+def bootstrap(
+    path: str, since_days: float = 7.0, dry_run: bool = False
+) -> dict[str, object]:
+    """Seed initial adaptive rule candidates from historical journal data."""
+    project = Path(path).resolve()
+    candidates = collect_bootstrap_candidates(project, since_days=since_days)
+    applied: list[dict[str, object]] = []
+    skipped_missing_soul: list[dict[str, object]] = []
+
+    if not dry_run and candidates:
+        try:
+            SkillsMemoryService = plugin_symbol(
+                "skills_memory.api", "SkillsMemoryService"
+            )
+            service = SkillsMemoryService(project)
+        except Exception:
+            service = None
+        if service is not None:
+            for cand in candidates:
+                role = str(cand["role"])
+                if service.read_soul(role) is None:
+                    skipped_missing_soul.append(cand)
+                    continue
+                soul_version = service.read_soul_version(role)
+                raw_task_ids = cand.get("task_ids")
+                task_ids = (
+                    tuple(str(t) for t in raw_task_ids)
+                    if isinstance(raw_task_ids, (list, tuple))
+                    else ()
+                )
+                service.add_learned_rule(
+                    role,
+                    str(cand["rule_text"]),
+                    task_ids=task_ids,
+                    soul_version=str(soul_version),
+                )
+                applied.append(cand)
+        else:
+            skipped_missing_soul = list(candidates)
+
+    summary: dict[str, object] = {
+        "since_days": since_days,
+        "dry_run": dry_run,
+        "candidates": candidates,
+        "applied_count": len(applied),
+        "skipped_missing_soul_count": len(skipped_missing_soul),
+    }
+    if not dry_run:
+        console.print(
+            f"Bootstrapped {len(applied)} rule(s) from {len(candidates)} candidate(s) "
+            f"(skipped missing SOUL.md: {len(skipped_missing_soul)})."
+        )
+    else:
+        console.print(
+            f"[dim]Dry run — found {len(candidates)} candidate rule(s) over the last {since_days:g}d.[/dim]"
+        )
+        for cand in candidates:
+            console.print(
+                f"  - [{cand['role']}] ({cand['reason']}, n={cand['task_count']}): {cand['rule_text']}"
+            )
+    return summary

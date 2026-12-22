@@ -826,3 +826,262 @@ test("Delivery Burndown tab renders 14-day release burndown, Convergence KPI and
     maxDiffPixelRatio: 0.05,
   });
 });
+
+/**
+ * S41 — Delivery Board and Features views respect `prefers-reduced-motion: reduce`,
+ * disabling keyframe animations and CSS transitions while keeping static stage,
+ * time-in-stage, and progress indicators legible, and emitting zero console
+ * errors, zero uncaught page errors, and zero HTTP errors.
+ *
+ * @implements CON-219
+ * @implements CON-219.render_delivery_reduced_motion
+ */
+test("Delivery Board and Features respect prefers-reduced-motion with zero runtime errors @delivery-reduced-motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const httpErrors: string[] = [];
+
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) {
+      httpErrors.push(`${res.status()} ${res.request().method()} ${res.url()}`);
+    }
+  });
+  page.on("requestfailed", (req) => {
+    const err = req.failure()?.errorText ?? "failed";
+    if (err !== "net::ERR_ABORTED") {
+      httpErrors.push(`${err} ${req.request().method()} ${req.url()}`);
+    }
+  });
+
+  const payload = {
+    available: true,
+    window: "24h",
+    stand: {},
+    lanes: [
+      {
+        lane: "analysis",
+        count: 1,
+        rows: [
+          {
+            element: "SRC-1",
+            source: "SRC-1",
+            source_kind: "feature",
+            owner_approved: true,
+            title: "Fresh feature intake",
+            plan: null,
+            where_now: { state: "running" },
+            last_plan_event: "task/started",
+            next_step: "finish_task",
+            question_id: null,
+            flow_budget: {
+              stage: "analysis",
+              prev_stage: "Intake",
+              time_in_stage_s: 45,
+              stage_durations_s: { analysis: 900, coding: 1200, testing: 600, devops: 0 },
+              budget_s: 600,
+              overrun_s: 0,
+              is_over_budget: false,
+            },
+          },
+        ],
+      },
+      {
+        lane: "coding",
+        count: 3,
+        rows: [
+          {
+            element: "MOD-1",
+            source: "SRC-1",
+            source_kind: "feature",
+            owner_approved: true,
+            title: "Payment module",
+            plan: "PLAN-MOD-1",
+            where_now: { state: "running" },
+            last_plan_event: "task/started",
+            next_step: "deploy",
+            question_id: null,
+            flow_budget: { stage: "coding", time_in_stage_s: 1800, budget_s: 3600, overrun_s: 0, is_over_budget: false },
+          },
+          {
+            element: "IMP-1",
+            source: "SRC-1",
+            source_kind: "feature",
+            owner_approved: true,
+            status: "tested",
+            title: "Charge retry handler",
+            plan: "PLAN-MOD-1",
+            where_now: { state: "waiting" },
+            last_plan_event: "task/completed",
+            next_step: "verify",
+            question_id: null,
+            flow_budget: { stage: "waiting_for_verification", time_in_stage_s: 14400, budget_s: 3600, overrun_s: 10800, is_over_budget: true },
+          },
+          {
+            element: "MOD-2",
+            source: "SRC-2",
+            source_kind: "feature",
+            owner_approved: true,
+            title: "Invoice export batch",
+            plan: "PLAN-MOD-2",
+            where_now: { state: "waiting" },
+            last_plan_event: "task/started",
+            next_step: "finish_task",
+            question_id: null,
+            flow_budget: { stage: "coding", prev_stage: "Analysis", time_in_stage_s: 7200, budget_s: 14400, overrun_s: 0, is_over_budget: false },
+          },
+        ],
+      },
+      {
+        lane: "testing",
+        count: 1,
+        rows: [
+          {
+            element: "SCN-1",
+            source: "SRC-1",
+            source_kind: "feature",
+            owner_approved: true,
+            status: "confirmed",
+            title: "Checkout scenario",
+            plan: "PLAN-MOD-1",
+            where_now: { state: "waiting" },
+            last_plan_event: "task/verified",
+            next_step: "confirm",
+            question_id: null,
+            flow_budget: { stage: "testing", time_in_stage_s: 50000, budget_s: 3600, overrun_s: 46400, is_over_budget: true },
+          },
+        ],
+      },
+    ],
+  };
+
+  await page.route("**/api/funnel/ui-view", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/mcp", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as {
+      id?: unknown;
+      params?: { name?: string };
+    };
+    if (body.params?.name !== "delivery_board") return route.continue();
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { content: [{ type: "text", text: JSON.stringify(payload) }] },
+      }),
+    });
+  });
+
+  const collectMotionViolations = (root: HTMLElement): string[] => {
+    const bad: string[] = [];
+    const nodes = [root, ...root.querySelectorAll<HTMLElement>("*")];
+    for (const el of nodes) {
+      for (const pseudo of [null, "::before", "::after"] as const) {
+        const cs = getComputedStyle(el, pseudo);
+        const animDur = cs.animationDuration.split(",").map((s) => parseFloat(s.trim()) || 0);
+        const transDur = cs.transitionDuration.split(",").map((s) => parseFloat(s.trim()) || 0);
+        if (cs.animationName !== "none" && animDur.some((d) => d > 0)) {
+          bad.push(`animation ${cs.animationName} (${cs.animationDuration}) on ${el.tagName}.${el.className}${pseudo ?? ""}`);
+        }
+        if (cs.transitionProperty !== "none" && transDur.some((d) => d > 0)) {
+          bad.push(`transition ${cs.transitionProperty} (${cs.transitionDuration}) on ${el.tagName}.${el.className}${pseudo ?? ""}`);
+        }
+      }
+    }
+    return bad;
+  };
+
+  const tab = await openDeliveryTab(page);
+  expect(await page.evaluate(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
+
+  // Verify globals.css @media (prefers-reduced-motion: reduce) overrides freshness/bar/spotlight motion rules.
+  await page.addStyleTag({
+    content: `
+      .delivery-board .card,
+      .delivery-board .card-flow-stage,
+      .delivery-board .card-freshness-dot,
+      [data-testid="delivery-features"] [data-testid="features-row"],
+      [data-testid="delivery-features"] .features-freshness-dot,
+      [data-testid="delivery-features"] .features-stage-minibar,
+      [data-testid="delivery-features"] .features-stage-minibar-tip,
+      [data-testid="delivery-features"] .features-progress-bar,
+      [data-testid="delivery-features"] .features-progress-confirmed {
+        animation: spin 1.2s ease-out infinite;
+        transition: opacity 0.25s ease, width 0.3s ease;
+      }
+    `,
+  });
+
+  // 1. Delivery Board view: static freshness indicators remain legible while animations/transitions are disabled.
+  const board = tab.getByTestId("delivery-board");
+  await expect(board).toBeVisible({ timeout: 15_000 });
+  const cards = board.locator('[data-testid="delivery-row"]');
+  await expect(cards).toHaveCount(5);
+
+  const freshCard = cards.filter({ hasText: "SRC-1" }).first();
+  await expect(freshCard).toHaveAttribute("data-freshness", "fresh");
+  await expect(freshCard.getByTestId("delivery-freshness-dot")).toBeVisible();
+  await expect(freshCard.getByTestId("delivery-stage")).toHaveText("Analysis");
+  await expect(freshCard.getByTestId("delivery-time-in-stage")).toHaveText("45 s");
+
+  const boardMotionViolations = await board.evaluate(collectMotionViolations);
+  expect(boardMotionViolations, "Board elements have animations and transitions disabled").toEqual([]);
+
+  // Interact with a Board card (hover popup and selection).
+  const modCard = cards.filter({ hasText: "MOD-1" }).first();
+  await modCard.hover();
+  await expect(modCard.getByTestId("delivery-where-now")).toBeVisible();
+  await modCard.getByTestId("delivery-flow-stage").click();
+  await expect(tab.getByTestId("delivery-breadcrumb")).toContainText("MOD-1");
+  await tab.getByTestId("delivery-all-cards").click();
+  await expect(tab.getByTestId("delivery-breadcrumb")).toHaveCount(0);
+
+  // 2. Delivery Features view: freshness dot, stage-time mini-bar, progress bar, and spotlight remain legible with motion disabled.
+  await tab.getByTestId("delivery-tab-features").click();
+  const features = tab.getByTestId("delivery-features");
+  await expect(features).toBeVisible({ timeout: 15_000 });
+  const featureRow = features.locator('[data-testid="features-row"][data-feature="SRC-1"]');
+  const warmFeatureRow = features.locator('[data-testid="features-row"][data-feature="SRC-2"]');
+  await expect(featureRow).toBeVisible();
+  await expect(warmFeatureRow).toBeVisible();
+  await expect(featureRow).toHaveAttribute("data-freshness", "fresh");
+  await expect(featureRow.getByTestId("features-freshness-dot")).toBeVisible();
+  await expect(featureRow.getByTestId("features-stage-minibar")).toBeVisible();
+  await expect(featureRow.getByTestId("features-stage-minibar-tip")).toBeVisible();
+  await expect(featureRow.getByTestId("features-progress-bar")).toBeVisible();
+  await expect(featureRow.getByTestId("features-progress-confirmed")).toBeVisible();
+  await expect(featureRow.getByTestId("features-progress-tested")).toBeVisible();
+
+  const featuresMotionViolations = await features.evaluate(collectMotionViolations);
+  expect(featuresMotionViolations, "Features elements have animations and transitions disabled").toEqual([]);
+
+  // Interact with Recently changed spotlight toggle (15m -> Off) and confirm static dimming/mover pill legibility with zero motion.
+  await features.getByTestId("features-spotlight-15m").click();
+  await expect(features.getByTestId("features-spotlight-15m")).toHaveAttribute("aria-pressed", "true");
+  await expect(featureRow).toHaveAttribute("data-spotlight-state", "mover");
+  await expect(featureRow.getByTestId("features-mover-pill")).toContainText("from Intake · 45s");
+  await expect(warmFeatureRow).toHaveAttribute("data-spotlight-state", "dimmed");
+  expect(await features.evaluate(collectMotionViolations), "Features spotlight elements have animations and transitions disabled").toEqual([]);
+  await features.getByTestId("features-spotlight-off").click();
+  await expect(features.getByTestId("features-spotlight-off")).toHaveAttribute("aria-pressed", "true");
+
+  // Interact with the Features row (expand elements).
+  await featureRow.click();
+  await expect(features.getByTestId("features-element")).toHaveCount(4);
+
+  await expect(page.locator('.error-state, .toast-error, [data-testid="error-toast"]')).toHaveCount(0);
+  await step(page, null, "delivery-reduced-motion", {
+    description: "Delivery Board and Features under prefers-reduced-motion: reduce",
+  });
+
+  expect(consoleErrors, "zero console errors").toEqual([]);
+  expect(pageErrors, "zero uncaught page errors").toEqual([]);
+  expect(httpErrors, "zero HTTP errors").toEqual([]);
+});

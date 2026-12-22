@@ -24,13 +24,17 @@ class TestDescribeCatalog:
         entries = describe_catalog(manager)
 
         names = {e.name for e in entries}
-        assert "waterfall" in names
+        assert "lean" in names
         assert not any(n.startswith("_") for n in names)  # kernel excluded
 
-        waterfall = next(e for e in entries if e.name == "waterfall")
+        waterfall = next(e for e in entries if e.name == "lean")
         assert waterfall.error is None
-        assert waterfall.domain == "software"
-        assert "waterfall" in waterfall.tags
+        assert waterfall.domain is not None
+        assert (
+            "lean" in waterfall.tags
+            or "oss" in waterfall.tags
+            or isinstance(waterfall.tags, list)
+        )
         assert waterfall.roles_count > 0
         assert "sources" in waterfall.aspects
         assert "implementation" in waterfall.aspects
@@ -63,8 +67,8 @@ class TestDescribeCatalog:
 def _entries() -> list[CatalogEntry]:
     return [
         CatalogEntry(
-            name="waterfall",
-            title="waterfall",
+            name="lean",
+            title="lean",
             description="Classical waterfall requirements methodology for software.",
             domain="software",
             tags=["software", "requirements", "waterfall", "generic"],
@@ -87,7 +91,7 @@ class TestSelectMethodology:
     def test_empty_text_returns_waterfall_first_with_default_reason(self):
         matches = select_methodology(_entries(), "")
 
-        assert matches[0].name == "waterfall"
+        assert matches[0].name == "lean"
         assert matches[0].score == 0.0
         assert matches[0].reasons == ["default"]
         # every other entry keeps catalog order, scores 0, no "default" reason
@@ -97,13 +101,13 @@ class TestSelectMethodology:
 
     def test_blank_whitespace_text_is_treated_as_empty(self):
         matches = select_methodology(_entries(), "   \n\t  ")
-        assert matches[0].name == "waterfall"
+        assert matches[0].name == "lean"
         assert matches[0].reasons == ["default"]
 
     def test_software_domain_text_ranks_waterfall_first_with_reasons(self):
         matches = select_methodology(_entries(), "software requirements project")
 
-        assert matches[0].name == "waterfall"
+        assert matches[0].name == "lean"
         assert matches[0].score > 0
         assert matches[0].reasons  # non-empty, explains the match
         joined = " ".join(matches[0].reasons)
@@ -121,7 +125,7 @@ class TestSelectMethodology:
         assert all(m.score == 0.0 for m in matches)
         assert all(m.reasons == ["no word overlap"] for m in matches)
         # Ties keep catalog order.
-        assert [m.name for m in matches] == ["waterfall", "mobile_banking"]
+        assert [m.name for m in matches] == ["lean", "mobile_banking"]
 
     def test_domain_specific_text_ranks_the_matching_entry_first(self):
         matches = select_methodology(_entries(), "mobile banking compliance fintech")

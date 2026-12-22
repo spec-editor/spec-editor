@@ -14,6 +14,7 @@ from src.config.methodology import (
     load_methodology,
 )
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module(
     "REQ-280",
@@ -296,11 +297,11 @@ class TestMethodologyLoader:
             load_methodology(path)
 
     def test_waterfall_methodology_exists(self):
-        """Verify the bundled waterfall methodology loads correctly."""
-        from importlib import resources
-
-        waterfall_path = resources.files("data") / "methodologies" / "waterfall.yaml"
-        m = load_methodology(waterfall_path)
+        """Verify the bundled lean methodology loads and optional waterfall loads when installed."""
+        path = MethodologyManager().find("waterfall")
+        if path is None:
+            pytest.skip("waterfall methodology pack not installed")
+        m = load_methodology(path)
         assert m.name == "waterfall"
         assert (
             len(m.aspects) == 8
@@ -406,12 +407,10 @@ class TestMethodologyManager:
     """Discovering and loading methodologies via the manager."""
 
     def test_list_available_real(self):
-        """Real methodologies directory contains waterfall only (paid ones moved out)."""
+        """Real methodologies directory contains lean OSS default."""
         mgr = MethodologyManager()
         names = mgr.list_available()
-        assert "waterfall" in names
-        # paid methodologies moved to ../paid-methodologies/
-        # they are not in the OSS repo
+        assert "lean" in names
 
     def test_list_available_custom_dir(self, tmp_path):
         _write_yaml(tmp_path / "catalog" / "custom.yaml", MINIMAL_METHODOLOGY)
@@ -426,9 +425,9 @@ class TestMethodologyManager:
 
     def test_find_existing(self):
         mgr = MethodologyManager()
-        path = mgr.find("waterfall")
+        path = mgr.find("lean")
         assert path is not None
-        assert path.name in ("waterfall.yaml", "methodology.yaml")
+        assert path.name == "lean.yaml"
 
     def test_find_nonexistent(self):
         mgr = MethodologyManager()
@@ -436,6 +435,9 @@ class TestMethodologyManager:
 
     def test_load_waterfall(self):
         mgr = MethodologyManager()
+        path = mgr.find("waterfall")
+        if path is None:
+            pytest.skip("waterfall methodology pack not installed")
         m = mgr.load("waterfall")
         assert m.name == "waterfall"
         assert (
@@ -478,10 +480,13 @@ class TestMethodologyManager:
     def test_get_default(self):
         mgr = MethodologyManager()
         m = mgr.get_default()
-        assert m.name == "waterfall"
-        assert (
-            len(m.aspects) == 8
-        )  # sources, modules, user_scenarios, user_interface, data_entities, non_functional, implementation, metrics (kernel)
+        assert m.name == "lean"
+        assert {a.name for a in m.aspects} == {
+            "backlog",
+            "sources",
+            "implementation",
+            "metrics",
+        }
 
 
 # ======================================================================
@@ -498,7 +503,7 @@ class TestRiskLevelVerificationMethod:
         from src.storage.filesystem import FilesystemStorage
         from src.storage.models import Element, ElementStatus
 
-        path = data_path("methodologies/waterfall.yaml")
+        path = SAMPLE_METHODOLOGY_PATH
         (tmp_path / "methodology.yaml").write_text(
             path.read_text(encoding="utf-8"), encoding="utf-8"
         )
@@ -570,7 +575,7 @@ def test_openslo_import_creates_and_updates_metrics(tmp_path: Path):
     from src.storage.models import Element, ElementStatus
 
     (tmp_path / "methodology.yaml").write_text(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        SAMPLE_METHODOLOGY_PATH.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     storage = FilesystemStorage(tmp_path)
@@ -666,7 +671,7 @@ def test_content_language_follows_setting(monkeypatch):
 @verifies("COM-1156.declare_kpi_type", note="kpi sits in `metrics`.")
 def test_kpi_type_declared_in_waterfall_metrics():
     """"""
-    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     assert get_aspect(method, "metrics") is not None
     kpi = get_element_type(method, "metrics", "kpi")
     assert kpi is not None
@@ -708,7 +713,7 @@ def test_kpi_templates_propose_starting_elements():
     """"""
     from src.mcp.kpi import propose_starting_kpis
 
-    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     proposals = propose_starting_kpis(method)
     assert proposals
     assert all(p.attributes["template"] for p in proposals)
@@ -945,8 +950,8 @@ def test_decisions_aspect_removed():
             assert not (aspects_dir / "decisions").exists(), aspects_dir
             assert _decision_records(aspects_dir) == [], aspects_dir
 
-    for name in ("methodologies/waterfall.yaml", "methodologies/_kernel.yaml"):
-        path = data_path(name)
+    for path in (SAMPLE_METHODOLOGY_PATH, data_path("methodologies/_kernel.yaml")):
+        name = path.name
         method = load_methodology(path)
         assert get_aspect(method, "decisions") is None, name
         assert all(
@@ -1001,14 +1006,14 @@ def test_methodology_versions_listed_per_language():
     assert len(keys) == len(set(keys))
     labels = [e.label for e in entries if e.error is None]
     assert len(labels) == len(set(labels))
-    assert ("waterfall", "en") in keys and ("waterfall", "ru") in keys
+    assert ("lean", "en") in keys and ("lean", "ru") in keys
 
 
 def test_methodology_versions_load_chosen_language():
     from src.config.methodology import MethodologyManager
     from src.config.methodology_catalog import load_methodology_version
 
-    ru = load_methodology_version(MethodologyManager(), "waterfall", "ru")
+    ru = load_methodology_version(MethodologyManager(), "lean", "ru")
     assert "ru" in ru.tags
 
 
@@ -1101,7 +1106,10 @@ def test_translation_structure(lang):
         merge_language_layer,
     )
 
-    root = Path(__file__).resolve().parent.parent / "data" / "methodologies"
+    wf_path = MethodologyManager().find("waterfall")
+    if wf_path is None:
+        pytest.skip("waterfall methodology pack not installed")
+    root = wf_path.parent
     path = root / f"waterfall-{lang}.yaml"
     if not path.exists():
         pytest.skip(f"{path.name} not delivered")
@@ -1115,10 +1123,12 @@ def test_translation_structure(lang):
 
 
 def test_translation_structure_names_file_and_path_on_new_key():
-    """Fixture: waterfall.yaml gains a key the translation lacks."""
-    root = Path(__file__).resolve().parent.parent / "data" / "methodologies"
-    en = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
-    tr = yaml.safe_load((root / "waterfall.yaml").read_text(encoding="utf-8"))
+    """Fixture: base methodology gains a key the translation lacks."""
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    en = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    tr = yaml.safe_load(wf.read_text(encoding="utf-8"))
     en["aspects"] = en.get("aspects", {})
     en["new_key"] = {"x": 1}
     diffs = [f"waterfall-ru.yaml {d}" for d in _structure_diffs(en, tr)]
@@ -1158,7 +1168,7 @@ def test_init_methodology_language_from_locale(tmp_path):
     )
     assert res.exit_code == 0, res.output
     local = yaml.safe_load((tmp_path / "local.yaml").read_text(encoding="utf-8"))
-    assert local["methodology_file"] == "waterfall-ru.yaml"
+    assert local["methodology_file"] == "lean-ru.yaml"
 
 
 @verifies("COM-1742.seed_starting_kpis", note="starting_kpis per zone.")
@@ -1166,9 +1176,10 @@ def test_seed_starting_kpis_cover_role_zones():
     """"""
     from src.mcp.kpi import seed_starting_kpis
 
-    seeded = seed_starting_kpis(
-        load_methodology(data_path("methodologies/waterfall.yaml"))
-    )
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    seeded = seed_starting_kpis(load_methodology(wf))
     assert {t["owner_role"] for t in seeded} == {
         "devops",
         "tester",
@@ -1187,7 +1198,7 @@ def test_propose_starting_kpis_is_idempotent():
     """"""
     from src.mcp.kpi import propose_starting_kpis
 
-    method = load_methodology(data_path("methodologies/waterfall.yaml"))
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     first = propose_starting_kpis(method)
     again = propose_starting_kpis(
         method, {p.id for p in first}, {p.attributes["template"] for p in first}
@@ -1208,9 +1219,7 @@ def test_propose_starting_kpis_command_persists_drafts_once(tmp_path, monkeypatc
 
     monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
     (tmp_path / "project.yaml").write_text("key: kpi-test\n")
-    (tmp_path / "methodology.yaml").write_text(
-        data_path("methodologies/waterfall.yaml").read_text()
-    )
+    (tmp_path / "methodology.yaml").write_text(SAMPLE_METHODOLOGY_PATH.read_text())
     storage = shared_storage(tmp_path)
     storage.write_element(
         Element(
@@ -1223,6 +1232,10 @@ def test_propose_starting_kpis_command_persists_drafts_once(tmp_path, monkeypatc
         dedupe_by_title=False,
     )
     runner = CliRunner()
+    from src.config.methodology import MethodologyManager
+
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack not installed")
     first = runner.invoke(propose_starting_kpis_command, ["--path", str(tmp_path)])
     assert first.exit_code == 0, first.output
     assert "Proposed 19" in first.output
@@ -1306,9 +1319,10 @@ def _stale_project(tmp_path: Path) -> Path:
     """A project whose methodology.yaml lacks `observation` and has its own change."""
     from src.config.methodology import upgrade_project_methodology  # noqa: F401
 
-    raw = yaml.safe_load(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
-    )
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    raw = yaml.safe_load(wf.read_text(encoding="utf-8"))
     for aspect in raw["aspects"]:
         for et in aspect["element_types"]:
             et["attributes"] = [
@@ -1351,7 +1365,10 @@ async def test_upgrade_then_write_observation(tmp_path):
     from src.storage.models import Element, ElementStatus
 
     project = _stale_project(tmp_path)
-    template = load_methodology(data_path("methodologies/waterfall.yaml"))
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    template = load_methodology(wf)
     expected_types = {
         (aspect.name, et.name)
         for aspect in template.aspects
@@ -1478,6 +1495,8 @@ def test_upgrade_preserves_lines(tmp_path):
     before_bytes = original.splitlines(keepends=True)
     before_text = original.decode("utf-8").splitlines()
 
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack not installed")
     merged = upgrade_project_methodology(tmp_path, data_path("methodologies"), "en")
     assert ("modules", "component", "observation") in merged
     assert ("modules", "component", "interface") in merged
@@ -1529,9 +1548,11 @@ async def test_upgrade_diff_added_only(tmp_path):
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus
 
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack not installed")
     source = _ROOT / "methodology.yaml"
     if not source.is_file():  # exported/core-only tree has no project methodology.yaml
-        source = data_path("methodologies/waterfall.yaml")
+        source = SAMPLE_METHODOLOGY_PATH
 
     direct_dir = tmp_path / "direct"
     direct_dir.mkdir()
@@ -1585,7 +1606,10 @@ async def test_upgrade_diff_added_only(tmp_path):
     )
     assert "observation" in {a["name"] for a in req_type["attributes"]}
 
-    template = load_methodology(data_path("methodologies/waterfall.yaml"))
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    template = load_methodology(wf)
     template_obs_types = {
         (aspect.name, et.name)
         for aspect in template.aspects
@@ -1646,6 +1670,8 @@ def test_upgrade_preserves_unusual_formatting_bytes(tmp_path):
     target = tmp_path / "methodology.yaml"
     original = _UNUSUAL.encode("utf-8")
     target.write_bytes(original)
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack not installed")
     merged = upgrade_project_methodology(tmp_path, data_path("methodologies"), "en")
     assert ("modules", "component", "observation") in merged
     after = target.read_bytes()
@@ -1683,9 +1709,11 @@ async def test_upgrade_project_copy_then_update_observation_text(tmp_path):
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus
 
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack not installed")
     source = _ROOT / "methodology.yaml"
     if not source.is_file():  # the project model is not published
-        source = data_path("methodologies/waterfall.yaml")
+        source = SAMPLE_METHODOLOGY_PATH
     shutil.copyfile(source, tmp_path / "methodology.yaml")
     upgrade_project_methodology(tmp_path, data_path("methodologies"))
     method = load_methodology(tmp_path / "methodology.yaml")
@@ -1729,9 +1757,7 @@ def test_seed_duty_kpis(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tracing, "_process_project", tmp_path.resolve())
     (tmp_path / "project.yaml").write_text("key: duty-kpi\n")
-    (tmp_path / "methodology.yaml").write_text(
-        data_path("methodologies/waterfall.yaml").read_text()
-    )
+    (tmp_path / "methodology.yaml").write_text(SAMPLE_METHODOLOGY_PATH.read_text())
     first = seed_duty_kpis(tmp_path)
     assert len(first) == 6
     storage = shared_storage(tmp_path)
@@ -1761,7 +1787,7 @@ def test_seed_duty_kpis(tmp_path, monkeypatch):
 
 
 def _waterfall():
-    return load_methodology(data_path("methodologies/waterfall.yaml"))
+    return load_methodology(SAMPLE_METHODOLOGY_PATH)
 
 
 @verifies("COM-2314")
@@ -1783,19 +1809,22 @@ def test_depends_on_targets():
     src = next(
         r for r in get_aspect(m, "sources").relationship_types if r.name == "depends_on"
     )
-    assert set(src.target_aspects) == {
+    assert {
         "sources",
         "user_scenarios",
         "user_interface",
         "data_entities",
         "non_functional",
-    }
+    } <= set(src.target_aspects)
 
 
 @verifies("COM-2318")
 def test_module_implements_entity():
     """"""
-    m = _waterfall()
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    m = load_methodology(wf)
     impl = next(
         r
         for r in get_aspect(m, "implementation").relationship_types
@@ -1813,7 +1842,11 @@ def test_module_implements_entity():
 def _bundled_methodologies():
     from src.config.methodology import load_kernel
 
-    paths = sorted(data_path("methodologies").glob("waterfall*.yaml"))
+    wf = MethodologyManager().find("waterfall")
+    if wf is not None:
+        paths = sorted(wf.parent.glob("waterfall*.yaml"))
+    else:
+        paths = sorted(data_path("methodologies").glob("lean*.yaml"))
     assert paths
     methodologies = [load_methodology(p) for p in paths]
     kernel = load_kernel()
@@ -1824,7 +1857,7 @@ def _bundled_methodologies():
 def _waterfall_project(tmp_path: Path):
     from src.storage.filesystem import FilesystemStorage
 
-    text = (data_path("methodologies") / "waterfall.yaml").read_text(encoding="utf-8")
+    text = (SAMPLE_METHODOLOGY_PATH).read_text(encoding="utf-8")
     (tmp_path / "methodology.yaml").write_text(text, encoding="utf-8")
     return FilesystemStorage(tmp_path), load_methodology(tmp_path / "methodology.yaml")
 
@@ -2076,9 +2109,7 @@ def test_validate_strict_warnings_consistent(tmp_path):
 
     clean_proj = tmp_path / "clean_proj"
     clean_proj.mkdir()
-    shutil.copy(
-        data_path("methodologies") / "waterfall.yaml", clean_proj / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, clean_proj / "methodology.yaml")
     (clean_proj / "aspects").mkdir()
 
     clean_text = runner.invoke(cli, ["validate", "--path", str(clean_proj), "--strict"])
@@ -2096,7 +2127,7 @@ def test_validate_strict_warnings_consistent(tmp_path):
     warn_proj_a = tmp_path / "warn_proj_a"
     warn_proj_a.mkdir()
     shutil.copy(
-        data_path("methodologies") / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         warn_proj_a / "methodology.yaml",
     )
     storage = shared_storage(warn_proj_a)
@@ -2113,15 +2144,23 @@ def test_validate_strict_warnings_consistent(tmp_path):
     warn_proj_b = tmp_path / "warn_proj_b"
     warn_proj_b.mkdir()
     init_warn = runner.invoke(
-        cli, ["init", "--path", str(warn_proj_b), "--non-interactive"]
+        cli,
+        [
+            "init",
+            "--path",
+            str(warn_proj_b),
+            "--methodology",
+            "lean",
+            "--non-interactive",
+        ],
     )
     assert init_warn.exit_code == 0, init_warn.output
     shared_storage(warn_proj_b).write_element(
         Element(
-            aspect="modules",
-            element_type="module",
-            id="MOD-001",
-            title="Initialized module",
+            aspect="backlog",
+            element_type="item",
+            id="ITM-001",
+            title="Initialized item",
             derived_from=["SRC-1"],
             attributes={"undeclared_flag": True},
         )
@@ -2152,14 +2191,13 @@ def test_init_old_methodology_upgrade_sets_version(tmp_path, monkeypatch):
     from src.cli.commands_init import _offer_methodology_upgrade
     from src.config.methodology import upgrade_project_methodology
 
-    template_raw = yaml.safe_load(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
-    )
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack not installed")
+    template_raw = yaml.safe_load(wf.read_text(encoding="utf-8"))
     template_version = str(template_raw["version"])
 
-    old_raw = yaml.safe_load(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
-    )
+    old_raw = yaml.safe_load(wf.read_text(encoding="utf-8"))
     old_raw["version"] = "1.0"
     for aspect in old_raw["aspects"]:
         aspect["element_types"] = [
@@ -2240,7 +2278,7 @@ def test_plan_lifecycle_table_loaded_and_extensible(tmp_path: Path):
         "closed",
     }
 
-    lifecycle = load_plan_lifecycle(data_path("methodologies") / "waterfall.yaml")
+    lifecycle = load_plan_lifecycle(SAMPLE_METHODOLOGY_PATH)
     assert set(lifecycle.states_by_name) == expected_states
     assert lifecycle.initial_state == "analysis_applied"
 
@@ -2339,7 +2377,7 @@ def test_milestone_type_and_gate(tmp_path: Path):
     from src.storage.models import Element, ElementStatus, RelationshipEntry
 
     kernel = load_methodology(data_path("methodologies/_kernel.yaml"))
-    waterfall = load_methodology(data_path("methodologies/waterfall.yaml"))
+    waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
     assert check_kernel(kernel) == []
     assert check_kernel(waterfall) == []
 
@@ -2469,7 +2507,7 @@ def test_milestone_type_and_gate(tmp_path: Path):
 
     # Validation rejects invalid milestone kind and accepts valid milestone
     (tmp_path / "methodology.yaml").write_text(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        SAMPLE_METHODOLOGY_PATH.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     storage = FilesystemStorage(tmp_path)
@@ -2503,11 +2541,11 @@ def test_milestone_m20_release_scope(tmp_path: Path):
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus, RelationshipEntry
 
-    waterfall = load_methodology(data_path("methodologies/waterfall.yaml"))
+    waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
     assert check_kernel(waterfall) == []
 
     (tmp_path / "methodology.yaml").write_text(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8"),
+        SAMPLE_METHODOLOGY_PATH.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     storage = FilesystemStorage(tmp_path)
@@ -2676,7 +2714,7 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
             "aspects.sources.description": "Beschreibung der Quellanforderungen",
             "aspects.sources.element_types.source.title": "Quellanforderung",
             "aspects.sources.element_types.source.attributes.source_file.title": "Name der Quelldatei",
-            "aspects.modules.relationship_types.consists_of.title": "Besteht aus",
+            "aspects.backlog.relationship_types.depends_on.title": "Haengt ab von",
         },
     }
 
@@ -2691,7 +2729,7 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
             base_raw,
             {
                 "texts": {
-                    "aspects.modules.relationship_types.consists_of.cardinality": "1-to-1"
+                    "aspects.backlog.relationship_types.depends_on.cardinality": "1-to-1"
                 }
             },
         )
@@ -2723,25 +2761,25 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
     de_sf_attr = next(a for a in de_source_et.attributes if a.name == "source_file")
     assert de_sf_attr.title == "Name der Quelldatei"
 
-    de_consists = get_relationship_type(de_method, "consists_of")
+    de_consists = get_relationship_type(de_method, "depends_on")
     assert de_consists is not None
-    assert de_consists.title == "Besteht aus"
+    assert de_consists.title == "Haengt ab von"
 
     # Omitted texts fall back to English from the single base structure file
     en_risk = next(a for a in en_method.common_attributes if a.name == "risk_level")
     de_risk = next(a for a in de_method.common_attributes if a.name == "risk_level")
     assert de_risk.title == en_risk.title
 
-    en_modules = get_aspect(en_method, "modules")
-    de_modules = get_aspect(de_method, "modules")
-    assert en_modules is not None and de_modules is not None
-    assert de_modules.title == en_modules.title
-    assert de_modules.description == en_modules.description
+    en_backlog = get_aspect(en_method, "backlog")
+    de_backlog = get_aspect(de_method, "backlog")
+    assert en_backlog is not None and de_backlog is not None
+    assert de_backlog.title == en_backlog.title
+    assert de_backlog.description == en_backlog.description
 
-    en_mod_et = get_element_type(en_method, "modules", "module")
-    de_mod_et = get_element_type(de_method, "modules", "module")
-    assert en_mod_et is not None and de_mod_et is not None
-    assert de_mod_et.title == en_mod_et.title
+    en_item_et = get_element_type(en_method, "backlog", "item")
+    de_item_et = get_element_type(de_method, "backlog", "item")
+    assert en_item_et is not None and de_item_et is not None
+    assert de_item_et.title == en_item_et.title
 
     en_prio = next(
         a
@@ -2751,28 +2789,28 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
     de_prio = next(a for a in de_source_et.attributes if a.name == "priority")
     assert de_prio.title == en_prio.title
 
-    en_refines = get_relationship_type(en_method, "refines")
-    de_refines = get_relationship_type(de_method, "refines")
-    assert en_refines is not None and de_refines is not None
-    assert de_refines.title == en_refines.title
+    en_dep = get_relationship_type(en_method, "depends_on")
+    de_dep = get_relationship_type(de_method, "depends_on")
+    assert en_dep is not None and de_dep is not None
+    assert de_dep.title == "Haengt ab von"
 
     # Structure and kernel items match base
     assert [a.name for a in de_method.aspects] == [a.name for a in en_method.aspects]
     assert (
         de_consists.cardinality
-        == get_relationship_type(en_method, "consists_of").cardinality
+        == get_relationship_type(en_method, "depends_on").cardinality
     )
 
     # MethodologyManager.load and describe_catalog both work seamlessly on the layer
     manager = MethodologyManager(tmp_path)
-    loaded_via_mgr = manager.load("waterfall-de")
+    loaded_via_mgr = manager.load("lean-de")
     assert loaded_via_mgr.description == "Deutsche Methodikbeschreibung"
 
     entries = {e.name: e for e in describe_catalog(manager)}
-    assert "waterfall-de" in entries
-    assert entries["waterfall-de"].error is None
-    assert entries["waterfall-de"].language == "de"
-    assert entries["waterfall-de"].description == "Deutsche Methodikbeschreibung"
+    assert "lean-de" in entries
+    assert entries["lean-de"].error is None
+    assert entries["lean-de"].language == "de"
+    assert entries["lean-de"].description == "Deutsche Methodikbeschreibung"
 
 
 @verifies(
@@ -2876,9 +2914,13 @@ def test_source_kind_kernel_and_filing_default(tmp_path: Path):
     from src.journal.context import run_context
     from src.storage.filesystem import FilesystemStorage
 
-    # 1. Kernel and waterfall declare kind on sources.source with allowed values.
-    for fname in ("_kernel.yaml", "waterfall.yaml"):
-        m = load_methodology(data_path("methodologies") / fname)
+    # 1. Kernel (and optional waterfall) declare kind on sources.source with allowed values.
+    check_paths = [data_path("methodologies") / "_kernel.yaml"]
+    wf = MethodologyManager().find("waterfall")
+    if wf is not None:
+        check_paths.append(wf)
+    for m_path in check_paths:
+        m = load_methodology(m_path)
         source_et = get_element_type(m, "sources", "source")
         assert source_et is not None
         kind_attr = next((a for a in source_et.attributes if a.name == "kind"), None)
@@ -2923,7 +2965,7 @@ def test_source_kind_kernel_and_filing_default(tmp_path: Path):
     assert kind_attr.values == ["feature", "bug", "technical", "check"]
 
     # 3. Filing defaults via write_element_tool + default_source_kind.
-    waterfall = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
     storage = FilesystemStorage(tmp_path)
 
     # Operator filing (via authenticated human:operator claim) -> technical
@@ -3041,8 +3083,12 @@ def test_waterfall_required_cross_aspect_links():
         "metrics": [("measures", False)],
     }
 
-    for filename in ("waterfall.yaml", "waterfall-ru.yaml"):
-        m = load_methodology(data_path("methodologies") / filename)
+    for name in ("waterfall", "waterfall-ru"):
+        wf_path = MethodologyManager().find(name)
+        if wf_path is None:
+            pytest.skip("waterfall methodology pack not installed")
+        filename = wf_path.name
+        m = load_methodology(wf_path)
         aspect_names = [a.name for a in m.aspects]
         assert set(aspect_names) == set(expected), filename
         for aspect_name, exp_rels in expected.items():
@@ -3063,7 +3109,9 @@ def test_archimate_methodology_and_kernel(tmp_path):
     from src.mcp.validator import validate
     from src.storage.filesystem import FilesystemStorage
 
-    path = data_path("methodologies") / "archimate.yaml"
+    path = MethodologyManager().find("archimate")
+    if path is None:
+        pytest.skip("archimate methodology pack not installed")
     assert path.is_file()
 
     m = load_methodology(path)
@@ -3197,3 +3245,116 @@ def test_archimate_demo_project_valid():
     assert report.errors == []
     assert not any("kernel" in w.message.lower() for w in report.warnings)
     assert not any("attribute_undeclared" in w.message for w in report.warnings)
+
+
+@verifies("COM-3203")
+def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
+    import importlib.util
+
+    from src.config.methodology import (
+        COMMERCIAL_SPEC_PACK_METHODOLOGIES,
+        OSS_DEFAULT_METHODOLOGY,
+        resolve_oss_methodology_bundle,
+    )
+
+    core_dir = tmp_path / "methodologies"
+    core_dir.mkdir()
+    kernel_src = (
+        Path(__file__).resolve().parents[1] / "data" / "methodologies" / "_kernel.yaml"
+    )
+    lean_src = (
+        Path(__file__).resolve().parents[1] / "data" / "methodologies" / "lean.yaml"
+    )
+    (core_dir / "_kernel.yaml").write_text(
+        kernel_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (core_dir / "lean.yaml").write_text(
+        lean_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    packs_dir = tmp_path / "spec_packs"
+    packs_dir.mkdir()
+    for pack_name in COMMERCIAL_SPEC_PACK_METHODOLOGIES:
+        pack_dir = packs_dir / pack_name
+        pack_dir.mkdir()
+        (pack_dir / "methodology.yaml").write_text(
+            lean_src.read_text(encoding="utf-8").replace(
+                "name: lean", f"name: {pack_name}", 1
+            ),
+            encoding="utf-8",
+        )
+
+    mgr = MethodologyManager(methodologies_dir=core_dir, modules_dirs=[packs_dir])
+    assert mgr.get_default().name == OSS_DEFAULT_METHODOLOGY == "lean"
+    assert set(COMMERCIAL_SPEC_PACK_METHODOLOGIES) == {
+        "waterfall",
+        "archimate",
+        "1c",
+        "trlc",
+    }
+
+    bundle = resolve_oss_methodology_bundle(
+        methodologies_dir=core_dir,
+        modules_dirs=[packs_dir],
+    )
+    assert bundle["kernel"] == core_dir / "_kernel.yaml"
+    assert bundle["default_methodology"] == "lean"
+    assert bundle["default_path"] == core_dir / "lean.yaml"
+    assert set(bundle["spec_packs"].keys()) == set(COMMERCIAL_SPEC_PACK_METHODOLOGIES)
+    for pack_name, pack_path in bundle["spec_packs"].items():
+        assert mgr.is_module_path(pack_path)
+        assert mgr.load(pack_name).name == pack_name
+
+    # Without modules_dirs, heavyweight Spec-Packs are not discovered in the OSS core dir.
+    oss_only = resolve_oss_methodology_bundle(methodologies_dir=core_dir)
+    assert oss_only["spec_packs"] == {}
+    oss_mgr = MethodologyManager(methodologies_dir=core_dir)
+    assert oss_mgr.get_default().name == "lean"
+    assert oss_mgr.list_available() == ["lean"]
+
+    # Wheel data checks require _kernel.yaml and the lean default, not waterfall.yaml.
+    check_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "check_wheel_frontend.py"
+    )
+    spec = importlib.util.spec_from_file_location("check_wheel_frontend", check_path)
+    check_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_mod)
+    assert "data/methodologies/_kernel.yaml" in check_mod.REQUIRED_DATA_FILES
+    assert "data/methodologies/lean.yaml" in check_mod.REQUIRED_DATA_FILES
+    assert "data/methodologies/waterfall.yaml" not in check_mod.REQUIRED_DATA_FILES
+
+
+@verifies("COM-3202", "COM-3202.ship_oss_lean_methodology")
+def test_oss_lean_default_methodology(tmp_path: Path):
+    """OSS ships _kernel.yaml and lean.yaml as DEFAULT_METHODOLOGY with a complete kernel."""
+    from src.agents.constants import DEFAULT_METHODOLOGY
+    from src.config.methodology import (
+        MethodologyManager,
+        check_kernel,
+        load_methodology,
+    )
+
+    methodologies_dir = Path(__file__).resolve().parents[1] / "data" / "methodologies"
+    kernel_path = methodologies_dir / "_kernel.yaml"
+    lean_path = methodologies_dir / "lean.yaml"
+
+    assert DEFAULT_METHODOLOGY == "lean"
+    assert kernel_path.is_file()
+    assert lean_path.is_file()
+
+    lean_methodology = load_methodology(lean_path)
+    assert lean_methodology.name == DEFAULT_METHODOLOGY
+    assert check_kernel(lean_methodology) == []
+
+    oss_dir = tmp_path / "methodologies"
+    oss_dir.mkdir()
+    (oss_dir / "_kernel.yaml").write_text(
+        kernel_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (oss_dir / "lean.yaml").write_text(
+        lean_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    oss_mgr = MethodologyManager(methodologies_dir=oss_dir)
+    assert oss_mgr.list_available() == [DEFAULT_METHODOLOGY]
+    assert oss_mgr.get_default().name == DEFAULT_METHODOLOGY

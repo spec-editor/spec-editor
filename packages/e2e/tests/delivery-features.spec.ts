@@ -13,6 +13,8 @@ import { openView, step } from "./helpers.js";
  * @implements CON-173
  * @implements CON-174
  * @implements CON-206
+ * @implements CON-223
+ * @implements CON-223.style_stage_time_minibar
  * @implements DSC-039
  */
 const row = (element: string, source: string | null, over: Record<string, unknown> = {}) => ({
@@ -434,3 +436,552 @@ for (const width of [1440, 1100]) {
     expect(await errors(), "no console error or error toast").toEqual([]);
   });
 }
+
+// @implements CON-223
+// @implements CON-223.style_stage_time_minibar
+test("CON-223: live Board and Features freshness, time-in-lane bar, spotlight, and mini-bar @delivery-freshness-live", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  const hasPromotedMinibarCss = (targetPage: Page) =>
+    targetPage.evaluate(() => {
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules: CSSRuleList;
+        try {
+          rules = sheet.cssRules;
+        } catch {
+          continue;
+        }
+        const stack: CSSRuleList[] = [rules];
+        while (stack.length > 0) {
+          const list = stack.pop()!;
+          for (const r of Array.from(list)) {
+            if (r instanceof CSSStyleRule && r.selectorText.includes(".features-stage-minibar")) {
+              return true;
+            }
+            if ("cssRules" in r && (r as CSSGroupingRule).cssRules) {
+              stack.push((r as CSSGroupingRule).cssRules);
+            }
+          }
+        }
+      }
+      return false;
+    });
+
+  const navigateLiveDelivery = async (targetPage: Page, baseUrl: string, windowParam?: string) => {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const qs = new URLSearchParams({
+      time: "design",
+      media: "dynamic",
+      ...(windowParam ? { window: windowParam } : {}),
+    });
+    await targetPage.goto(`${cleanBase}/?${qs.toString()}`, { waitUntil: "load", timeout: 20_000 });
+    await targetPage.waitForFunction(
+      () =>
+        (window as unknown as { __specEditor?: { plugins?: { status?: string } } }).__specEditor?.plugins
+          ?.status === "ready",
+      undefined,
+      { timeout: 15_000 },
+    );
+    await targetPage.getByRole("tab", { name: "Delivery" }).click({ timeout: 15_000 });
+    await expect(targetPage.getByTestId("delivery-board")).toBeVisible({ timeout: 20_000 });
+  };
+
+  let liveContext: Awaited<ReturnType<NonNullable<ReturnType<Page["context"]>["browser"]>["newContext"]>> | null = null;
+  let activePage: Page = page;
+  let liveBaseUrl: string | null = null;
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const httpErrors: string[] = [];
+  const attachErrorWatchers = (targetPage: Page) => {
+    targetPage.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    targetPage.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+    targetPage.on("response", (res) => {
+      if (res.status() >= 400) {
+        httpErrors.push(`${res.status()} ${res.request().method()} ${res.url()}`);
+      }
+    });
+  };
+
+  try {
+    const explicitLiveUrl = process.env.SPEC_EDITOR_LIVE_UI_URL?.trim();
+    const browser = page.context().browser();
+    if (explicitLiveUrl && browser) {
+      // Clean context without worker fixture X-Project-Path header so :3080 uses its own live project identity.
+      liveContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const livePage = await liveContext.newPage();
+      attachErrorWatchers(livePage);
+      await navigateLiveDelivery(livePage, explicitLiveUrl);
+      activePage = livePage;
+      liveBaseUrl = explicitLiveUrl;
+    } else if (!process.env.SPEC_E2E_BASE_URL && browser) {
+      // Post-promotion runs execute locally without SPEC_EDITOR_LIVE_UI_URL; use :3080 directly when promoted.
+      const probeContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const probePage = await probeContext.newPage();
+      let promotedOn3080 = false;
+      try {
+        await probePage.goto("http://127.0.0.1:3080/?time=design&media=dynamic", {
+          waitUntil: "load",
+          timeout: 4_000,
+        });
+        promotedOn3080 = await hasPromotedMinibarCss(probePage);
+      } catch {
+        promotedOn3080 = false;
+      }
+      await probeContext.close();
+
+      if (promotedOn3080) {
+        liveContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const livePage = await liveContext.newPage();
+        attachErrorWatchers(livePage);
+        await navigateLiveDelivery(livePage, "http://127.0.0.1:3080");
+        activePage = livePage;
+        liveBaseUrl = "http://127.0.0.1:3080";
+      } else {
+        attachErrorWatchers(page);
+        await openView(page, "board");
+      }
+    } else {
+      attachErrorWatchers(page);
+      await openView(page, "board");
+    }
+
+    await expect(activePage.getByTestId("delivery-columns")).toBeVisible({ timeout: 15_000 });
+
+    // If the default 24h window has no in-flight cards (e.g. older fixture events), widen to 365d so real cards render.
+    if ((await activePage.getByTestId("delivery-row").count()) === 0) {
+      if (liveBaseUrl) {
+        await navigateLiveDelivery(activePage, liveBaseUrl, "365d");
+      } else {
+        const widenedUrl = new URL(activePage.url());
+        widenedUrl.searchParams.set("window", "365d");
+        await activePage.goto(widenedUrl.toString(), { waitUntil: "load", timeout: 20_000 });
+        await activePage.waitForFunction(
+          () =>
+            (window as unknown as { __specEditor?: { plugins?: { status?: string } } }).__specEditor?.plugins
+              ?.status === "ready",
+          undefined,
+          { timeout: 15_000 },
+        );
+        await activePage.getByRole("tab", { name: "Delivery" }).click({ timeout: 15_000 });
+        await expect(activePage.getByTestId("delivery-columns")).toBeVisible({ timeout: 15_000 });
+      }
+    }
+
+    // Verify CON-223.style_stage_time_minibar CSS rules and reduced-motion coverage in loaded stylesheets.
+    const cssAudit = await activePage.evaluate(() => {
+      const minibarSelectors: string[] = [];
+      const freshnessSelectors: string[] = [];
+      let reducedMotionCoversMinibar = false;
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules: CSSRuleList;
+        try {
+          rules = sheet.cssRules;
+        } catch {
+          continue;
+        }
+        const walk = (list: CSSRuleList, inReducedMotion = false) => {
+          for (const r of Array.from(list)) {
+            if (r instanceof CSSStyleRule) {
+              if (r.selectorText.includes("features-stage-minibar")) {
+                minibarSelectors.push(r.selectorText);
+                if (inReducedMotion) reducedMotionCoversMinibar = true;
+              }
+              if (r.selectorText.includes("card--freshness-") || r.selectorText.includes("card-freshness-dot")) {
+                freshnessSelectors.push(r.selectorText);
+              }
+            } else if ("cssRules" in r && (r as CSSGroupingRule).cssRules) {
+              const mediaText = "conditionText" in r ? String((r as CSSMediaRule).conditionText) : "";
+              walk(
+                (r as CSSGroupingRule).cssRules,
+                inReducedMotion || mediaText.includes("prefers-reduced-motion"),
+              );
+            }
+          }
+        };
+        walk(rules);
+      }
+      return { minibarSelectors, freshnessSelectors, reducedMotionCoversMinibar };
+    });
+    expect(
+      cssAudit.minibarSelectors.some((s) => s.includes(".features-stage-minibar")),
+      "globals.css defines .features-stage-minibar",
+    ).toBe(true);
+    for (const stage of ["analysis", "coding", "testing", "devops"]) {
+      expect(
+        cssAudit.minibarSelectors.some((s) => s.includes(stage)),
+        `mini-bar styles include ${stage} segment`,
+      ).toBe(true);
+    }
+    expect(
+      cssAudit.minibarSelectors.some((s) => s.includes("features-stage-minibar-tip")),
+      "mini-bar styles include pulsing tip",
+    ).toBe(true);
+    expect(cssAudit.reducedMotionCoversMinibar, "prefers-reduced-motion covers mini-bar").toBe(true);
+    expect(cssAudit.freshnessSelectors.length, "freshness card rules loaded").toBeGreaterThan(0);
+
+    // Capture live Board screenshot (E20).
+    await step(activePage, null, "delivery-freshness-live-board", {
+      description: "Live Delivery Board cards: freshness left-border, < 15m indicator, 2px time-in-lane bottom bar",
+    });
+
+    // Inspect real Board cards for freshness borders (E21) and unclipped 2px time-in-lane bottom bar (E22).
+    const boardChecks = await activePage.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="delivery-row"]'));
+      let visibleCards = 0;
+      let clippedCards = 0;
+      let clippedBars = 0;
+      let invalidBarHeights = 0;
+      let missingBorderColors = 0;
+      let freshCards = 0;
+      let freshDotsVisible = 0;
+      let barCount = 0;
+
+      for (const card of cards) {
+        const cardBox = card.getBoundingClientRect();
+        if (cardBox.width === 0 || cardBox.height === 0) continue;
+        visibleCards++;
+
+        if (card.scrollHeight > card.clientHeight + 3) {
+          clippedCards++;
+        }
+
+        const isFreshnessCard =
+          card.className.includes("card--freshness-") || card.hasAttribute("data-freshness");
+        if (isFreshnessCard) {
+          const cs = getComputedStyle(card);
+          const bw = Number.parseFloat(cs.borderLeftWidth || "0");
+          if (!cs.borderLeftColor || cs.borderLeftColor === "rgba(0, 0, 0, 0)" || bw < 2.5) {
+            missingBorderColors++;
+          }
+        }
+        if (card.classList.contains("card--freshness-fresh") || card.getAttribute("data-freshness") === "fresh") {
+          freshCards++;
+          const dot = card.querySelector<HTMLElement>('.card-freshness-dot, [data-testid="delivery-freshness-dot"]');
+          if (dot) {
+            const dotBox = dot.getBoundingClientRect();
+            if (dotBox.width > 0 && dotBox.height > 0 && (dot.textContent ?? "").includes("•")) {
+              freshDotsVisible++;
+            }
+          }
+        }
+
+        const bar = card.querySelector<HTMLElement>(
+          '[data-testid*="time-in-lane"], .card-time-in-lane, .card-time-in-lane-bar, [class*="time-in-lane"]',
+        );
+        if (bar) {
+          barCount++;
+          const barBox = bar.getBoundingClientRect();
+          if (barBox.height < 1 || barBox.height > 4) invalidBarHeights++;
+          if (
+            barBox.bottom > cardBox.bottom + 2 ||
+            barBox.left < cardBox.left - 2 ||
+            barBox.right > cardBox.right + 2
+          ) {
+            clippedBars++;
+          }
+          for (const sel of [".card-head", ".card-where", ".card-flow-stage"]) {
+            const content = card.querySelector<HTMLElement>(sel);
+            if (content) {
+              const contentBox = content.getBoundingClientRect();
+              if (contentBox.height > 0 && barBox.top < contentBox.bottom - 2) {
+                clippedBars++;
+              }
+            }
+          }
+        }
+      }
+      return {
+        totalCards: cards.length,
+        visibleCards,
+        clippedCards,
+        clippedBars,
+        invalidBarHeights,
+        missingBorderColors,
+        freshCards,
+        freshDotsVisible,
+        barCount,
+      };
+    });
+    expect(boardChecks.visibleCards, "Board renders real live cards").toBeGreaterThan(0);
+    expect(boardChecks.clippedCards, "Board cards do not clip content vertically").toBe(0);
+    expect(boardChecks.missingBorderColors, "freshness cards render 3px left-border color").toBe(0);
+    expect(boardChecks.invalidBarHeights, "time-in-lane bottom bars are ~2px tall").toBe(0);
+    expect(boardChecks.clippedBars, "time-in-lane bottom bars do not clip card content").toBe(0);
+    if (boardChecks.freshCards > 0) {
+      expect(boardChecks.freshDotsVisible, "< 15m fresh cards render visible • <age> dot").toBe(boardChecks.freshCards);
+    }
+
+    // Check Recently changed spotlight on Board when present (E23).
+    const boardSpotlight = activePage
+      .locator(
+        '[role="group"][aria-label*="Recently changed" i], [data-testid*="spotlight-toggle"], [data-testid="delivery-spotlight"], [data-testid="recently-changed-spotlight"], select[aria-label*="Recently changed" i]',
+      )
+      .first();
+    if (await boardSpotlight.count()) {
+      const tag = await boardSpotlight.evaluate((el) => el.tagName.toLowerCase());
+      if (tag === "select") {
+        await boardSpotlight.selectOption({ index: 1 });
+      } else {
+        const btn = boardSpotlight.locator("button").filter({ hasText: /^15m$/i }).first();
+        if (await btn.count()) await btn.click();
+      }
+      await step(activePage, null, "delivery-freshness-live-board-spotlight", {
+        description: "Live Delivery Board with Recently changed spotlight active",
+      });
+      const boardSpotlightState = await activePage.evaluate(() => {
+        const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="delivery-row"]')).filter(
+          (c) => c.getBoundingClientRect().width > 0,
+        );
+        let dimmed = 0;
+        let highlighted = 0;
+        let invalidOpacity = 0;
+        for (const c of cards) {
+          const op = Number.parseFloat(getComputedStyle(c).opacity || "1");
+          const state = c.getAttribute("data-spotlight-state") ?? c.dataset.spotlight ?? "";
+          if (state === "dimmed" || op <= 0.4) {
+            dimmed++;
+          } else if (op >= 0.95) {
+            highlighted++;
+          } else {
+            invalidOpacity++;
+          }
+        }
+        return { total: cards.length, dimmed, highlighted, invalidOpacity };
+      });
+      expect(boardSpotlightState.invalidOpacity, "Board spotlight cleanly dims older cards or keeps movers at full contrast").toBe(0);
+      if (boardSpotlightState.total > 0) {
+        expect(boardSpotlightState.dimmed + boardSpotlightState.highlighted).toBe(boardSpotlightState.total);
+      }
+      if (tag === "select") {
+        await boardSpotlight.selectOption({ index: 0 });
+      } else {
+        const offBtn = boardSpotlight.locator("button").filter({ hasText: /^off$/i }).first();
+        if (await offBtn.count()) await offBtn.click();
+      }
+    }
+
+    // Switch to Delivery Features view and verify live Feature rows, freshness, spotlight, and mini-bar (E20, E21, E23, E24).
+    await activePage.getByTestId("delivery-tab-features").click();
+    await expect(activePage.getByTestId("features-table")).toBeVisible({ timeout: 15_000 });
+
+    const revealLiveFeatureRows = async () => {
+      if ((await activePage.getByTestId("features-row").count()) > 0) return true;
+      const doneTodayFold = activePage.getByTestId("features-done-today");
+      if (await doneTodayFold.count()) {
+        await doneTodayFold.click();
+        if ((await activePage.getByTestId("features-row").count()) > 0) return true;
+      }
+      await activePage.getByTestId("features-show").selectOption("all");
+      return (await activePage.getByTestId("features-row").count()) > 0;
+    };
+
+    // Prefer real Feature rows (Open first, then Done today / Show=All; widen window to 365d if 24h has none, then Type=All on minimal OSS fixtures).
+    if (!(await revealLiveFeatureRows())) {
+      if (liveBaseUrl) {
+        await navigateLiveDelivery(activePage, liveBaseUrl, "365d");
+      } else {
+        const widenedUrl = new URL(activePage.url());
+        widenedUrl.searchParams.set("window", "365d");
+        await activePage.goto(widenedUrl.toString(), { waitUntil: "load", timeout: 20_000 });
+        await activePage.waitForFunction(
+          () =>
+            (window as unknown as { __specEditor?: { plugins?: { status?: string } } }).__specEditor?.plugins
+              ?.status === "ready",
+          undefined,
+          { timeout: 15_000 },
+        );
+        await activePage.getByRole("tab", { name: "Delivery" }).click({ timeout: 15_000 });
+      }
+      await activePage.getByTestId("delivery-tab-features").click();
+      await expect(activePage.getByTestId("features-table")).toBeVisible({ timeout: 15_000 });
+      if (!(await revealLiveFeatureRows())) {
+        await activePage.getByTestId("features-show").selectOption("open");
+        await activePage.getByTestId("features-type").selectOption("all");
+        if ((await activePage.getByTestId("features-row").count()) === 0) {
+          await activePage.getByTestId("features-show").selectOption("all");
+        }
+      }
+    }
+
+    await step(activePage, null, "delivery-freshness-live-features", {
+      description: "Live Delivery Features rows: freshness indicator and segmented stage-time mini-bar",
+    });
+
+    const featuresChecks = await activePage.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="features-row"]')).filter(
+        (r) => r.getBoundingClientRect().width > 0,
+      );
+      let minibarCount = 0;
+      let invalidMinibars = 0;
+      let activeRows = 0;
+      let validActiveMinibars = 0;
+      let missingRowBorders = 0;
+      let freshRows = 0;
+      let freshRowDots = 0;
+
+      for (const r of rows) {
+        const tier = r.getAttribute("data-freshness");
+        if (tier) {
+          const rankCell = r.querySelector<HTMLElement>('[data-testid="features-rank"]');
+          if (!rankCell) {
+            missingRowBorders++;
+          } else {
+            const cs = getComputedStyle(rankCell);
+            const bw = Number.parseFloat(cs.borderLeftWidth || "0");
+            if (!cs.borderLeftColor || cs.borderLeftColor === "rgba(0, 0, 0, 0)" || bw < 2.5) {
+              missingRowBorders++;
+            }
+          }
+          if (tier === "fresh") {
+            freshRows++;
+            const dot = r.querySelector<HTMLElement>('[data-testid="features-freshness-dot"]');
+            if (dot && dot.getBoundingClientRect().width > 0 && (dot.textContent ?? "").includes("•")) {
+              freshRowDots++;
+            }
+          }
+        }
+
+        const bar = r.querySelector<HTMLElement>('.features-stage-minibar, [data-testid="features-stage-minibar"]');
+        if (!bar) continue;
+        minibarCount++;
+        const box = bar.getBoundingClientRect();
+        const cell = bar.closest("td")?.getBoundingClientRect();
+        const stageBadge = r.querySelector<HTMLElement>('[data-testid="features-stage"]')?.getBoundingClientRect();
+
+        if (box.width < 76 || box.width > 84 || box.height < 5 || box.height > 8) {
+          invalidMinibars++;
+        }
+        if (cell && (box.left < cell.left - 2 || box.right > cell.right + 2 || box.bottom > cell.bottom + 2)) {
+          invalidMinibars++;
+        }
+        if (stageBadge && box.top < stageBadge.bottom - 1) {
+          invalidMinibars++;
+        }
+
+        const activeStage = bar.getAttribute("data-active-stage");
+        if (activeStage) {
+          activeRows++;
+          const segments = Array.from(
+            bar.querySelectorAll<HTMLElement>('.features-stage-minibar-segment, [data-testid^="features-stage-segment-"]'),
+          );
+          const tip = bar.querySelector<HTMLElement>('.features-stage-minibar-tip, [data-testid="features-stage-minibar-tip"]');
+          const segsValid =
+            segments.length > 0 &&
+            segments.every((seg) => {
+              const sb = seg.getBoundingClientRect();
+              return sb.width > 0 && sb.height > 0 && sb.right <= box.right + 1.5;
+            });
+          const tipBox = tip?.getBoundingClientRect();
+          const tipValid = Boolean(
+            tipBox &&
+              tipBox.width >= 2 &&
+              tipBox.width <= 5 &&
+              tipBox.height > 0 &&
+              tipBox.right <= box.right + 1.5,
+          );
+          if (segsValid && tipValid) {
+            validActiveMinibars++;
+          } else {
+            invalidMinibars++;
+          }
+        }
+      }
+      const table = document.querySelector<HTMLElement>('[data-testid="features-table"]');
+      const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      return {
+        totalRows: rows.length,
+        minibarCount,
+        invalidMinibars,
+        activeRows,
+        validActiveMinibars,
+        missingRowBorders,
+        freshRows,
+        freshRowDots,
+        hasTable: Boolean(table),
+        docOverflow,
+      };
+    });
+    expect(featuresChecks.hasTable, "Features table renders").toBe(true);
+    expect(featuresChecks.totalRows, "Features view renders real rows").toBeGreaterThan(0);
+    expect(featuresChecks.minibarCount, "every Feature row renders a segmented stage-time mini-bar").toBe(
+      featuresChecks.totalRows,
+    );
+    expect(featuresChecks.invalidMinibars, "segmented stage-time mini-bars (80×6px) render cleanly without clipping").toBe(0);
+    if (featuresChecks.activeRows > 0) {
+      expect(featuresChecks.validActiveMinibars, "active Feature rows render stage segments and pulsing tip").toBe(
+        featuresChecks.activeRows,
+      );
+    }
+    expect(featuresChecks.missingRowBorders, "Features freshness rows render 3px left-border accent").toBe(0);
+    if (featuresChecks.freshRows > 0) {
+      expect(featuresChecks.freshRowDots, "< 15m Feature rows render • <age> freshness indicator").toBe(
+        featuresChecks.freshRows,
+      );
+    }
+    expect(featuresChecks.docOverflow, "Features view has no horizontal page overflow").toBeLessThanOrEqual(0);
+
+    // Exercise Recently changed spotlight on real Feature rows (E23): dims older items and highlights recent movers.
+    const featuresSpotlight = activePage.getByTestId("features-spotlight-toggle");
+    await expect(featuresSpotlight).toBeVisible();
+    await activePage.getByTestId("features-spotlight-15m").click();
+    await step(activePage, null, "delivery-freshness-live-features-spotlight", {
+      description: "Live Delivery Features with Recently changed (15m) spotlight dimming older rows and highlighting movers",
+    });
+
+    const inspectFeaturesSpotlight = () =>
+      activePage.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="features-row"]')).filter(
+          (r) => r.getBoundingClientRect().width > 0,
+        );
+        let dimmed = 0;
+        let movers = 0;
+        let mismatched = 0;
+        for (const r of rows) {
+          const state = r.getAttribute("data-spotlight-state");
+          const op = Number.parseFloat(getComputedStyle(r).opacity || "1");
+          if (state === "dimmed" && op >= 0.3 && op <= 0.4) {
+            dimmed++;
+          } else if (state === "mover" && op >= 0.95) {
+            movers++;
+          } else {
+            mismatched++;
+          }
+        }
+        return { total: rows.length, dimmed, movers, mismatched };
+      });
+
+    const spot15m = await inspectFeaturesSpotlight();
+    expect(spot15m.mismatched, "15m spotlight dims older rows (0.35) and keeps recent movers at full contrast").toBe(0);
+    expect(spot15m.dimmed + spot15m.movers).toBe(spot15m.total);
+
+    await activePage.getByTestId("features-spotlight-24h").click();
+    const spot24h = await inspectFeaturesSpotlight();
+    expect(spot24h.mismatched, "24h spotlight dims older rows and highlights 24h movers").toBe(0);
+    expect(spot24h.movers).toBeGreaterThanOrEqual(spot15m.movers);
+
+    await activePage.getByTestId("features-spotlight-off").click();
+    const spotOff = await activePage.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-testid="features-row"]'))
+        .filter((r) => r.getBoundingClientRect().width > 0)
+        .every((r) => !r.hasAttribute("data-spotlight-state") && Number.parseFloat(getComputedStyle(r).opacity || "1") >= 0.95),
+    );
+    expect(spotOff, "Spotlight Off restores full contrast on all Feature rows").toBe(true);
+
+    const errorAlerts = await activePage
+      .locator('[data-testid="error-banner"], [data-testid*="toast"], [role="alert"]:not(#__next-route-announcer__):not(.timeline-stale-stand)')
+      .allInnerTexts();
+    expect(
+      [...consoleErrors, ...pageErrors, ...httpErrors, ...errorAlerts.map((t) => t.trim()).filter(Boolean)],
+      "no console error, pageerror, HTTP error, or error toast",
+    ).toEqual([]);
+  } finally {
+    if (liveContext) {
+      await liveContext.close();
+    }
+  }
+});

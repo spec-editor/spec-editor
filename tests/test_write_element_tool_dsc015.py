@@ -12,6 +12,7 @@ from src.config._data_path import data_path
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("DSC-015")
 
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("identified_tool_caller")
 def env(tmp_path):
     (tmp_path / "aspects").mkdir()
     storage = FilesystemStorage(tmp_path)
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
 
     async def write(**kw):
         return await write_element_tool(storage, methodology, **kw)

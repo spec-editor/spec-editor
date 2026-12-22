@@ -16,6 +16,7 @@ from src.mcp.server import MCPHandler
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 # ======================================================================
 # Helpers
@@ -2022,11 +2023,11 @@ class TestJournalSummariesFromProjections:
         a new event rebuilds it."""
         from datetime import UTC, datetime, timedelta
 
-        from data.task_record import TaskRecord
         from src.journal.projections.task_records import (
             records_in_window,
             task_records_snapshot,
         )
+        from src.task_data.task_record import TaskRecord
 
         _make_storage(tmp_path)
         now = datetime.now(UTC)
@@ -3446,7 +3447,7 @@ async def test_write_elements_batch_ids_merged(tmp_path):
 
     (tmp_path / "aspects").mkdir()
     storage = FilesystemStorage(tmp_path)
-    methodology = load_methodology(data_path("methodologies") / "waterfall.yaml")
+    methodology = load_methodology(SAMPLE_METHODOLOGY_PATH)
 
     def item(**kw):
         return {"aspect": "modules", "element_type": "module", "intent": "create", **kw}

@@ -4,7 +4,7 @@ Agents ask questions via request_clarification, without blocking work.
 The human answers via answer_question. The orchestrator tracks.
 
 Id allocation and persistence are delegated to
-:class:`data.question_ids.QuestionStore`, which allocates every id from a
+:class:`src.agents.question_ids.QuestionStore`, which allocates every id from a
 single persistent counter incremented under the same lock as the append —
 not from this file's line count or from how many questions are open — and
 independently re-checks for a duplicate id before writing (REQ-032), so
@@ -44,7 +44,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from data.question_ids import QuestionStore
+from src.agents.question_ids import QuestionStore
 from src.tracing import implements, implements_module
 
 implements_module(

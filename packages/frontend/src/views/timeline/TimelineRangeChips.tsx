@@ -41,7 +41,11 @@ export function TimelineRangeChips({
   const domain: Domain = { domainStart, domainEnd };
 
   return (
-    <div className={`timeline-range-chips${className ? ` ${className}` : ""}`} data-spec-id="WID-040">
+    <div
+      className={`timeline-range-chips${className ? ` ${className}` : ""}`}
+      data-spec-id="WID-040"
+      style={{ display: "inline-flex", gap: 4, alignItems: "center" }}
+    >
       {RANGE_PRESETS.map((preset) => {
         const active = onWindowChange
           ? windowKey === preset.key
@@ -52,6 +56,7 @@ export function TimelineRangeChips({
             type="button"
             className={`timeline-range-chip${active ? " timeline-range-chip-active" : ""}`}
             aria-pressed={active}
+            style={{ padding: "2px 8px" }}
             onClick={() =>
               onWindowChange
                 ? onWindowChange(preset.key)

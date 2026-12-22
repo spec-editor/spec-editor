@@ -130,10 +130,22 @@ def _code_locations(project_path: Path, known: set[str]) -> list[dict]:
     except Exception:
         return []
     out: list[dict] = []
+    availability_cache: dict[tuple[str, str], str] = {}
     for element_id in sorted(index):
         if element_id not in known:
             continue
         for ann in index.get(element_id, []) or []:
+            cache_key = (ann.repo_label, ann.rel_path)
+            availability = availability_cache.get(cache_key)
+            if availability is None:
+                availability = (
+                    "present"
+                    if (
+                        Path(roots.get(ann.repo_label, project_path)) / ann.rel_path
+                    ).is_file()
+                    else "missing"
+                )
+                availability_cache[cache_key] = availability
             out.append(
                 {
                     "elementId": element_id,
@@ -142,11 +154,7 @@ def _code_locations(project_path: Path, known: set[str]) -> list[dict]:
                     "symbol": ann.symbol,
                     "repoLabel": ann.repo_label,
                     "confirmed": ann.confirmed,
-                    "availability": "present"
-                    if (
-                        Path(roots.get(ann.repo_label, project_path)) / ann.rel_path
-                    ).is_file()
-                    else "missing",
+                    "availability": availability,
                 }
             )
     return out

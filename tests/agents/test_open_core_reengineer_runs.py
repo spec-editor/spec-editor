@@ -14,7 +14,9 @@ from src.tracing import implements_module, verifies
 implements_module("COM-2822", "COM-2780", "COM-2787", "COM-3064")
 
 
-METHODOLOGY = Path(__file__).resolve().parents[2] / "data" / "methodology.yaml"
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+
+METHODOLOGY = SAMPLE_METHODOLOGY_PATH
 
 
 @verifies("COM-2822.keep_model_across_runs", "COM-2822")

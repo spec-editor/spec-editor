@@ -15,11 +15,17 @@ from src.config.methodology import (
 )
 from src.delegation.skill_md import load_skill_md
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 @pytest.fixture
 def older_project(tmp_path):
-    raw = yaml.safe_load(data_path("methodologies/waterfall.yaml").read_text())
+    from src.config.methodology import MethodologyManager
+
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack is not installed")
+    raw = yaml.safe_load(wf.read_text())
     for aspect in raw["aspects"]:
         aspect["element_types"] = [
             item
@@ -112,7 +118,12 @@ def test_init_upgrade_offer_explains_preservation(
 def test_reengineer_refuses_before_starting_worker(
     tmp_path, monkeypatch, agent_runtime, kind, name
 ):
-    raw = yaml.safe_load(data_path("methodologies/waterfall.yaml").read_text())
+    from src.config.methodology import MethodologyManager
+
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack is not installed")
+    raw = yaml.safe_load(wf.read_text())
     removed = False
     for aspect in raw["aspects"]:
         items = aspect.get(kind, [])

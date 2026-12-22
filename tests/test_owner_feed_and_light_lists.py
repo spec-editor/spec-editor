@@ -28,6 +28,7 @@ from src.mcp.server import MCPHandler, _accepts_gzip
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus, RelationshipEntry
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 from tests.own_model import skip_without_own_model
 from tests.test_mcp_server import _start_http_server, _wait_until_ready
@@ -308,9 +309,7 @@ def test_answering_stamps_answered_at_and_lands_in_the_feed(
 
 
 def test_feed_and_get_question_through_the_mcp_tool_surface(feed_project: Path):
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), feed_project / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, feed_project / "methodology.yaml")
     handler = MCPHandler(project_path=feed_project, writable=False)
 
     def call(name: str, args: dict) -> dict:
@@ -367,9 +366,7 @@ def test_inbox_role_and_answer_cutoff_through_mcp(
         (NOW - timedelta(hours=24)).astimezone(timezone(timedelta(hours=3))).isoformat()
     )
     _write_questions(tmp_path, rows)
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     handler = MCPHandler(project_path=tmp_path, writable=False)
     before = (tmp_path / "questions.jsonl").read_bytes()
     args = {"for_role": role}
@@ -403,9 +400,7 @@ def test_inbox_long_unicode_preview_and_full_question_through_mcp(tmp_path: Path
         + "\nFull details that belong in get_question."
     )
     _write_questions(tmp_path, [row])
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     handler = MCPHandler(project_path=tmp_path, writable=False)
 
     def call(name, args):
@@ -436,9 +431,7 @@ def test_inbox_long_unicode_preview_and_full_question_through_mcp(tmp_path: Path
 
 
 def _storage(tmp_path: Path) -> FilesystemStorage:
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir(exist_ok=True)
     storage = FilesystemStorage(tmp_path)
     storage.write_element(

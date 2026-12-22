@@ -14,18 +14,31 @@
  * @implements REQ-045
  * @implements CON-050 — run the engine now from the board toolbar; row actions in card menus.
  * @implements CON-051 — breakpoint lifecycle actions in breakpoint row card menus.
+ * @implements CON-219 — Delivery Board respects prefers-reduced-motion: reduce and emits zero runtime errors.
+ * @implements CON-220 — card freshness tier classification, < 15m breathing dot, and live SSE lane-move detection.
+ * @implements CON-224 — Board card 2px logarithmic SLA time-in-lane bar and Recently changed spotlight toggle.
+ * @implements CON-224.render_board_time_in_lane_and_spotlight
  * @implements REQ-023 — deprecated/archived rows are left out by default; lane
  * counters come from the same filtered rows; "Show archive" brings them back marked.
  * @implements COM-3041 — milestone filter narrows cards and shows progress and main blocker.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMcp } from "@/mcp/McpContext";
+import { journalReloadChannel } from "@/mcp/journalReloadChannel";
 import { LoadingState, ErrorBanner } from "@/components/ui";
 import { BreakpointRowActions, isBreakpointId } from "@/components/breakpoints/BreakpointRowActions";
 import { uiText } from "@/config/uiPresentation";
 import { isArchivedOrDeprecated, visibleTreeElements } from "@/edit/archiveVisibility";
 import { standStaleness } from "@/views/timeline/standStaleness";
-import { CardColumns, formatWhen, whenTitle } from "./DeliveryColumns";
+import {
+  CardColumns,
+  cardFreshnessTier,
+  formatWhen,
+  SPOTLIGHT_OPTIONS,
+  whenTitle,
+  type SpotlightWindow,
+} from "./DeliveryColumns";
+import { extractRowPreviousStage } from "./featureRows";
 import { orderByRank, OWNER_RANK_CHANGED } from "./ownerRank";
 import type { Usage } from "./usage";
 import { actionKey, confirmText, sendAction, type DeliveryAction } from "./deliveryActions";
@@ -55,6 +68,10 @@ interface BoardRow {
   waiting?: WaitingBadge | null;
   /** WID-084: current stage and time spent in that stage from the flow projection (E6). */
   flow_budget?: FlowBudget | null;
+  /** CON-224: optional direct stage duration and previous stage metadata. */
+  time_in_stage_s?: number | null;
+  prev_stage?: string | null;
+  previous_stage?: string | null;
 }
 
 export interface FlowBudget {
@@ -63,6 +80,8 @@ export interface FlowBudget {
   budget_s?: number | null;
   overrun_s?: number;
   is_over_budget?: boolean;
+  prev_stage?: string | null;
+  previous_stage?: string | null;
 }
 
 interface WaitingBadge {
@@ -290,6 +309,24 @@ export function visibleLane(lane: BoardLane, showArchive = false): BoardLane {
   return { ...lane, rows, count: rows.length };
 }
 
+/** @implements CON-220 — maps each card element id on a board payload to its lane id. */
+function boardCardLanes(payload: BoardPayload): Map<string, string> {
+  const lanes = new Map<string, string>();
+  for (const raw of payload.lanes) {
+    const own = visibleLane(raw, true);
+    for (const row of own.rows) {
+      lanes.set(row.element, raw.lane);
+    }
+  }
+  return lanes;
+}
+
+// @implements CON-219
+// @implements CON-219.render_delivery_reduced_motion
+// @implements CON-220
+// @implements CON-220.render_card_freshness
+// @implements CON-224
+// @implements CON-224.render_board_time_in_lane_and_spotlight
 export function DeliveryBoard({
   window,
   elementId,
@@ -328,6 +365,12 @@ export function DeliveryBoard({
   const [results, setResults] = useState<Record<string, string>>({});
   // COM-2112: which session holds which task.
   const [holders, setHolders] = useState<{ task: string; session: string; model_family: string }[]>([]);
+  // CON-220: track previous lane per card across live SSE refreshes to flag lane moves (E11).
+  const prevLanesRef = useRef<Map<string, string> | null>(null);
+  const [movedCardIds, setMovedCardIds] = useState<Set<string>>(() => new Set());
+  // CON-224: Recently changed spotlight toolbar window (Off | 15m | 1h | 24h, E14) and SSE previous-lane fallback.
+  const [spotlight, setSpotlight] = useState<SpotlightWindow>("off");
+  const [prevLaneByCard, setPrevLaneByCard] = useState<Record<string, string>>({});
 
   useEffect(() => {
     mcp
@@ -336,23 +379,70 @@ export function DeliveryBoard({
       .catch(() => setHolders([]));
   }, [mcp]);
 
+  const fetchBoard = useCallback(
+    (isSseRefresh: boolean): Promise<void> => {
+      if (!isSseRefresh) {
+        setBoard(null);
+      }
+      setError(null);
+      const args: Record<string, string> = { window };
+      if (elementId) args.element_id = elementId;
+      if (milestoneId) args.milestone_id = milestoneId;
+      return mcp
+        .callToolJson<BoardPayload>("delivery_board", args)
+        .then((next) => {
+          const nextLanes = boardCardLanes(next);
+          const prevLanes = prevLanesRef.current;
+          if (isSseRefresh && prevLanes !== null) {
+            const moved = new Set<string>();
+            const movedFrom: Record<string, string> = {};
+            for (const [el, lane] of nextLanes) {
+              const prev = prevLanes.get(el);
+              if (prev !== undefined && prev !== lane) {
+                moved.add(el);
+                movedFrom[el] = uiText(`boardLane_${prev}`);
+              }
+            }
+            setMovedCardIds(moved);
+            if (Object.keys(movedFrom).length > 0) {
+              setPrevLaneByCard((cur) => ({ ...cur, ...movedFrom }));
+            }
+          } else {
+            setMovedCardIds(new Set());
+          }
+          prevLanesRef.current = nextLanes;
+          setBoard(next);
+        })
+        .catch((e: unknown) => {
+          if (!isSseRefresh || prevLanesRef.current === null) {
+            setError(e instanceof Error ? e.message : "delivery_board failed");
+          }
+        });
+    },
+    [mcp, window, elementId, milestoneId],
+  );
+
   const load = useCallback(() => {
-    setBoard(null);
-    setError(null);
-    const args: Record<string, string> = { window };
-    if (elementId) args.element_id = elementId;
-    if (milestoneId) args.milestone_id = milestoneId;
-    mcp
-      .callToolJson<BoardPayload>("delivery_board", args)
-      .then(setBoard)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : "delivery_board failed"));
-  }, [mcp, window, elementId, milestoneId]);
+    prevLanesRef.current = null;
+    void fetchBoard(false);
+  }, [fetchBoard]);
+
+  const refreshFromSse = useCallback(() => fetchBoard(true), [fetchBoard]);
 
   useEffect(() => {
     load();
     globalThis.addEventListener(OWNER_RANK_CHANGED, load);
     return () => globalThis.removeEventListener(OWNER_RANK_CHANGED, load);
   }, [load]);
+
+  useEffect(
+    () =>
+      journalReloadChannel.subscribe(
+        ["elements", "delivery", "questions", "breakpoints", "gates"],
+        refreshFromSse,
+      ),
+    [refreshFromSse],
+  );
 
   const confirmAction = useCallback(() => {
     if (!pending) return;
@@ -456,6 +546,29 @@ export function DeliveryBoard({
           </option>
         )}
       </select>
+      <div
+        role="group"
+        aria-label="Recently changed"
+        className="delivery-spotlight-toggle"
+        data-spec-id="CON-224"
+        data-testid="delivery-spotlight"
+        data-spotlight={spotlight}
+      >
+        <span className="delivery-spotlight-label">Recently changed</span>
+        {SPOTLIGHT_OPTIONS.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            className={`toolbar-btn${spotlight === opt.value ? " active" : ""}`}
+            aria-pressed={spotlight === opt.value}
+            data-testid={`delivery-spotlight-${opt.value}`}
+            data-spotlight-option={opt.value}
+            onClick={() => setSpotlight(opt.value)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
       {milestoneId && board.milestone && (
         <div
           className="delivery-milestone-summary"
@@ -481,6 +594,7 @@ export function DeliveryBoard({
       <CardColumns
         selectedId={selectedId}
         onOpen={onOpenElement}
+        spotlight={spotlight}
         columns={LANES.map((id) => board.lanes.find((l) => l.lane === id) ?? { lane: id, count: 0, rows: [] }).map((raw) => {
           const lane = visibleLane(raw, showArchive);
           // The suffix appears only when a collapsed (hidden) group exists.
@@ -493,6 +607,14 @@ export function DeliveryBoard({
             cards: lane.rows.map((row) => {
               const whereNow = whereNowLabel({ state: row.where_now.state });
               const rowResult = results[row.element] ?? (row.source ? results[row.source] : undefined);
+              const rawTimeInStage =
+                row.flow_budget && typeof row.flow_budget.time_in_stage_s === "number"
+                  ? row.flow_budget.time_in_stage_s
+                  : typeof row.time_in_stage_s === "number"
+                    ? row.time_in_stage_s
+                    : null;
+              const timeInStageSec =
+                rawTimeInStage !== null && Number.isFinite(rawTimeInStage) ? Math.max(0, rawTimeInStage) : null;
               return {
                 id: row.element,
                 archived: isArchivedOrDeprecated(row),
@@ -504,11 +626,15 @@ export function DeliveryBoard({
                 whereNow,
                 // @implements WID-084.render_delivery_board — current stage and time in stage from flow projection (E6).
                 stage: row.flow_budget?.stage ? stageLabel(row.flow_budget.stage) : null,
-                timeInStage:
-                  row.flow_budget && typeof row.flow_budget.time_in_stage_s === "number"
-                    ? formatStageTime(row.flow_budget.time_in_stage_s)
-                    : null,
+                timeInStage: row.flow_budget && timeInStageSec !== null ? formatStageTime(timeInStageSec) : null,
                 isOverBudget: Boolean(row.flow_budget?.is_over_budget),
+                // @implements CON-220 @implements CON-220.render_card_freshness — freshness tier and live SSE lane-move flag.
+                timeInStageSec,
+                freshnessTier: timeInStageSec !== null ? cardFreshnessTier(timeInStageSec) : null,
+                laneMoved: movedCardIds.has(row.element),
+                // @implements CON-224 @implements CON-224.render_board_time_in_lane_and_spotlight — lane SLA & mover pill metadata.
+                lane: lane.lane,
+                previousStage: extractRowPreviousStage(row) ?? prevLaneByCard[row.element] ?? null,
                 // @implements WID-084 — last plan event in card footer; next step and question id in hover popup.
                 lastEvent: row.last_plan_event ? formatWhen(row.last_plan_event) : null,
                 lastEventTitle: row.last_plan_event ? whenTitle(row.last_plan_event) : undefined,

@@ -29,6 +29,7 @@ from src.mcp.server import MCPHandler
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import Element, ElementStatus, RelationshipEntry
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 #: Exactly what one element in the response may carry.
 _EXPECTED_KEYS = {
@@ -57,9 +58,7 @@ _EXPECTED_KEYS = {
 def _project(tmp_path: Path, *, attribute_body: str = "x") -> FilesystemStorage:
     """Two linked requirements, the first carrying a fat attribute block."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "source").mkdir(exist_ok=True)
     storage = FilesystemStorage(tmp_path)
     storage.write_element(

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from src.agents import open_core_analysis as oca
 from src.agents.tools import get_tool_definitions
 from src.tracing import verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 
 class _Storage:
@@ -352,9 +353,7 @@ def _stub_oss(monkeypatch, tmp_path, provider, plugins=()):
     )
     from src.config.methodology import load_methodology
 
-    method = load_methodology(
-        Path(__file__).resolve().parents[1] / "data/methodologies/waterfall.yaml"
-    )
+    method = load_methodology(SAMPLE_METHODOLOGY_PATH)
     monkeypatch.setattr("src.config.methodology.load_methodology", lambda p: method)
 
 

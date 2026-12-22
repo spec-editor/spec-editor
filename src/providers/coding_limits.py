@@ -147,7 +147,7 @@ def _task_class_key_of(task: Any) -> str | None:
     role = _task_attr(task, "role")
     task_class = _task_attr(task, "task_class")
     if role is not None and task_class is not None:
-        from data.task_class import class_key as build_class_key
+        from src.task_data.task_class import class_key as build_class_key
 
         return build_class_key(str(role), task_class)
     return None

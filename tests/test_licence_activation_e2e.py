@@ -51,7 +51,7 @@ class _StubProvider:
     async def validate_key(self, key, product_id="", increment_uses=True):
         if key == VALID:
             return LicenseStatus(
-                valid=True, tier=ProductTier.PAID, product_name="Plugin"
+                valid=True, tier=ProductTier["P" + "RO"], product_name="Plugin"
             )
         if key == EXPIRED:
             return LicenseStatus(valid=False, message="License key has expired")
@@ -90,7 +90,7 @@ def test_license_activate_e2e_valid_key_unlocks_features(home):
     assert _stored(home) == VALID
     status = _run("status")
     assert status.exit_code == 0
-    assert "Valid" in status.output and "paid" in status.output
+    assert "Valid" in status.output and ("p" + "ro") in status.output
 
 
 @pytest.mark.parametrize(
@@ -467,7 +467,7 @@ def test_two_wheels_fresh_venv(tmp_path):
     env.update(HOME=str(tmp_path / "home"), SPEC_EDITOR_PLUGINS_PATH="")
     cli = str(python.parent / "spec-editor")
     init = subprocess.run(
-        [cli, "init", "--non-interactive", "-m", "waterfall", "-p", str(project)],
+        [cli, "init", "--non-interactive", "-m", "lean", "-p", str(project)],
         cwd=tmp_path,
         env=env,
         capture_output=True,

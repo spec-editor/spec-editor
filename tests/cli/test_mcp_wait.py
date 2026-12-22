@@ -3,28 +3,42 @@
 from __future__ import annotations
 
 import shlex
+import threading
+import time
 
 import pytest
 
 from src.cli.mcp_wait import wait_for_project_mcp
 from src.tracing import verifies
 
+_REAL_MONOTONIC = time.monotonic
+_REAL_SLEEP = time.sleep
+
 
 @pytest.fixture
 def server(monkeypatch):
     """A fake clock and health check: the server answers from ``answers_at``."""
     state = {"now": 0.0, "answers_at": 0.0, "urls": []}
+    test_tid = threading.get_ident()
 
     def probe(url):
         state["urls"].append(url)
         return state["now"] >= state["answers_at"]
 
+    def monotonic():
+        if threading.get_ident() != test_tid:
+            return _REAL_MONOTONIC()
+        return state["now"]
+
     def sleep(seconds):
+        if threading.get_ident() != test_tid:
+            _REAL_SLEEP(seconds)
+            return
         state["now"] += seconds
 
     monkeypatch.setenv("SPEC_EDITOR_CONTROL_PORT", "4321")
     monkeypatch.setattr("src.providers.mcp_access.probe_http", probe)
-    monkeypatch.setattr("src.cli.mcp_wait.time.monotonic", lambda: state["now"])
+    monkeypatch.setattr("src.cli.mcp_wait.time.monotonic", monotonic)
     monkeypatch.setattr("src.cli.mcp_wait.time.sleep", sleep)
     return state
 

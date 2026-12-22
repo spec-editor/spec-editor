@@ -21,14 +21,13 @@ from src.agents.tools import (
 from src.config.engine import MethodologyEngine
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 # Tool writes are refused without an identified caller (SRC-BUG-796).
 pytestmark = pytest.mark.usefixtures("identified_tool_caller")
 
 
-_TEMPLATE = (
-    Path(__file__).resolve().parents[1] / "data" / "methodologies" / "waterfall.yaml"
-)
+_TEMPLATE = SAMPLE_METHODOLOGY_PATH
 
 
 def _project(tmp_path: Path) -> tuple[FilesystemStorage, object]:
@@ -77,7 +76,7 @@ def test_get_methodology_over_server_handler_reports_roles(tmp_path: Path) -> No
     doc = asyncio.run(handlers["get_methodology"]())
 
     assert doc["roles"], "expected non-empty roles from the server's handler code path"
-    assert len(doc["roles"]) == len(engine.methodology.roles) >= 5
+    assert len(doc["roles"]) == len(engine.methodology.roles) >= 4
     assert doc["roles"][0]["name"] == "analyst"
     assert {"name", "title", "skills", "aspects", "analysis"} <= set(doc["roles"][0])
 

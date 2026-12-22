@@ -10,13 +10,12 @@ from src.agents import tools_atlas as atlas_tools
 from src.config.methodology import load_methodology
 from src.storage.filesystem import FilesystemStorage
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1514", "COM-1515")
 
 
-METHODOLOGY = load_methodology(
-    Path(__file__).resolve().parent.parent / "data" / "methodologies" / "waterfall.yaml"
-)
+METHODOLOGY = load_methodology(SAMPLE_METHODOLOGY_PATH)
 
 
 @pytest.fixture

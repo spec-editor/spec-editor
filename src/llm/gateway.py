@@ -90,7 +90,7 @@ implements_module(
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from data.task_record import TaskRecord
+    from src.task_data.task_record import TaskRecord
 
 __all__ = [
     "GatewayRun",

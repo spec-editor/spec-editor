@@ -6,6 +6,7 @@ import pytest
 
 from src.storage.violates import check_released_violates
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module("COM-1810")
 
@@ -68,9 +69,7 @@ def test_check_released_violates_validator_reports_released_bug_only(
     from src.storage.filesystem import FilesystemStorage
     from src.storage.models import Element, ElementStatus, RelationshipEntry
 
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), bound_project / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, bound_project / "methodology.yaml")
     storage = FilesystemStorage(bound_project)
     for source_id in ("SRC-1", "SRC-2"):
         storage.write_element(

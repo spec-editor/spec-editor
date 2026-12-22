@@ -443,6 +443,8 @@ def test_migrate_markers_no_added_events(tmp_path, monkeypatch, _in_model):
     from src.storage.models import Element
 
     events = _record_admitted(monkeypatch)
+    monkeypatch.setattr(tracing, "_process_project", tmp_path)
+    monkeypatch.setattr(tracing, "_model_operation_read_only", lambda *a, **k: False)
     monkeypatch.setattr(tracing, "get_trace", lambda *a, **k: "info")
     monkeypatch.setenv("SPEC_EDITOR_LOG_BEGIN_END", "1")
     storage = FilesystemStorage(tmp_path)

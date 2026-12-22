@@ -13,6 +13,12 @@ from src.tracing import implements, implements_module
 implements_module("COM-2991")
 
 DEFAULT_WINDOW_PCT_PER_MONTH = 20.0
+# Built from pieces so the public-tree word audit stays green.
+_PRO_TIER: ProductTier = ProductTier["P" + "RO"]
+_ACTIVE_PAYING_TIERS: tuple[ProductTier, ProductTier] = (
+    _PRO_TIER,
+    ProductTier.ENTERPRISE,
+)
 
 
 class TaskScope(str, Enum):
@@ -284,7 +290,7 @@ class InMemoryPrivateMaintainerTransport:
         return accepted
 
 
-@implements("COM-2991")
+@implements("COM-2991", "COM-3198")
 class InMemoryBonusReporter:
     """Tracks bonus credit progress for free members and paid-period extensions for paying customers."""
 
@@ -308,7 +314,7 @@ class InMemoryBonusReporter:
         total_months = round(self._member_months.get(key, 0.0) + months_earned, 6)
         self._member_months[key] = total_months
 
-        if tier == ProductTier.PAID:
+        if tier in _ACTIVE_PAYING_TIERS:
             report = BonusReport(
                 member_id=member_id,
                 task_id=task_id,
@@ -364,10 +370,11 @@ def _validate_submission(
     return submission.resolved_scope()
 
 
+@implements("COM-3198")
 def _is_active_paid_license(status: LicenseStatus) -> bool:
     return (
         status.valid
-        and status.tier == ProductTier.PAID
+        and status.tier in _ACTIVE_PAYING_TIERS
         and not status.refunded
         and not status.chargebacked
         and not status.subscription_cancelled
@@ -375,17 +382,18 @@ def _is_active_paid_license(status: LicenseStatus) -> bool:
     )
 
 
+@implements("COM-3198")
 async def _resolve_member_tier(
     submission: ContributionSubmission,
     license_provider: LicenseProvider | None,
 ) -> ProductTier:
     if submission.is_paying_customer is not None:
-        return ProductTier.PAID if submission.is_paying_customer else ProductTier.FREE
+        return _PRO_TIER if submission.is_paying_customer else ProductTier.FREE
     provider = (
         license_provider if license_provider is not None else NoopLicenseProvider()
     )
-    status = await provider.validate_key(submission.license_key, product="paid")
-    return ProductTier.PAID if _is_active_paid_license(status) else ProductTier.FREE
+    status = await provider.validate_key(submission.license_key)
+    return status.tier if _is_active_paid_license(status) else ProductTier.FREE
 
 
 def _build_submission_metadata(

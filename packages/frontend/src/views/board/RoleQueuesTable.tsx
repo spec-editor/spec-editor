@@ -308,14 +308,14 @@ export function RoleQueuesTable() {
                 <th
                   scope="col"
                   data-testid="col-role"
-                  style={{ padding: "5px 8px", color: "var(--text-secondary)", fontWeight: 600 }}
+                  style={{ padding: "4px 6px", color: "var(--text-secondary)", fontWeight: 600 }}
                 >
                   Role
                 </th>
                 <th
                   scope="col"
                   data-testid="col-state"
-                  style={{ padding: "5px 8px", color: "var(--text-secondary)", fontWeight: 600 }}
+                  style={{ padding: "4px 6px", color: "var(--text-secondary)", fontWeight: 600 }}
                 >
                   State
                 </th>
@@ -323,7 +323,7 @@ export function RoleQueuesTable() {
                   scope="col"
                   data-testid="col-slots"
                   style={{
-                    padding: "5px 8px",
+                    padding: "4px 6px",
                     color: "var(--text-secondary)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
@@ -334,7 +334,7 @@ export function RoleQueuesTable() {
                 <th
                   scope="col"
                   data-testid="col-queued"
-                  style={{ padding: "5px 8px", color: "var(--text-secondary)", fontWeight: 600 }}
+                  style={{ padding: "4px 6px", color: "var(--text-secondary)", fontWeight: 600 }}
                 >
                   Queued
                 </th>
@@ -342,7 +342,7 @@ export function RoleQueuesTable() {
                   scope="col"
                   data-testid="col-waiting-for-plan"
                   style={{
-                    padding: "5px 8px",
+                    padding: "4px 6px",
                     color: "var(--text-secondary)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
@@ -354,7 +354,7 @@ export function RoleQueuesTable() {
                   scope="col"
                   data-testid="col-paused-dead"
                   style={{
-                    padding: "5px 8px",
+                    padding: "4px 6px",
                     color: "var(--text-secondary)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
@@ -365,7 +365,7 @@ export function RoleQueuesTable() {
                 <th
                   scope="col"
                   data-testid="col-active-tasks"
-                  style={{ padding: "5px 8px", color: "var(--text-secondary)", fontWeight: 600 }}
+                  style={{ padding: "4px 6px", color: "var(--text-secondary)", fontWeight: 600 }}
                 >
                   Active Tasks
                 </th>
@@ -384,7 +384,7 @@ export function RoleQueuesTable() {
                     scope="row"
                     data-testid="role-cell-name"
                     style={{
-                      padding: "6px 8px",
+                      padding: "4px 6px",
                       fontWeight: 500,
                       fontFamily: "monospace",
                       whiteSpace: "nowrap",
@@ -395,7 +395,7 @@ export function RoleQueuesTable() {
                   <td
                     data-testid="role-cell-state"
                     data-state={row.state}
-                    style={{ padding: "6px 8px", whiteSpace: "nowrap" }}
+                    style={{ padding: "4px 6px", whiteSpace: "nowrap" }}
                   >
                     <span
                       style={{
@@ -421,19 +421,19 @@ export function RoleQueuesTable() {
                   </td>
                   <td
                     data-testid="role-cell-slots"
-                    style={{ padding: "6px 8px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                    style={{ padding: "4px 6px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
                   >
                     {row.slotsBusy} / {row.slotsTotal}
                   </td>
                   <td
                     data-testid="role-cell-queued"
-                    style={{ padding: "6px 8px", fontVariantNumeric: "tabular-nums" }}
+                    style={{ padding: "4px 6px", fontVariantNumeric: "tabular-nums" }}
                   >
                     {row.queuedCount}
                   </td>
                   <td
                     data-testid="role-cell-waiting-for-plan"
-                    style={{ padding: "6px 8px", fontVariantNumeric: "tabular-nums" }}
+                    style={{ padding: "4px 6px", fontVariantNumeric: "tabular-nums" }}
                   >
                     {row.waitingForPlanCount}
                   </td>
@@ -443,7 +443,7 @@ export function RoleQueuesTable() {
                     data-dead-count={row.deadCount}
                     data-paused-dead-count={row.pausedDeadCount}
                     style={{
-                      padding: "6px 8px",
+                      padding: "4px 6px",
                       fontVariantNumeric: "tabular-nums",
                       color: row.pausedDeadCount > 0 ? "var(--warning)" : undefined,
                       whiteSpace: "nowrap",
@@ -451,7 +451,7 @@ export function RoleQueuesTable() {
                   >
                     {formatPausedDeadCount(row.pausedCount, row.deadCount)}
                   </td>
-                  <td data-testid="role-cell-active-tasks" style={{ padding: "6px 8px" }}>
+                  <td data-testid="role-cell-active-tasks" style={{ padding: "4px 6px" }}>
                     {row.activeTaskIds.length === 0 ? (
                       <span style={{ color: "var(--text-muted)" }}>—</span>
                     ) : (

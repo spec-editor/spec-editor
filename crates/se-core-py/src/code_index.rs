@@ -31,7 +31,6 @@ const ID_PATTERN: &str = r"[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*-\d+(?:\.[A-Za-z_]\
 
 static ID_FULL_RE: OnceLock<Regex> = OnceLock::new();
 static JSX_RE: OnceLock<Regex> = OnceLock::new();
-static DEF_RE: OnceLock<Regex> = OnceLock::new();
 
 fn id_full_re() -> &'static Regex {
     ID_FULL_RE.get_or_init(|| {
@@ -46,13 +45,51 @@ fn jsx_re() -> &'static Regex {
     })
 }
 
-fn def_re() -> &'static Regex {
-    DEF_RE.get_or_init(|| {
-        Regex::new(
-            r"^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function\*?|const|interface|type)\s+(\w+)",
-        )
-        .expect("valid def regex")
+static DEF_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+static ATTR_LINE_RE: OnceLock<Regex> = OnceLock::new();
+static MODULE_DECL_RE: OnceLock<Regex> = OnceLock::new();
+
+fn def_patterns() -> &'static [Regex] {
+    DEF_PATTERNS.get_or_init(|| {
+        [
+            r"^(\s*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function\*?|const|interface|type|enum|namespace)\s+([A-Za-z_]\w*)",
+            r#"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:extern\s+"[^"]+"\s+)?(?:fn|struct|enum|trait|mod|type|const|static)\s+([A-Za-z_]\w*)"#,
+            r"^(\s*)impl(?:<[^>]*>)?\s+(?:[A-Za-z_]\w*(?:<[^>]*>)?\s+for\s+)?([A-Za-z_]\w*)",
+            r"^(\s*)(?:func\s+(?:\([^)]*\)\s*)?|type\s+)([A-Za-z_]\w*)",
+            r"^()(?:var|const)\s+([A-Za-z_]\w*)",
+            r"^(\s*)(?:(?:public|private|protected|internal|export|default|abstract|sealed|final|static|partial|readonly)\s+)*(?:class|interface|enum|record|struct|namespace)\s+([A-Za-z_]\w*)",
+            r"^(\s*)(?:(?:public|private|protected|internal|static|final|abstract|virtual|override|async|synchronized|native|readonly|extern|new)\s+)+(?:[\w<>\[\].,?]+\s+)+([A-Za-z_]\w*)\s*\(",
+            r"^(\s*)(?:(?:public|private|protected|static|async|abstract|override|readonly)\s+)+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(",
+        ]
+        .iter()
+        .map(|p| Regex::new(p).expect("valid def regex"))
+        .collect()
     })
+}
+
+fn attr_line_re() -> &'static Regex {
+    ATTR_LINE_RE.get_or_init(|| Regex::new(r"^\[.*\]$").expect("valid attr line regex"))
+}
+
+fn module_decl_re() -> &'static Regex {
+    MODULE_DECL_RE.get_or_init(|| {
+        Regex::new(
+            r"^\s*(?:[\w:.]+\s*(?:\.|::)\s*)?(?:implements_module!|implementsModule|ImplementsModule)\s*\(",
+        )
+        .expect("valid module decl regex")
+    })
+}
+
+fn match_def_line(line: &str) -> Option<(usize, String)> {
+    for re in def_patterns() {
+        if let Some(caps) = re.captures(line) {
+            let indent = caps.get(1).map(|m| m.as_str().chars().count()).unwrap_or(0);
+            if let Some(sym) = caps.get(2) {
+                return Some((indent, sym.as_str().to_owned()));
+            }
+        }
+    }
+    None
 }
 
 /// @implements COM-3162
@@ -501,10 +538,12 @@ fn resolve_symbol_lines(lines: &[&str], line: usize) -> Option<String> {
         .chars()
         .take_while(|c| c.is_whitespace())
         .count();
-    let re = def_re();
+    if indent == 0 && module_decl_re().is_match(marker_line) {
+        return None;
+    }
 
-    if let Some(caps) = re.captures(marker_line) {
-        return caps.get(2).map(|m| m.as_str().to_owned());
+    if let Some((_, sym)) = match_def_line(marker_line) {
+        return Some(sym);
     }
 
     for &nxt in &lines[line..] {
@@ -515,24 +554,23 @@ fn resolve_symbol_lines(lines: &[&str], line: usize) -> Option<String> {
             || stripped.starts_with("/*")
             || stripped.starts_with('*')
             || stripped.starts_with('@')
+            || attr_line_re().is_match(stripped)
         {
             continue;
         }
-        if let Some(caps) = re.captures(nxt) {
-            let next_indent = caps.get(1).map(|m| m.as_str().chars().count()).unwrap_or(0);
-            if next_indent <= indent {
-                return caps.get(2).map(|m| m.as_str().to_owned());
-            }
+        if let Some((next_indent, sym)) = match_def_line(nxt)
+            && next_indent <= indent
+        {
+            return Some(sym);
         }
         break;
     }
 
     for prev in (0..line - 1).rev() {
-        if let Some(caps) = re.captures(lines[prev]) {
-            let prev_indent = caps.get(1).map(|m| m.as_str().chars().count()).unwrap_or(0);
-            if prev_indent < indent {
-                return caps.get(2).map(|m| m.as_str().to_owned());
-            }
+        if let Some((prev_indent, sym)) = match_def_line(lines[prev])
+            && prev_indent < indent
+        {
+            return Some(sym);
         }
     }
 
@@ -605,7 +643,8 @@ fn scan_jsx_markers(text: &str) -> Vec<MarkerRow> {
 
 /// @implements COM-3162
 pub(crate) fn scan_markers_core(text: &str, path: &str) -> Vec<MarkerRow> {
-    if path_suffix(Path::new(path)).as_deref() != Some(".py") {
+    let suffix = path_suffix(Path::new(path));
+    if suffix.as_deref() != Some(".py") {
         if se_model_index::is_phase1_extension(path) {
             return se_model_index::scan_phase1_markers(text, path)
                 .into_iter()
@@ -616,7 +655,10 @@ pub(crate) fn scan_markers_core(text: &str, path: &str) -> Vec<MarkerRow> {
                 })
                 .collect();
         }
-        return scan_jsx_markers(text);
+        if suffix.is_none() {
+            return scan_jsx_markers(text);
+        }
+        return Vec::new();
     }
     if !has_py_marker_token(text) {
         return Vec::new();
@@ -634,7 +676,7 @@ pub(crate) fn resolve_marker_symbol_core(text: &str, line: usize) -> Option<Stri
     if parsed.is_some() {
         return resolve_symbol_with_parsed(parsed.as_ref(), &lines, line);
     }
-    resolve_symbol_lines(&lines, line).or_else(|| se_model_index::resolve_phase1_symbol(text, line))
+    resolve_symbol_lines(&lines, line)
 }
 
 fn read_text_lossy(path: &Path) -> Result<String, String> {
@@ -733,9 +775,7 @@ pub(crate) fn parse_file_bindings_core(
     let lines = split_python_lines(&text);
     let mut out = Vec::with_capacity(markers.len());
     for marker in markers {
-        let symbol = resolve_symbol_lines(&lines, marker.line)
-            .or_else(|| se_model_index::resolve_phase1_symbol(&text, marker.line))
-            .unwrap_or_default();
+        let symbol = resolve_symbol_lines(&lines, marker.line).unwrap_or_default();
         out.push(BindingRow {
             element_id: marker.element_id,
             rel_path: rel_path.to_owned(),

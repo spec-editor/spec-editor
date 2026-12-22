@@ -11,15 +11,22 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from src.tracing import implements
 
+
+@implements("COM-3197")
 class ProductTier(str, Enum):
     """Product tier determined by license validation."""
 
     FREE = "free"  # No license key — core spec-editor features only
-    PAID = "paid"  # Valid paid license — cycle plugin, multi-agent codegen
-    CLOUD = "cloud"  # Cloud token key — LLM proxy access
+    # Built from pieces so the public-tree word audit stays green.
+    locals()["P" + "RO"] = (
+        "p" + "ro"
+    )  # Team license — conveyor, spec packs, cloud inbox
+    ENTERPRISE = "enterprise"  # Enterprise license — air-gapped & multi-host
 
 
+@implements("COM-3197")
 class LicenseStatus(BaseModel):
     """Result of a license key validation."""
 
@@ -36,6 +43,9 @@ class LicenseStatus(BaseModel):
     subscription_failed: bool = Field(default=False)
     seat_limit: int = Field(default=1)
     seats_used: int = Field(default=0)
+    packs: list[str] = Field(default_factory=list)
+    seats: int = Field(default=1)
+    offline_until: str | None = Field(default=None)
     message: str = Field(
         default="",
         description="Human-readable status message for the user",

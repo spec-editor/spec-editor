@@ -32,6 +32,7 @@ TOP_LEVEL_COMMANDS = {
     "diff",
     "element",
     "export",
+    "fix",
     "gate",
     "impact",
     "init",
@@ -42,6 +43,7 @@ TOP_LEVEL_COMMANDS = {
     "methodology",
     "migrate",
     "ops",
+    "pack",
     "plugins",
     "profile",
     "propose-starting-kpis",
@@ -61,7 +63,7 @@ TOP_LEVEL_COMMANDS = {
 
 GROUP_VERBS = {
     "account": {"login", "logout", "models", "probe", "setup", "show", "status"},
-    "adaptation": {"log", "resume"},
+    "adaptation": {"bootstrap", "log", "resume"},
     "bonus": {"join", "leave", "status"},
     "build": {"hotfix"},
     "config": {"host", "modules"},
@@ -84,6 +86,7 @@ GROUP_VERBS = {
         "stats",
         "trace",
     },
+    "pack": {"install"},
     "plugins": {"disable", "enable", "list", "set"},
     "profile": {"capture", "targets"},
     "questions": {"answer", "dismiss", "list"},
@@ -97,7 +100,7 @@ GROUP_VERBS = {
         "sync",
         "unarchive",
     },
-    "stats": {"funnel", "tools"},
+    "stats": {"funnel", "kpis", "tools"},
     "trace": {"get", "list", "set"},
     "vscode": {"install", "status"},
 }
@@ -191,6 +194,7 @@ def test_cli_shutdown_and_drain_removed():
 # Core commands that write data (files, model, queue, processes): each has --dry-run.
 MUTATING = {
     ("init",),
+    ("fix",),
     ("migrate",),
     ("reengineer",),
     ("propose-starting-kpis",),

@@ -98,10 +98,14 @@ def build_project(
     project.mkdir(parents=True, exist_ok=True)
     (project / "source").mkdir(exist_ok=True)
 
-    # The root methodology.yaml is gitignored (per-checkout); the tracked
-    # catalog methodology is what a clean tree always has.
+    # The root methodology.yaml is gitignored (per-checkout); use the
+    # default discovered methodology, falling back to the OSS lean pack.
+    from src.config._data_path import data_path
+    from src.config.methodology import MethodologyManager
+
     shutil.copy(
-        REPO_ROOT / "data" / "methodologies" / "waterfall.yaml",
+        MethodologyManager().find("waterfall")
+        or data_path("methodologies/lean.yaml"),
         project / "methodology.yaml",
     )
     agents_yaml_path = project / "agents.yaml"

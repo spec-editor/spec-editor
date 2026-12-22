@@ -26,6 +26,7 @@ from src.config._data_path import data_path
 from src.extensions.symbols import PluginUnavailableError, plugin_symbol
 from src.journal import reset_journal_cache
 from src.tracing import implements_module
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN
 
 implements_module("COM-173")
@@ -80,9 +81,7 @@ def server_log():
 
 @pytest.fixture
 def project(tmp_path: Path):
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "local.yaml").write_text(
         "llm:\n  provider: fake\n  model: echo\n"
         "queue_url: file://tasks\n"

@@ -16,7 +16,7 @@ class SessionRecord(BaseModel):
     """A single run session record."""
 
     session_id: str
-    methodology: str = "waterfall"
+    methodology: str = "lean"
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     finished_at: datetime | None = None
     files_processed: list[str] = Field(default_factory=list)
@@ -60,7 +60,7 @@ class SessionManager:
     # Session lifecycle
     # ------------------------------------------------------------------
 
-    def start_session(self, methodology: str = "waterfall") -> str:
+    def start_session(self, methodology: str = "lean") -> str:
         """Start a new session. Returns the session ID."""
         session_id = f"sess-{uuid.uuid4().hex[:8]}"
         self._current_session = SessionRecord(

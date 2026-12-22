@@ -87,3 +87,27 @@ def stats_funnel(path: str) -> dict[str, Any]:
     summary = funnel_summary(Path(path).resolve())
     click.echo(format_funnel_summary(summary))
     return summary
+
+
+@stats_group.command(name="kpis")
+@click.option(
+    "--path", "-p", default=".", type=click.Path(exists=True), help="Project path"
+)
+@click.option(
+    "--since-hours",
+    default=24.0,
+    type=float,
+    help="Lookback window in hours (default: 24)",
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable JSON output")
+@implements("COM-3157", "COM-3166", "COM-3171", "COM-3178")
+def stats_kpis(path: str, since_hours: float, as_json: bool) -> None:
+    """Coding model, learning loop, Hermes Adaptives, hygiene, and trace-closure KPIs."""
+    from src.journal.kpis import collect_all_kpis, format_all_kpis
+
+    project = Path(path).resolve()
+    payload = collect_all_kpis(project, since_hours=since_hours)
+    if as_json:
+        click.echo(json.dumps(payload, indent=2))
+        return
+    click.echo(format_all_kpis(payload, project_path=project))

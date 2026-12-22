@@ -27,9 +27,9 @@ def _check(language: str) -> str:
 
 @implements("COM-1544")
 def methodology_filename(language: str) -> str:
-    """waterfall.yaml for English, waterfall-<lang>.yaml otherwise."""
+    """lean.yaml for English, lean-<lang>.yaml otherwise."""
     code = _check(language)
-    return "waterfall.yaml" if code == "en" else f"waterfall-{code}.yaml"
+    return "lean.yaml" if code == "en" else f"lean-{code}.yaml"
 
 
 @implements("COM-1545")

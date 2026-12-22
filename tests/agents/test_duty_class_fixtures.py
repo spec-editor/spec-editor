@@ -11,6 +11,7 @@ from src.agents import operator_on_duty as duty
 from src.agents.questions import Question, QuestionList
 from src.journal.writer import JournalWriter
 from src.tracing import implements_module, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
 implements_module(
     "COM-1571",
@@ -748,9 +749,7 @@ def test_acceptance_failure_e10_conveyor_contract(tmp_path, monkeypatch):
     FileTaskQueue = plugin_or_skip("task_queue", "FileTaskQueue")
 
     monkeypatch.delenv("SPEC_EDITOR_JOURNAL", raising=False)
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     (tmp_path / "project.yaml").write_text("key: duty-af-e10\n", encoding="utf-8")
     monkeypatch.setattr("src.tracing._process_project", tmp_path)
     (tmp_path / "local.yaml").write_text(

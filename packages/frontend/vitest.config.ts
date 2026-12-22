@@ -52,6 +52,7 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(__dirname, "src"),
+      "@spec-editor/sdk-web": path.resolve(__dirname, "../sdk-web/src/index.ts"),
     },
   },
 });

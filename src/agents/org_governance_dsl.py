@@ -14,9 +14,15 @@ Entrypoints:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+import hmac
+import json
+import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any, Literal
 
 import yaml
@@ -50,7 +56,11 @@ __all__ = [
     "AuthorityCap",
     "Circle",
     "CircleInteraction",
+    "DEFAULT_ENTERPRISE_PRESET_PATH",
+    "DEFAULT_SOLO_PRESET_PATH",
+    "DEFAULT_TEAM_PRESET_PATH",
     "DaciMap",
+    "DaciRole",
     "EffectiveAuthority",
     "EscalationLadder",
     "EscalationOnRepeat",
@@ -74,6 +84,7 @@ __all__ = [
     "OrgRoutingRule",
     "OrgRoutingSection",
     "OrgSection",
+    "OperationReceiptError",
     "PostIncumbent",
     "PostKind",
     "PostScope",
@@ -84,11 +95,17 @@ __all__ = [
     "check_cost_retry_circuit_breaker",
     "check_post_access",
     "compute_group_dedup_key",
+    "evaluate_org_dsl_governance",
     "evaluate_org_governance",
+    "load_enterprise_preset",
     "load_org_governance",
+    "load_solo_preset",
+    "load_team_preset",
     "resolve_delegation_authority",
     "resolve_post_binding",
+    "sign_operation_receipt",
     "verify_guardrail_precedence",
+    "verify_operation_receipt",
 ]
 
 TeamType = Literal[
@@ -106,6 +123,18 @@ IncumbentKind = Literal[
     "human_owner",
 ]
 PostScope = Literal["oss_only", "full"]
+DaciRole = Literal["driver", "approver", "contributor", "informed"]
+_VALID_DACI_ROLES: frozenset[str] = frozenset(
+    {"driver", "approver", "contributor", "informed"}
+)
+_REQUIRED_RECEIPT_FIELDS: tuple[str, ...] = (
+    "actor",
+    "post",
+    "circle",
+    "daci_role",
+    "action",
+    "timestamp",
+)
 AuthorityCap = Literal[
     "triage_only",
     "implement_and_test",
@@ -559,6 +588,12 @@ class OrgSection(BaseModel):
             post_ids.add(post.id)
 
         return self
+
+    def get_circle(self, circle_id: str) -> Circle | None:
+        for circle in self.circles:
+            if circle.id == circle_id:
+                return circle
+        return None
 
     def get_post(self, post_id: str) -> OrgPost | None:
         for post in self.posts:
@@ -1059,6 +1094,73 @@ class OrgGovernanceConfig(BaseModel):
                     f"(unknown escalation target or ladder)"
                 )
         return self
+
+
+def _resolve_preset_path(filename: str) -> Path:
+    """Resolve a preset YAML from ``presets/`` or any installed ``plugins/*/presets/``."""
+    repo_root = Path(__file__).resolve().parents[2]
+    direct = repo_root / "presets" / filename
+    if direct.is_file():
+        return direct
+    plugins_dir = repo_root / "plugins"
+    if plugins_dir.is_dir():
+        for pdir in sorted(plugins_dir.iterdir()):
+            candidate = pdir / "presets" / filename
+            if candidate.is_file():
+                return candidate
+    return direct
+
+
+DEFAULT_ENTERPRISE_PRESET_PATH = _resolve_preset_path("enterprise.yaml")
+DEFAULT_SOLO_PRESET_PATH = Path(__file__).resolve().parents[2] / "presets" / "solo.yaml"
+DEFAULT_TEAM_PRESET_PATH = _resolve_preset_path("team.yaml")
+
+
+@implements("COM-3196")
+def load_enterprise_preset(
+    path: str | Path | None = None,
+) -> OrgGovernanceConfig:
+    """Load and validate the declarative Enterprise topology preset."""
+    preset_path = (
+        _resolve_preset_path("enterprise.yaml") if path is None else Path(path)
+    )
+    data = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"enterprise preset {preset_path} must contain a YAML mapping")
+    raw_org_gov = data.get("org_governance", data)
+    config = load_org_governance(raw_org_gov)
+    verify_guardrail_precedence(config)
+    return config
+
+
+@implements("COM-3204", "COM-3209")
+def load_solo_preset(
+    path: str | Path | None = None,
+) -> OrgGovernanceConfig:
+    """Load and validate the declarative Solo single-shot preset."""
+    preset_path = DEFAULT_SOLO_PRESET_PATH if path is None else Path(path)
+    data = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"solo preset {preset_path} must contain a YAML mapping")
+    raw_org_gov = data.get("org_governance", data)
+    config = load_org_governance(raw_org_gov)
+    verify_guardrail_precedence(config)
+    return config
+
+
+@implements("COM-3210")
+def load_team_preset(
+    path: str | Path | None = None,
+) -> OrgGovernanceConfig:
+    """Load and validate the declarative Team topology preset."""
+    preset_path = _resolve_preset_path("team.yaml") if path is None else Path(path)
+    data = yaml.safe_load(preset_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"team preset {preset_path} must contain a YAML mapping")
+    raw_org_gov = data.get("org_governance", data)
+    config = load_org_governance(raw_org_gov)
+    verify_guardrail_precedence(config)
+    return config
 
 
 @implements("COM-3140", "COM-3144", "COM-3147")
@@ -2098,3 +2200,390 @@ def resolve_post_binding(
     if role is None:
         raise KeyError(f"post {post_id!r} references unknown role: {post.role!r}")
     return role, post, post.incumbent
+
+
+@implements("COM-3212")
+def evaluate_org_dsl_governance(
+    project_path: Path,
+    config: OrgGovernanceConfig,
+    question: Question,
+    *,
+    post_id: str | None = None,
+    resource: str | None = None,
+    action: str | None = None,
+    tokens_spent: int | None = None,
+    retries_spent: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate Enterprise ``org_dsl`` governance with static/runtime guardrails,
+    DACI escalation, cost/retry circuit-breakers, and a signed operation receipt.
+    """
+    from src.extensions.symbols import plugin_symbol
+
+    try:
+        guardrail_denied_kind = plugin_symbol(
+            "governance.org_governance_audit", "GUARDRAIL_DENIED_KIND"
+        )
+        question_escalated_kind = plugin_symbol(
+            "governance.org_governance_audit", "QUESTION_ESCALATED_KIND"
+        )
+        question_routed_kind = plugin_symbol(
+            "governance.org_governance_audit", "QUESTION_ROUTED_KIND"
+        )
+        emit_org_governance_event = plugin_symbol(
+            "governance.org_governance_audit", "emit_org_governance_event"
+        )
+    except Exception:
+        guardrail_denied_kind = "org_governance/guardrail_denied"
+        question_escalated_kind = "org_governance/question_escalated"
+        question_routed_kind = "org_governance/question_routed"
+        emit_org_governance_event = None
+
+    if not isinstance(config, OrgGovernanceConfig):
+        raise TypeError(
+            f"config must be an OrgGovernanceConfig, got {type(config).__name__}"
+        )
+
+    verify_guardrail_precedence(config)
+
+    circuit_breaker = check_cost_retry_circuit_breaker(
+        config,
+        tokens_spent=tokens_spent or 0,
+        retries_spent=retries_spent or 0,
+    )
+
+    decision = evaluate_org_governance(
+        config,
+        question,
+        post_id=post_id,
+        resource=resource,
+        action=action,
+        tokens_spent=tokens_spent,
+        retries_spent=retries_spent,
+    )
+
+    transition: EscalationTransition | None = None
+    daci: DaciMap | None = None
+    escalation_level: int | None = None
+    interrupting = False
+    if decision.escalate_to and decision.escalate_to in config.escalation.ladders:
+        transition = advance_escalation_ladder(
+            config,
+            decision.escalate_to,
+            current_level=0,
+        )
+        daci = transition.daci
+        escalation_level = transition.to_level
+        interrupting = transition.interrupting
+
+    chain_id = str(
+        (question.context or {}).get("chain_id") or question.id or "org-dsl"
+    ).strip()
+
+    if not decision.allowed or decision.guardrail_effect in ("forbid", "circuit_break"):
+        event_kind = guardrail_denied_kind
+    elif decision.mode == "escalate_owner" or decision.escalate_to is not None:
+        event_kind = question_escalated_kind
+    else:
+        event_kind = question_routed_kind
+
+    receipt_payload: dict[str, Any] = {
+        "mode": "org_dsl",
+        "chain_id": chain_id,
+        "question_id": question.id,
+        "post_id": post_id,
+        "resource": resource,
+        "action": action,
+        "allowed": decision.allowed,
+        "owner": decision.owner,
+        "decision_mode": decision.mode,
+        "rule_id": decision.rule_id,
+        "guardrail_effect": decision.guardrail_effect,
+        "guardrail_rule_id": decision.guardrail_rule_id,
+        "escalate_to": decision.escalate_to,
+        "escalation_level": escalation_level,
+        "daci": daci.model_dump() if daci is not None else None,
+        "tokens_spent": tokens_spent,
+        "retries_spent": retries_spent,
+    }
+    canonical = json.dumps(
+        receipt_payload, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    payload_sha256 = hashlib.sha256(canonical).hexdigest()
+    signing_key = (
+        os.environ.get("SPEC_EDITOR_RECEIPT_KEY")
+        or f"org-dsl:{Path(project_path).name}"
+    ).encode("utf-8")
+    signature = hmac.new(signing_key, canonical, hashlib.sha256).hexdigest()
+    receipt: dict[str, Any] = {
+        "algorithm": "hmac-sha256",
+        "payload_sha256": payload_sha256,
+        "signature": signature,
+        "signed": True,
+        "payload": receipt_payload,
+    }
+
+    if emit_org_governance_event is not None:
+        emit_org_governance_event(
+            Path(project_path),
+            kind=event_kind,
+            chain_id=chain_id,
+            post_id=post_id,
+            rule_id=decision.rule_id,
+            escalation_level=escalation_level,
+            interrupting=interrupting,
+            extra={
+                "governance_mode": "org_dsl",
+                "owner": decision.owner,
+                "guardrail_effect": decision.guardrail_effect,
+                "receipt_sha256": payload_sha256,
+                "receipt_signature": signature,
+                "receipt": receipt,
+            },
+        )
+
+    return {
+        "mode": "org_dsl",
+        "decision": decision,
+        "circuit_breaker": circuit_breaker,
+        "escalation": transition,
+        "daci": daci,
+        "event_kind": event_kind,
+        "receipt": receipt,
+        "circles": [circle.id for circle in config.org.circles],
+    }
+
+
+@implements("COM-3219")
+class OperationReceiptError(ValueError):
+    """Raised when governance enforcement rejects signing an operation receipt."""
+
+
+def _normalize_signing_key(signing_key: str | bytes) -> bytes:
+    if isinstance(signing_key, bytes):
+        key_bytes = signing_key
+    elif isinstance(signing_key, str):
+        key_bytes = signing_key.encode("utf-8")
+    else:
+        raise OperationReceiptError("signing_key must be non-empty str or bytes")
+    if not key_bytes or (isinstance(signing_key, str) and not signing_key.strip()):
+        raise OperationReceiptError("signing_key must be non-empty")
+    return key_bytes
+
+
+@implements("COM-3219")
+def sign_operation_receipt(
+    config: OrgGovernanceConfig,
+    *,
+    actor: str,
+    post_id: str,
+    circle: str,
+    daci_role: DaciRole,
+    action: str,
+    signing_key: str | bytes,
+    timestamp: str | None = None,
+    required_authority_cap: AuthorityCap | None = None,
+    delegation_chain: Sequence[str] | None = None,
+    chain_id: str | None = None,
+    ladder_id: str | None = None,
+    elevated_by_gate: bool = False,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce circle, DACI, and ``no_borrowed_authority`` rules and return an HMAC-SHA256 signed receipt."""
+    if not isinstance(config, OrgGovernanceConfig):
+        raise TypeError(
+            f"config must be an OrgGovernanceConfig, got {type(config).__name__}"
+        )
+
+    actor_str = _require_non_blank(actor, "actor")
+    post_id_str = _require_non_blank(post_id, "post_id")
+    circle_str = _require_non_blank(circle, "circle")
+    action_str = _require_non_blank(action, "action")
+    if daci_role not in _VALID_DACI_ROLES:
+        raise OperationReceiptError(
+            f"invalid daci_role {daci_role!r}; expected one of {sorted(_VALID_DACI_ROLES)}"
+        )
+    key_bytes = _normalize_signing_key(signing_key)
+
+    post = config.org.get_post(post_id_str)
+    if post is None:
+        raise OperationReceiptError(f"unknown post_id: {post_id_str!r}")
+    role = config.org.get_role(post.role)
+    if role is None:
+        raise OperationReceiptError(
+            f"post {post_id_str!r} references unknown role: {post.role!r}"
+        )
+
+    if config.org.get_circle(circle_str) is None:
+        raise OperationReceiptError(f"unknown circle: {circle_str!r}")
+    if role.circle != circle_str:
+        raise OperationReceiptError(
+            f"post {post_id_str!r} (role {role.id!r}) belongs to circle {role.circle!r}, "
+            f"not {circle_str!r}"
+        )
+
+    if ladder_id is not None:
+        ladder = config.escalation.ladders.get(ladder_id)
+        if ladder is None:
+            raise OperationReceiptError(f"unknown escalation ladder: {ladder_id!r}")
+        if ladder.daci is None:
+            raise OperationReceiptError(
+                f"escalation ladder {ladder_id!r} has no DACI map"
+            )
+        daci = ladder.daci
+        if daci_role == "approver" and daci.approver.strip().lower() == "human":
+            if post.post_kind != "human_owner":
+                raise OperationReceiptError(
+                    f"daci approver on ladder {ladder_id!r} requires a human_owner post; "
+                    f"got {post.post_kind!r} ({post_id_str!r})"
+                )
+        elif daci_role == "driver":
+            allowed_drivers = {daci.driver.strip().lower()}
+            if (
+                role.id.lower() not in allowed_drivers
+                and post_id_str.lower() not in allowed_drivers
+                and actor_str.lower() not in allowed_drivers
+            ):
+                raise OperationReceiptError(
+                    f"post {post_id_str!r} (role {role.id!r}, actor {actor_str!r}) is not "
+                    f"the DACI driver ({daci.driver!r}) on ladder {ladder_id!r}"
+                )
+        elif daci_role == "contributor":
+            allowed_contributors = {c.strip().lower() for c in daci.contributor}
+            if (
+                role.id.lower() not in allowed_contributors
+                and post_id_str.lower() not in allowed_contributors
+                and actor_str.lower() not in allowed_contributors
+            ):
+                raise OperationReceiptError(
+                    f"post {post_id_str!r} (role {role.id!r}, actor {actor_str!r}) is not "
+                    f"listed as a DACI contributor on ladder {ladder_id!r}"
+                )
+        elif daci_role == "informed":
+            allowed_informed = {i.strip().lower() for i in daci.informed}
+            if (
+                role.id.lower() not in allowed_informed
+                and post_id_str.lower() not in allowed_informed
+                and actor_str.lower() not in allowed_informed
+            ):
+                raise OperationReceiptError(
+                    f"post {post_id_str!r} (role {role.id!r}, actor {actor_str!r}) is not "
+                    f"listed as DACI informed on ladder {ladder_id!r}"
+                )
+
+    if delegation_chain is not None:
+        chain = [str(pid) for pid in delegation_chain]
+        if not chain or chain[-1] != post_id_str:
+            raise OperationReceiptError(
+                f"delegation_chain must end with acting post {post_id_str!r}; got {chain!r}"
+            )
+    else:
+        chain = [post_id_str]
+
+    effective = resolve_delegation_authority(
+        config,
+        chain,
+        chain_id=chain_id,
+        elevated_by_gate=elevated_by_gate,
+    )
+    if not effective.allowed or effective.authority_cap is None:
+        raise OperationReceiptError(effective.reason or "delegation authority denied")
+
+    if required_authority_cap is not None:
+        if required_authority_cap not in AUTHORITY_CAP_LEVELS:
+            raise OperationReceiptError(
+                f"unknown required_authority_cap: {required_authority_cap!r}"
+            )
+        if (
+            AUTHORITY_CAP_LEVELS[effective.authority_cap]
+            < AUTHORITY_CAP_LEVELS[required_authority_cap]
+        ):
+            raise OperationReceiptError(
+                f"effective authority_cap {effective.authority_cap!r} does not satisfy "
+                f"required {required_authority_cap!r} "
+                f"(no_borrowed_authority={config.guardrails.no_borrowed_authority})"
+            )
+
+    ts = (
+        _require_non_blank(timestamp, "timestamp")
+        if timestamp is not None
+        else datetime.now(UTC).isoformat()
+    )
+
+    payload: dict[str, Any] = {
+        "actor": actor_str,
+        "post": post_id_str,
+        "role": role.id,
+        "circle": circle_str,
+        "daci_role": daci_role,
+        "action": action_str,
+        "timestamp": ts,
+        "authority_cap": post.authority_cap,
+        "effective_authority_cap": effective.authority_cap,
+        "effective_scope": effective.scope,
+        "delegation_chain": chain,
+        "chain_id": effective.chain_id,
+        "no_borrowed_authority": config.guardrails.no_borrowed_authority,
+    }
+    if ladder_id is not None:
+        payload["ladder_id"] = ladder_id
+    if extra is not None:
+        payload["extra"] = dict(extra)
+
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    payload_sha256 = hashlib.sha256(canonical).hexdigest()
+    signature = hmac.new(key_bytes, canonical, hashlib.sha256).hexdigest()
+    return {
+        "algorithm": "hmac-sha256",
+        "payload_sha256": payload_sha256,
+        "signature": signature,
+        "signed": True,
+        "payload": payload,
+    }
+
+
+@implements("COM-3219")
+def verify_operation_receipt(
+    receipt: Mapping[str, Any],
+    *,
+    signing_key: str | bytes,
+) -> bool:
+    """Validate an operation receipt's HMAC-SHA256 signature and required fields offline."""
+    if not isinstance(receipt, Mapping):
+        return False
+    if receipt.get("algorithm") != "hmac-sha256":
+        return False
+    if receipt.get("signed") is not True:
+        return False
+
+    payload = receipt.get("payload")
+    payload_sha256 = receipt.get("payload_sha256")
+    signature = receipt.get("signature")
+    if (
+        not isinstance(payload, Mapping)
+        or not isinstance(payload_sha256, str)
+        or not isinstance(signature, str)
+        or not payload_sha256
+        or not signature
+    ):
+        return False
+
+    for field in _REQUIRED_RECEIPT_FIELDS:
+        val = payload.get(field)
+        if not isinstance(val, str) or not val.strip():
+            return False
+
+    try:
+        key_bytes = _normalize_signing_key(signing_key)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    except (OperationReceiptError, TypeError, ValueError):
+        return False
+
+    expected_sha256 = hashlib.sha256(canonical).hexdigest()
+    expected_signature = hmac.new(key_bytes, canonical, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(payload_sha256, expected_sha256) and hmac.compare_digest(
+        signature, expected_signature
+    )

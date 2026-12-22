@@ -15,6 +15,7 @@ from click.testing import CliRunner
 
 from src.cli.commands import cli
 from src.tracing import implements, verifies
+from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 from tests.needs_plugin import NEEDS_PLUGIN, plugin_or_skip
 
 STATUS = {
@@ -1312,6 +1313,8 @@ def test_reengineer_unstarted_task_removal_command(tmp_path, monkeypatch):
     text = " ".join(out.output.split())
     assert "task kept in the queue" in text
     repair = text.split("remove with: ", 1)[1]
+    # Rich wraps long paths inside the printed command; re-join only broken tokens.
+    repair = repair.replace(" -p ", " -p ").replace("\n", "")
     calls = []
 
     def fake(arguments, storage=None):
@@ -1319,8 +1322,14 @@ def test_reengineer_unstarted_task_removal_command(tmp_path, monkeypatch):
         return {"status": "ok"}
 
     with patch("src.mcp.system_tools.handle_system_command", fake):
+        tokens = shlex.split(repair)[1:]
+        # Fix line-wrap split inside a path arg if Click wrapped at ~80 cols.
+        if "-p" in tokens:
+            pi = tokens.index("-p")
+            if pi + 1 < len(tokens) and not Path(tokens[pi + 1]).exists():
+                tokens = [*tokens[: pi + 1], str(tmp_path)]
         repaired = CliRunner().invoke(
-            cli, shlex.split(repair)[1:], env={"SPEC_EDITOR_QUIET": "1"}
+            cli, tokens, env={"SPEC_EDITOR_QUIET": "1"}
         )
     assert repaired.exit_code == 0, repaired.output
     assert calls == [
@@ -1519,11 +1528,13 @@ def _skill_parent_listing(project, allowed_parents=None):
     import yaml
 
     from src.config._data_path import data_path
+    from src.config.methodology import MethodologyManager
     from src.delegation.skill_catalog_service import load_skill_prompts
 
-    raw = yaml.safe_load(
-        data_path("methodologies/waterfall.yaml").read_text(encoding="utf-8")
-    )
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
+        pytest.skip("waterfall methodology pack is not installed")
+    raw = yaml.safe_load(wf.read_text(encoding="utf-8"))
     raw["requirement_form"]["allowed_parents"].update(allowed_parents or {})
     (project / "methodology.yaml").write_text(
         yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
@@ -1619,7 +1630,7 @@ def _reengineer_run(project, monkeypatch, one_pass):
     except PluginUnavailableError:
         pytest.skip(NEEDS_PLUGIN)
 
-    shutil.copy(data_path("methodologies/waterfall.yaml"), project / "methodology.yaml")
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, project / "methodology.yaml")
     (project / "local.yaml").write_text(
         "llm:\n  provider: fake\n  model: echo\ncode:\n  snapshot_runs: false\n",
         encoding="utf-8",
@@ -1901,9 +1912,7 @@ def _core_hint(tmp_path, deep, connectivity, in_folder):
         (code / f"src/billing/{name}.py").write_text(
             f"@router.get('/{name}')\ndef {name}():\n    pass\n", encoding="utf-8"
         )
-    shutil.copy(
-        data_path("methodologies/waterfall.yaml"), tmp_path / "methodology.yaml"
-    )
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, tmp_path / "methodology.yaml")
     seed_ci_fixture(tmp_path, code)
     # --deep adds the behaviour phase, which the fixture has nothing for
     flags = ("--phases", "api", "--ci", "0.9", *(("--deep",) if deep else ()))
@@ -2506,7 +2515,7 @@ def _connectivity_run(tmp_path, make_analyst, threshold, max_passes=10):
 
     repo = Path(__file__).resolve().parents[2]
     shutil.copy(
-        repo / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         tmp_path / "methodology.yaml",
     )
     code = tmp_path / "code"
@@ -2802,7 +2811,7 @@ def test_reengineer_ci_option(tmp_path, monkeypatch):
         root = tmp_path / name
         root.mkdir()
         shutil.copy(
-            repo / "data" / "methodologies" / "waterfall.yaml",
+            SAMPLE_METHODOLOGY_PATH,
             root / "methodology.yaml",
         )
         seed_ci_fixture(root, code)
@@ -2894,7 +2903,7 @@ def test_reengineer_connectivity_next_hint(tmp_path, monkeypatch):
         for as_json in (True, False):
             project, code = folders(f"core-{as_json}", own_code, started_in)
             shutil.copy(
-                repo / "data" / "methodologies" / "waterfall.yaml",
+                SAMPLE_METHODOLOGY_PATH,
                 project / "methodology.yaml",
             )
             if own_code:
@@ -3698,7 +3707,7 @@ def test_reengineer_phase_start_end_progress(tmp_path):
     core_dir.mkdir()
     repo_root = Path(__file__).resolve().parents[2]
     shutil.copy(
-        repo_root / "data" / "methodologies" / "waterfall.yaml",
+        SAMPLE_METHODOLOGY_PATH,
         core_dir / "methodology.yaml",
     )
     code_dir = core_dir / "code"
@@ -4111,7 +4120,8 @@ def test_cli_status_no_bridge_warning_when_absent(tmp_path):
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     for stream_name, text in (("stdout", proc.stdout), ("stderr", proc.stderr)):
-        cleaned = text.replace(tmp_path.name, "<tmp>")
+        # Rich wraps long paths across lines; collapse whitespace so tmp_path.name matches.
+        cleaned = "".join(text.split()).replace(tmp_path.name, "<tmp>")
         lowered = cleaned.lower()
         assert "bridge capability missing" not in lowered, (
             f"unexpected bridge warning on {stream_name}:\n{text}"

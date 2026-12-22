@@ -1,39 +1,22 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { BreakpointTrigger } from "./breakpoints/BreakpointTrigger";
-import { CaptureOverlay } from "./breakpoints/CaptureOverlay";
+import type { ReactNode } from "react";
 
 /**
- * Web UI shell. The breakpoint trigger and capture overlay are rendered once here,
- * above the view router (`children`), so they survive view/tab switches. Both are
- * absent from the DOM unless `breakpointsReady` (the initBreakpoints() result) is true.
+ * Web UI shell root (`SCR-006`).
  *
- * The shell root is the SCR-006 screen node (REQ-006), so WID-031 nests inside it.
+ * Breakpoint/feedback capture is now owned exclusively by `@spec-editor/sdk-web`
+ * (`packages/sdk-web/`) and mounted by the host shell (`BreakpointButton` / SDK).
  *
- * @implements WID-031
  * @implements REQ-006
  */
-export function App({ breakpointsReady, children }: { breakpointsReady: Promise<boolean>; children?: ReactNode }) {
-  const [enabled, setEnabled] = useState(false);
-  const [capturing, setCapturing] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    breakpointsReady.then(
-      (ok) => alive && setEnabled(ok === true),
-      () => alive && setEnabled(false),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [breakpointsReady]);
-
-  const toggleCapture = useCallback(() => setCapturing((c) => !c), []);
-  const exitCapture = useCallback(() => setCapturing(false), []);
-
+export function App({
+  breakpointsReady: _breakpointsReady,
+  children,
+}: {
+  breakpointsReady?: Promise<boolean>;
+  children?: ReactNode;
+}) {
   return (
     <div className="app-shell" data-spec-id="SCR-006">
-      {enabled && <BreakpointTrigger active={capturing} onToggle={toggleCapture} />}
-      {enabled && capturing && <CaptureOverlay onExit={exitCapture} />}
       {children}
     </div>
   );

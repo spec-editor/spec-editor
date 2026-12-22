@@ -74,7 +74,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from data.task_record import SkillSource
 from src.delegation.composed_journal import (
     ComposedAction,
     DecisionAuthor,
@@ -97,6 +96,7 @@ from src.delegation.role_store import (
 )
 from src.delegation.role_switch import UnknownComposedRoleError
 from src.extensions.registry import get_extension
+from src.task_data.task_record import SkillSource
 from src.tracing import implements, implements_module
 
 implements_module("COM-111", "MOD-013")

@@ -128,9 +128,11 @@ export function DutySummaryPanel() {
 
   return (
     <div className="duty-summary-panel" data-spec-id="WID-158" data-testid="duty-summary-panel">
-      <h3 className="duty-summary-heading">{uiText("dutyTitle")}</h3>
-      <OperatorDutyKpis />
-      <StallKpis />
+      <div className="duty-summary-header-bar">
+        <h3 className="duty-summary-heading">{uiText("dutyTitle")}</h3>
+        <OperatorDutyKpis />
+        <StallKpis />
+      </div>
       <div className="duty-summary-controls">
         <label>
           {uiText("dutyFrom")}

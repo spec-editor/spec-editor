@@ -84,6 +84,10 @@ def test_prompt_completeness_detects_truncated_template(tmp_path):
 )
 def test_methodology_parity(lang):
     """"""
+    from src.config.methodology import MethodologyManager
+
+    if MethodologyManager().find("waterfall") is None:
+        pytest.skip("waterfall methodology pack is not installed")
     methods = PROMPTS.parent / "methodologies"
     path = methods / methodology_file(lang)
     assert path.is_file(), f"{path} is missing"

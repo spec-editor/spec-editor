@@ -631,11 +631,19 @@ def _coerce_enabled(plugin_id: str, value: Any, source: Path) -> tuple[bool, dic
 def _profile_search_paths(name: str) -> list[Path]:
     """Where profile ``name`` is looked for, in precedence order."""
     pkg_root = Path(__file__).resolve().parent.parent
-    return [
+    paths = [
         Path.cwd() / PROFILE_DIR_NAME / f"{name}.yaml",
         pkg_root / PROFILE_DIR_NAME / f"{name}.yaml",
         pkg_root.joinpath(*PACKAGED_PROFILE_DIR) / f"{name}.yaml",
     ]
+    for base in (Path.cwd() / "plugins", pkg_root / "plugins"):
+        if base.is_dir():
+            for pdir in sorted(base.iterdir()):
+                if pdir.is_dir():
+                    candidate = pdir / "profiles" / f"{name}.yaml"
+                    if candidate not in paths:
+                        paths.append(candidate)
+    return paths
 
 
 def load_profile(name: str) -> PluginProfile:

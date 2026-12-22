@@ -147,8 +147,9 @@ class TestCheckKernel:
     def test_methodology_with_full_kernel_has_no_gaps(self):
         """The real waterfall.yaml template ships the kernel verbatim."""
         from src.config._data_path import data_path
+        from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-        m = load_methodology(data_path("methodologies") / "waterfall.yaml")
+        m = load_methodology(SAMPLE_METHODOLOGY_PATH)
         assert check_kernel(m) == []
 
     def test_methodology_missing_implementation_warns(self):
@@ -186,8 +187,9 @@ class TestCheckKernel:
     @verifies("COM-3046", "COM-3046.declare_source_kind")
     def test_check_kernel_enforces_source_kind_values(self):
         from src.config._data_path import data_path
+        from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
 
-        waterfall = load_methodology(data_path("methodologies") / "waterfall.yaml")
+        waterfall = load_methodology(SAMPLE_METHODOLOGY_PATH)
         source_et = get_element_type(waterfall, "sources", "source")
         assert source_et is not None
         kind_attr = next(a for a in source_et.attributes if a.name == "kind")
@@ -253,7 +255,7 @@ class TestUnderscorePrefixExcluded:
     def test_list_available_excludes_kernel(self):
         mgr = MethodologyManager()
         available = mgr.list_available()
-        assert "waterfall" in available
+        assert "lean" in available
         assert not any(name.startswith("_") for name in available)
         assert "_kernel" not in available
 
@@ -291,9 +293,9 @@ class TestValidateCommandKernelWarning:
 
         proj = tmp_path / "proj"
         proj.mkdir()
-        shutil.copy(
-            data_path("methodologies") / "waterfall.yaml", proj / "methodology.yaml"
-        )
+        from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+
+        shutil.copy(SAMPLE_METHODOLOGY_PATH, proj / "methodology.yaml")
         (proj / "source").mkdir()
 
         runner = CliRunner()
