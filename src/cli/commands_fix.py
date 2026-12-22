@@ -117,6 +117,7 @@ def _default_coder_pass(
             "passes": 1,
         }
 
+    from src.llm.gateway import gateway_complete
     from src.providers.base import Message, MessageRole
 
     provider = _resolve_role_provider(project_dir, "coding")
@@ -126,7 +127,12 @@ def _default_coder_pass(
         f"Spec delta: {context['spec_delta']}\n"
     )
     resp = asyncio.run(
-        provider.complete([Message(role=MessageRole.USER, content=prompt)])
+        gateway_complete(
+            "coding",
+            [Message(role=MessageRole.USER, content=prompt)],
+            project_path=project_dir,
+            provider=provider,
+        )
     )
     return {
         "ok": True,
@@ -329,7 +335,7 @@ def run_solo_fix(
                     elem.model_copy(update={"attributes": existing_attrs}),
                     actor="human:cli",
                 )
-    queue.complete(analyze_task_id, result=spec_delta)
+    queue.mark_completed(analyze_task_id, result=spec_delta)
 
     # Stage 2: single CLI coder pass (strictly 1 pass, zero inference COGS)
     code_task_id = f"solo-code-{resolved_source_id}"
@@ -351,7 +357,7 @@ def run_solo_fix(
     coder_result.setdefault("passes", 1)
     coder_ok = bool(coder_result.get("ok", True))
     if coder_ok:
-        queue.complete(code_task_id, result=coder_result)
+        queue.mark_completed(code_task_id, result=coder_result)
     else:
         queue.fail(code_task_id, str(coder_result.get("error") or "coder pass failed"))
         return {
@@ -392,7 +398,7 @@ def run_solo_fix(
         "results": ac_results,
     }
     if ac_ok:
-        queue.complete(verify_task_id, result=ac_summary)
+        queue.mark_completed(verify_task_id, result=ac_summary)
     else:
         queue.fail(verify_task_id, "deterministic acceptance check failed")
 

@@ -130,6 +130,8 @@ class FileTaskQueue:
         self._write_record(record)
         return record
 
+    mark_completed = complete
+
     def fail(self, task_id: str, error: str) -> dict[str, Any]:
         """Mark a task failed with an error message."""
         record = self.get(task_id)
