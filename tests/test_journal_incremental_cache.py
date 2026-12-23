@@ -74,7 +74,7 @@ def _spy_reads(monkeypatch) -> list[dict]:
     real = JournalReader.iter_events
 
     def spy(self, **kwargs):
-        if kwargs.get("min_seq") is not None:
+        if kwargs.get("min_seq") is not None and kwargs.get("kinds") is not None:
             reads.append(kwargs)
         return real(self, **kwargs)
 

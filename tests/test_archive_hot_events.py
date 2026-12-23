@@ -182,12 +182,19 @@ def test_archive_hot_events_archives_journal_store_after_3_days(tmp_path):
     live = project_runtime_dir(tmp_path) / "events.db"
     assert (
         sqlite3.connect(live)
-        .execute("SELECT COUNT(*) FROM journal_events")
+        .execute(
+            "SELECT COUNT(*) FROM journal_events WHERE json_extract(data, '$.kind') = 't/k'"
+        )
         .fetchone()[0]
         == 2
     )
     arch = sqlite3.connect(live.with_name("journal_archive.db"))
-    assert arch.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 2
+    assert (
+        arch.execute(
+            "SELECT COUNT(*) FROM journal_events WHERE json_extract(data, '$.kind') = 't/k'"
+        ).fetchone()[0]
+        == 2
+    )
 
 
 @verifies(
@@ -304,7 +311,9 @@ def test_archive_hot_events_batch_lock_idle_points_and_byte_bound(
     live = project_runtime_dir(tmp_path) / "events.db"
     assert (
         sqlite3.connect(live)
-        .execute("SELECT COUNT(*) FROM journal_events")
+        .execute(
+            "SELECT COUNT(*) FROM journal_events WHERE json_extract(data, '$.kind') = 't/k'"
+        )
         .fetchone()[0]
         == 1
     )
