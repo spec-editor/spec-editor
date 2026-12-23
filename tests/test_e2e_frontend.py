@@ -54,12 +54,16 @@ def _wait_for_http(port: int, path: str = "/", timeout: float = 15.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            conn = HTTPConnection("127.0.0.1", port, timeout=1.0)
+            req_timeout = min(15.0, max(1.0, deadline - time.time()))
+            conn = HTTPConnection("127.0.0.1", port, timeout=req_timeout)
             conn.request("GET", path)
             resp = conn.getresponse()
             resp.read()
+            status = resp.status
             conn.close()
-            return True
+            if 200 <= status < 500:
+                return True
+            time.sleep(0.3)
         except Exception:
             time.sleep(0.3)
     return False

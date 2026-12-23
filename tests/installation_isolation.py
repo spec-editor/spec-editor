@@ -212,6 +212,17 @@ def package_workspace(name: str) -> Path:
         subprocess.run(
             [*clone, str(dependencies), str(target / "node_modules")], check=True
         )
+    if name == "frontend":
+        sdk_web = Path(__file__).resolve().parents[1] / "packages" / "sdk-web"
+        if sdk_web.is_dir():
+            shutil.copytree(
+                sdk_web,
+                Path(_ROOT, "packages", "sdk-web"),
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(
+                    "node_modules", "dist", "test-results", ".DS_Store"
+                ),
+            )
     return target
 
 
