@@ -65,7 +65,15 @@ def test_journal_continuity_concurrent(tmp_path):
     assert not list((tmp_path / "runtime").glob("*.tmp"))
     count, last = journal_size(tmp_path)
     marker = read_marker(tmp_path)
-    assert count == PROCS * PER_PROC
+    conn = store.connect(tmp_path)
+    try:
+        ab_count = conn.execute(
+            "SELECT COUNT(*) FROM journal_events WHERE json_extract(data, '$.kind') = 'a/b'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert ab_count == PROCS * PER_PROC
+    assert count >= PROCS * PER_PROC
     assert marker == {"count": count, "last_seq": last}
 
 

@@ -357,7 +357,12 @@ def test_archive_hot_events_byte_bound_journal_rows_only(tmp_path):
     assert store.db_path(tmp_path).stat().st_size > store.JOURNAL_HOT_MAX_BYTES
     assert store._hot_bytes(conn) < 1000 * 500  # the rows' data, not the file
     store.archive_hot_events(tmp_path)
-    assert conn.execute("SELECT COUNT(*) FROM journal_events").fetchone()[0] == 1000
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM journal_events WHERE json_extract(data, '$.kind') = 't/k'"
+        ).fetchone()[0]
+        == 1000
+    )
     arch = project_runtime_dir(tmp_path) / "journal_archive.db"
     assert (
         sqlite3.connect(arch)
