@@ -1,6 +1,6 @@
 """Operation observations used to derive live evidence."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from src.journal.models import JournalEvent
 from src.tracing import implements, implements_module
@@ -11,7 +11,9 @@ implements_module("COM-2397", "COM-2399", "COM-2553")
 REMOVED_ATTRIBUTES = {"live_signal": "migrate_live_evidence"}
 
 
-def timestamp(value: str) -> datetime:
+def timestamp(value: str | datetime) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 

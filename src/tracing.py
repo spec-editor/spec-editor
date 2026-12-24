@@ -3787,6 +3787,8 @@ def derive_live_evidence(
         return value.model_dump() if hasattr(value, "model_dump") else value
 
     def timestamp(value):
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp
 

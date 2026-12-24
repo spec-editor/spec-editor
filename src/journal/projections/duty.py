@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
+from src.agents.constants import PROJECT_MANAGER
 from src.agents.duty_runtime import normalize_no_effect_state
 from src.journal.models import JournalEvent
 from src.tracing import implements, implements_module
@@ -51,16 +52,22 @@ class DutyProjection:
         state["last_seq"] = event.seq
         if event.kind == "task/done":
             p = event.payload or {}
-            plan_id = str(p.get("plan_id") or "").strip()
-            if not plan_id:
-                task_id = str(p.get("task_id") or "")
-                if "::" in task_id:
-                    plan_id = task_id.split("::", 1)[0].strip()
-            if plan_id:
-                ek = f"re-dispatch|{plan_id}"
-                state["element_applied_counts"].pop(ek, None)
-                state["element_limit_hit"].pop(ek, None)
-                state["no_effect"].pop(ek, None)
+            role = str(p.get("role") or "").strip()
+            agent = str(event.agent or "").strip()
+            payload_agent = str(p.get("agent") or "").strip()
+            if PROJECT_MANAGER in (role, agent, payload_agent):
+                return state
+            task_id = str(p.get("task_id") or "").strip()
+            if "::" not in task_id:
+                return state
+            left, right = task_id.split("::", 1)
+            if not left.strip() or not right.strip():
+                return state
+            plan_id = str(p.get("plan_id") or "").strip() or left.strip()
+            ek = f"re-dispatch|{plan_id}"
+            state["element_applied_counts"].pop(ek, None)
+            state["element_limit_hit"].pop(ek, None)
+            state["no_effect"].pop(ek, None)
             return state
         if not event.kind.startswith("duty/") and event.kind != "operator/intervention":
             return state

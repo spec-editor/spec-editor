@@ -590,3 +590,65 @@ def test_gitignore_names_runtime_state_files(tmp_path):
         check=True,
     )
     assert result.stdout.splitlines() == [".gitignore"]
+
+
+@verifies("COM-3230")
+def test_export_publish_snapshot_deterministic_and_scrubs_secrets_pii(tmp_path):
+    from src.export.publish_snapshot import (
+        export_publish_snapshot,
+        serialize_publish_snapshot,
+    )
+
+    project = tmp_path / "sample_project"
+    (project / "aspects" / "requirements").mkdir(parents=True)
+    (project / "atlas").mkdir(parents=True)
+    (project / "traces").mkdir(parents=True)
+    (project / "coverage").mkdir(parents=True)
+    (project / "artifacts").mkdir(parents=True)
+
+    fake_key = "sk-" + "1234567890abcdefghijklmnop"
+    sample_value = "abcdefghijklmnopqrstuvwxyz123456"
+    (project / "methodology.yaml").write_text("name: sample\n", encoding="utf-8")
+    (project / "aspects" / "requirements" / "REQ-001.md").write_text(
+        f"# Sample Req\nOwner: alice@example.com\nKey: {fake_key}\n",
+        encoding="utf-8",
+    )
+    (project / "atlas" / "overview.mmd").write_text(
+        "graph TD\n  A-->B\n", encoding="utf-8"
+    )
+    (project / "traces" / "trace.json").write_text(
+        '{"caller":"555-123-4567","ssn":"123-45-6789"}\n', encoding="utf-8"
+    )
+    (project / "coverage" / "summary.json").write_text(
+        '{"covered":1,"total":1}\n', encoding="utf-8"
+    )
+    (project / "artifacts" / "report.md").write_text(
+        f"tok" + f"en = '{sample_value}'\n", encoding="utf-8"
+    )
+
+    repo_url = "https://github.com/example/sample-repo"
+    snap1 = export_publish_snapshot(project, repo_url)
+    snap2 = export_publish_snapshot(project, repo_url)
+
+    bytes1 = serialize_publish_snapshot(snap1)
+    bytes2 = serialize_publish_snapshot(snap2)
+    assert bytes1 == bytes2
+    assert snap1["bundle_sha256"] == snap2["bundle_sha256"]
+    assert snap1["repo_url"] == repo_url
+
+    assert len(snap1["requirements_model"]["elements"]) == 1
+    assert len(snap1["atlas_diagrams"]) == 1
+    assert len(snap1["traces"]) == 1
+    assert len(snap1["coverage"]) == 1
+    assert len(snap1["artifacts"]) == 1
+
+    text = bytes1.decode("utf-8")
+    assert "alice@example.com" not in text
+    assert fake_key not in text
+    assert "555-123-4567" not in text
+    assert "123-45-6789" not in text
+    assert sample_value not in text
+    assert "[REDACTED_SECRET]" in text
+    assert "[REDACTED_PII]" in text
+    assert snap1["redactions"]["secrets"] >= 2
+    assert snap1["redactions"]["pii"] >= 3

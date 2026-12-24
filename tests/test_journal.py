@@ -3931,3 +3931,744 @@ def test_journal_and_legacy_db_use_project_runtime_dir(tmp_path):
         store.canonical_store_path(consolidated)
         == consolidated / ".spec-editor" / "runtime" / "tracestorage" / "events.sqlite"
     )
+
+
+@verifies("COM-3235")
+def test_worker_queries_se_server_without_local_tracestorage_pool(
+    tmp_path: Path, monkeypatch
+):
+    """Worker load_events/last_seq/shared_reader route to se-server without local tracestorage pools."""
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from src.journal import store
+    from src.journal.models import JournalEvent
+    from src.journal.reader import shared_reader
+
+    runtime_dir = tmp_path / "runtime"
+    (runtime_dir / "tracestorage").mkdir(parents=True)
+    (runtime_dir / "tracestorage" / "events.sqlite").write_bytes(b"")
+
+    sample_events = [
+        {
+            "seq": 10,
+            "ts": "2026-12-24T00:00:00.000Z",
+            "kind": "run/start",
+            "run_id": "run-1",
+            "agent": "worker",
+            "elements": ["COM-1"],
+            "payload": {"phase": "init"},
+        },
+        {
+            "seq": 11,
+            "ts": "2026-12-24T00:01:00.000Z",
+            "kind": "run/end",
+            "run_id": "run-1",
+            "agent": "worker",
+            "elements": ["COM-1"],
+            "payload": {"status": "ok"},
+        },
+    ]
+    recorded_commands: list[tuple[str, dict]] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            arguments = body["params"]["arguments"]
+            command = arguments["command"]
+            args = arguments.get("args") or {}
+            recorded_commands.append((command, args))
+            if command == "journal_query":
+                kinds = args.get("kinds")
+                rows = [
+                    ev
+                    for ev in sample_events
+                    if kinds is None or ev["kind"] in kinds
+                ]
+                payload = {"status": "ok", "value": rows}
+            elif command == "journal_head":
+                payload = {"status": "ok", "value": 11}
+            else:
+                payload = {"status": "error", "message": f"unexpected {command}"}
+            response = json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": payload}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    (runtime_dir / "mcp-http.json").write_text(
+        json.dumps({"port": port, "pid": os.getpid() + 100000}), encoding="utf-8"
+    )
+
+    local_calls: list[str] = []
+
+    def _forbid_local(name: str):
+        def _fail(*args, **kwargs):
+            local_calls.append(name)
+            raise AssertionError(f"local tracestorage pool opened via {name}")
+
+        return _fail
+
+    try:
+        import spec_editor_core_bridge.journal as bridge_journal
+
+        monkeypatch.setattr(bridge_journal, "load_events", _forbid_local("load_events"))
+        monkeypatch.setattr(
+            bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
+        )
+        monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
+        if store._native_receiver is not None:
+            monkeypatch.setattr(
+                store._native_receiver, "continuity", _forbid_local("continuity")
+            )
+
+        direct = store.query_remote_journal_events(tmp_path, kinds=["run/start"])
+        assert direct is not None
+        assert [ev.seq for ev in direct] == [10]
+
+        loaded = store.load_events(tmp_path, kinds=["run/start"])
+        assert [ev.seq for ev in loaded] == [10]
+
+        loaded_dicts = store.load_events(tmp_path, kinds=["run/end"], as_dicts=True)
+        assert loaded_dicts == [sample_events[1]]
+
+        assert store.last_seq(tmp_path) == 11
+
+        reader = shared_reader(tmp_path)
+        assert [ev.seq for ev in reader.window(kinds=["run/start"])] == [10]
+        assert reader.last_seq() == 11
+        assert local_calls == []
+        commands = [cmd for cmd, _ in recorded_commands]
+        assert set(commands) == {"journal_query", "journal_head"}
+        assert commands.count("journal_query") >= 4
+        assert commands.count("journal_head") >= 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Once se-server is stopped, remote query returns None and local fallback is used.
+    assert store.query_remote_journal_events(tmp_path) is None
+
+    fallback_events = [JournalEvent.model_validate(sample_events[0])]
+    monkeypatch.setattr(
+        bridge_journal, "load_events", lambda *a, **kw: fallback_events
+    )
+    monkeypatch.setattr(bridge_journal, "store_last_seq", lambda *a, **kw: 42)
+    if store._native_receiver is not None:
+        monkeypatch.setattr(
+            store._native_receiver,
+            "continuity",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("no receiver")),
+        )
+
+    assert store.load_events(tmp_path) == fallback_events
+    assert store.last_seq(tmp_path) == 42
+
+
+@verifies("COM-3235")
+def test_resident_workers_query_se_server_over_loopback_or_socket(
+    tmp_path: Path, monkeypatch
+):
+    """Resident workers and engine_process route shared_reader/JournalReader reads to se-server over loopback HTTP or Unix socket without local tracestorage pools."""
+    import os
+    import socket
+    import socketserver
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+
+    from src.journal import seq_cache, store
+    from src.journal.reader import JournalReader, shared_reader
+
+    runtime_dir = tmp_path / "runtime"
+    (runtime_dir / "tracestorage").mkdir(parents=True)
+    (runtime_dir / "tracestorage" / "events.sqlite").write_bytes(b"")
+
+    sample_events = [
+        {
+            "seq": 21,
+            "ts": "2026-12-24T00:00:00.000Z",
+            "kind": "run/start",
+            "run_id": "run-worker",
+            "agent": "coding",
+            "elements": ["COM-3235"],
+            "payload": {"role": "coding"},
+        },
+        {
+            "seq": 22,
+            "ts": "2026-12-24T00:01:00.000Z",
+            "kind": "run/end",
+            "run_id": "run-worker",
+            "agent": "tester",
+            "elements": ["COM-3235"],
+            "payload": {"role": "tester"},
+        },
+        {
+            "seq": 23,
+            "ts": "2026-12-24T00:02:00.000Z",
+            "kind": "llm/call-finished",
+            "run_id": "run-worker",
+            "agent": "devops",
+            "elements": ["COM-3235"],
+            "payload": {"account_id": "acct-1", "role": "devops"},
+        },
+    ]
+
+    recorded_commands: list[tuple[str, str, dict]] = []
+
+    def _make_handler(transport_label: str):
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                arguments = body["params"]["arguments"]
+                command = arguments["command"]
+                args = arguments.get("args") or {}
+                recorded_commands.append((transport_label, command, args))
+                if command == "journal_query":
+                    kinds = args.get("kinds")
+                    seqs = args.get("seqs")
+                    min_seq = args.get("min_seq")
+                    agent = args.get("agent")
+                    rows = [
+                        ev
+                        for ev in sample_events
+                        if (kinds is None or ev["kind"] in kinds)
+                        and (seqs is None or ev["seq"] in seqs)
+                        and (min_seq is None or ev["seq"] >= min_seq)
+                        and (agent is None or ev["agent"] == agent)
+                    ]
+                    tail = args.get("tail")
+                    head = args.get("head")
+                    if tail is not None:
+                        rows = rows[-tail:]
+                    elif head is not None:
+                        rows = rows[:head]
+                    payload = {"status": "ok", "value": rows}
+                elif command == "journal_head":
+                    payload = {"status": "ok", "value": 23}
+                else:
+                    payload = {"status": "error", "message": f"unexpected {command}"}
+                response = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"structuredContent": payload},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, format: str, *args) -> None:
+                return
+
+        return _Handler
+
+    local_calls: list[str] = []
+
+    def _forbid_local(name: str):
+        def _fail(*args, **kwargs):
+            local_calls.append(name)
+            raise AssertionError(f"local tracestorage pool opened via {name}")
+
+        return _fail
+
+    import spec_editor_core_bridge.journal as bridge_journal
+    import spec_editor_core_bridge.tracestorage as bridge_tracestorage
+
+    monkeypatch.setattr(bridge_journal, "load_events", _forbid_local("load_events"))
+    monkeypatch.setattr(
+        bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
+    )
+    monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
+    monkeypatch.setattr(
+        bridge_tracestorage, "request", _forbid_local("tracestorage.request")
+    )
+    if store._native_receiver is not None:
+        monkeypatch.setattr(
+            store._native_receiver, "continuity", _forbid_local("continuity")
+        )
+
+    # 1. Loopback HTTP transport for resident workers (coding, tester, devops, reengineer) and engine_process.
+    http_server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler("http"))
+    http_port = http_server.server_address[1]
+    http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+    http_thread.start()
+    try:
+        (runtime_dir / "mcp-http.json").write_text(
+            json.dumps({"port": http_port, "pid": os.getpid() + 100000}),
+            encoding="utf-8",
+        )
+        seq_cache.invalidate(tmp_path)
+
+        for role in ("coding", "tester", "devops", "reengineer", "engine_process"):
+            reader = shared_reader(tmp_path) if role != "engine_process" else JournalReader(tmp_path)
+            assert reader.last_seq() == 23
+            assert [ev.seq for ev in reader.window(kinds=["run/start"])] == [21]
+            assert [ev.seq for ev in reader.events_by_seqs([22])] == [22]
+            assert [ev.seq for ev in reader.tail(1)] == [23]
+            assert [ev.seq for ev in reader.iter_events(min_seq=21, kinds=["run/end"])] == [22]
+            calls = reader.read_account_calls(["acct-1"], since_ts="2026-12-24T00:00:00.000Z")
+            assert [ev.seq for ev in calls] == [23]
+    finally:
+        http_server.shutdown()
+        http_server.server_close()
+
+    assert local_calls == []
+    http_cmds = [cmd for transport, cmd, _ in recorded_commands if transport == "http"]
+    assert set(http_cmds) == {"journal_query", "journal_head"}
+
+    # 2. Unix domain socket transport for resident workers and engine_process.
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        address_family = socket.AF_UNIX
+        daemon_threads = True
+
+        def server_bind(self) -> None:
+            socketserver.UnixStreamServer.server_bind(self)
+            self.server_name = "localhost"
+            self.server_port = 0
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
+        sock_path = Path(sock_dir) / "se.sock"
+        unix_server = _UnixHTTPServer(str(sock_path), _make_handler("unix"))
+        unix_thread = threading.Thread(target=unix_server.serve_forever, daemon=True)
+        unix_thread.start()
+        try:
+            (runtime_dir / "mcp-http.json").write_text(
+                json.dumps({"socket": str(sock_path), "pid": os.getpid() + 100000}),
+                encoding="utf-8",
+            )
+            seq_cache.invalidate(tmp_path)
+
+            reader = shared_reader(tmp_path)
+            assert reader.last_seq() == 23
+            assert [ev.seq for ev in reader.window(kinds=["run/start"])] == [21]
+            assert [ev.seq for ev in reader.events_by_seqs([21, 23])] == [21, 23]
+            assert [ev.seq for ev in JournalReader(tmp_path).iter_events(min_seq=22)] == [22, 23]
+        finally:
+            unix_server.shutdown()
+            unix_server.server_close()
+
+    assert local_calls == []
+    unix_cmds = [cmd for transport, cmd, _ in recorded_commands if transport == "unix"]
+    assert set(unix_cmds) == {"journal_query", "journal_head"}
+    assert unix_cmds.count("journal_query") >= 3
+    assert unix_cmds.count("journal_head") >= 1
+
+
+@verifies("COM-3236")
+def test_worker_queries_se_server_without_local_projection_fold(
+    tmp_path: Path, monkeypatch
+):
+    """Worker get_projection routes to se-server projection_query without local ProjectionCache folds."""
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import src.journal.projections as proj_mod
+    from src.journal.projections import get_projection, query_remote_projection
+    from src.journal.projections.cache import ProjectionCache
+
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(parents=True)
+
+    duty_state = {"version": 1, "active": True}
+    task_rows = {
+        "T-1": {"id": "T-1", "status": "done"},
+        "T-2": {"id": "T-2", "status": "open"},
+    }
+    task_full_state = {"version": 2, "task_records": task_rows}
+    recorded_commands: list[tuple[str, dict]] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            arguments = body["params"]["arguments"]
+            command = arguments["command"]
+            args = arguments.get("args") or {}
+            recorded_commands.append((command, args))
+            if command == "projection_query":
+                key = args.get("key")
+                section = args.get("section")
+                row_keys = args.get("row_keys")
+                if key == "duty":
+                    val = {"found": True, "state": duty_state, "last_seq": 7, "partial": False}
+                elif key == "task_records" and section == "task_records" and row_keys is not None:
+                    filtered = {k: task_rows[k] for k in row_keys if k in task_rows}
+                    val = {
+                        "found": True,
+                        "state": {"task_records": filtered},
+                        "last_seq": 12,
+                        "partial": True,
+                    }
+                elif key == "task_records":
+                    val = {"found": True, "state": task_full_state, "last_seq": 12, "partial": False}
+                else:
+                    val = {"found": False, "state": None, "last_seq": 0}
+                payload = {"status": "ok", "value": val}
+            else:
+                payload = {"status": "error", "message": f"unexpected {command}"}
+            response = json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": payload}}
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    (runtime_dir / "mcp-http.json").write_text(
+        json.dumps({"port": port, "pid": os.getpid() + 100000}), encoding="utf-8"
+    )
+
+    local_calls: list[str] = []
+
+    def _forbid_local(name: str):
+        def _fail(*args, **kwargs):
+            local_calls.append(name)
+            raise AssertionError(f"local projection fold invoked via {name}")
+
+        return _fail
+
+    try:
+        monkeypatch.setattr(
+            ProjectionCache,
+            "read_projection_in_memory",
+            _forbid_local("read_projection_in_memory"),
+        )
+        monkeypatch.setattr(
+            ProjectionCache, "committed", _forbid_local("committed")
+        )
+        monkeypatch.setattr(
+            ProjectionCache, "stored_last_seq", _forbid_local("stored_last_seq")
+        )
+        monkeypatch.setattr(
+            proj_mod, "read_projection_rows", _forbid_local("read_projection_rows")
+        )
+
+        assert query_remote_projection(tmp_path, "duty") == duty_state
+        assert get_projection(tmp_path, "duty") == duty_state
+        assert get_projection(tmp_path, "duty", committed=True) == duty_state
+        assert get_projection(
+            tmp_path, "task_records", section="task_records", row_keys=["T-1", "T-MISSING"]
+        ) == {"task_records": {"T-1": task_rows["T-1"]}}
+        assert get_projection(tmp_path, "task_records") == task_full_state
+        assert local_calls == []
+        assert [cmd for cmd, _ in recorded_commands] == ["projection_query"] * 5
+        assert recorded_commands[2][1]["committed"] is True
+        assert recorded_commands[3][1]["section"] == "task_records"
+        assert recorded_commands[3][1]["row_keys"] == ["T-1", "T-MISSING"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Once se-server is stopped, remote query returns None and local fallback is used.
+    assert query_remote_projection(tmp_path, "duty") is None
+    monkeypatch.setattr(
+        ProjectionCache,
+        "read_projection_in_memory",
+        lambda self, proj, reader: {"version": 1, "active": False},
+    )
+    assert get_projection(tmp_path, "duty") == {"version": 1, "active": False}
+
+
+@verifies("COM-3236")
+def test_resident_workers_query_se_server_projections_over_loopback_or_socket(
+    tmp_path: Path, monkeypatch
+):
+    """Resident workers and engine_process query se-server projection_query over loopback HTTP or Unix socket without local projection folds."""
+    import os
+    import socket
+    import socketserver
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+
+    import src.journal.projections as proj_mod
+    from src.journal.projections import get_projection, query_remote_projection
+    from src.journal.projections.cache import ProjectionCache
+
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir(parents=True)
+
+    duty_state = {"version": 1, "active": True, "owner": "se-server"}
+    task_rows = {
+        "T-1": {"id": "T-1", "status": "done"},
+        "T-2": {"id": "T-2", "status": "open"},
+        "T-3": {"id": "T-3", "status": "running"},
+    }
+    task_full_state = {"version": 2, "task_records": task_rows}
+
+    recorded_commands: list[tuple[str, str, dict]] = []
+
+    def _make_handler(transport_label: str):
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                arguments = body["params"]["arguments"]
+                command = arguments["command"]
+                args = arguments.get("args") or {}
+                recorded_commands.append((transport_label, command, args))
+                if command == "projection_query":
+                    key = args.get("key")
+                    section = args.get("section")
+                    row_keys = args.get("row_keys")
+                    if key == "duty":
+                        val = {
+                            "found": True,
+                            "state": duty_state,
+                            "last_seq": 9,
+                            "partial": False,
+                        }
+                    elif (
+                        key == "task_records"
+                        and section == "task_records"
+                        and row_keys is not None
+                    ):
+                        filtered = {k: task_rows[k] for k in row_keys if k in task_rows}
+                        val = {
+                            "found": True,
+                            "state": {"task_records": filtered},
+                            "last_seq": 15,
+                            "partial": True,
+                        }
+                    elif key == "task_records":
+                        val = {
+                            "found": True,
+                            "state": task_full_state,
+                            "last_seq": 15,
+                            "partial": False,
+                        }
+                    else:
+                        val = {"found": False, "state": None, "last_seq": 0}
+                    payload = {"status": "ok", "value": val}
+                else:
+                    payload = {"status": "error", "message": f"unexpected {command}"}
+                response = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"structuredContent": payload},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, format: str, *args) -> None:
+                return
+
+        return _Handler
+
+    local_calls: list[str] = []
+
+    def _forbid_local(name: str):
+        def _fail(*args, **kwargs):
+            local_calls.append(name)
+            raise AssertionError(f"local projection fold invoked via {name}")
+
+        return _fail
+
+    monkeypatch.setattr(
+        ProjectionCache,
+        "read_projection_in_memory",
+        _forbid_local("read_projection_in_memory"),
+    )
+    monkeypatch.setattr(ProjectionCache, "committed", _forbid_local("committed"))
+    monkeypatch.setattr(
+        ProjectionCache, "stored_last_seq", _forbid_local("stored_last_seq")
+    )
+    monkeypatch.setattr(
+        proj_mod, "read_projection_rows", _forbid_local("read_projection_rows")
+    )
+
+    # 1. Loopback HTTP transport for resident workers and engine_process.
+    http_server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler("http"))
+    http_port = http_server.server_address[1]
+    http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+    http_thread.start()
+    try:
+        (runtime_dir / "mcp-http.json").write_text(
+            json.dumps({"port": http_port, "pid": os.getpid() + 100000}),
+            encoding="utf-8",
+        )
+        for _role in ("coding", "tester", "devops", "reengineer", "engine_process"):
+            assert get_projection(tmp_path, "duty") == duty_state
+            assert get_projection(tmp_path, "duty", committed=True) == duty_state
+            assert get_projection(
+                tmp_path,
+                "task_records",
+                section="task_records",
+                row_keys=["T-1", "T-MISSING"],
+            ) == {"task_records": {"T-1": task_rows["T-1"]}}
+            assert get_projection(tmp_path, "task_records") == task_full_state
+    finally:
+        http_server.shutdown()
+        http_server.server_close()
+
+    assert local_calls == []
+    http_cmds = [cmd for transport, cmd, _ in recorded_commands if transport == "http"]
+    assert set(http_cmds) == {"projection_query"}
+    assert len(http_cmds) == 20
+
+    # 2. Unix domain socket transport for resident workers and engine_process.
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+        address_family = socket.AF_UNIX
+        daemon_threads = True
+
+        def server_bind(self) -> None:
+            socketserver.UnixStreamServer.server_bind(self)
+            self.server_name = "localhost"
+            self.server_port = 0
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as sock_dir:
+        sock_path = Path(sock_dir) / "se.sock"
+        unix_server = _UnixHTTPServer(str(sock_path), _make_handler("unix"))
+        unix_thread = threading.Thread(target=unix_server.serve_forever, daemon=True)
+        unix_thread.start()
+        try:
+            (runtime_dir / "mcp-http.json").write_text(
+                json.dumps({"socket": str(sock_path), "pid": os.getpid() + 100000}),
+                encoding="utf-8",
+            )
+            assert get_projection(tmp_path, "duty") == duty_state
+            assert get_projection(tmp_path, "duty", committed=True) == duty_state
+            assert get_projection(
+                tmp_path,
+                "task_records",
+                section="task_records",
+                row_keys=["T-1", "T-3"],
+            ) == {"task_records": {"T-1": task_rows["T-1"], "T-3": task_rows["T-3"]}}
+            assert get_projection(tmp_path, "task_records") == task_full_state
+
+            # Own-process record (pid == os.getpid()) skips remote self-query.
+            (runtime_dir / "mcp-http.json").write_text(
+                json.dumps({"socket": str(sock_path), "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+            assert query_remote_projection(tmp_path, "duty") is None
+        finally:
+            unix_server.shutdown()
+            unix_server.server_close()
+
+    assert local_calls == []
+    unix_cmds = [cmd for transport, cmd, _ in recorded_commands if transport == "unix"]
+    assert unix_cmds == ["projection_query"] * 4
+
+
+def test_post_system_command_negative_caches_unknown_command(tmp_path, monkeypatch):
+    from src.config.project_runtime_paths import project_runtime_dir
+    from src.journal import store as journal_store
+    from src.storage import remote
+
+    runtime_dir = project_runtime_dir(tmp_path)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    record_path = runtime_dir / "mcp-http.json"
+    record_path.write_text(
+        json.dumps({"port": 18080, "pid": os.getpid() + 200001}),
+        encoding="utf-8",
+    )
+
+    calls = 0
+
+    def _fake_post(port, body, *, timeout=5.0):
+        nonlocal calls
+        calls += 1
+        return {
+            "status": "error",
+            "message": "Unknown command 'projection_query'",
+        }
+
+    monkeypatch.setattr(remote, "_post", _fake_post)
+    monkeypatch.setattr(journal_store, "_UNKNOWN_SYSTEM_COMMANDS", set())
+
+    # First call hits remote and caches the unknown command.
+    assert (
+        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
+    )
+    assert calls == 1
+
+    # Second call with same server identity short-circuits without HTTP round-trip.
+    assert (
+        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
+    )
+    assert calls == 1
+
+    # Changing server pid invalidates the negative cache entry.
+    record_path.write_text(
+        json.dumps({"port": 18080, "pid": os.getpid() + 200002}),
+        encoding="utf-8",
+    )
+    assert (
+        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
+    )
+    assert calls == 2
+
+
+def test_live_signals_timestamp_accepts_datetime_and_str():
+    from datetime import UTC, datetime
+
+    from src.config.live_signals import timestamp
+
+    parsed = timestamp("2026-12-21T23:55:15.581Z")
+    assert parsed.tzinfo is not None
+    assert parsed == datetime(2026, 12, 21, 23, 55, 15, 581000, tzinfo=UTC)
+
+    aware = datetime(2026, 12, 21, 23, 55, 15, tzinfo=UTC)
+    assert timestamp(aware) == aware
+
+    naive = datetime(2026, 12, 21, 23, 55, 15)
+    result = timestamp(naive)
+    assert result.tzinfo == UTC
+    assert result == aware
+
+
+def test_derive_live_evidence_accepts_datetime_tested_at(monkeypatch):
+    from datetime import UTC, datetime
+
+    import src.tracing as tracing_mod
+    from src.storage.models import Element
+
+    element = Element(
+        id="COM-9999",
+        aspect="modules",
+        element_type="component",
+        title="Test datetime tested_at",
+        attributes={"tested_at": datetime(2026, 12, 23, 10, 0, 0, tzinfo=UTC)},
+    )
+    monkeypatch.setattr(
+        tracing_mod,
+        "check_observable",
+        lambda el, project_path=None: {"runtime": False, "verdict": "observable"},
+    )
+    evidence = tracing_mod.derive_live_evidence(
+        element,
+        promotion={"ts": "2026-12-24T02:48:53Z", "payload": {"revision": "abc123"}},
+    )
+    assert evidence["verdict"] == "confirmed"

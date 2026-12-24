@@ -819,6 +819,7 @@ def _warmup_steps(project_path: Path, handler: Any = None) -> dict[str, Any]:
     "COM-1148",
     "COM-2246",
     "COM-2794.report_foreign_environment",
+    "COM-3017",
     "COM-3108",
     "COM-3108.serve_mcp_requests_only",
     note=").; a file the release step refuses is refused here too.; resident duty remedies, reports and escalation proposals.; the control server owns the events.db writer;; the record holds the address while we serve.; request-only MCP server without in-process engine sweep, ops tick, duty loop, or journal archive.",
@@ -870,7 +871,11 @@ def mcp_server(
         from src.tracing import bind_process_project
 
         bind_process_project(project_path)
-        if transport == "http" and not is_green():
+        if (
+            transport == "http"
+            and not is_green()
+            and os.environ.get("SPEC_EDITOR_UPSTREAM_INTERNAL") != "1"
+        ):
             # SRC-BUG-1792: the blue control server is the only model writer;
             # marked before any store opens, so it never takes a remote storage.
             from src.storage.filesystem import mark_storage_owner

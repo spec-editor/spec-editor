@@ -2593,7 +2593,7 @@ async def delete_element_tool(
     of which process launched the server.
 
     Auth: checks delete permission via AuthProvider if configured.
-    Before deletion, saves a copy to aspects/_deleted/ for audit.
+    Before deletion, saves a copy to .spec-editor/archive/deleted/ for audit.
 
 
 
@@ -2632,7 +2632,9 @@ async def delete_element_tool(
         element = storage.read_element(element_id)
         try:
             if hasattr(storage, "_aspects_path"):
-                archive_dir = storage._aspects_path / "_deleted"
+                archive_dir = (
+                    storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted"
+                )
                 archive_dir.mkdir(parents=True, exist_ok=True)
                 import time
 

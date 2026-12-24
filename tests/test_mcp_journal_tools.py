@@ -1263,7 +1263,7 @@ class TestElementViewCardBudget:
             )
         )
         if archived_source:
-            archive = tmp_path / "archive" / "sources" / "2026-10"
+            archive = tmp_path / ".spec-editor" / "archive" / "sources" / "2026-10"
             archive.mkdir(parents=True)
             (tmp_path / "aspects" / storage.get_element_path("SRC-001")).rename(
                 archive / "SRC-001.md"

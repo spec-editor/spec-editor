@@ -275,14 +275,24 @@ def test_model_install_rollback_keeps_python_store(tmp_path):
     )
 
 
-def _bridge_signatures():
+def _make_current_bridge(calls):
     def current(selected, *, confirm_live=False, build_receipt=None, extra_catalogs=()):
+        calls.append((selected, confirm_live, build_receipt, extra_catalogs))
         return _reported(selected)
 
+    return current
+
+
+def _make_without_catalogs_bridge(calls):
     def without_catalogs(selected, *, confirm_live=False, build_receipt=None):
+        calls.append((selected, confirm_live, build_receipt))
         return _reported(selected)
 
-    return [current, without_catalogs]
+    return without_catalogs
+
+
+def _bridge_signatures():
+    return [_make_current_bridge, _make_without_catalogs_bridge]
 
 
 def _reported(selected):
@@ -293,25 +303,26 @@ def _reported(selected):
     }
 
 
-@pytest.mark.parametrize("signature", _bridge_signatures(), ids=lambda f: f.__name__)
+@pytest.mark.parametrize(
+    "make_bridge",
+    _bridge_signatures(),
+    ids=["current", "without_catalogs"],
+)
 @verifies(
     "COM-1623", note="the control process installs through each real bridge signature."
 )
-def test_control_only_install_real_bridge_signatures(tmp_path, monkeypatch, signature):
-    """"""
+def test_control_only_install_real_bridge_signatures(tmp_path, monkeypatch, make_bridge):
+    """Each supported real bridge signature receives confirm_live=True and a Path build_receipt."""
     calls = []
-
-    def install(*args, **kwargs):
-        calls.append((args, kwargs))
-        return signature(*args, **kwargs)
-
-    install.__signature__ = __import__("inspect").signature(signature)
+    install = make_bridge(calls)
     build = _fake_control(tmp_path, monkeypatch, install)
     assert resolve_native_core(tmp_path, env={}, control=True) == {"model"}
-    ((args, kwargs),) = calls
-    assert args == (frozenset({"model"}),)
-    assert kwargs["confirm_live"] is True
-    assert kwargs["build_receipt"] == build / tracing.NATIVE_CORE_RECEIPT
+    (call,) = calls
+    selected, confirm_live, build_receipt = call[0], call[1], call[2]
+    assert selected == frozenset({"model"})
+    assert confirm_live is True
+    assert isinstance(build_receipt, Path)
+    assert build_receipt == build / tracing.NATIVE_CORE_RECEIPT
     assert [e.kind for e in store.load_events(tmp_path, kinds=OUTCOMES)] == [
         "native-core/installed"
     ]
@@ -655,3 +666,142 @@ def test_se_loop_parity_and_cutover_gate():
         )
         is False
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["control_installs", "module_hash_mismatch", "revision_mismatch", "cli_process"],
+)
+@verifies("COM-1623")
+def test_control_only_install(tmp_path, monkeypatch, case):
+    """Control-loop install verifies receipt hashes/revision; CLI stays on Python without raising."""
+    import hashlib
+
+    if case == "control_installs":
+        calls = []
+        install = _make_current_bridge(calls)
+        build = _fake_control(tmp_path, monkeypatch, install)
+        receipt_path = build / tracing.NATIVE_CORE_RECEIPT
+        receipt_data = json.loads(receipt_path.read_text())
+        expected_sha = hashlib.sha256((build / "module.py").read_bytes()).hexdigest()
+        assert receipt_data["modules"]["module"]["sha256"] == expected_sha
+
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert calls == [(frozenset({"model"}), True, receipt_path, ())]
+        assert isinstance(calls[0][2], Path)
+        (installed_event,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert installed_event.kind == "native-core/installed"
+        assert installed_event.payload["components"] == ["model"]
+        assert installed_event.payload["revision"] == "r"
+        assert installed_event.payload["replaced"] == ["read_element"]
+    elif case == "module_hash_mismatch":
+        build = _fake_control(
+            tmp_path,
+            monkeypatch,
+            lambda selected, *, confirm_live=False, build_receipt=None: pytest.fail(
+                "installed despite module hash mismatch"
+            ),
+        )
+        (build / "module.py").write_text("# modified after receipt\n")
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
+        (hash_err,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert hash_err.kind == "native-core/error"
+        assert "module" in hash_err.payload["error"] and "differs" in hash_err.payload["error"]
+    elif case == "revision_mismatch":
+        _fake_control(
+            tmp_path,
+            monkeypatch,
+            lambda selected, *, confirm_live=False, build_receipt=None: pytest.fail(
+                "installed despite revision mismatch"
+            ),
+        )
+        _receipt_build(
+            tmp_path,
+            tmp_path,
+            receipt_revision="rev-receipt",
+            build_revision="rev-build",
+        )
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
+        (rev_err,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert rev_err.kind == "native-core/error"
+        assert "rev-receipt" in rev_err.payload["error"]
+        assert "rev-build" in rev_err.payload["error"]
+    else:
+        _fake_control(
+            tmp_path,
+            monkeypatch,
+            lambda selected, *, confirm_live=False, build_receipt=None: pytest.fail(
+                "CLI process must not invoke install_core"
+            ),
+        )
+        assert resolve_native_core(tmp_path, env={}, control=False) == frozenset()
+        assert resolve_native_core(tmp_path, env={}, control=None) == frozenset()
+        assert tracing.native_core_state(tmp_path)["active"] is False
+        assert not store.load_events(tmp_path, kinds=OUTCOMES)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["current", "without_catalogs", "selection_only", "unsupported_third"],
+)
+@verifies("COM-1623")
+def test_real_bridge_signatures(tmp_path, monkeypatch, variant):
+    """Fakes with real signatures (no *args/**kwargs stub): supported ones install, unsupported journal TypeError and fall back to Python."""
+    import inspect
+
+    real_install_path = (
+        ROOT / "crates/se-core-py/python/spec_editor_core_bridge/install.py"
+    )
+    real_spec = importlib.util.spec_from_file_location(
+        "_real_bridge_install_sig", real_install_path
+    )
+    real_mod = importlib.util.module_from_spec(real_spec)
+    real_spec.loader.exec_module(real_mod)
+
+    if variant == "current":
+        calls = []
+        current_fn = _make_current_bridge(calls)
+        assert inspect.signature(current_fn) == inspect.signature(real_mod.install_core)
+        build = _fake_control(tmp_path, monkeypatch, current_fn)
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert calls == [
+            (frozenset({"model"}), True, build / tracing.NATIVE_CORE_RECEIPT, ())
+        ]
+        assert isinstance(calls[0][2], Path)
+        (ev_current,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert ev_current.kind == "native-core/installed"
+        assert ev_current.payload["components"] == ["model"]
+        assert ev_current.payload["replaced"] == ["read_element"]
+    elif variant == "without_catalogs":
+        calls = []
+        task18_fn = _make_without_catalogs_bridge(calls)
+        build = _fake_control(tmp_path, monkeypatch, task18_fn)
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert calls == [
+            (frozenset({"model"}), True, build / tracing.NATIVE_CORE_RECEIPT)
+        ]
+        assert isinstance(calls[0][2], Path)
+        (ev_task18,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert ev_task18.kind == "native-core/installed"
+    else:
+        def selection_only(selected):
+            return _reported(selected)
+
+        def unsupported_third(selected, *, required_unknown_flag):
+            return _reported(selected)
+
+        unsupported_fn = (
+            selection_only if variant == "selection_only" else unsupported_third
+        )
+        build = _fake_control(tmp_path, monkeypatch, unsupported_fn)
+        receipt = build / tracing.NATIVE_CORE_RECEIPT
+        with pytest.raises(TypeError, match="unexpected keyword argument"):
+            unsupported_fn(
+                frozenset({"model"}), confirm_live=True, build_receipt=receipt
+            )
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
+        assert tracing.native_core_state(tmp_path)["active"] is False
+        (err_event,) = store.load_events(tmp_path, kinds=OUTCOMES)
+        assert err_event.kind == "native-core/error"
+        assert err_event.payload["exception"] == "TypeError"
+        assert "unexpected keyword argument" in err_event.payload["error"]

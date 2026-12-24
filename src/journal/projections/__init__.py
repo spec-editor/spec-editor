@@ -167,11 +167,53 @@ def unbind_sweep_projection(token: Token[dict[tuple[str, str], dict] | None]) ->
     _SWEEP_PROJECTIONS.reset(token)
 
 
+@implements("COM-3236", "COM-3236.query_remote_projection")
+def query_remote_projection(
+    project_path: str | Path,
+    key: str,
+    *,
+    section: str | None = None,
+    row_keys: list[str] | None = None,
+    committed: bool = False,
+) -> dict | None:
+    """Query a cached projection from a running ``se-server`` without opening local SQLite.
+
+    Returns the projection state dict when ``se-server`` is running for ``project_path``
+    and holds a cached snapshot for ``key``; returns ``None`` for the owning server process,
+    when no ``se-server`` is running, or when the projection is not yet cached remotely.
+    """
+    from src.journal import store
+    from src.storage.filesystem import is_storage_owner
+
+    if is_storage_owner(project_path):
+        return None
+    args: dict[str, object] = {"key": key, "committed": committed}
+    if section is not None:
+        args["section"] = section
+    if row_keys is not None:
+        args["row_keys"] = list(row_keys)
+    try:
+        reply = store._post_system_command(project_path, "projection_query", args)
+    except Exception:
+        return None
+    if not isinstance(reply, dict):
+        return None
+    value = reply.get("value")
+    if (
+        isinstance(value, dict)
+        and value.get("found") is True
+        and isinstance(value.get("state"), dict)
+    ):
+        return value["state"]
+    return None
+
+
 @implements(
     "COM-2221",
     "REQ-399",
     "COM-2690",
     "COM-2526",
+    "COM-3236",
     note="display reads bypass folding and native writer paths.; read a projection, folding missing events only in memory.; ):",
 )
 def get_projection(
@@ -204,18 +246,11 @@ def get_projection(
     except KeyError:
         raise KeyError(f"Unknown projection key: {key!r}") from None
 
-    if committed:
-        try:
-            return ProjectionCache(project_path).committed(projection)
-        except Exception as exc:
-            raise ProjectionGetError(key, exc) from exc
-
-    query: tuple[str, list[str]] | None = None
-    if section is not None and row_keys is not None and key in LARGE_PROJECTION_KEYS:
-        query = (section, row_keys)
-        stored = ProjectionCache(project_path).stored_last_seq(key)
-        if stored and shared_reader(project_path).last_seq() <= stored:
-            return {section: read_projection_rows(project_path, key, *query)}
+    query: tuple[str, list[str]] | None = (
+        (section, row_keys)
+        if section is not None and row_keys is not None and key in LARGE_PROJECTION_KEYS
+        else None
+    )
 
     def _answer(state: dict) -> dict:
         # A journal head past the stored rows must not widen a row query.
@@ -225,11 +260,33 @@ def get_projection(
         rows = state.get(name) or {}
         return {name: {k: rows[k] for k in wanted if k in rows}}
 
-    bound = _SWEEP_PROJECTIONS.get()
-    if bound is not None:
-        shared = bound.get((str(Path(project_path).resolve()), key))
-        if shared is not None:
-            return _answer(shared)
+    if not committed:
+        bound = _SWEEP_PROJECTIONS.get()
+        if bound is not None:
+            shared = bound.get((str(Path(project_path).resolve()), key))
+            if shared is not None:
+                return _answer(shared)
+
+    remote_state = query_remote_projection(
+        project_path,
+        key,
+        section=section if query is not None else None,
+        row_keys=row_keys if query is not None else None,
+        committed=committed,
+    )
+    if remote_state is not None:
+        return _answer(remote_state)
+
+    if committed:
+        try:
+            return ProjectionCache(project_path).committed(projection)
+        except Exception as exc:
+            raise ProjectionGetError(key, exc) from exc
+
+    if query is not None:
+        stored = ProjectionCache(project_path).stored_last_seq(key)
+        if stored and shared_reader(project_path).last_seq() <= stored:
+            return {section: read_projection_rows(project_path, key, *query)}
 
     if key == "element_versions":
         try:
@@ -595,6 +652,7 @@ __all__ = [
     "ProjectionGetError",
     "ProjectionKeyCollisionError",
     "get_merged_projections",
+    "query_remote_projection",
     "get_projection",
     "save_projection",
     "run_projection_writer",

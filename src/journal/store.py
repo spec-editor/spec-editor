@@ -28,6 +28,8 @@ implements_module(
     "COM-3117",
     "COM-3117.unify_trace_event_store",
     "COM-3153",
+    "COM-3235",
+    "COM-3235.query_remote_journal_events",
 )
 
 
@@ -201,7 +203,6 @@ def query_unified_op_events(
 ) -> dict[str, Any]:
     """Query operation/trace events from the canonical unified store via ``se-server``."""
     from src.runtime_stores import store_root
-    from src.storage import remote
 
     root = store_root(project_path).resolve()
     args: dict[str, Any] = {"limit": limit}
@@ -221,38 +222,19 @@ def query_unified_op_events(
         if val is not None:
             args[key] = val
 
-    from src.config.project_runtime_paths import project_runtime_dir
-
-    record_path = project_runtime_dir(root) / "mcp-http.json"
-    if record_path.is_file():
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        port = int(record["port"])
-        body = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": "spec_editor_system",
-                    "arguments": {
-                        "command": "op_query",
-                        "project_path": str(root),
-                        "args": args,
-                    },
-                },
-            }
-        ).encode("utf-8")
-        reply = remote._post(port, body, timeout=5.0)
-        if reply.get("status") == "ok" and isinstance(reply.get("value"), dict):
-            return reply["value"]
-        raise RuntimeError(reply.get("message") or "se-server op_query failed")
+    reply = _post_system_command(root, "op_query", args, timeout=5.0)
+    if isinstance(reply, dict) and isinstance(reply.get("value"), dict):
+        return reply["value"]
 
     from spec_editor_core_bridge import tracestorage as _ts
 
     return _ts.query_runtime(root, **args)
 
 
-@implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
+_UNKNOWN_SYSTEM_COMMANDS: set[tuple[str, Any, Any, Any, str]] = set()
+
+
+@implements("COM-3117", "COM-3117.unify_trace_event_store", "COM-3235", "COM-3236", silent=True)
 def _post_system_command(
     project_path: str | Path,
     command: str,
@@ -272,7 +254,19 @@ def _post_system_command(
     if not record_path.is_file():
         return None
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    port = int(record["port"])
+    if record.get("pid") == os.getpid():
+        return None
+    socket_path = record.get("socket")
+    norm_socket = socket_path if isinstance(socket_path, str) and socket_path else None
+    cache_key = (
+        str(record_path),
+        record.get("pid"),
+        record.get("port"),
+        norm_socket,
+        command,
+    )
+    if cache_key in _UNKNOWN_SYSTEM_COMMANDS:
+        return None
     arguments: dict[str, Any] = {
         "command": command,
         "project_path": str(root),
@@ -291,10 +285,18 @@ def _post_system_command(
             },
         }
     ).encode("utf-8")
-    reply = remote._post(port, body, timeout=timeout)
+    if norm_socket is not None:
+        reply = remote._post_unix(norm_socket, body, timeout=timeout)
+    else:
+        port = int(record["port"])
+        reply = remote._post(port, body, timeout=timeout)
     if reply.get("status") == "ok":
         return reply
-    raise RuntimeError(reply.get("message") or f"se-server {command} failed")
+    message = str(reply.get("message") or "")
+    if message.startswith("Unknown command"):
+        _UNKNOWN_SYSTEM_COMMANDS.add(cache_key)
+        return None
+    raise RuntimeError(message or f"se-server {command} failed")
 
 
 @implements("COM-3117", "COM-3117.unify_trace_event_store", silent=True)
@@ -3528,12 +3530,137 @@ def seqs_for_elements(project_path: str | Path, elements: Iterable[str]) -> set[
     return result
 
 
+@implements("COM-3235", "COM-3235.query_remote_journal_events", silent=True)
+def query_remote_journal_events(
+    project_path: str | Path,
+    *,
+    min_seq: int | None = None,
+    since_ts: str | None = None,
+    until_ts: str | None = None,
+    kinds: Iterable[str] | None = None,
+    seqs: Iterable[int] | None = None,
+    tail: int | None = None,
+    head: int | None = None,
+    run_id: str | None = None,
+    agent: str | None = None,
+    element: str | None = None,
+    as_dicts: bool = False,
+    timeout: float = 15.0,
+) -> list[JournalEvent] | list[dict[str, Any]] | None:
+    """Query journal events from a running ``se-server`` without opening local tracestorage pools.
+
+    Returns ``None`` when no ``se-server`` is reachable for ``project_path`` so the
+    caller can fall back to the local reader.
+    """
+    if not is_unified_store(project_path):
+        return None
+
+    import http.client
+
+    from src.config.project_runtime_paths import project_runtime_dir
+    from src.runtime_stores import store_root
+    from src.storage.remote import RemoteStorageError
+
+    record_path = project_runtime_dir(store_root(project_path).resolve()) / "mcp-http.json"
+    if not record_path.is_file():
+        return None
+
+    kinds_list = list(kinds) if kinds is not None else None
+    seqs_list = list(seqs) if seqs is not None else None
+    if (
+        (head is not None and head <= 0)
+        or (tail is not None and tail <= 0)
+        or (kinds_list is not None and not kinds_list)
+        or (seqs_list is not None and not seqs_list)
+    ):
+        return []
+
+    args: dict[str, Any] = {}
+    if min_seq is not None:
+        args["min_seq"] = min_seq
+    if since_ts is not None:
+        args["since_ts"] = since_ts
+    if until_ts is not None:
+        args["until_ts"] = until_ts
+    if kinds_list is not None:
+        args["kinds"] = kinds_list
+    if seqs_list is not None:
+        args["seqs"] = seqs_list
+    if tail is not None:
+        args["tail"] = tail
+    if head is not None:
+        args["head"] = head
+    if run_id is not None:
+        args["run_id"] = run_id
+    if agent is not None:
+        args["agent"] = agent
+    if element is not None:
+        args["element"] = element
+
+    try:
+        reply = _post_system_command(
+            project_path, "journal_query", args, timeout=timeout
+        )
+    except (
+        OSError,
+        http.client.HTTPException,
+        RemoteStorageError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+    ):
+        return None
+    if (
+        isinstance(reply, dict)
+        and reply.get("status") == "ok"
+        and isinstance(reply.get("value"), list)
+    ):
+        return [
+            e if as_dicts else JournalEvent.model_validate(e)
+            for e in reply["value"]
+        ]
+    return None
+
+
+@implements("COM-3235", silent=True)
+def _query_remote_last_seq(
+    project_path: str | Path, *, timeout: float = 5.0
+) -> int | None:
+    """Query the journal head sequence from a running ``se-server``, or ``None`` if unreachable."""
+    if not is_unified_store(project_path):
+        return None
+
+    import http.client
+
+    from src.storage.remote import RemoteStorageError
+
+    try:
+        reply = _post_system_command(
+            project_path, "journal_head", {}, timeout=timeout
+        )
+    except (
+        OSError,
+        http.client.HTTPException,
+        RemoteStorageError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+    ):
+        return None
+    if isinstance(reply, dict) and reply.get("status") == "ok":
+        val = reply.get("value")
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    return None
+
+
 @implements(
     "REQ-088",
     "COM-844",
     "COM-1429",
     "COM-2689",
     "COM-897",
+    "COM-3235",
     note="both storage paths wait only for our journal writes.",
 )
 def load_events(
@@ -3565,6 +3692,22 @@ def load_events(
 
     """
     wait_for_own_events(project_path)
+    remote_events = query_remote_journal_events(
+        project_path,
+        min_seq=min_seq,
+        since_ts=since_ts,
+        until_ts=until_ts,
+        kinds=kinds,
+        seqs=seqs,
+        tail=tail,
+        head=head,
+        run_id=run_id,
+        agent=agent,
+        element=element,
+        as_dicts=as_dicts,
+    )
+    if remote_events is not None:
+        return remote_events
     if _native_receiver is not None and _native_receiver.enabled(project_path):
         from spec_editor_core_bridge.journal import load_events as read_native
 
@@ -3582,38 +3725,6 @@ def load_events(
             element=element,
             as_dicts=as_dicts,
         )
-    if is_unified_store(project_path):
-        args: dict[str, Any] = {}
-        if min_seq is not None:
-            args["min_seq"] = min_seq
-        if since_ts is not None:
-            args["since_ts"] = since_ts
-        if until_ts is not None:
-            args["until_ts"] = until_ts
-        if kinds is not None:
-            args["kinds"] = list(kinds)
-        if seqs is not None:
-            args["seqs"] = list(seqs)
-        if tail is not None:
-            args["tail"] = tail
-        if head is not None:
-            args["head"] = head
-        if run_id is not None:
-            args["run_id"] = run_id
-        if agent is not None:
-            args["agent"] = agent
-        if element is not None:
-            args["element"] = element
-        reply = _post_system_command(project_path, "journal_query", args)
-        if (
-            isinstance(reply, dict)
-            and reply.get("status") == "ok"
-            and isinstance(reply.get("value"), list)
-        ):
-            return [
-                e if as_dicts else JournalEvent.model_validate(e)
-                for e in reply["value"]
-            ]
     kinds = list(kinds) if kinds is not None else None
     seqs = list(seqs) if seqs is not None else None
     pending = list(_pending.get(_pending_key(project_path), ()))
@@ -3910,7 +4021,9 @@ def load_account_calls(
     if not accounts:
         return []
     wait_for_own_events(project_path)
-    if _native_receiver is not None and _native_receiver.enabled(project_path):
+    if is_unified_store(project_path) or (
+        _native_receiver is not None and _native_receiver.enabled(project_path)
+    ):
         # The native store has no account filter: its rows are narrowed here.
         return [
             event
@@ -4066,8 +4179,12 @@ def oldest_live_ts(project_path: str | Path) -> str | None:
     return row[0] if row and row[0] else None
 
 
+@implements("COM-3235", silent=True)
 def last_seq(project_path: str | Path) -> int:
     """Highest stored ``seq`` (0 if empty), without loading any event."""
+    remote_last = _query_remote_last_seq(project_path)
+    if remote_last is not None:
+        return remote_last
     if _native_receiver is not None and _native_receiver.enabled(project_path):
         try:
             return _native_receiver.continuity(project_path)["last_seq"]
@@ -4076,13 +4193,6 @@ def last_seq(project_path: str | Path) -> int:
 
             return store_last_seq(project_path)
     if is_unified_store(project_path):
-        reply = _post_system_command(project_path, "journal_head", {})
-        if (
-            isinstance(reply, dict)
-            and reply.get("status") == "ok"
-            and isinstance(reply.get("value"), int)
-        ):
-            return reply["value"]
         db = canonical_store_path(project_path)
         ro_conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:

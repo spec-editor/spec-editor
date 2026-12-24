@@ -98,6 +98,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "validation": {"flood_limit": 50},
     "feedback_widget": {"enabled": False, "location": "footer", "public_endpoint": ""},
+    "publish_endpoint": "https://publish.spec-editor.com/api/v1/publish",
     "control_contour_backend": "python",
 }
 
@@ -152,6 +153,7 @@ PROJECT_KEYS = frozenset(
         "release_check",
         "release_check_interval_s",
         "feedback_widget",
+        "publish_endpoint",
         "control_contour_backend",
         "routing_rules",
         "org_governance",

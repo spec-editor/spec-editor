@@ -1,13 +1,18 @@
 """Resolve identity keys without caching paths or bypassing alias changes."""
+
 import os
 from pathlib import Path
-import spec_editor_core
 
 
 def resolve(value):
     path = Path(value)
     lexical = os.path.abspath(path)
-    native = getattr(spec_editor_core, '_existing_canonical_path', None)
+    try:
+        import spec_editor_core
+    except ImportError:
+        native = None
+    else:
+        native = getattr(spec_editor_core, "_existing_canonical_path", None)
     if native is not None:
         try:
             # Only a matching spelling is a proof that pathlib would leave it

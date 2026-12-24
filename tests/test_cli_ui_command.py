@@ -7,7 +7,7 @@ from click.testing import CliRunner
 
 from src.cli import commands_ui
 from src.cli.commands import cli
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("COM-1340")
 
@@ -234,3 +234,116 @@ def test_ui_page_injects_mcp_port_and_proxies_to_mcp(tmp_path):
 def test_find_mcp_trusts_explicit_control_port(monkeypatch, tmp_path):
     monkeypatch.setenv("SPEC_EDITOR_CONTROL_PORT", "8088")
     assert commands_ui._find_mcp(tmp_path) == 8088
+
+
+@verifies("COM-3231")
+def test_cli_publish_command_configurable_endpoint(monkeypatch, tmp_path):
+    import json
+    import sys
+    import types
+
+    from src.cli import commands_publish
+    from src.config.layered_settings import DEFAULTS, PROJECT_KEYS
+
+    assert "publish_endpoint" in PROJECT_KEYS
+    assert (
+        DEFAULTS["publish_endpoint"]
+        == "https://publish.spec-editor.com/api/v1/publish"
+    )
+
+    calls: list[tuple[str, str, dict]] = []
+
+    fake_export = types.ModuleType("src.export.publish_snapshot")
+
+    def _fake_export(project_path, repo_url):
+        return {
+            "project": str(project_path),
+            "repo_url": repo_url,
+            "elements": [],
+        }
+
+    fake_export.export_publish_snapshot = _fake_export
+    monkeypatch.setitem(sys.modules, "src.export.publish_snapshot", fake_export)
+
+    class _FakeResp:
+        def __init__(self, url: str):
+            self._body = json.dumps({"url": url}).encode("utf-8")
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        calls.append((req.full_url, req.get_method(), body))
+        return _FakeResp(f"https://viewer.example/s/{len(calls)}")
+
+    monkeypatch.setattr(commands_publish.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.delenv("SPEC_EDITOR_PUBLISH_ENDPOINT", raising=False)
+    monkeypatch.delenv("SPEC_EDITOR__PUBLISH_ENDPOINT", raising=False)
+
+    runner = CliRunner()
+
+    # 1. Explicitly empty endpoint fails cleanly.
+    (tmp_path / "local.yaml").write_text("publish_endpoint: ''\n", encoding="utf-8")
+    res_missing = runner.invoke(
+        cli,
+        ["publish", "-p", str(tmp_path), "--repo-url", "https://github.com/org/repo"],
+    )
+    assert res_missing.exit_code != 0
+    assert "publish endpoint" in res_missing.output.lower()
+
+    # 2. Configured via local.yaml publish_endpoint.
+    (tmp_path / "local.yaml").write_text(
+        "publish_endpoint: https://yaml.example/upload\n", encoding="utf-8"
+    )
+    res_yaml = runner.invoke(
+        cli,
+        ["publish", "-p", str(tmp_path), "--repo-url", "https://github.com/org/repo"],
+    )
+    assert res_yaml.exit_code == 0, res_yaml.output
+    assert "https://viewer.example/s/1" in res_yaml.output
+    assert calls[-1][0] == "https://yaml.example/upload"
+    assert calls[-1][1] == "POST"
+    assert calls[-1][2]["repo_url"] == "https://github.com/org/repo"
+
+    # 3. Environment override via SPEC_EDITOR__PUBLISH_ENDPOINT (LayeredSettings).
+    monkeypatch.setenv("SPEC_EDITOR__PUBLISH_ENDPOINT", "https://env.example/upload")
+    res_env = runner.invoke(
+        cli,
+        ["publish", "-p", str(tmp_path), "--repo-url", "https://github.com/org/repo"],
+    )
+    assert res_env.exit_code == 0, res_env.output
+    assert "https://viewer.example/s/2" in res_env.output
+    assert calls[-1][0] == "https://env.example/upload"
+
+    # 4. Explicit --endpoint CLI flag overrides env and local.yaml.
+    res_flag = runner.invoke(
+        cli,
+        [
+            "publish",
+            "-p",
+            str(tmp_path),
+            "--endpoint",
+            "https://flag.example/upload",
+            "--repo-url",
+            "https://github.com/org/repo",
+        ],
+    )
+    assert res_flag.exit_code == 0, res_flag.output
+    assert "https://viewer.example/s/3" in res_flag.output
+    assert calls[-1][0] == "https://flag.example/upload"
+
+    # 5. Direct helper call matches contract signature.
+    live_url = commands_publish.publish_snapshot_cli(
+        path=str(tmp_path),
+        endpoint="https://direct.example/upload",
+        repo_url="https://github.com/org/repo",
+    )
+    assert live_url == "https://viewer.example/s/4"
+    assert calls[-1][0] == "https://direct.example/upload"

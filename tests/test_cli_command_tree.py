@@ -86,7 +86,7 @@ GROUP_VERBS = {
         "stats",
         "trace",
     },
-    "pack": {"install"},
+    "pack": {"install", "list", "remove"},
     "plugins": {"disable", "enable", "list", "set"},
     "profile": {"capture", "targets"},
     "questions": {"answer", "dismiss", "list"},

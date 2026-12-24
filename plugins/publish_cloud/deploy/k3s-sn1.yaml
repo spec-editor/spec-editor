@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: publish-cloud
+  namespace: spec-editor-site
+spec:
+  ports:
+    - name: http
+      port: 8090
+      protocol: TCP
+      targetPort: 8090
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: publish-cloud
+  namespace: spec-editor-site
+  labels:
+    kubernetes.io/service-name: publish-cloud
+addressType: IPv4
+endpoints:
+  - addresses:
+      - 10.42.166.128
+    conditions:
+      ready: true
+ports:
+  - name: http
+    port: 8090
+    protocol: TCP
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: publish-spec-editor-com
+  namespace: akash-gateway
+spec:
+  dnsNames:
+    - publish.spec-editor.com
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-http01
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  secretName: publish-spec-editor-com-tls
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: publish-cloud
+  namespace: spec-editor-site
+spec:
+  hostnames:
+    - publish.spec-editor.com
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: akash-gateway
+      namespace: akash-gateway
+      sectionName: http
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: akash-gateway
+      namespace: akash-gateway
+      sectionName: https-publish-spec-editor-com
+  rules:
+    - backendRefs:
+        - group: ""
+          kind: Service
+          name: publish-cloud
+          port: 8090
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /

@@ -1423,22 +1423,26 @@
     "module": "src.storage.filesystem",
     "qualname": "FilesystemStorage._fingerprint_aspects",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "7d032dfb261fae13be9979740c3d5fede3734c0178eca659d98754aa388e67a4",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "756a0ff2c608538fde0dfac5e8e0a9b4c4b99b4b8937bc260505d547395de5c9",
     "signature": {
       "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"stamps\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
       "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
       "async": false,
-      "decorators": []
+      "decorators": [
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-3101\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+      ]
     },
     "declared_signature": "self, stamps: dict[str, tuple[int, int]] | None=None",
     "live": {
-      "sha256": "7d032dfb261fae13be9979740c3d5fede3734c0178eca659d98754aa388e67a4",
+      "sha256": "756a0ff2c608538fde0dfac5e8e0a9b4c4b99b4b8937bc260505d547395de5c9",
       "signature": {
         "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"stamps\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
         "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
         "async": false,
-        "decorators": []
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-3101\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"silent\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
+        ]
       },
       "declared_signature": "self, stamps: dict[str, tuple[int, int]] | None=None"
     }
@@ -1447,25 +1451,27 @@
     "module": "src.storage.filesystem",
     "qualname": "FilesystemStorage._rebuild_index",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "5dcf7f3c8db017dfc0fdfcbafae89da8de114217f889594bf5f2a4f1217b8014",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "f6f2197615118fec70ec62394fad49ee98150aaeee066ea810612988504d1bd2",
     "signature": {
       "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
       "returns": "{\"node\":\"Constant\"}",
       "async": false,
       "decorators": [
-        "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+        "{\"ctx\":{\"node\":\"Load\"},\"id\":\"_counted_rebuild\",\"node\":\"Name\"}"
       ]
     },
     "declared_signature": "self",
     "live": {
-      "sha256": "5dcf7f3c8db017dfc0fdfcbafae89da8de114217f889594bf5f2a4f1217b8014",
+      "sha256": "f6f2197615118fec70ec62394fad49ee98150aaeee066ea810612988504d1bd2",
       "signature": {
         "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
         "returns": "{\"node\":\"Constant\"}",
         "async": false,
         "decorators": [
-          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+          "{\"ctx\":{\"node\":\"Load\"},\"id\":\"_counted_rebuild\",\"node\":\"Name\"}"
         ]
       },
       "declared_signature": "self"
@@ -1475,22 +1481,26 @@
     "module": "src.storage.filesystem",
     "qualname": "FilesystemStorage.apply_changed_files",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "de00dd85d8e5f9ae79f656de1a7d6bf4522effdb5b292f7707618931967e8a23",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "cec459ce61d8e851efc1613c7cf5ed4e9b647a9a3882b9c49e8adc409da5c652",
     "signature": {
       "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"paths\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"fingerprint\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
       "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
       "async": false,
-      "decorators": []
+      "decorators": [
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-922\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"copy-on-write: the batch is applied to copies\"}}],\"node\":\"Call\"}"
+      ]
     },
     "declared_signature": "self, paths: list[Path], fingerprint: tuple[int, int] | None=None",
     "live": {
-      "sha256": "de00dd85d8e5f9ae79f656de1a7d6bf4522effdb5b292f7707618931967e8a23",
+      "sha256": "cec459ce61d8e851efc1613c7cf5ed4e9b647a9a3882b9c49e8adc409da5c652",
       "signature": {
         "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"list\",\"node\":\"Name\"}},\"arg\":\"paths\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"fingerprint\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
         "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"int\",\"node\":\"Name\"}",
         "async": false,
-        "decorators": []
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-922\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"note\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":\"copy-on-write: the batch is applied to copies\"}}],\"node\":\"Call\"}"
+        ]
       },
       "declared_signature": "self, paths: list[Path], fingerprint: tuple[int, int] | None=None"
     }
@@ -1499,26 +1509,26 @@
     "module": "src.storage.filesystem",
     "qualname": "FilesystemStorage.read_element",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "79647951d11dfc5ac2d8b74f7cbc7406befa025363b2bf59e2187a720960c41e",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "a5bb9c5b3e548bbccb559443c1ae3eb23cac79b921d2255a5bb85284eb5b283f",
     "signature": {
       "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element_id\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
       "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"Element\",\"node\":\"Name\"}",
       "async": false,
       "decorators": [
-        "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"},{\"node\":\"Constant\",\"value\":\"COM-551\"},{\"node\":\"Constant\",\"value\":\"COM-2685\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
         "{\"args\":[{\"node\":\"Constant\",\"value\":\"MOD-004.read_element\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"storage_level\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
       ]
     },
     "declared_signature": "self, element_id: str",
     "live": {
-      "sha256": "79647951d11dfc5ac2d8b74f7cbc7406befa025363b2bf59e2187a720960c41e",
+      "sha256": "a5bb9c5b3e548bbccb559443c1ae3eb23cac79b921d2255a5bb85284eb5b283f",
       "signature": {
         "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"},{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},\"arg\":\"element_id\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
         "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"Element\",\"node\":\"Name\"}",
         "async": false,
         "decorators": [
-          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"REQ-003\"},{\"node\":\"Constant\",\"value\":\"COM-551\"},{\"node\":\"Constant\",\"value\":\"COM-2685\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}",
           "{\"args\":[{\"node\":\"Constant\",\"value\":\"MOD-004.read_element\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"keywords\":[{\"arg\":\"storage_level\",\"node\":\"keyword\",\"value\":{\"node\":\"Constant\",\"value\":true}}],\"node\":\"Call\"}"
         ]
       },
@@ -1529,22 +1539,26 @@
     "module": "src.storage.filesystem",
     "qualname": "FilesystemStorage.refresh_if_changed",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "3771a644b2d0366a62e24529fa8d71ea835ccbd62b16f92d844dc2545d15b69a",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "79e43eb831d4cda47711defe2f23ef020d291aab11b563d994d34cc92f181112",
     "signature": {
       "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
       "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
       "async": false,
-      "decorators": []
+      "decorators": [
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1136\"},{\"node\":\"Constant\",\"value\":\"COM-1715\"},{\"node\":\"Constant\",\"value\":\"COM-3020\"},{\"node\":\"Constant\",\"value\":\"COM-3020.refresh_if_changed\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+      ]
     },
     "declared_signature": "self",
     "live": {
-      "sha256": "3771a644b2d0366a62e24529fa8d71ea835ccbd62b16f92d844dc2545d15b69a",
+      "sha256": "79e43eb831d4cda47711defe2f23ef020d291aab11b563d994d34cc92f181112",
       "signature": {
         "arguments": "{\"args\":[{\"arg\":\"self\",\"node\":\"arg\"}],\"node\":\"arguments\"}",
         "returns": "{\"ctx\":{\"node\":\"Load\"},\"id\":\"bool\",\"node\":\"Name\"}",
         "async": false,
-        "decorators": []
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-1136\"},{\"node\":\"Constant\",\"value\":\"COM-1715\"},{\"node\":\"Constant\",\"value\":\"COM-3020\"},{\"node\":\"Constant\",\"value\":\"COM-3020.refresh_if_changed\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
       },
       "declared_signature": "self"
     }
@@ -1553,25 +1567,25 @@
     "module": "src.storage.filesystem",
     "qualname": "_fast_parse_file",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
-    "sha256": "23af66fb1b707fc11c61bee556e9c01f8bdea30d06717ea1c2bc34d54af27b77",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
+    "sha256": "43f6f4370666c33674ac7dd625ad3e58c61075086117a65172609745fa08e853",
     "signature": {
       "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"md_file\",\"node\":\"arg\"},{\"annotation\":{\"node\":\"Constant\",\"value\":\"ParseSchema | None\"},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
       "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"ElementSummary\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
       "async": false,
       "decorators": [
-        "{\"args\":[{\"node\":\"Constant\",\"value\":\"FIE-027\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"FIE-027\"},{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
       ]
     },
     "declared_signature": "md_file: Path, schema: 'ParseSchema | None'=None",
     "live": {
-      "sha256": "23af66fb1b707fc11c61bee556e9c01f8bdea30d06717ea1c2bc34d54af27b77",
+      "sha256": "43f6f4370666c33674ac7dd625ad3e58c61075086117a65172609745fa08e853",
       "signature": {
         "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},\"arg\":\"md_file\",\"node\":\"arg\"},{\"annotation\":{\"node\":\"Constant\",\"value\":\"ParseSchema | None\"},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
         "returns": "{\"left\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"ElementSummary\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}}",
         "async": false,
         "decorators": [
-          "{\"args\":[{\"node\":\"Constant\",\"value\":\"FIE-027\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"FIE-027\"},{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
         ]
       },
       "declared_signature": "md_file: Path, schema: 'ParseSchema | None'=None"
@@ -1581,7 +1595,7 @@
     "module": "src.storage.filesystem",
     "qualname": "_fast_parse_file_with_base",
     "file": "src/storage/filesystem.py",
-    "file_sha256": "e1b8aa0f3eb8a3040582d6c55425a0de6f8a690139fd55ba32c2773b574f498c",
+    "file_sha256": "11d210885bc56ae2c165e7834a6359d13168363261f5d2ec3807fa8f4aff40da",
     "sha256": "3dce22875a0a697b9cd99bb10ceeabe10ef5df512cd79df384d8cbeaf674c570",
     "signature": {
       "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Path\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}},\"arg\":\"args\",\"node\":\"arg\"},{\"annotation\":{\"node\":\"Constant\",\"value\":\"ParseSchema | None\"},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
@@ -1605,22 +1619,26 @@
     "module": "src.storage.parser",
     "qualname": "classify_frontmatter_keys",
     "file": "src/storage/parser.py",
-    "file_sha256": "ed63eb5370aaaae73c64c7bd6337e6d7e3784d69770215387d0d97a036e2f2f8",
-    "sha256": "78ac84ca29ea3d3bdc4bcfa7047e92760908f091d85a10b000dc5edfdc5b4740",
+    "file_sha256": "6b1f902a560d3d11c602774e1bf23091662b3cffcb17e94afb87916460688bc6",
+    "sha256": "cc6dc2ce28dbe85cfa8f8e05296cdf804e768cc70e8cd1a0a842c5198ee38a9c",
     "signature": {
       "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"},\"arg\":\"fm\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"ParseSchema\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
       "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
       "async": false,
-      "decorators": []
+      "decorators": [
+        "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+      ]
     },
     "declared_signature": "fm: dict, schema: ParseSchema | None=None",
     "live": {
-      "sha256": "78ac84ca29ea3d3bdc4bcfa7047e92760908f091d85a10b000dc5edfdc5b4740",
+      "sha256": "cc6dc2ce28dbe85cfa8f8e05296cdf804e768cc70e8cd1a0a842c5198ee38a9c",
       "signature": {
         "arguments": "{\"args\":[{\"annotation\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"},\"arg\":\"fm\",\"node\":\"arg\"},{\"annotation\":{\"left\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"ParseSchema\",\"node\":\"Name\"},\"node\":\"BinOp\",\"op\":{\"node\":\"BitOr\"},\"right\":{\"node\":\"Constant\"}},\"arg\":\"schema\",\"node\":\"arg\"}],\"defaults\":[{\"node\":\"Constant\"}],\"node\":\"arguments\"}",
         "returns": "{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"node\":\"Subscript\",\"slice\":{\"ctx\":{\"node\":\"Load\"},\"elts\":[{\"ctx\":{\"node\":\"Load\"},\"id\":\"str\",\"node\":\"Name\"},{\"ctx\":{\"node\":\"Load\"},\"id\":\"Any\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}},{\"ctx\":{\"node\":\"Load\"},\"id\":\"dict\",\"node\":\"Name\"}],\"node\":\"Tuple\"},\"value\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"tuple\",\"node\":\"Name\"}}",
         "async": false,
-        "decorators": []
+        "decorators": [
+          "{\"args\":[{\"node\":\"Constant\",\"value\":\"COM-508\"}],\"func\":{\"ctx\":{\"node\":\"Load\"},\"id\":\"implements\",\"node\":\"Name\"},\"node\":\"Call\"}"
+        ]
       },
       "declared_signature": "fm: dict, schema: ParseSchema | None=None"
     }

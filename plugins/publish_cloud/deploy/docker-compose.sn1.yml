@@ -1,0 +1,33 @@
+services:
+  publish-cloud:
+    build:
+      context: ../../..
+      dockerfile: plugins/publish_cloud/deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "10.42.166.128:8090:8090"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8090
+      SPEC_EDITOR_PUBLISH_BASE_URL: https://publish.spec-editor.com
+      SPEC_EDITOR_PUBLISH_STORAGE_DIR: /data/snapshots
+      SPEC_EDITOR_PUBLISH_REDIS_URL: redis://redis:6379/0
+      SPEC_EDITOR_PUBLISH_MAX_PAYLOAD_MB: "50"
+    volumes:
+      - publish_snapshots:/data/snapshots
+    depends_on:
+      - redis
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+volumes:
+  publish_snapshots:

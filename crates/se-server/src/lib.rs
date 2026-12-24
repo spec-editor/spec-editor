@@ -6,6 +6,7 @@
 //! @implements COM-3116
 //! @implements COM-3117
 //! @implements COM-3160
+//! @implements COM-3236
 
 use axum::{
     Json, Router,
@@ -260,6 +261,7 @@ pub struct ProjectState {
     latest_ts_cache: LatestTsCache,
     list_all_tree_cache: Mutex<Option<(u64, Arc<ElementsCache>)>>,
     list_all_summary_cache: Mutex<Option<(u64, i64, Arc<ElementsCache>)>>,
+    projection_cache: Mutex<HashMap<String, (String, Arc<Value>)>>,
 }
 
 fn collect_model_nodes(index: &ModelIndex) -> Vec<(String, Option<String>)> {
@@ -406,6 +408,7 @@ impl ProjectState {
             latest_ts_cache: Mutex::new(None),
             list_all_tree_cache: Mutex::new(None),
             list_all_summary_cache: Mutex::new(None),
+            projection_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -443,6 +446,214 @@ impl ProjectState {
     pub fn fold_projections(&self) -> Result<Value> {
         let state = model_history::fold(self.journal.as_ref())?;
         serde_json::to_value(state).map_err(|e| e.to_string())
+    }
+
+    /// Serve a cached projection (full state or row-filtered section) from the project's
+    /// SQLite projection cache (`projections_cache.db` or legacy `events.db`) so worker
+    /// processes do not open per-process SQLite connections or fold projections locally.
+    ///
+    /// @implements COM-3236
+    /// @implements COM-3236.query_remote_projection
+    pub fn projection_query(&self, args: &Value) -> Result<Value> {
+        let key = args
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "projection_query requires a non-empty 'key'".to_owned())?;
+        let section = args
+            .get("section")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let row_keys: Option<Vec<String>> = args
+            .get("row_keys")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+
+        let runtime_dir = tracestorage::storage::resolve_native_runtime_dir(&self.root);
+        let cache_db = runtime_dir.join("projections_cache.db");
+        let legacy_db = runtime_dir.join("events.db");
+        let db_path = if cache_db.is_file() {
+            cache_db
+        } else if legacy_db.is_file() {
+            legacy_db
+        } else {
+            return Ok(json!({"found": false, "state": null, "last_seq": 0}));
+        };
+
+        let conn = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        let _ = conn.execute_batch("PRAGMA mmap_size = 0; BEGIN;");
+
+        let result = (|| -> Result<Value> {
+            // 1. Check indexed large projection rows (`projection_rows`).
+            let meta_row: Option<String> = match conn.query_row(
+                "SELECT data FROM projection_rows WHERE key = ?1 AND section = '' AND row_key = ''",
+                rusqlite::params![key],
+                |row| row.get(0),
+            ) {
+                Ok(data) => Some(data),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) if e.to_string().contains("no such table") => None,
+                Err(e) => return Err(e.to_string()),
+            };
+
+            if let Some(meta_raw) = meta_row {
+                let record: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
+                let last_seq = record.get("last_seq").and_then(Value::as_i64).unwrap_or(0);
+
+                if let (Some(sec), Some(wanted)) = (section, row_keys.as_ref()) {
+                    let mut found_rows = Map::new();
+                    for chunk in wanted.chunks(500) {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        let placeholders = vec!["?"; chunk.len()].join(",");
+                        let sql = format!(
+                            "SELECT row_key, data FROM projection_rows WHERE key = ? AND section = ? AND row_key IN ({placeholders})"
+                        );
+                        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+                        let mut params_vec: Vec<&dyn rusqlite::ToSql> =
+                            Vec::with_capacity(2 + chunk.len());
+                        params_vec.push(&key);
+                        params_vec.push(&sec);
+                        for rk in chunk {
+                            params_vec.push(rk);
+                        }
+                        let mut rows = stmt
+                            .query(rusqlite::params_from_iter(params_vec))
+                            .map_err(|e| e.to_string())?;
+                        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                            let rk: String = row.get(0).map_err(|e| e.to_string())?;
+                            let data: String = row.get(1).map_err(|e| e.to_string())?;
+                            let val: Value =
+                                serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                            found_rows.insert(rk, val);
+                        }
+                    }
+                    let mut state_map = Map::new();
+                    state_map.insert(sec.to_owned(), Value::Object(found_rows));
+                    return Ok(json!({
+                        "found": true,
+                        "state": Value::Object(state_map),
+                        "last_seq": last_seq,
+                        "partial": true,
+                    }));
+                }
+
+                // Full projection: reuse in-memory assembled snapshot while meta row is unchanged.
+                if let Ok(cache) = self.projection_cache.lock()
+                    && let Some((cached_meta, cached_state)) = cache.get(key)
+                    && cached_meta == &meta_raw
+                {
+                    return Ok(json!({
+                        "found": true,
+                        "state": cached_state.as_ref(),
+                        "last_seq": last_seq,
+                        "partial": false,
+                    }));
+                }
+
+                let mut state_obj = record
+                    .get("state")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(sections) = record.get("sections").and_then(Value::as_array) {
+                    for sec_val in sections {
+                        if let Some(sec_name) = sec_val.as_str() {
+                            state_obj.insert(sec_name.to_owned(), Value::Object(Map::new()));
+                        }
+                    }
+                }
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT section, row_key, data FROM projection_rows WHERE key = ?1 AND section != ''",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let mut rows = stmt
+                    .query(rusqlite::params![key])
+                    .map_err(|e| e.to_string())?;
+                while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                    let sec_name: String = row.get(0).map_err(|e| e.to_string())?;
+                    let rk: String = row.get(1).map_err(|e| e.to_string())?;
+                    let data: String = row.get(2).map_err(|e| e.to_string())?;
+                    let val: Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                    let sec_entry = state_obj
+                        .entry(sec_name)
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Some(map) = sec_entry.as_object_mut() {
+                        map.insert(rk, val);
+                    }
+                }
+                let state = Value::Object(state_obj);
+                if let Ok(mut cache) = self.projection_cache.lock() {
+                    cache.insert(key.to_owned(), (meta_raw, Arc::new(state.clone())));
+                }
+                return Ok(json!({
+                    "found": true,
+                    "state": state,
+                    "last_seq": last_seq,
+                    "partial": false,
+                }));
+            }
+
+            // 2. Fall back to single-slot `journal_projections` table.
+            let slot_row: Option<String> = match conn.query_row(
+                "SELECT data FROM journal_projections WHERE slot = ?1",
+                rusqlite::params![key],
+                |row| row.get(0),
+            ) {
+                Ok(data) => Some(data),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) if e.to_string().contains("no such table") => None,
+                Err(e) => return Err(e.to_string()),
+            };
+
+            if let Some(slot_raw) = slot_row {
+                let record: Value = serde_json::from_str(&slot_raw).map_err(|e| e.to_string())?;
+                let last_seq = record.get("last_seq").and_then(Value::as_i64).unwrap_or(0);
+                let state = record.get("state").cloned().unwrap_or_else(|| json!({}));
+                if let (Some(sec), Some(wanted)) = (section, row_keys.as_ref()) {
+                    let mut filtered = Map::new();
+                    if let Some(sec_map) = state.get(sec).and_then(Value::as_object) {
+                        for rk in wanted {
+                            if let Some(v) = sec_map.get(rk) {
+                                filtered.insert(rk.clone(), v.clone());
+                            }
+                        }
+                    }
+                    let mut partial_state = Map::new();
+                    partial_state.insert(sec.to_owned(), Value::Object(filtered));
+                    return Ok(json!({
+                        "found": true,
+                        "state": Value::Object(partial_state),
+                        "last_seq": last_seq,
+                        "partial": true,
+                    }));
+                }
+                return Ok(json!({
+                    "found": true,
+                    "state": state,
+                    "last_seq": last_seq,
+                    "partial": false,
+                }));
+            }
+
+            Ok(json!({"found": false, "state": null, "last_seq": 0}))
+        })();
+
+        let _ = conn.execute_batch("ROLLBACK;");
+        result
     }
 
     /// Current journal head sequence number.
@@ -1834,6 +2045,7 @@ async fn capabilities_handler(State(server): State<Arc<ServerState>>) -> impl In
 const NATIVE_SYSTEM_COMMANDS: &[&str] = &[
     "storage_call",
     "projection_fold",
+    "projection_query",
     "journal_head",
     "op_query",
     "op_summarize",
@@ -3599,6 +3811,19 @@ async fn mcp_handler(
                     .unwrap_or_else(|e| Err(e.to_string()));
                     match res {
                         Ok(state_val) => json!({"status": "ok", "value": state_val}),
+                        Err(e) => json!({"status": "error", "message": e}),
+                    }
+                }
+                "projection_query" => {
+                    let query_args = arguments.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let res = tokio::task::spawn_blocking(move || {
+                        let project = server.project(&project_path)?;
+                        project.projection_query(&query_args)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(val) => json!({"status": "ok", "value": val}),
                         Err(e) => json!({"status": "error", "message": e}),
                     }
                 }
@@ -5608,6 +5833,187 @@ mod tests {
         assert_eq!(resp3.status, "ok");
         assert_eq!(resp3.value.as_ref().unwrap()["status"], "draft");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn projection_query_serves_cached_projections_and_partial_rows() {
+        let root = temp_project("projection_query");
+        let server = Arc::new(ServerState::new(Some(root.clone())));
+        let project = server.project(&root).unwrap();
+
+        // Native command router recognizes `projection_query`.
+        assert!(is_native_system_tool_call(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "projection_query",
+                    "project_path": root.to_string_lossy(),
+                    "args": {"key": "duty"}
+                }
+            }
+        })));
+
+        // Missing projections_cache.db returns found=false cleanly.
+        let missing = project.projection_query(&json!({"key": "duty"})).unwrap();
+        assert_eq!(missing["found"], false);
+        assert_eq!(missing["last_seq"], 0);
+
+        // Missing key returns an error.
+        assert!(project.projection_query(&json!({})).is_err());
+
+        // Populate projections_cache.db with both a slot projection and a row-indexed large projection.
+        let cache_db = tracestorage::storage::resolve_native_runtime_dir(&root)
+            .join("projections_cache.db");
+        fs::create_dir_all(cache_db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&cache_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE journal_projections (slot TEXT PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE projection_rows (
+                 key TEXT NOT NULL,
+                 section TEXT NOT NULL,
+                 row_key TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 PRIMARY KEY (key, section, row_key)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO journal_projections (slot, data) VALUES (?1, ?2)",
+            rusqlite::params![
+                "duty",
+                json!({"last_seq": 7, "state": {"version": 1, "active": true}}).to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projection_rows (key, section, row_key, data) VALUES (?1, '', '', ?2)",
+            rusqlite::params![
+                "task_records",
+                json!({
+                    "last_seq": 12,
+                    "sections": ["task_records", "task_last_ts"],
+                    "state": {"version": 2, "seq": 12}
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projection_rows (key, section, row_key, data) VALUES (?1, 'task_records', 'T-1', ?2)",
+            rusqlite::params!["task_records", json!({"id": "T-1", "status": "done"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projection_rows (key, section, row_key, data) VALUES (?1, 'task_records', 'T-2', ?2)",
+            rusqlite::params!["task_records", json!({"id": "T-2", "status": "open"}).to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projection_rows (key, section, row_key, data) VALUES (?1, 'task_last_ts', 'T-1', ?2)",
+            rusqlite::params!["task_records", json!("2026-12-23T00:00:00Z").to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        // 1. Standard slot projection via MCP HTTP endpoint.
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = se_listener.local_addr().unwrap();
+        let se_server = server.clone();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(se_server)).await;
+        });
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let req = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{addr}/mcp"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "spec_editor_system",
+                        "arguments": {
+                            "command": "projection_query",
+                            "project_path": root.to_string_lossy(),
+                            "args": {"key": "duty"}
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let reply = &body["result"]["structuredContent"];
+        assert_eq!(reply["status"], "ok");
+        assert_eq!(reply["value"]["found"], true);
+        assert_eq!(reply["value"]["last_seq"], 7);
+        assert_eq!(reply["value"]["state"]["active"], true);
+
+        // 2. Partial row-level query on large projection returns only requested rows.
+        let partial = project
+            .projection_query(&json!({
+                "key": "task_records",
+                "section": "task_records",
+                "row_keys": ["T-1", "T-MISSING"]
+            }))
+            .unwrap();
+        assert_eq!(partial["found"], true);
+        assert_eq!(partial["partial"], true);
+        assert_eq!(partial["last_seq"], 12);
+        assert_eq!(partial["state"]["task_records"]["T-1"]["status"], "done");
+        assert!(partial["state"]["task_records"].get("T-2").is_none());
+
+        // 3. Full assembly on large projection populates and serves from in-memory cache.
+        let full = project
+            .projection_query(&json!({"key": "task_records"}))
+            .unwrap();
+        assert_eq!(full["found"], true);
+        assert_eq!(full["partial"], false);
+        assert_eq!(full["last_seq"], 12);
+        assert_eq!(full["state"]["task_records"]["T-1"]["status"], "done");
+        assert_eq!(full["state"]["task_records"]["T-2"]["status"], "open");
+        assert_eq!(
+            full["state"]["task_last_ts"]["T-1"],
+            "2026-12-23T00:00:00Z"
+        );
+
+        // 4. Updating meta row invalidates in-memory cache and returns updated state.
+        let conn = rusqlite::Connection::open(&cache_db).unwrap();
+        conn.execute(
+            "UPDATE projection_rows SET data = ?1 WHERE key = 'task_records' AND section = '' AND row_key = ''",
+            rusqlite::params![
+                json!({
+                    "last_seq": 15,
+                    "sections": ["task_records", "task_last_ts"],
+                    "state": {"version": 2, "seq": 15}
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO projection_rows (key, section, row_key, data) VALUES ('task_records', 'task_records', 'T-3', ?1)",
+            rusqlite::params![json!({"id": "T-3", "status": "running"}).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let refreshed = project
+            .projection_query(&json!({"key": "task_records"}))
+            .unwrap();
+        assert_eq!(refreshed["last_seq"], 15);
+        assert_eq!(refreshed["state"]["task_records"]["T-3"]["status"], "running");
+
+        handle.abort();
         let _ = fs::remove_dir_all(&root);
     }
 }

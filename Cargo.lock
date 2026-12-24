@@ -2016,6 +2016,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rusqlite",
  "se-model-index",
  "serde",
  "serde_json",

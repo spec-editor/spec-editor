@@ -1,0 +1,3 @@
+publish.spec-editor.com {
+    reverse_proxy publish-cloud:8090
+}

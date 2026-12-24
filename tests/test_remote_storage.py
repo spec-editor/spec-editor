@@ -1271,3 +1271,132 @@ def test_se_server_trace_ingest_versioned_contract(tmp_path: Path) -> None:
         assert [e["operation"] for e in py_ops["events"]] == ["versioned_contract_op"]
     finally:
         _stop_se_server(proc)
+
+
+@verifies("COM-3017")
+def test_mcp_upstream_uses_remote_storage_against_se_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.mcp import server, server_lifecycle
+
+    proc, se_port = _start_se_server(tmp_path)
+    try:
+        seed_client = remote.RemoteStorage(tmp_path, port=se_port, retry_s=2.0)
+        seed_client.write_element(
+            _module("MOD-001", "Owned By SeServer"),
+            intent="create",
+            actor="se-server",
+        )
+
+        monkeypatch.setattr(fs, "_STORAGE_OWNER", set())
+        monkeypatch.setattr(fs, "_shared_storage_cache", {})
+        monkeypatch.delenv("SPEC_EDITOR_STORAGE_REMOTE_CLIENTS", raising=False)
+        monkeypatch.setenv("SPEC_EDITOR_UPSTREAM_INTERNAL", "1")
+        monkeypatch.delenv("SPEC_EDITOR_CONTROL_PORT", raising=False)
+
+        owner_calls: list[Path] = []
+        real_mark_owner = fs.mark_storage_owner
+        real_fs_cls = fs.FilesystemStorage
+
+        def _spy_mark_owner(project_path: Path | str) -> None:
+            owner_calls.append(Path(project_path).resolve())
+            real_mark_owner(project_path)
+
+        monkeypatch.setattr(fs, "mark_storage_owner", _spy_mark_owner)
+
+        def _forbid_local_fs(*args, **kwargs):
+            raise AssertionError(
+                "mcp-upstream must not construct a local FilesystemStorage index"
+            )
+
+        monkeypatch.setattr(fs, "FilesystemStorage", _forbid_local_fs)
+
+        monkeypatch.setattr("src.tracing.bind_process_project", lambda p: p)
+        monkeypatch.setattr("src.tracing.resolve_native_core", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            "src.config.release_config_check.refuse_unloadable_config",
+            lambda *a, **kw: None,
+        )
+        monkeypatch.setattr(server, "publish_server_started", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            server, "check_supervisor_environment", lambda *a, **kw: None
+        )
+        monkeypatch.setattr(server, "report_foreign_environment", lambda *a, **kw: None)
+        monkeypatch.setattr(server, "start_pipeline_lifecycle", lambda *a, **kw: None)
+        monkeypatch.setattr(server, "_start_plugin_services", lambda *a, **kw: None)
+        monkeypatch.setattr(server, "_start_parent_watchdog", lambda: None)
+        monkeypatch.setattr(
+            server, "_run_warmup_reporting_crash", lambda *a, **kw: None
+        )
+        monkeypatch.setattr(server, "_record_engine_url", lambda *a, **kw: None)
+        monkeypatch.setattr(server, "hold_until_running", lambda _p, fn: fn)
+        monkeypatch.setattr(
+            "src.journal.store.claim_journal_writer", lambda _p: False
+        )
+        monkeypatch.setattr(
+            "src.journal.store.take_store_ownership", lambda _p: None
+        )
+        monkeypatch.setattr(
+            "src.mcp.loop_down.start_loop_down_watch", lambda *a, **kw: None
+        )
+        monkeypatch.setattr(server, "bind_http_server", lambda *a, **kw: object())
+
+        captured_storage: list[object] = []
+
+        class _FakeHandler:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            def _get_state(self, project_path: str) -> dict:
+                store = fs.shared_storage(project_path)
+                captured_storage.append(store)
+                return {"storage": store, "project_path": project_path}
+
+            def start_journal_bridge(self, project_path: str) -> None:
+                pass
+
+            def stop_journal_bridge(self) -> None:
+                pass
+
+        monkeypatch.setattr(server, "MCPHandler", _FakeHandler)
+        monkeypatch.setattr(server, "run_http_server", lambda *a, **kw: None)
+        monkeypatch.setattr(server, "run_with_auto_restart", lambda fn: fn())
+
+        server_lifecycle.mcp_server(
+            path=str(tmp_path),
+            transport="http",
+            port=8087,
+            key="upstream-test",
+        )
+
+        assert owner_calls == []
+        assert not fs.is_storage_owner(tmp_path)
+        assert len(captured_storage) == 1
+        upstream_store = captured_storage[0]
+        assert isinstance(upstream_store, remote.RemoteStorage)
+        assert upstream_store._port == se_port
+        assert upstream_store.read_element("MOD-001").title == "Owned By SeServer"
+        upstream_store.write_element(
+            _module("MOD-002", "Written Via Upstream"),
+            intent="create",
+            actor="upstream",
+        )
+        assert seed_client.read_element("MOD-002").title == "Written Via Upstream"
+
+        # Without SPEC_EDITOR_UPSTREAM_INTERNAL=1, mcp_server still marks storage owner.
+        monkeypatch.setattr(fs, "FilesystemStorage", real_fs_cls)
+        monkeypatch.delenv("SPEC_EDITOR_UPSTREAM_INTERNAL", raising=False)
+        monkeypatch.setattr(
+            "src.config.project_registry.record_project_port", lambda *a, **kw: None
+        )
+        owner_calls.clear()
+        server_lifecycle.mcp_server(
+            path=str(tmp_path),
+            transport="http",
+            port=8088,
+            key="control-test",
+        )
+        assert owner_calls == [tmp_path.resolve()]
+        assert fs.is_storage_owner(tmp_path)
+    finally:
+        _stop_se_server(proc)

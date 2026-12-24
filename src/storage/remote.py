@@ -251,6 +251,75 @@ def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
     raise RemoteStorageError("unreachable")
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP/1.1 connection over a local Unix domain socket."""
+
+    def __init__(self, socket_path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        import socket
+
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+@implements("COM-3235", "COM-3236", silent=True)
+def _post_unix(socket_path: str, body: bytes, timeout: float) -> dict[str, Any]:
+    """Post an MCP JSON-RPC request to ``se-server`` over a Unix domain socket."""
+    pool: dict[str, _UnixHTTPConnection] | None = getattr(
+        _POST_TLS, "unix_conns", None
+    )
+    if pool is None:
+        pool = {}
+        _POST_TLS.unix_conns = pool
+
+    for attempt in range(2):
+        conn = pool.get(socket_path)
+        reused = conn is not None
+        if conn is None:
+            conn = _UnixHTTPConnection(socket_path, timeout=timeout)
+            pool[socket_path] = conn
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                with contextlib.suppress(OSError):
+                    conn.sock.settimeout(timeout)
+        try:
+            conn.request(
+                "POST",
+                "/mcp",
+                body,
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Connection": "keep-alive",
+                },
+            )
+            response = conn.getresponse()
+            raw = response.read().decode("utf-8")
+            will_close = response.will_close
+            status = response.status
+        except (http.client.HTTPException, OSError):
+            pool.pop(socket_path, None)
+            with contextlib.suppress(Exception):
+                conn.close()
+            if reused and attempt == 0:
+                continue
+            raise
+        if will_close:
+            pool.pop(socket_path, None)
+            with contextlib.suppress(Exception):
+                conn.close()
+        if status != 200:
+            raise RemoteStorageError(f"HTTP {status}")
+        return reply_from_body(raw)
+    raise RemoteStorageError("unreachable")
+
+
 def reply_from_body(raw: str) -> dict[str, Any]:
     """The storage_call reply from an MCP HTTP body (JSON or the last SSE ``data:``)."""
     if "\ndata:" in "\n" + raw:

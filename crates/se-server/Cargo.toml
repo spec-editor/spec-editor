@@ -16,6 +16,7 @@ getrandom = "0.4.3"
 http-body-util = "0.1"
 hyper = { version = "1.12", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+rusqlite.workspace = true
 se-model-index = { path = "../se-model-index" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,0 +1,26 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir aiohttp redis pyyaml python-frontmatter zstandard backports.zstd
+
+# Minimal OSS runtime modules imported by plugins.publish_cloud
+RUN mkdir -p src && touch src/__init__.py
+COPY src/tracing.py src/tracing.py
+COPY src/events/ src/events/
+COPY src/export/publish_snapshot.py src/export/publish_snapshot.py
+
+# Hosted Publish Cloud Service + real Spec Editor frontend & Atlas plugin bundles
+COPY plugins/publish_cloud/ plugins/publish_cloud/
+COPY packages/frontend/out/ packages/frontend/out/
+COPY plugins/atlas/dist-plugin/ plugins/atlas/dist-plugin/
+
+ENV PYTHONUNBUFFERED=1 \
+    HOST=0.0.0.0 \
+    PORT=8090 \
+    SPEC_EDITOR_PUBLISH_BASE_URL=https://publish.spec-editor.com \
+    SPEC_EDITOR_PUBLISH_STORAGE_DIR=/data/snapshots
+
+EXPOSE 8090
+
+CMD ["python", "-m", "plugins.publish_cloud.server"]

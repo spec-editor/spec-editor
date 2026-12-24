@@ -59,7 +59,7 @@ async def test_confirmed_delete_archives_and_removes_source(
     )
     assert result["status"] == "ok", result
     assert not storage.exists(element.id)
-    archives = list((storage._aspects_path / "_deleted").glob("SRC-1_*.json"))
+    archives = list((storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").glob("SRC-1_*.json"))
     assert len(archives) == 1
     assert json.loads(archives[0].read_text()) == json.loads(element.model_dump_json())
 
@@ -69,7 +69,8 @@ async def test_audit_failure_preserves_source(source):
     root = storage._aspects_path.parent
     tools.set_tool_caller("owner", str(root))
     # A real filesystem failure, without changing permissions on the project.
-    archive_dir = storage._aspects_path / "_deleted"
+    archive_dir = storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted"
+    archive_dir.parent.mkdir(parents=True, exist_ok=True)
     archive_dir.write_text("The audit directory cannot be created here.")
 
     result = await tools.delete_element_tool(
@@ -107,7 +108,7 @@ async def test_repeated_deletes_keep_both_audit_copies(source, monkeypatch):
         )
         assert result["status"] == "ok", result
 
-    archives = list((storage._aspects_path / "_deleted").glob("SRC-1_*.json"))
+    archives = list((storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").glob("SRC-1_*.json"))
     assert len(archives) == 2
     assert {json.loads(archive.read_text())["content"] for archive in archives} == set(
         contents
@@ -121,8 +122,8 @@ async def test_existing_audit_copy_is_not_overwritten(source, monkeypatch):
     root = storage._aspects_path.parent
     tools.set_tool_caller("owner", str(root))
     monkeypatch.setattr(time, "time_ns", lambda: 123)
-    archive_dir = storage._aspects_path / "_deleted"
-    archive_dir.mkdir()
+    archive_dir = storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted"
+    archive_dir.mkdir(parents=True)
     archive = archive_dir / "SRC-1_123.json"
     archive.write_text("Previous audit copy")
 
@@ -157,7 +158,7 @@ async def test_invalid_settings_do_not_allow_unconfirmed_source_delete(
         )
 
     assert storage.exists(element.id)
-    assert not (storage._aspects_path / "_deleted").exists()
+    assert not (storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").exists()
 
 
 @pytest.mark.parametrize(
@@ -180,7 +181,7 @@ async def test_unconfirmed_agent_delete_is_refused(
     assert result["status"] == "error"
     assert "protected" in result["message"]
     assert storage.exists(element.id)
-    assert not (storage._aspects_path / "_deleted").exists()
+    assert not (storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").exists()
 
 
 @pytest.mark.parametrize("foreign", ["key", "path"])
@@ -198,7 +199,7 @@ async def test_confirmed_delete_still_refuses_foreign_project(source, foreign):
     assert result["status"] == "error"
     assert result["error"] == "project/mismatch"
     assert storage.exists(element.id)
-    assert not (storage._aspects_path / "_deleted").exists()
+    assert not (storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").exists()
 
 
 async def test_confirmation_does_not_replace_delete_authorization(source):
@@ -213,7 +214,7 @@ async def test_confirmation_does_not_replace_delete_authorization(source):
     assert result["status"] == "error"
     assert "Access denied" in result["message"]
     assert storage.exists(element.id)
-    assert not (storage._aspects_path / "_deleted").exists()
+    assert not (storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").exists()
 
 
 @pytest.mark.parametrize("restriction", [None, "true", "false"], indirect=True)
@@ -267,9 +268,9 @@ def test_mcp_dispatch_preserves_confirmed_delete_identity(
             )
             assert answer["status"] == "error" and "protected" in answer["message"]
             assert FilesystemStorage(root).exists(element.id)
-            assert not (storage._aspects_path / "_deleted").exists()
+            assert not (storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").exists()
     assert call("delete_element", element_id=element.id, force=True)["status"] == "ok"
     assert not FilesystemStorage(root).exists(element.id)
-    archives = list((storage._aspects_path / "_deleted").glob("SRC-1_*.json"))
+    archives = list((storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted").glob("SRC-1_*.json"))
     assert len(archives) == 1
     assert json.loads(archives[0].read_text())["content"] == element.content

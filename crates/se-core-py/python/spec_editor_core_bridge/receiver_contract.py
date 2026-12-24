@@ -6,7 +6,9 @@ No native writer is started and no database is opened.
 """
 
 import hashlib
+import importlib
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +22,23 @@ _FIELDS = {
     "last_notice",
     "notice_error",
 }
+
+
+def _tested_runtime_dir(receiver_status, explicit_port):
+    package = __package__ or "spec_editor_core_bridge"
+    if explicit_port:
+        module_name = getattr(receiver_status, "__module__", None) or ""
+        owner = module_name.rpartition(".")[0]
+        if owner and (
+            owner == "spec_editor_core_bridge" or f"{owner}.receiver" in sys.modules
+        ):
+            package = owner
+    try:
+        paths = importlib.import_module(f"{package}.paths")
+    except ImportError:
+        return None
+    helper = getattr(paths, "runtime_dir", None)
+    return helper if callable(helper) else None
 
 
 def check_receiver_status(receiver_status=None):
@@ -37,15 +56,19 @@ def check_receiver_status(receiver_status=None):
     }
     observed = {}
     state = "not-migrated"
+    explicit_port = receiver_status is not None
     try:
         if receiver_status is None:
-            from .receiver import receiver_status
+            if __package__:
+                from .receiver import receiver_status
+            else:
+                from spec_editor_core_bridge.receiver import receiver_status
 
         with TemporaryDirectory(prefix="receiver-contract-") as directory:
-            from .paths import runtime_dir
-
             project = Path(directory)
-            store = runtime_dir(project) / "tracestorage"
+            helper = _tested_runtime_dir(receiver_status, explicit_port)
+            base = helper(project) if helper is not None else project / "runtime"
+            store = base / "tracestorage"
             for state in expected:
                 if state != "not-migrated":
                     store.mkdir(parents=True, exist_ok=True)

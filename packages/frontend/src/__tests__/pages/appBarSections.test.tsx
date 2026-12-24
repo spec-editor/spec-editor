@@ -227,4 +227,31 @@ describe("App bar across every section (WID-056)", () => {
       expect(newElementButtons().length).toBeLessThanOrEqual(1);
     }
   });
+
+  // @implements COM-3232
+  it("publish_action calls POST /api/publish and displays the live link", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, url: "https://live.example/snap/abc123" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await mount();
+
+    const btn = toolbar().querySelector('[data-testid="publish-action-button"]') as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    click(btn!);
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/publish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const link = document.body.querySelector('[data-testid="publish-action-link"]') as HTMLAnchorElement | null;
+    expect(link?.getAttribute("href")).toBe("https://live.example/snap/abc123");
+    expect(link?.textContent).toBe("https://live.example/snap/abc123");
+  });
 });

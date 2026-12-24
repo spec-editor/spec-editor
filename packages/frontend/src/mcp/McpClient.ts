@@ -439,6 +439,9 @@ export function getMcpUrl(): string {
       ) {
         return "vscode://mcp";
       }
+      if (typeof win.__SPEC_EDITOR_MCP_BASE__ === "string" && win.__SPEC_EDITOR_MCP_BASE__.trim()) {
+        return `${win.__SPEC_EDITOR_MCP_BASE__.trim().replace(/\/$/, "")}/mcp`;
+      }
       if (win.__SPEC_EDITOR_MCP_PORT__) {
         return `http://127.0.0.1:${win.__SPEC_EDITOR_MCP_PORT__}/mcp`;
       }
@@ -473,6 +476,9 @@ export function getMcpUrl(): string {
 export function getMcpBaseUrl(): string | null {
   if (typeof window === "undefined") return null;
   const win = window as unknown as Record<string, unknown>;
+  if (typeof win.__SPEC_EDITOR_MCP_BASE__ === "string" && win.__SPEC_EDITOR_MCP_BASE__.trim()) {
+    return win.__SPEC_EDITOR_MCP_BASE__.trim().replace(/\/$/, "");
+  }
   if (win.__SPEC_EDITOR_MCP_PORT__) {
     return `http://127.0.0.1:${win.__SPEC_EDITOR_MCP_PORT__}`;
   }

@@ -14,7 +14,7 @@
  * @implements CON-209 — atlas status variables include --se-atlas-status-tested.
  * @implements REQ-178 — both tiles share this component and expose their active host view without changing the plugin's identity.
  */
-import { createElement, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type MouseEvent } from "react";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ViewComponentProps } from "./types";
 import { useResizable } from "@/layout/useResizable";
@@ -24,6 +24,26 @@ import { LoadingState } from "@/components/ui";
 import { viewQuestionText } from "@/components/ViewQuestionLine";
 import { TraceAspectDiagram } from "./TraceAspectDiagram";
 import { ModelCoverageMatrix } from "@/views/CoverageMatrix";
+import {
+  create_cursor_throttle,
+  normalize_dpr_point,
+  project_world_cursor,
+  render_team_cursors_and_focus,
+  type ViewportSize,
+} from "@/components/TeamModeCursors";
+import {
+  TeamPresenceBar,
+  apply_follow_viewport,
+  configure_team_host_session,
+  get_team_host_session,
+  subscribe_team_host_session,
+  sync_presence_and_fallback,
+  to_cursor_participants,
+  toggle_follow_participant,
+  type FollowState,
+  type FollowTargetSnapshot,
+  type TeamPresenceState,
+} from "@/components/TeamPresenceBar";
 
 import { loadTreeFilter, subscribeTreeFilter } from "@/components/sidebar/model";
 import { McpClient, getMcpUrl, getProjectPath } from "@/mcp/McpClient";
@@ -114,17 +134,106 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     const representation = accepted?.tile === tileId ? accepted.representation : tileId === "trace" ? "traces" : "map";
     const latest = useRef(props);
     latest.current = props;
+    // @implements COM-3243 — sync live team presence, read-only fallback, and follow mode in Atlas host chrome.
+    const [teamSession, setTeamSession] = useState(get_team_host_session);
+    useEffect(() => subscribe_team_host_session(() => setTeamSession(get_team_host_session())), []);
+    const activeSnapshotId = teamSession.snapshotId?.trim() ?? "";
+    const [localTeamPresence, setLocalTeamPresence] = useState<TeamPresenceState | null>(() =>
+      activeSnapshotId ? sync_presence_and_fallback(activeSnapshotId, teamSession.transport) : null,
+    );
+    useEffect(() => {
+      if (!activeSnapshotId) {
+        setLocalTeamPresence(null);
+        return;
+      }
+      if (!teamSession.shellRendersBar) {
+        setLocalTeamPresence(sync_presence_and_fallback(activeSnapshotId, teamSession.transport));
+      }
+    }, [activeSnapshotId, teamSession.transport, teamSession.shellRendersBar]);
+    const teamPresence: TeamPresenceState | null = !activeSnapshotId
+      ? null
+      : teamSession.shellRendersBar
+        ? (teamSession.presence ?? sync_presence_and_fallback(activeSnapshotId, teamSession.transport))
+        : localTeamPresence;
+
+    const detachHostFollow = useCallback((reason: string) => {
+      const current = get_team_host_session();
+      if (!current.followState.locked) return;
+      configure_team_host_session({
+        followState: toggle_follow_participant(current.followState, null, reason),
+      });
+    }, []);
+
+    const applyHostFollowTarget = useCallback((snapshot: FollowTargetSnapshot) => {
+      if (snapshot.camera) {
+        const currentCamera = get_team_host_session().camera;
+        if (
+          currentCamera.x !== snapshot.camera.x ||
+          currentCamera.y !== snapshot.camera.y ||
+          currentCamera.zoom !== snapshot.camera.zoom
+        ) {
+          configure_team_host_session({ camera: { ...snapshot.camera } });
+        }
+      }
+      if (snapshot.activeTab && snapshot.activeTab !== (latest.current.viewMode ?? "atlas")) {
+        latest.current.setViewMode(snapshot.activeTab);
+      }
+      if (snapshot.selectedElementId && snapshot.selectedElementId !== latest.current.selectedId) {
+        latest.current.onSelect(snapshot.selectedElementId);
+      }
+    }, []);
+
+    useEffect(() => {
+      if (!activeSnapshotId || !teamPresence) return;
+      const follow = teamSession.followState;
+      if (!follow.locked || !follow.followingParticipantId) return;
+      if (teamPresence.readOnlyFallback) {
+        configure_team_host_session({
+          followState: toggle_follow_participant(follow, null, teamPresence.fallbackReason ?? "disconnected"),
+        });
+        return;
+      }
+      const target = teamPresence.participants.find(
+        (p) => p.sessionId === follow.followingParticipantId,
+      );
+      if (!target) {
+        configure_team_host_session({
+          followState: toggle_follow_participant(follow, null, "participant_left"),
+        });
+        return;
+      }
+      const synced = apply_follow_viewport(follow, target);
+      if (synced.syncedViewport) {
+        const prev = follow.syncedViewport;
+        const nextCam = synced.syncedViewport.camera;
+        const prevCam = prev?.camera ?? null;
+        const changed =
+          !prev ||
+          prev.activeTab !== synced.syncedViewport.activeTab ||
+          prev.selectedElementId !== synced.syncedViewport.selectedElementId ||
+          (nextCam?.x ?? null) !== (prevCam?.x ?? null) ||
+          (nextCam?.y ?? null) !== (prevCam?.y ?? null) ||
+          (nextCam?.zoom ?? null) !== (prevCam?.zoom ?? null);
+        if (changed) {
+          configure_team_host_session({ followState: synced });
+        }
+        applyHostFollowTarget(synced.syncedViewport);
+      }
+    }, [activeSnapshotId, teamPresence, teamSession.followState, applyHostFollowTarget]);
+
     // The tree owns the Traces scope. Picking a card only changes the plugin's
     // inspector; reporting it as a tree selection would remount and narrow the scope.
     const onSelect = useCallback((id: string | null) => {
+      detachHostFollow("element_select");
       if (latest.current.viewMode !== "trace") latest.current.onSelect(id);
-    }, []);
+    }, [detachHostFollow]);
     const onViewChange = useCallback((state: { viewId: string | null; representation: Representation }) => {
+      detachHostFollow("tab_switch");
       latest.current.onResolved(state.viewId);
       const tile = state.representation === "traces" ? "trace" : "atlas";
       setAccepted({ tile, representation: state.representation });
       if (tile !== (latest.current.viewMode === "trace" ? "trace" : "atlas")) latest.current.setViewMode(tile);
-    }, []);
+    }, [detachHostFollow]);
     const viewOptions = supported ? { initialView, representation, onViewChange } : {};
     const [editOn, setEditOn] = useState(getAtlasEditMode);
     const [theme, setTheme] = useState(currentTheme);
@@ -142,7 +251,95 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
       grow: "left",
     });
     const root = useRef<HTMLDivElement>(null);
+    const [hostViewport, setHostViewport] = useState<ViewportSize>({ width: 900, height: 650 });
     const [viewer, setViewer] = useState<CodeViewerState | null>(null);
+    useEffect(() => {
+      const el = root.current;
+      if (!el) return;
+      const updateSize = () => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setHostViewport({ width: rect.width, height: rect.height });
+        }
+      };
+      updateSize();
+      const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateSize);
+      resize?.observe(el);
+      return () => resize?.disconnect();
+    }, []);
+
+    // @implements COM-3242 — throttle outbound world-space cursor updates in Atlas host chrome to 15–20 Hz.
+    const sendCursorRef = useRef(teamSession.transport.sendCursor);
+    sendCursorRef.current = teamSession.transport.sendCursor;
+    const cursorThrottle = useMemo(
+      () =>
+        create_cursor_throttle<{ snapshotId: string; cursor: { x: number; y: number }; viewportRect: { x: number; y: number; width: number; height: number } }>((packet) => {
+          sendCursorRef.current?.(packet.snapshotId, {
+            cursor: packet.cursor,
+            viewportRect: packet.viewportRect,
+          });
+        }),
+      [],
+    );
+
+    const handleHostPointerMove = useCallback(
+      (e: PointerEvent<HTMLDivElement>) => {
+        if (!activeSnapshotId || teamPresence?.mode !== "live" || !sendCursorRef.current) return;
+        const el = root.current;
+        const rect = el?.getBoundingClientRect();
+        const localPoint = normalize_dpr_point(
+          {
+            x: e.clientX - (rect?.left ?? 0),
+            y: e.clientY - (rect?.top ?? 0),
+          },
+          1,
+        );
+        const projected = project_world_cursor(localPoint, teamSession.camera, hostViewport);
+        cursorThrottle.push({
+          snapshotId: activeSnapshotId,
+          cursor: projected.cursor,
+          viewportRect: projected.viewportRect,
+        });
+      },
+      [activeSnapshotId, teamPresence?.mode, teamSession.camera, hostViewport, cursorThrottle],
+    );
+
+    const handleHostPointerDownCapture = useCallback(
+      (e: PointerEvent<HTMLDivElement>) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.('[data-testid="team-presence-bar"], button.code-location')) return;
+        detachHostFollow("pan");
+      },
+      [detachHostFollow],
+    );
+
+    const handleHostWheelCapture = useCallback(
+      (e: WheelEvent<HTMLDivElement>) => {
+        detachHostFollow(e.ctrlKey || e.metaKey ? "zoom" : "pan");
+      },
+      [detachHostFollow],
+    );
+
+    const handleHostKeyDownCapture = useCallback(
+      (e: KeyboardEvent<HTMLDivElement>) => {
+        if (
+          e.key === "ArrowUp" ||
+          e.key === "ArrowDown" ||
+          e.key === "ArrowLeft" ||
+          e.key === "ArrowRight" ||
+          e.key === "+" ||
+          e.key === "-" ||
+          e.key === "=" ||
+          e.key === "PageUp" ||
+          e.key === "PageDown" ||
+          e.key === "Home" ||
+          e.key === "End"
+        ) {
+          detachHostFollow("manual_navigation");
+        }
+      },
+      [detachHostFollow],
+    );
     const openCodeLocation = (e: MouseEvent<HTMLDivElement>) => {
       const button = (e.target as HTMLElement).closest?.("button.code-location");
       const label = button?.getAttribute("aria-label") ?? "";
@@ -182,14 +379,63 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     }, []);
     // The shell's callback ref updates this when its toolbar mounts or changes.
     const toolbarHost = props.toolbarHost ?? null;
+    const readOnlyTeamFallback = Boolean(activeSnapshotId && teamPresence?.readOnlyFallback);
+    const effectiveEditingEnabled = readOnlyTeamFallback ? false : editOn;
+    const handleHostFollowChange = useCallback((next: FollowState) => {
+      configure_team_host_session({ followState: next });
+    }, []);
     // Atlas consumes top-level chrome and toolbarContainer options.
     // @implements CON-207 — the question moves from the shell toolbar row to the Atlas breadcrumb row.
-    const extra = { theme, toolbarHost, editingEnabled: editOn, chrome: "host" as const, viewQuestion: viewQuestionText(tileId === "trace" ? "trace" : "overview"), toolbarContainer: toolbarHost, features: { chrome: "host", inspectorStats: true }, onSelect, ...viewOptions };
+    const extra = {
+      theme,
+      toolbarHost,
+      editingEnabled: effectiveEditingEnabled,
+      chrome: "host" as const,
+      viewQuestion: viewQuestionText(tileId === "trace" ? "trace" : "overview"),
+      toolbarContainer: toolbarHost,
+      features: { chrome: "host", inspectorStats: true },
+      onSelect,
+      ...(activeSnapshotId
+        ? {
+            teamCamera: teamSession.camera,
+            teamFollowLocked: teamSession.followState.locked,
+            teamMode: teamPresence?.mode ?? "static_read_only",
+          }
+        : {}),
+      ...viewOptions,
+    };
+    const hostPresenceBar =
+      activeSnapshotId && !teamSession.shellRendersBar ? (
+        <TeamPresenceBar
+          snapshotId={activeSnapshotId}
+          transport={teamSession.transport}
+          localSessionId={teamSession.localSessionId}
+          followState={teamSession.followState}
+          onFollowChange={handleHostFollowChange}
+          onPresenceChange={setLocalTeamPresence}
+          onApplyFollowViewport={applyHostFollowTarget}
+        />
+      ) : null;
     return (
       <div
         ref={root}
         onClickCapture={openCodeLocation}
+        onPointerMove={activeSnapshotId ? handleHostPointerMove : undefined}
+        onPointerDownCapture={activeSnapshotId ? handleHostPointerDownCapture : undefined}
+        onWheelCapture={activeSnapshotId ? handleHostWheelCapture : undefined}
+        onKeyDownCapture={activeSnapshotId ? handleHostKeyDownCapture : undefined}
         data-testid={`view-${tileId}`}
+        data-team-mode={activeSnapshotId ? (teamPresence?.mode ?? "static_read_only") : undefined}
+        data-follow-participant={
+          activeSnapshotId && teamSession.followState.locked
+            ? (teamSession.followState.followingParticipantId ?? undefined)
+            : undefined
+        }
+        data-follow-camera={
+          activeSnapshotId && teamSession.followState.locked
+            ? `${teamSession.camera.x},${teamSession.camera.y},${teamSession.camera.zoom}`
+            : undefined
+        }
         style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, position: "relative", "--atlas-inspector-width": `${inspector.width}px` } as CSSProperties}
       >
         {inspectorTop !== null && (
@@ -213,11 +459,14 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
               </div>,
               toolbarHost,
             )}
+          {toolbarHost && hostPresenceBar && createPortal(hostPresenceBar, toolbarHost)}
+          {!toolbarHost && hostPresenceBar}
           {toolbarHost &&
             createPortal(
               <AtlasEditSwitch
-                checked={editOn}
+                checked={effectiveEditingEnabled}
                 onChange={(checked) => {
+                  if (readOnlyTeamFallback) return;
                   setAtlasEditMode(checked);
                   setEditOn(checked);
                 }}
@@ -225,6 +474,14 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
               toolbarHost,
             )}
           {createElement(Inner as ComponentType<ViewComponentProps & typeof extra>, { ...viewProps, ...extra, selectedId: tileId === "trace" ? (undefined as unknown as null) : viewProps.selectedId })}
+          {activeSnapshotId && teamPresence?.mode === "live" &&
+            render_team_cursors_and_focus({
+              participants: to_cursor_participants(teamPresence.participants),
+              camera: teamSession.camera,
+              viewport: hostViewport,
+              currentView: tileId,
+              localParticipantId: teamSession.localSessionId ?? undefined,
+            })}
         </div>
       </div>
     );

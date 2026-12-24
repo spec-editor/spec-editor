@@ -426,7 +426,7 @@ async function run() {
         assert.strictEqual(confirmations, 2);
         const list = await call("list_all_elements", { fields: "tree" });
         assert.ok(!list.elements.some((element) => element.id === id));
-        const dir = path.join(projectPath, "aspects", "_deleted");
+        const dir = path.join(projectPath, ".spec-editor", "archive", "deleted");
         const archives = fs.readdirSync(dir).filter((file) => file.startsWith(id + "_"));
         assert.strictEqual(archives.length, 1);
         assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, archives[0]), "utf8")).content, "Audit this source");

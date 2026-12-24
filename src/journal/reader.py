@@ -22,7 +22,7 @@ from src.journal.models import JournalEvent
 from src.journal.native_streams import source_policy as _native_source_policy
 from src.tracing import implements, implements_module
 
-implements_module("COM-2136", "COM-2137", "MOD-004.read_journal", "REQ-010")
+implements_module("COM-2136", "COM-2137", "COM-3235", "MOD-004.read_journal", "REQ-010")
 
 
 HOT_WINDOW_DAYS = 3
@@ -76,7 +76,7 @@ def hot_window_since(
     return oldest if _ts_lt(fallback, oldest) else fallback
 
 
-@implements("COM-2137", "COM-1402", "REQ-099", "COM-3112")
+@implements("COM-2137", "COM-1402", "REQ-099", "COM-3112", "COM-3235")
 def read_events(project_path: str | Path, **filters: Any) -> list:
     """Read matching live and cold rows in append order, with global limits.
 
@@ -104,7 +104,7 @@ def read_events(project_path: str | Path, **filters: Any) -> list:
     return events[:head] if head is not None else events
 
 
-@implements("COM-2137")
+@implements("COM-2137", "COM-3235")
 class JournalReader:
     """One reader for engine, projections and tools."""
 
@@ -199,6 +199,7 @@ class JournalReader:
     def tail(self, n: int) -> list[JournalEvent]:
         return self.window(tail=n) if n > 0 else []
 
+    @implements("COM-3235", silent=True)
     def last_seq(self) -> int:
         last = store.last_seq(self._project_path)
         if last:
@@ -254,7 +255,7 @@ def _reinit_after_fork_in_child() -> None:
 os.register_at_fork(after_in_child=_reinit_after_fork_in_child)
 
 
-@implements("COM-2221")
+@implements("COM-2221", "COM-3235")
 def shared_reader(
     project_path: str | Path, *, limit: int | None = None
 ) -> JournalReader:

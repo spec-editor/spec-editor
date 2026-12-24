@@ -590,6 +590,7 @@ from src.cli import (
     commands_methodology,  # noqa: E402, F401
     commands_migrate,  # noqa: E402, F401
     commands_profile,  # noqa: E402, F401
+    commands_publish,  # noqa: E402, F401
     commands_ui,  # noqa: E402, F401
     commands_update,  # noqa: E402, F401
     commands_view,  # noqa: E402, F401

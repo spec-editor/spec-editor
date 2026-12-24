@@ -4636,3 +4636,285 @@ def test_mcp_server_split_facade(monkeypatch):
     monkeypatch.setattr(server, "logger", _Log())
     server._warn_wide_bind("0.0.0.0")
     assert warnings and "0.0.0.0" in warnings[0]
+
+
+@verifies("COM-3232")
+def test_http_post_api_publish_exports_uploads_and_returns_url(monkeypatch, tmp_path):
+    """POST /api/publish exports a sanitized snapshot, uploads it, and returns the live URL."""
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    from src.mcp.server_http import _MCPHTTPHandler
+
+    aspects_dir = tmp_path / "aspects"
+    aspects_dir.mkdir()
+    fake_secret = "sk" + "-" + "1234567890" * 2 + "abcdef"
+    (aspects_dir / "REQ-001.md").write_text(
+        f"api_key='{fake_secret}'\ncontact: alice@example.com\n",
+        encoding="utf-8",
+    )
+
+    def _invoke(body_bytes: bytes) -> tuple[int, dict]:
+        captured: dict = {}
+        handler = _MCPHTTPHandler.__new__(_MCPHTTPHandler)
+        handler.path = "/api/publish"
+        handler.headers = {"Content-Length": str(len(body_bytes))}
+        handler.rfile = io.BytesIO(body_bytes)
+        handler.mcp_handler = type("_H", (), {"_project_path": tmp_path})()
+        handler._send_json = lambda status, obj: captured.update(
+            status=status, body=obj
+        )
+        handler.do_POST()
+        return captured["status"], captured["body"]
+
+    # 1. Explicitly empty publish_endpoint fails with 400.
+    (tmp_path / "local.yaml").write_text("publish_endpoint: ''\n", encoding="utf-8")
+    status, body = _invoke(
+        json.dumps({"repo_url": "https://github.com/org/repo"}).encode("utf-8")
+    )
+    assert status == 400
+    assert body["ok"] is False
+    assert body["error"] == "missing_publish_endpoint"
+
+    # 2. Invalid publish_endpoint fails with 400.
+    status, body = _invoke(
+        json.dumps(
+            {
+                "repo_url": "https://github.com/org/repo",
+                "endpoint": "not-a-url",
+            }
+        ).encode("utf-8")
+    )
+    assert status == 400
+    assert body["ok"] is False
+    assert body["error"] == "invalid_publish_endpoint"
+
+    # 3. Configured via local.yaml publish_endpoint exports sanitized snapshot & returns live URL.
+    (tmp_path / "local.yaml").write_text(
+        "publish_endpoint: https://yaml.example/upload\n", encoding="utf-8"
+    )
+    uploaded: list[tuple[str, dict]] = []
+
+    class _FakeResp:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def _fake_urlopen(req, timeout=30):
+        uploaded.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+        return _FakeResp(
+            json.dumps({"url": "https://live.example/snap/abc123"}).encode("utf-8")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    status, body = _invoke(
+        json.dumps({"repo_url": "https://github.com/org/repo"}).encode("utf-8")
+    )
+    assert status == 200
+    assert body == {"ok": True, "url": "https://live.example/snap/abc123"}
+    assert len(uploaded) == 1
+    assert uploaded[0][0] == "https://yaml.example/upload"
+    raw_uploaded = json.dumps(uploaded[0][1])
+    assert fake_secret not in raw_uploaded
+    assert "alice@example.com" not in raw_uploaded
+    assert "[REDACTED_SECRET]" in raw_uploaded
+    assert "[REDACTED_PII]" in raw_uploaded
+
+    # 4. Request body endpoint overrides local.yaml.
+    status, body = _invoke(
+        json.dumps(
+            {
+                "repo_url": "https://github.com/org/repo",
+                "endpoint": "https://override.example/upload",
+            }
+        ).encode("utf-8")
+    )
+    assert status == 200
+    assert body == {"ok": True, "url": "https://live.example/snap/abc123"}
+    assert uploaded[-1][0] == "https://override.example/upload"
+
+    # 5. Endpoint returning HTTP error yields 502.
+    def _fail_http(_req, timeout=30):
+        raise urllib.error.HTTPError(
+            "https://yaml.example/upload", 429, "Too Many Requests", {}, None
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail_http)
+    status, body = _invoke(
+        json.dumps({"repo_url": "https://github.com/org/repo"}).encode("utf-8")
+    )
+    assert status == 502
+    assert body["ok"] is False
+    assert body["error"] == "upload_failed_http_429"
+
+    # 6. Endpoint returning JSON without url yields 502.
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: _FakeResp(b'{"id": "abc"}'),
+    )
+    status, body = _invoke(
+        json.dumps({"repo_url": "https://github.com/org/repo"}).encode("utf-8")
+    )
+    assert status == 502
+    assert body["ok"] is False
+    assert body["error"] == "missing_live_url"
+
+
+@verifies("COM-3233")
+def test_hosted_publish_upload_verification_quotas_and_ttl_cleanup(
+    monkeypatch, tmp_path
+):
+    """Hosted upload API enforces quotas, secret/PII & public-repo checks, and 7-day TTL cleanup."""
+    if not (_REPO / "plugins" / "publish_cloud").is_dir():
+        from tests.needs_plugin import NEEDS_PLUGIN
+
+        pytest.skip(NEEDS_PLUGIN)
+
+    import json
+    import urllib.error
+    import urllib.request
+    from datetime import UTC, datetime, timedelta
+
+    from plugins.publish_cloud.cleanup import cleanup_expired_snapshots
+    from plugins.publish_cloud.storage import (
+        PublishQuotaPolicy,
+        configure_publish_cloud,
+        reset_publish_cloud_state,
+    )
+    from plugins.publish_cloud.upload_api import handle_publish_upload
+
+    t0 = datetime(2026, 12, 23, 12, 0, 0, tzinfo=UTC)
+    public_url = "https://github.com/example/public-repo"
+    public_url_2 = "https://github.com/example/second-repo"
+    private_url = "https://github.com/example/private-repo"
+
+    class _HeadResp:
+        status = 200
+
+        def geturl(self) -> str:
+            return public_url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def _fake_probe(req, timeout=5):
+        if req.full_url in (public_url, public_url_2):
+            return _HeadResp()
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_probe)
+
+    cfg = configure_publish_cloud(
+        storage_dir=tmp_path / "cloud_store",
+        base_url="https://publish.example",
+        quota_policy=PublishQuotaPolicy(
+            max_payload_bytes=512,
+            window_seconds=3600,
+            max_uploads_per_ip=3,
+            max_bytes_per_ip=900,
+            max_uploads_per_repo=2,
+            max_bytes_per_repo=900,
+        ),
+        clock=lambda: t0,
+    )
+    try:
+
+        def _bundle(repo: str = public_url, **extra) -> bytes:
+            return json.dumps(
+                {"schema_version": "1.0", "repo_url": repo, **extra}
+            ).encode("utf-8")
+
+        # 1. Server-side secret & PII verification rejects unsafe bundles before persistence.
+        fake_secret = "sk" + "-" + "1234567890" * 2 + "abcdef"
+        res_secret = handle_publish_upload(
+            _bundle(note=fake_secret), "203.0.113.10", public_url
+        )
+        assert res_secret["ok"] is False and res_secret["status"] == 422
+        assert res_secret["error"] == "secret_detected"
+
+        res_pii = handle_publish_upload(
+            _bundle(owner="alice@example.com"), "203.0.113.10", public_url
+        )
+        assert res_pii["ok"] is False and res_pii["status"] == 422
+        assert res_pii["error"] == "pii_detected"
+
+        # 2. Public-repo verification rejects non-HTTPS/internal and private/unverified URLs.
+        res_ssh = handle_publish_upload(
+            _bundle(repo="git@github.com:example/private-repo.git"),
+            "203.0.113.10",
+            "git@github.com:example/private-repo.git",
+        )
+        assert res_ssh["ok"] is False and res_ssh["status"] == 403
+        assert res_ssh["error"] == "private_or_unverified_repo"
+
+        res_priv = handle_publish_upload(
+            _bundle(repo=private_url), "203.0.113.10", private_url
+        )
+        assert res_priv["ok"] is False and res_priv["status"] == 403
+        assert res_priv["error"] == "private_or_unverified_repo"
+
+        # 3. Oversized payload rejected before persistence.
+        res_big = handle_publish_upload(
+            _bundle(pad="x" * 600), "203.0.113.10", public_url
+        )
+        assert res_big["ok"] is False and res_big["status"] == 413
+        assert res_big["error"] == "payload_too_large"
+        assert cfg.store.list_active_ids() == []
+
+        # 4. Valid sanitized public-repo snapshot persists to object storage with 7-day TTL.
+        res_ok1 = handle_publish_upload(
+            _bundle(note="[REDACTED_SECRET]"), "203.0.113.10", public_url
+        )
+        assert res_ok1["ok"] is True and res_ok1["status"] == 201
+        snap_id = res_ok1["snapshot_id"]
+        assert res_ok1["url"] == f"https://publish.example/s/{snap_id}"
+        assert res_ok1["ttl_days"] == 7
+        assert datetime.fromisoformat(res_ok1["expires_at"]) == t0 + timedelta(days=7)
+        assert cfg.store.object_path(snap_id).is_file()
+        assert cfg.store.is_link_active(snap_id, now_utc=t0) is True
+
+        # 5. Per-repo and per-IP rate quotas enforced before persistence.
+        res_ok2 = handle_publish_upload(_bundle(), "203.0.113.10", public_url)
+        assert res_ok2["ok"] is True
+        res_repo_limit = handle_publish_upload(_bundle(), "203.0.113.99", public_url)
+        assert res_repo_limit["ok"] is False and res_repo_limit["status"] == 429
+        assert res_repo_limit["error"] == "repo_rate_limit_exceeded"
+
+        res_ok3 = handle_publish_upload(
+            _bundle(repo=public_url_2), "203.0.113.10", public_url_2
+        )
+        assert res_ok3["ok"] is True
+        res_ip_limit = handle_publish_upload(
+            _bundle(repo=public_url_2), "203.0.113.10", public_url_2
+        )
+        assert res_ip_limit["ok"] is False and res_ip_limit["status"] == 429
+        assert res_ip_limit["error"] == "ip_rate_limit_exceeded"
+        assert len(cfg.store.list_active_ids()) == 3
+
+        # 6. Cleanup keeps links alive before 7 days, then purges objects and invalidates links at 7 days.
+        assert cleanup_expired_snapshots(t0 + timedelta(days=6, hours=23)) == 0
+        assert cfg.store.is_link_active(snap_id) is True
+
+        assert cleanup_expired_snapshots(t0 + timedelta(days=7)) == 3
+        assert cleanup_expired_snapshots(t0 + timedelta(days=8)) == 0
+        assert not cfg.store.object_path(snap_id).exists()
+        assert cfg.store.is_link_active(snap_id) is False
+        assert cfg.store.get_snapshot(snap_id) is None
+        assert cfg.store.get_expired_record(snap_id)["status"] == "expired"
+    finally:
+        reset_publish_cloud_state()

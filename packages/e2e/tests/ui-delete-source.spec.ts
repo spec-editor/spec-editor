@@ -19,7 +19,7 @@ test("source delete confirms, archives and removes the tree item @source-delete-
 
   // On the guarded server an agent request still leaves the source intact.
   if (process.env.SPEC_EDITOR__RESTRICT_SOURCE_DELETION !== "false") {
-    expect(await call("delete_element", { element_id: id })).toMatchObject({ status: "error", message: expect.stringContaining("protected") });
+    await expect(call("delete_element", { element_id: id })).rejects.toThrow(/"status": "error".*protected/);
   }
 
   const deletes: Record<string, unknown>[] = [];
@@ -51,7 +51,7 @@ test("source delete confirms, archives and removes the tree item @source-delete-
   expect(deletes).toEqual([expect.objectContaining({ element_id: id, force: true, ...identity })]);
   const list = await call("list_all_elements", { fields: "tree" });
   expect(list.elements.some((element: { id: string }) => element.id === id)).toBe(false);
-  const archiveDir = path.join(stand.projectDir, "aspects", "_deleted");
+  const archiveDir = path.join(stand.projectDir, ".spec-editor", "archive", "deleted");
   const archives = fs.readdirSync(archiveDir).filter((file) => file.startsWith(`${id}_`));
   expect(archives).toHaveLength(1);
   expect(JSON.parse(fs.readFileSync(path.join(archiveDir, archives[0]), "utf8"))).toMatchObject({ id, content, aspect: "sources" });

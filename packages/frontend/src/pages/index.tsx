@@ -14,6 +14,7 @@ import { journalReloadChannel } from "@/mcp/journalReloadChannel";
 import { elementUpdateChannel } from "@/mcp/elementUpdateChannel";
 import { ViewCard } from "@/components/ViewCard";
 import { StandBanner } from "@/components/StandBanner";
+import { ArchiveSourcesNotice } from "@/components/ArchiveSourcesNotice";
 import { OssFeedbackWidget } from "@/components/OssFeedbackWidget";
 import { MermaidDiagram } from "@/components/MermaidDiagram";
 import { ElementDetail } from "@/components/ElementDetail";
@@ -37,6 +38,20 @@ import { PipelineIndicator } from "@/components/AppBar/PipelineIndicator";
 import { SidebarDrawerToggle } from "@/components/AppBar/SidebarDrawerToggle";
 import { PageContent } from "@/components/PageContent";
 import { ThemeSwitch } from "@/components/AppBar/ThemeSwitch";
+import { PublishAction } from "@/components/AppBar/PublishAction";
+import {
+  TeamPresenceBar,
+  configure_team_host_session,
+  create_initial_follow_state,
+  create_team_websocket_transport,
+  get_team_host_session,
+  reset_team_host_session,
+  subscribe_team_host_session,
+  toggle_follow_participant,
+  type FollowState,
+  type FollowTargetSnapshot,
+  type TeamSocketTransport,
+} from "@/components/TeamPresenceBar";
 import { HeaderActions } from "@/components/AppBar/UpdateAvailable";
 import { ShellToolsMenu } from "@/components/AppBar/ShellToolsMenu";
 import {
@@ -139,6 +154,7 @@ export default function Home() {
     () => (typeof window === "undefined" ? "24h" : viewStateFromUrl(window).window),
   );
   const requestedAxisRef = useRef<{ viewMode: ViewMode; timeAxis: TimeAxis; mediaAxis: MediaAxis; applied: boolean } | null>(null);
+  const [isPublishedMode, setIsPublishedMode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [aspects, setAspects] = useState<string[]>([]);
   const [aspectDefaults, setAspectDefaults] = useState<Record<string, string>>(
@@ -305,6 +321,18 @@ export default function Home() {
   // @implements REQ-193 — the root always opens Inbox. Named views and
   // axis addresses still restore their selected tab on reload.
   useEffect(() => {
+    const isPub =
+      typeof window !== "undefined" &&
+      Boolean(
+        String(
+          (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ ?? "",
+        ).trim(),
+      );
+    if (isPub) {
+      setIsPublishedMode(true);
+      setViewMode("atlas");
+      return;
+    }
     const link = parseDeepLinkParams(window.location.search);
     const axes = viewStateFromUrl(window);
     setViewMode(link.viewMode || link.elementId || axes.timeAxis || axes.mediaAxis ? loadViewMode() : "inbox");
@@ -315,10 +343,14 @@ export default function Home() {
   // once the atlas registers) moves to the view that replaced it instead of falling back elsewhere.
   const registeredSections = useRegisteredSections();
   useEffect(() => {
+    if (isPublishedMode) {
+      if (viewMode !== "atlas") setViewMode("atlas");
+      return;
+    }
     const next = replacementOfView(viewMode);
     if (next !== viewMode) setViewMode(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registeredSections, viewMode]);
+  }, [registeredSections, viewMode, isPublishedMode]);
 
   // @implements COM-510 @implements REQ-178 — Back/Forward restores the view named by `?view=` (Traces ↔ Model).
   useEffect(() => {
@@ -717,16 +749,90 @@ export default function Home() {
   // into `MermaidDiagram` itself (double-click, breadcrumbs, "up") — see
   // the `onDrillDown`/`onDrillUp` TODO below, wired up once that task
   // ships them as props.
+  const [teamSnapshotId, setTeamSnapshotId] = useState<string | null>(() => get_team_host_session().snapshotId);
+  const [teamFollowState, setTeamFollowState] = useState<FollowState>(() => get_team_host_session().followState);
+  const defaultTeamTransport = useMemo<TeamSocketTransport>(
+    () => ({ status: "disconnected", participants: [] }),
+    [],
+  );
+  const [teamTransport, setTeamTransport] = useState<TeamSocketTransport>(
+    () => get_team_host_session().transport ?? defaultTeamTransport,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const rawId = (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__;
+    const publishedId = typeof rawId === "string" ? rawId.trim() : "";
+    if (!publishedId || get_team_host_session().snapshotId) return;
+    const key = `se_publish_session_${publishedId}`;
+    let sid = "";
+    try {
+      sid = window.sessionStorage.getItem(key) || "";
+    } catch {
+      sid = "";
+    }
+    if (!sid) {
+      sid = `v-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+      try {
+        window.sessionStorage.setItem(key, sid);
+      } catch {
+        /* ignore storage restrictions */
+      }
+    }
+    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const transport = create_team_websocket_transport({
+      url: (id) =>
+        `${wsProto}//${window.location.host}/ws/rooms/${encodeURIComponent(id)}?session_id=${encodeURIComponent(sid)}`,
+    });
+    configure_team_host_session({
+      snapshotId: publishedId,
+      transport,
+      localSessionId: sid,
+      shellRendersBar: true,
+    });
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribe_team_host_session(() => {
+      const next = get_team_host_session();
+      setTeamSnapshotId(next.snapshotId);
+      setTeamFollowState(next.followState);
+      setTeamTransport(next.transport);
+    });
+    return () => {
+      unsub();
+      if (get_team_host_session().shellRendersBar) {
+        reset_team_host_session();
+      }
+    };
+  }, []);
+
+  const updateTeamFollowState = useCallback((next: FollowState) => {
+    setTeamFollowState(next);
+    configure_team_host_session({ followState: next });
+  }, []);
+
+  const detachTeamFollow = useCallback((reason: string) => {
+    setTeamFollowState((prev) => {
+      if (!prev.locked) return prev;
+      const detached = toggle_follow_participant(prev, null, reason);
+      configure_team_host_session({ followState: detached });
+      return detached;
+    });
+  }, []);
+
   const handleNodeClick = useCallback(
     (nodeId: string) => {
+      detachTeamFollow("element_select");
       setSelectedElementId(nodeId);
       setShowDetail(true);
     },
-    [setSelectedElementId],
+    [detachTeamFollow, setSelectedElementId],
   );
 
   const handleElementSelect = useCallback(
     (elementId: string) => {
+      detachTeamFollow("element_select");
       setSelectedElementId(elementId);
       setShowDetail(true);
       // Also focus diagram on this element's aspect
@@ -1009,6 +1115,7 @@ export default function Home() {
 
       <main className="app app-layout" data-spec-id="SCR-006">
         <StandBanner />
+        <ArchiveSourcesNotice />
         {/* CON-020: the failed connection is a finite state with a reason
             and a retry that re-runs initialization, not a page reload. */}
         {error && <ErrorBanner message={error} onRetry={retryConnect} />}
@@ -1038,21 +1145,24 @@ export default function Home() {
             <div id="element-navigation" className={`panel-left${sidebarVisible ? " sidebar-visible" : " sidebar-hidden"}`} style={{ width: panelLeft.width }}>
               {drawerOpen && <div className="sidebar-drawer-header">{sidebarToggle}</div>}
               {ticker?.name && <ProjectTicker name={ticker.name} logo={ticker.logo} />}
-              <div className="axis-matrix-corner">
-                <AxisMatrix
-                  value={viewMode}
-                  onChange={(mode) => {
-                    // CON-114: choosing a time/media view leaves the Inbox.
-                    hideTooltip(); // REQ-183: the clicked tile's tooltip closes
-                    setViewMode(mode);
-                  }}
-                  onOpenInbox={() => {
-                    // CON-114: the Inbox replaces the selection; nothing is remembered.
-                    inboxExplicitRef.current = false;
-                    setViewMode(defaultViewForSection("inbox"));
-                  }}
-                />
-              </div>
+              {!isPublishedMode && (
+                <div className="axis-matrix-corner">
+                  <AxisMatrix
+                    value={viewMode}
+                    onChange={(mode) => {
+                      // CON-114: choosing a time/media view leaves the Inbox.
+                      detachTeamFollow("tab_switch");
+                      hideTooltip(); // REQ-183: the clicked tile's tooltip closes
+                      setViewMode(mode);
+                    }}
+                    onOpenInbox={() => {
+                      // CON-114: the Inbox replaces the selection; nothing is remembered.
+                      inboxExplicitRef.current = false;
+                      setViewMode(defaultViewForSection("inbox"));
+                    }}
+                  />
+                </div>
+              )}
               <Sidebar
                 selectedElementId={selectedElementId}
                 onSelectReqsElement={handleTreeSelect}
@@ -1144,6 +1254,40 @@ export default function Home() {
               </div>
             )}
             <HeaderActions actions={headerActions} />
+            {teamSnapshotId && (
+              <TeamPresenceBar
+                snapshotId={teamSnapshotId}
+                transport={teamTransport}
+                followState={teamFollowState}
+                onFollowChange={updateTeamFollowState}
+                onPresenceChange={(nextPresence) => {
+                  configure_team_host_session({ presence: nextPresence });
+                }}
+                onApplyFollowViewport={(target: FollowTargetSnapshot) => {
+                  if (target.camera) {
+                    configure_team_host_session({ camera: { ...target.camera } });
+                  }
+                  if (target.activeTab && findView(target.activeTab)) {
+                    setViewMode(target.activeTab as ViewMode);
+                  }
+                  if (target.selectedElementId) {
+                    setSelectedElementId(target.selectedElementId);
+                    setShowDetail(true);
+                  }
+                }}
+              />
+            )}
+            <PublishAction
+              onPublished={(snapshotId) => {
+                setTeamSnapshotId(snapshotId);
+                configure_team_host_session({
+                  snapshotId,
+                  transport: teamTransport,
+                  followState: create_initial_follow_state(),
+                  shellRendersBar: true,
+                });
+              }}
+            />
             <ThemeSwitch />
             </ShellToolsMenu>
           </div>

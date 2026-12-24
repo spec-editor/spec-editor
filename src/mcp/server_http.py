@@ -126,6 +126,8 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             self._handle_files_stream()
         elif path_only == "/api/model/snapshot":
             self._handle_model_snapshot()
+        elif path_only == "/api/model/archivable-sources":
+            self._handle_model_archivable_sources()
         elif path_only == "/api/atlas/speech/status":
             self._send_json(200, self.server.atlas_speech.status())
         elif path_only.startswith("/api/model/element/"):
@@ -319,6 +321,21 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    @implements("COM-120")
+    def _handle_model_archivable_sources(self):
+        """GET /api/model/archivable-sources — read-only count of archivable sources."""
+        from src.storage.archive import DEFAULT_ARCHIVE_DAYS, count_archivable_sources
+
+        state = self._model_route_state()
+        if state is None:
+            return
+        count = count_archivable_sources(
+            Path(state["project_path"]),
+            DEFAULT_ARCHIVE_DAYS,
+            storage=state.get("storage"),
+        )
+        self._send_json(200, {"count": count, "days": DEFAULT_ARCHIVE_DAYS})
 
     @implements("COM-1523")
     def _handle_model_element(self, element_id: str):
@@ -742,6 +759,172 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             {"ok": True, "view_id": view_id, "recorded": recorded is not None},
         )
 
+    @implements("COM-3230")
+    def _handle_publish_snapshot(self) -> None:
+        from src.export.publish_snapshot import export_publish_snapshot
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        if length <= 0 or length > 65_536:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        try:
+            data = json.loads(self.rfile.read(length))
+        except (ValueError, OSError):
+            self._send_json(400, {"ok": False, "error": "invalid_json"})
+            return
+        if not isinstance(data, dict):
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        repo_url = data.get("repo_url")
+        if not isinstance(repo_url, str) or not repo_url.strip():
+            self._send_json(400, {"ok": False, "error": "invalid_repo_url"})
+            return
+        handler = getattr(self, "mcp_handler", None)
+        project_path = (
+            getattr(handler, "_project_path", None) if handler is not None else None
+        )
+        if project_path is None:
+            self._send_json(400, {"ok": False, "error": "project_unavailable"})
+            return
+        try:
+            snapshot = export_publish_snapshot(Path(project_path), repo_url.strip())
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+        self._send_json(200, {"ok": True, "snapshot": snapshot})
+
+    @implements("COM-3232")
+    def _handle_publish(self) -> None:
+        import subprocess
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        from src.config.layered_settings import load_settings
+        from src.export.publish_snapshot import export_publish_snapshot
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        if length < 0 or length > 65_536:
+            self._send_json(400, {"ok": False, "error": "invalid_payload"})
+            return
+        if length == 0:
+            data: dict = {}
+        else:
+            try:
+                parsed_body = json.loads(self.rfile.read(length))
+            except (ValueError, OSError):
+                self._send_json(400, {"ok": False, "error": "invalid_json"})
+                return
+            if not isinstance(parsed_body, dict):
+                self._send_json(400, {"ok": False, "error": "invalid_payload"})
+                return
+            data = parsed_body
+
+        handler = getattr(self, "mcp_handler", None)
+        project_path = (
+            getattr(handler, "_project_path", None) if handler is not None else None
+        )
+        if project_path is None:
+            self._send_json(400, {"ok": False, "error": "project_unavailable"})
+            return
+        project_dir = Path(project_path)
+
+        raw_endpoint = data.get("endpoint")
+        endpoint = raw_endpoint.strip() if isinstance(raw_endpoint, str) else ""
+        if not endpoint:
+            endpoint = load_settings(project_dir).get_str("publish_endpoint").strip()
+        if not endpoint:
+            self._send_json(400, {"ok": False, "error": "missing_publish_endpoint"})
+            return
+        parsed_url = urllib.parse.urlparse(endpoint)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            self._send_json(400, {"ok": False, "error": "invalid_publish_endpoint"})
+            return
+
+        raw_repo_url = data.get("repo_url")
+        repo_url = raw_repo_url.strip() if isinstance(raw_repo_url, str) else ""
+        if not repo_url:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(project_dir), "remote", "get-url", "origin"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError):
+                proc = None
+            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+                from src.cli.commands_publish import _normalize_git_remote_to_https
+
+                repo_url = _normalize_git_remote_to_https(proc.stdout.strip())
+        if not repo_url:
+            self._send_json(400, {"ok": False, "error": "missing_repo_url"})
+            return
+
+        try:
+            snapshot = export_publish_snapshot(project_dir, repo_url)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
+        from src.export.publish_snapshot import (
+            compress_publish_payload,
+            serialize_publish_snapshot,
+        )
+
+        body = serialize_publish_snapshot(snapshot)
+        body, encoding = compress_publish_payload(body)
+        upload_headers = {
+            "Content-Type": "application/json",
+            "X-Repo-Url": repo_url,
+        }
+        if encoding:
+            upload_headers["Content-Encoding"] = encoding
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers=upload_headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw_resp = resp.read()
+        except urllib.error.HTTPError as exc:
+            err_msg = f"upload_failed_http_{exc.code}"
+            try:
+                raw_err = exc.read()
+                if raw_err:
+                    err_data = json.loads(raw_err.decode("utf-8", errors="replace"))
+                    if isinstance(err_data, dict) and isinstance(err_data.get("error"), str):
+                        err_msg = f"{err_msg}: {err_data['error']}"
+            except (OSError, ValueError, TypeError):
+                pass
+            self._send_json(502, {"ok": False, "error": err_msg})
+            return
+        except urllib.error.URLError as exc:
+            self._send_json(502, {"ok": False, "error": f"upload_failed: {exc.reason}"})
+            return
+
+        try:
+            resp_data = json.loads(raw_resp.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(502, {"ok": False, "error": "invalid_endpoint_response"})
+            return
+        live_url = resp_data.get("url") if isinstance(resp_data, dict) else None
+        if not isinstance(live_url, str) or not live_url.strip():
+            self._send_json(502, {"ok": False, "error": "missing_live_url"})
+            return
+        self._send_json(200, {"ok": True, "url": live_url.strip()})
+
     def _send_json(self, status: int, obj: dict) -> None:
         """Write a small JSON response with the given status code."""
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -1105,6 +1288,14 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
 
         if self.path.split("?", 1)[0] == "/api/funnel/ui-view":
             self._handle_funnel_ui_view()
+            return
+
+        if self.path.split("?", 1)[0] == "/api/publish/snapshot":
+            self._handle_publish_snapshot()
+            return
+
+        if self.path.split("?", 1)[0] == "/api/publish":
+            self._handle_publish()
             return
 
         if self.path != "/mcp":

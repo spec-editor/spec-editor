@@ -5351,3 +5351,141 @@ def test_hundred_shared_storage_calls_in_sweep_no_walk(
     assert store.read_element("MOD-002").title == "Foreign"
     assert len(walk_threads) == 2
     assert all(tid != main_tid for tid, _ in walk_threads)
+
+
+@verifies(
+    "COM-3020",
+    "COM-3020.shared_storage",
+    "COM-3020.refresh_if_changed",
+)
+def test_engine_read_path_1000_reads_concurrent_writes_no_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import threading
+    from typing import Any
+
+    from src.storage import filesystem as fs
+
+    monkeypatch.setenv("SPEC_EDITOR_FINGERPRINT_REUSE_MS", "60000")
+    monkeypatch.setattr(fs, "_STORAGE_OWNER", set())
+    monkeypatch.setattr(fs, "_shared_storage_cache", {})
+
+    # Seed initial elements before opening the server-owned shared storage.
+    seed = FilesystemStorage(tmp_path)
+    base_ids = [f"MOD-{i:03d}" for i in range(1, 11)]
+    for eid in base_ids:
+        seed.write_element(_com519_el(eid, f"Initial {eid}"), intent="create")
+    seed.close_watcher()
+
+    fs._shared_storage_cache.clear()
+    fs.mark_storage_owner(tmp_path)
+    store = fs.shared_storage(tmp_path)
+    assert isinstance(store, FilesystemStorage)
+
+    try:
+        reader_tid = threading.get_ident()
+        reader_fingerprint_calls: list[int] = []
+        fingerprint_scandir_calls: list[str] = []
+        in_fingerprint = threading.local()
+
+        real_fingerprint = store._fingerprint_aspects
+        real_scandir = os.scandir
+
+        def spy_fingerprint(*args, **kwargs):
+            if threading.get_ident() == reader_tid:
+                reader_fingerprint_calls.append(threading.get_ident())
+            in_fingerprint.active = True
+            try:
+                return real_fingerprint(*args, **kwargs)
+            finally:
+                in_fingerprint.active = False
+
+        def spy_scandir(path="."):
+            if getattr(in_fingerprint, "active", False):
+                fingerprint_scandir_calls.append(str(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(store, "_fingerprint_aspects", spy_fingerprint)
+        monkeypatch.setattr(fs.os, "scandir", spy_scandir)
+
+        read_cache: dict[str, tuple[tuple[int, int], Any]] = {}
+
+        def cached_read(storage: FilesystemStorage, element_id: str) -> Any:
+            try:
+                resolved = Path(storage._resolve_path(element_id))
+                st = resolved.stat()
+                path_key, stamp = str(resolved), (st.st_mtime_ns, st.st_size)
+            except Exception:
+                path_key, stamp = "", None
+            hit = read_cache.get(path_key) if stamp is not None else None
+            if hit is not None and hit[0] == stamp:
+                return hit[1].model_copy(deep=True)
+            el = storage.read_element(element_id)
+            if stamp is not None:
+                read_cache[path_key] = (stamp, el.model_copy(deep=True))
+            return el
+
+        writer_started = threading.Event()
+        stop_writer = threading.Event()
+        writer_errors: list[BaseException] = []
+        created_ids: list[str] = []
+        writes_completed = 0
+
+        def writer_loop() -> None:
+            nonlocal writes_completed
+            writer_started.set()
+            try:
+                for step in range(30):
+                    if stop_writer.is_set() and step >= 10:
+                        break
+                    target_id = base_ids[step % len(base_ids)]
+                    store.write_element(
+                        _com519_el(target_id, f"Updated {target_id} v{step}"),
+                        intent="update",
+                    )
+                    writes_completed += 1
+                    if step < 10:
+                        new_id = f"MOD-{101 + step:03d}"
+                        store.write_element(
+                            _com519_el(new_id, f"Created {new_id}"),
+                            intent="create",
+                        )
+                        created_ids.append(new_id)
+                        writes_completed += 1
+            except BaseException as exc:
+                writer_errors.append(exc)
+
+        writer = threading.Thread(target=writer_loop, name="concurrent-writer")
+        writer.start()
+        assert writer_started.wait(5)
+
+        reads_done = 0
+        for i in range(1000):
+            s = fs.shared_storage(tmp_path, refresh=(i % 2 == 0))
+            assert s is store
+            assert store.refresh_if_changed() is False
+            eid = base_ids[i % len(base_ids)]
+            el = cached_read(store, eid)
+            assert el.id == eid
+            reads_done += 1
+            if i % 100 == 0:
+                with pytest.raises(KeyError):
+                    store._resolve_path("MOD-9999")
+
+        stop_writer.set()
+        writer.join(timeout=15)
+        assert not writer.is_alive()
+        assert writer_errors == []
+        assert reads_done == 1000
+        assert writes_completed >= 20
+
+        # The held index learned all in-process writes without any full walk.
+        for new_id in created_ids:
+            assert store.exists(new_id)
+            assert cached_read(store, new_id).title == f"Created {new_id}"
+
+        assert reader_fingerprint_calls == []
+        assert fingerprint_scandir_calls == []
+    finally:
+        store.close_watcher()
