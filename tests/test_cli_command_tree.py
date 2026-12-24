@@ -47,6 +47,7 @@ TOP_LEVEL_COMMANDS = {
     "plugins",
     "profile",
     "propose-starting-kpis",
+    "publish",
     "questions",
     "reengineer",
     "source",

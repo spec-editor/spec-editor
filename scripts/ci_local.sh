@@ -72,8 +72,10 @@ set -euo pipefail
 JOB="$1"
 
 rm -rf /tmp/ci-work
-mkdir -p /tmp/ci-work/runner_temp
+mkdir -p /tmp/ci-work/runner_temp /tmp/ci-work/cargo
 export RUNNER_TEMP=/tmp/ci-work/runner_temp
+export CARGO_HOME=/tmp/ci-work/cargo
+export PATH="/opt/cargo/bin:${PATH}"
 
 echo "=== [${JOB}] Cloning committed HEAD from /repo ==="
 git clone --quiet /repo /tmp/ci-work/repo

@@ -623,7 +623,7 @@ def test_export_publish_snapshot_deterministic_and_scrubs_secrets_pii(tmp_path):
         '{"covered":1,"total":1}\n', encoding="utf-8"
     )
     (project / "artifacts" / "report.md").write_text(
-        f"tok" + f"en = '{sample_value}'\n", encoding="utf-8"
+        "tok" + f"en = '{sample_value}'\n", encoding="utf-8"
     )
 
     repo_url = "https://github.com/example/sample-repo"

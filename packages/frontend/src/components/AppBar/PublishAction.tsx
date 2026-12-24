@@ -137,7 +137,7 @@ export function PublishAction(props: PublishActionProps = {}) {
                       gap: "8px",
                       padding: "8px 10px",
                       borderRadius: "6px",
-                      border: "1px solid var(--border, #cbd5e1)",
+                      border: "1px solid var(--border)",
                       background: "var(--surface-2, rgba(148,163,184,0.12))",
                       marginBottom: "14px",
                       overflow: "hidden",

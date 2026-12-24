@@ -53,9 +53,9 @@ export function ArchiveSourcesNotice(): JSX.Element | null {
         gap: "8px",
         padding: "6px 12px",
         fontSize: "12px",
-        borderBottom: "1px solid var(--border, #e2e8f0)",
-        background: "var(--surface-muted, #f8fafc)",
-        color: "var(--text-muted, #475569)",
+        borderBottom: "1px solid var(--border)",
+        background: "var(--bg-panel)",
+        color: "var(--text-muted)",
       }}
     >
       <span>

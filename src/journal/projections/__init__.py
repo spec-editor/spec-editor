@@ -167,7 +167,7 @@ def unbind_sweep_projection(token: Token[dict[tuple[str, str], dict] | None]) ->
     _SWEEP_PROJECTIONS.reset(token)
 
 
-@implements("COM-3236", "COM-3236.query_remote_projection")
+@implements("COM-3236", "COM-3236.query_remote_projection", silent=True)
 def query_remote_projection(
     project_path: str | Path,
     key: str,

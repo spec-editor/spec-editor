@@ -160,8 +160,20 @@ def publish_snapshot_cli(
     default=None,
     help="Public repository URL for the published snapshot (defaults to git remote origin)",
 )
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Output result as JSON",
+)
 @implements("COM-3231")
-def publish_cmd(path: str, endpoint: str | None, repo_url: str | None) -> None:
+def publish_cmd(
+    path: str, endpoint: str | None, repo_url: str | None, as_json: bool
+) -> None:
     """Build a sanitized snapshot and publish it to the configured endpoint."""
     url = publish_snapshot_cli(path=path, endpoint=endpoint, repo_url=repo_url)
-    click.echo(url)
+    if as_json:
+        click.echo(json.dumps({"ok": True, "url": url}))
+    else:
+        click.echo(url)
