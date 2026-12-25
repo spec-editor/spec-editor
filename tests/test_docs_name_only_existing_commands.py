@@ -243,7 +243,7 @@ def test_public_release_versions():
     changelog = (ROOT / "CHANGELOG.md").read_text()
     assert re.findall(r"^## \[([^]]+)\]", changelog, re.M)[0] == expected
     for doc in [*DOCS, "docs/ARCHITECTURE.md", "docs/FAQ.md"]:
-        assert not re.search(r"(?<![\d.])2\.3(?!\d)", (ROOT / doc).read_text()), doc
+        assert not re.search(r"(?<![\d.])2\.4(?!\d)", (ROOT / doc).read_text()), doc
 
 
 @verifies("COM-2248", note="documented commands run as written on the free path.")
