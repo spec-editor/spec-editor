@@ -1252,6 +1252,8 @@ export default function Home() {
               </div>
             )}
             {!unauthorizedView && <HeaderActions actions={headerActions} />}
+            <ThemeSwitch />
+            </ShellToolsMenu>
             {teamSnapshotId && (
               <TeamPresenceBar
                 snapshotId={teamSnapshotId}
@@ -1292,8 +1294,6 @@ export default function Home() {
                 }}
               />
             )}
-            <ThemeSwitch />
-            </ShellToolsMenu>
           </div>
           <div className="main-body">
           <RightDetailPanelProvider>
