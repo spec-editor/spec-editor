@@ -125,21 +125,32 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                 zstd_pub = await zstd_resp.json()
                 assert zstd_pub["ok"] is True
 
-            # 3. Real Spec Editor frontend shell on /s/{id}
+            # 3. Spec Editor frontend shell (when built) or fallback interactive viewer on /s/{id}
+            from pathlib import Path as _Path
+
+            repo_root = _Path(__file__).resolve().parents[3]
+            has_frontend_out = (
+                repo_root / "packages" / "frontend" / "out" / "index.html"
+            ).is_file()
+            has_atlas_dist = (
+                repo_root / "plugins" / "atlas" / "dist-plugin" / "manifest.json"
+            ).is_file()
+
             view_resp = await client.get(f"/s/{snapshot_id}")
             assert view_resp.status == 200
             csp = view_resp.headers.get("Content-Security-Policy", "")
             assert "script-src 'self'" in csp
-            assert "'wasm-unsafe-eval'" in csp
-            assert "worker-src 'self' blob:" in csp
             assert "connect-src 'self' wss: ws:" in csp
             html_body = await view_resp.text()
-            assert "__NEXT_DATA__" in html_body
-            assert f"/s/{snapshot_id}/bootstrap.js" in html_body
             assert 'rel="icon"' in html_body
             assert 'rel="canonical"' in html_body
             assert 'meta name="description"' in html_body
             assert "noindex, nofollow" in html_body
+            if has_frontend_out:
+                assert "'wasm-unsafe-eval'" in csp
+                assert "worker-src 'self' blob:" in csp
+                assert "__NEXT_DATA__" in html_body
+                assert f"/s/{snapshot_id}/bootstrap.js" in html_body
 
             # 3a. Bootstrap, capabilities, atlas plugin manifest, and read-only host APIs
             bs_resp = await client.get(f"/s/{snapshot_id}/bootstrap.js")
@@ -155,10 +166,11 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             cap_data = await cap_resp.json()
             assert any(p["name"] == "atlas" for p in cap_data["plugins"])
 
-            atlas_resp = await client.get("/api/plugins/atlas/manifest.json")
-            assert atlas_resp.status == 200
-            atlas_manifest = await atlas_resp.json()
-            assert atlas_manifest["name"] == "atlas"
+            if has_atlas_dist:
+                atlas_resp = await client.get("/api/plugins/atlas/manifest.json")
+                assert atlas_resp.status == 200
+                atlas_manifest = await atlas_resp.json()
+                assert atlas_manifest["name"] == "atlas"
 
             host_snap_resp = await client.get(
                 f"/api/v1/snapshots/{snapshot_id}/host/api/model/snapshot"

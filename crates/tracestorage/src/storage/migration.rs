@@ -89,74 +89,6 @@ fn read_input_page(
     Ok(values)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn sparse_input_pages_and_resume_limits_are_exact() {
-        let root = std::env::temp_dir().join(format!(
-            "migration-pages-{}-{}",
-            std::process::id(),
-            crate::next_generation()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("source.sqlite");
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE journal_events(seq INTEGER PRIMARY KEY,data TEXT NOT NULL);CREATE TABLE op_events(seq INTEGER,ts TEXT,payload TEXT)").unwrap();
-        for seq in [2, 7, 100000000000i64, 100000000001] {
-            db.execute(
-                "INSERT INTO journal_events VALUES(?,?)",
-                params![
-                    seq,
-                    json!({"seq":seq,"payload":{"text":"\u{434}\u{430}\u{43d}\u{43d}\u{44b}\u{435}","n":0.12345678901234567}})
-                        .to_string()
-                ],
-            )
-            .unwrap();
-            db.execute(
-                "INSERT INTO op_events VALUES(?,'2026-10-19T00:00:00Z','null')",
-                [seq],
-            )
-            .unwrap();
-        }
-        let ranges = input_ranges(&db, "journal_events", "seq", 2, 2, Some(2)).unwrap();
-        assert_eq!(ranges, vec![(7, 100000000000)]);
-        for count in [1, 2, 4, 8] {
-            let mut actual = Vec::new();
-            crate::parallel::run_pages(
-                input_readers(&path, count).unwrap(),
-                ranges.len(),
-                |db, page| {
-                    read_input_page(db, "journal_events", 0, &[], ranges[page].0, ranges[page].1)
-                },
-                |page| {
-                    actual.extend(page);
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                actual.iter().map(|v| v.0).collect::<Vec<_>>(),
-                vec![7, 100000000000]
-            );
-            assert_eq!(
-                actual[0].1["payload"]["text"],
-                "\u{434}\u{430}\u{43d}\u{43d}\u{44b}\u{435}"
-            );
-        }
-        let columns = vec!["seq".into(), "ts".into(), "payload".into()];
-        let rows = read_input_page(&db, "op_events", 1, &columns, 2, 4).unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].1["payload"], "null");
-        assert_eq!(rows[0].0, 2);
-        assert_eq!(rows[0].1["seq"], 7);
-        db.execute("UPDATE journal_events SET data='broken' WHERE seq=7", [])
-            .unwrap();
-        assert!(read_input_page(&db, "journal_events", 0, &[], 2, 7).is_err());
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
 #[derive(Default, Serialize)]
 pub struct Report {
     pub imported: u64,
@@ -648,5 +580,74 @@ impl Store {
         }
 
         Ok((journal_count, op_count))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sparse_input_pages_and_resume_limits_are_exact() {
+        let root = std::env::temp_dir().join(format!(
+            "migration-pages-{}-{}",
+            std::process::id(),
+            crate::next_generation()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE journal_events(seq INTEGER PRIMARY KEY,data TEXT NOT NULL);CREATE TABLE op_events(seq INTEGER,ts TEXT,payload TEXT)").unwrap();
+        for seq in [2, 7, 100000000000i64, 100000000001] {
+            db.execute(
+                "INSERT INTO journal_events VALUES(?,?)",
+                params![
+                    seq,
+                    json!({"seq":seq,"payload":{"text":"\u{434}\u{430}\u{43d}\u{43d}\u{44b}\u{435}","n":0.12345678901234567}})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO op_events VALUES(?,'2026-10-19T00:00:00Z','null')",
+                [seq],
+            )
+            .unwrap();
+        }
+        let ranges = input_ranges(&db, "journal_events", "seq", 2, 2, Some(2)).unwrap();
+        assert_eq!(ranges, vec![(7, 100000000000)]);
+        for count in [1, 2, 4, 8] {
+            let mut actual = Vec::new();
+            crate::parallel::run_pages(
+                input_readers(&path, count).unwrap(),
+                ranges.len(),
+                |db, page| {
+                    read_input_page(db, "journal_events", 0, &[], ranges[page].0, ranges[page].1)
+                },
+                |page| {
+                    actual.extend(page);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                actual.iter().map(|v| v.0).collect::<Vec<_>>(),
+                vec![7, 100000000000]
+            );
+            assert_eq!(
+                actual[0].1["payload"]["text"],
+                "\u{434}\u{430}\u{43d}\u{43d}\u{44b}\u{435}"
+            );
+        }
+        let columns = vec!["seq".into(), "ts".into(), "payload".into()];
+        let rows = read_input_page(&db, "op_events", 1, &columns, 2, 4).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].1["payload"], "null");
+        assert_eq!(rows[0].0, 2);
+        assert_eq!(rows[0].1["seq"], 7);
+        db.execute("UPDATE journal_events SET data='broken' WHERE seq=7", [])
+            .unwrap();
+        assert!(read_input_page(&db, "journal_events", 0, &[], 2, 7).is_err());
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
