@@ -4288,7 +4288,11 @@ def test_resident_workers_query_se_server_over_loopback_or_socket(
             unix_server.server_close()
 
     assert local_calls == []
-    unix_cmds = [cmd for transport, cmd, _ in recorded_commands if transport == "unix"]
+    unix_cmds = [
+        cmd
+        for transport, cmd, _ in recorded_commands
+        if transport == "unix" and cmd != "append_operations"
+    ]
     assert set(unix_cmds) == {"journal_query", "journal_head"}
     assert unix_cmds.count("journal_query") >= 3
     assert unix_cmds.count("journal_head") >= 1

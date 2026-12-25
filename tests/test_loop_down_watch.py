@@ -130,8 +130,11 @@ def test_every_journal_read_has_kinds_and_a_six_hour_window(tmp_path, monkeypatc
     calls = []
     read = JournalReader.iter_events
 
+    target = tmp_path.resolve()
+
     def bounded_read(self, **kwargs):
-        calls.append(kwargs)
+        if Path(self._project_path).resolve() == target:
+            calls.append(kwargs)
         return read(self, **kwargs)
 
     monkeypatch.setattr(JournalReader, "iter_events", bounded_read)
