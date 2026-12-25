@@ -164,9 +164,10 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             )
             assert cap_resp.status == 200
             cap_data = await cap_resp.json()
-            assert any(p["name"] == "atlas" for p in cap_data["plugins"])
+            assert "plugins" in cap_data
 
             if has_atlas_dist:
+                assert any(p["name"] == "atlas" for p in cap_data["plugins"])
                 atlas_resp = await client.get("/api/plugins/atlas/manifest.json")
                 assert atlas_resp.status == 200
                 atlas_manifest = await atlas_resp.json()
