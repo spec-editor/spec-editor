@@ -754,6 +754,23 @@ export default function Home() {
   );
 
   useEffect(() => {
+    const sync = () => {
+      const next = get_team_host_session();
+      setTeamSnapshotId(next.snapshotId);
+      setTeamFollowState(next.followState);
+      setTeamTransport(next.transport);
+    };
+    const unsub = subscribe_team_host_session(sync);
+    sync();
+    return () => {
+      unsub();
+      if (get_team_host_session().shellRendersBar) {
+        reset_team_host_session();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     const rawId = (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__;
     const publishedId = typeof rawId === "string" ? rawId.trim() : "";
@@ -784,21 +801,6 @@ export default function Home() {
       localSessionId: sid,
       shellRendersBar: true,
     });
-  }, []);
-
-  useEffect(() => {
-    const unsub = subscribe_team_host_session(() => {
-      const next = get_team_host_session();
-      setTeamSnapshotId(next.snapshotId);
-      setTeamFollowState(next.followState);
-      setTeamTransport(next.transport);
-    });
-    return () => {
-      unsub();
-      if (get_team_host_session().shellRendersBar) {
-        reset_team_host_session();
-      }
-    };
   }, []);
 
   const updateTeamFollowState = useCallback((next: FollowState) => {
