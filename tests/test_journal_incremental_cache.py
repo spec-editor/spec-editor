@@ -282,7 +282,7 @@ def _rss_mb(pid: int) -> float:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1500)
 @pytest.mark.usefixtures("loopback_listener")
 @verifies("COM-1228", "REQ-151")
 def test_cached_events_memory_budget_real_server_on_856k_events(

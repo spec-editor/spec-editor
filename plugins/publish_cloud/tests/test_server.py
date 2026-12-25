@@ -97,28 +97,33 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             gz_pub = await gz_resp.json()
             assert gz_pub["ok"] is True
 
-            # 2c. Publish with Content-Encoding: zstd succeeds
+            # 2c. Publish with Content-Encoding: zstd succeeds (when zstd lib is installed)
             raw_json = json.dumps(snapshot).encode("utf-8")
+            zstd_bytes: bytes | None = None
             try:
                 from compression import zstd as _zstd  # type: ignore[import-not-found]
 
                 zstd_bytes = _zstd.compress(raw_json, level=3)
             except ImportError:
-                import zstandard as _zstandard  # type: ignore[import-not-found]
+                try:
+                    import zstandard as _zstandard  # type: ignore[import-not-found]
 
-                zstd_bytes = _zstandard.ZstdCompressor(level=3).compress(raw_json)
-            zstd_resp = await client.post(
-                "/api/v1/publish",
-                data=zstd_bytes,
-                headers={
-                    "Content-Type": "application/json",
-                    "Content-Encoding": "zstd",
-                    "X-Repo-Url": snapshot["repo_url"],
-                },
-            )
-            assert zstd_resp.status == 201
-            zstd_pub = await zstd_resp.json()
-            assert zstd_pub["ok"] is True
+                    zstd_bytes = _zstandard.ZstdCompressor(level=3).compress(raw_json)
+                except ImportError:
+                    zstd_bytes = None
+            if zstd_bytes is not None:
+                zstd_resp = await client.post(
+                    "/api/v1/publish",
+                    data=zstd_bytes,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Content-Encoding": "zstd",
+                        "X-Repo-Url": snapshot["repo_url"],
+                    },
+                )
+                assert zstd_resp.status == 201
+                zstd_pub = await zstd_resp.json()
+                assert zstd_pub["ok"] is True
 
             # 3. Real Spec Editor frontend shell on /s/{id}
             view_resp = await client.get(f"/s/{snapshot_id}")

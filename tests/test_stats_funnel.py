@@ -709,7 +709,9 @@ def test_first_run_step_journal_events(
     has_engine_plugin_dir = (
         plugins_root.is_dir()
         and any(
-            d.is_dir() and d.name not in {"atlas", "bonus"}
+            d.is_dir()
+            and not d.name.startswith(".")
+            and d.name not in {"atlas", "bonus", "publish_cloud"}
             for d in plugins_root.iterdir()
         )
         and bool(get_plugins())

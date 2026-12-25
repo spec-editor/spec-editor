@@ -465,10 +465,8 @@ impl ProjectState {
             .get("section")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let row_keys: Option<Vec<String>> = args
-            .get("row_keys")
-            .and_then(Value::as_array)
-            .map(|arr| {
+        let row_keys: Option<Vec<String>> =
+            args.get("row_keys").and_then(Value::as_array).map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
@@ -5866,8 +5864,8 @@ mod tests {
         assert!(project.projection_query(&json!({})).is_err());
 
         // Populate projections_cache.db with both a slot projection and a row-indexed large projection.
-        let cache_db = tracestorage::storage::resolve_native_runtime_dir(&root)
-            .join("projections_cache.db");
+        let cache_db =
+            tracestorage::storage::resolve_native_runtime_dir(&root).join("projections_cache.db");
         fs::create_dir_all(cache_db.parent().unwrap()).unwrap();
         let conn = rusqlite::Connection::open(&cache_db).unwrap();
         conn.execute_batch(
@@ -5981,10 +5979,7 @@ mod tests {
         assert_eq!(full["last_seq"], 12);
         assert_eq!(full["state"]["task_records"]["T-1"]["status"], "done");
         assert_eq!(full["state"]["task_records"]["T-2"]["status"], "open");
-        assert_eq!(
-            full["state"]["task_last_ts"]["T-1"],
-            "2026-12-23T00:00:00Z"
-        );
+        assert_eq!(full["state"]["task_last_ts"]["T-1"], "2026-12-23T00:00:00Z");
 
         // 4. Updating meta row invalidates in-memory cache and returns updated state.
         let conn = rusqlite::Connection::open(&cache_db).unwrap();
@@ -6011,7 +6006,10 @@ mod tests {
             .projection_query(&json!({"key": "task_records"}))
             .unwrap();
         assert_eq!(refreshed["last_seq"], 15);
-        assert_eq!(refreshed["state"]["task_records"]["T-3"]["status"], "running");
+        assert_eq!(
+            refreshed["state"]["task_records"]["T-3"]["status"],
+            "running"
+        );
 
         handle.abort();
         let _ = fs::remove_dir_all(&root);
