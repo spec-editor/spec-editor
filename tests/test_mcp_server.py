@@ -4816,7 +4816,13 @@ def test_http_post_api_publish_exports_uploads_and_returns_url(monkeypatch, tmp_
         json.dumps({"repo_url": "https://github.com/org/repo"}).encode("utf-8")
     )
     assert status == 200
-    assert body == {"ok": True, "url": "https://live.example/snap/abc123"}
+    assert body == {
+        "ok": True,
+        "url": "https://live.example/snap/abc123",
+        "snapshot_id": None,
+        "expires_at": None,
+        "can_unpublish": False,
+    }
     assert len(uploaded) == 1
     assert uploaded[0][0] == "https://yaml.example/upload"
     raw_uploaded = json.dumps(uploaded[0][1])
@@ -4835,7 +4841,13 @@ def test_http_post_api_publish_exports_uploads_and_returns_url(monkeypatch, tmp_
         ).encode("utf-8")
     )
     assert status == 200
-    assert body == {"ok": True, "url": "https://live.example/snap/abc123"}
+    assert body == {
+        "ok": True,
+        "url": "https://live.example/snap/abc123",
+        "snapshot_id": None,
+        "expires_at": None,
+        "can_unpublish": False,
+    }
     assert uploaded[-1][0] == "https://override.example/upload"
 
     # 5. Endpoint returning HTTP error yields 502.
