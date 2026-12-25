@@ -133,15 +133,13 @@ def _upload_snapshot(
             "Publish endpoint response did not include a live 'url'."
         )
     if project_path is not None and isinstance(data, dict):
+        raw_snapshot_id = data.get("snapshot_id")
         snapshot_id = (
-            data.get("snapshot_id").strip()
-            if isinstance(data.get("snapshot_id"), str)
-            else ""
+            raw_snapshot_id.strip() if isinstance(raw_snapshot_id, str) else ""
         )
+        raw_delete_token = data.get("delete_token")
         delete_token = (
-            data.get("delete_token").strip()
-            if isinstance(data.get("delete_token"), str)
-            else ""
+            raw_delete_token.strip() if isinstance(raw_delete_token, str) else ""
         )
         if snapshot_id and delete_token:
             try:

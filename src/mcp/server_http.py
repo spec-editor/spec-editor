@@ -971,17 +971,17 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             if not isinstance(live_url, str) or not live_url.strip():
                 self._send_json(502, {"ok": False, "error": "missing_live_url"})
                 return
+            raw_snapshot_id = (
+                resp_data.get("snapshot_id") if isinstance(resp_data, dict) else None
+            )
             snapshot_id = (
-                resp_data.get("snapshot_id").strip()
-                if isinstance(resp_data, dict)
-                and isinstance(resp_data.get("snapshot_id"), str)
-                else ""
+                raw_snapshot_id.strip() if isinstance(raw_snapshot_id, str) else ""
+            )
+            raw_delete_token = (
+                resp_data.get("delete_token") if isinstance(resp_data, dict) else None
             )
             delete_token = (
-                resp_data.get("delete_token").strip()
-                if isinstance(resp_data, dict)
-                and isinstance(resp_data.get("delete_token"), str)
-                else ""
+                raw_delete_token.strip() if isinstance(raw_delete_token, str) else ""
             )
             expires_at = (
                 str(resp_data.get("expires_at") or "")
