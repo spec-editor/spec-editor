@@ -730,13 +730,13 @@ async def _handle_host_capabilities(_request: web.Request) -> web.Response:
                 "ui": {"manifest_url": "/api/plugins/atlas/manifest.json"},
             }
         )
-    return web.json_response({"core": {"version": "2.2.0"}, "plugins": plugins})
+    return web.json_response({"core": {"version": "2.3.0"}, "plugins": plugins})
 
 
 async def _handle_host_update(_request: web.Request) -> web.Response:
     return web.json_response(
         {
-            "installed": "2.2.0",
+            "installed": "2.3.0",
             "newer": None,
             "notes_url": None,
             "running_work": [],

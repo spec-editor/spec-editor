@@ -2,6 +2,22 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.3.0] — 2026-12-25
+
+Release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), introducing Hosted Publish Cloud (`publish.spec-editor.com`) powered by the shared Spec Editor frontend and Atlas WASM plugin, host-only Unpublish, live Figma-style team presence and unauthorized view cleanup, real-time Share progress reporting, publish latency optimizations, and conveyor/CI reliability hardening.
+
+### Added
+- **Hosted Publish Cloud (`publish.spec-editor.com`)**: One-click **Share** (`Share` → `Sharing <N>%` → `● Sharing`) in the web interface and `spec-editor publish` upload a secret- and PII-scrubbed snapshot (`zstd` compressed) to receive a free 7-day read-only link served via the real Spec Editor frontend and Atlas WASM plugin (zero UI duplication), with `spec-editor.com` favicon and SEO endpoints (`/robots.txt`, `/sitemap.xml`, OG/Twitter/canonical).
+- **Host-only Unpublish**: `DELETE /api/v1/snapshots/{id}` (verified via SHA-256 hashed delete token and `hmac.compare_digest`), host-only local record storage in `.spec-editor/published.json` (mode `0600`), `GET /api/publish/status`, `POST /api/unpublish`, `spec-editor publish --unpublish [--snapshot-id]`, and an **Unpublish** button inside the Share modal that recalls active links without creating duplicate snapshots.
+- **Live Figma-style team presence & unauthorized view**: Ephemeral WebSocket team rooms with live cursors and follow mode; shared `isUnauthorizedView()` helper hides authoring, publishing, voice, and operator controls (`Share`, `Edit`, `Methodology wizard`, `AxisMatrix`, `PipelineIndicator`, `ArchiveSourcesNotice`, `StandBanner`, `OssFeedbackWidget`) for anonymous viewers while preserving search, tree navigation, and read-only inspection.
+- **Publish progress indicator**: Added `on_progress` callback in `export_publish_snapshot_bytes()`, thread-safe `GET /api/publish/progress`, and live percentage display with bottom progress bar on the AppBar **Share** button.
+- **Modular capability boundaries & on-premise readiness**: Completed broader v2.3.0 architectural and Team/Enterprise on-premise scope items alongside archive directory cleanup.
+
+### Fixed & Changed
+- **Publish latency (`33.0s` → `~10.3s` warm)**: Added lowercase literal pre-checks and per-line scanning in `scrub_text`, single-pass canonical JSON assembly (`export_publish_snapshot_bytes`), 5-minute public-repo `HEAD` probe TTL caching, and `zstd` disk storage (`.json.zst`).
+- **Inactive template agents in `pipeline_status`**: `roles_without_account` now skips inactive built-in default template agents (`analytic-1`, `analytic-2`, `vscode-copilot`) that are neither running nor configured in `local.yaml`/`agents.yaml`.
+- **CI & pure-Python hardening**: Fixed `ruff` lint/format issues, `mypy` optional path narrowing, `noHexColours` CSS token usage, `publish --json` CLI tree parity, silent read-only projection folds, container `CARGO_HOME`, and pure-Python `test_journal` / `filesystem` storage guards.
+
 ## [2.2.0] — 2026-12-23
 
 Release on the 2.2 line (where `spec-editor reengineer` remains part of the free version), consolidating the OSS feedback widget (`@spec-editor/sdk-web`), moving the solo execution loop and lean methodology cleanly into OSS core, adding board/features card freshness and Atlas loading/layout optimizations, and tightening vertical-split boundaries.
