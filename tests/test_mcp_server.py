@@ -1242,6 +1242,100 @@ def test_pipeline_status_pool_parked_lists_every_role(tmp_path, monkeypatch):
         assert "a1: parked until" in reason
 
 
+def test_pipeline_status_skips_inactive_default_template_agents(tmp_path, monkeypatch):
+    class _SourcedSpec:
+        def __init__(self, role: str, source: str) -> None:
+            self.role = role
+            self.source = source
+
+    class _SourcedRegistry:
+        def __init__(self) -> None:
+            self.config = type(
+                "Cfg",
+                (),
+                {
+                    "agents": {
+                        "coder": _SourcedSpec("coding", "v2"),
+                        "analytic-1": _SourcedSpec("agent-1", "default"),
+                        "vscode-copilot": _SourcedSpec("vscode-copilot", "default"),
+                    },
+                    "role_llm": type("RL", (), {"profiles": {"coding": object()}})(),
+                },
+            )()
+
+        def resolve_role_llm(self, role: str):
+            if role in {"agent-1", "vscode-copilot"}:
+                raise ValueError(f"role {role!r} has no llm profile")
+            return type("R", (), {"provider": "anthropic"})()
+
+    out = _pipeline_status(
+        monkeypatch,
+        tmp_path,
+        _SourcedRegistry(),
+        [{"provider": "anthropic", "account_id": "a1"}],
+    )
+    assert out["roles_without_account"] == []
+    assert out["roles_without_account_reasons"] == {}
+
+
+def test_pipeline_status_checks_configured_or_working_default_agent(
+    tmp_path, monkeypatch
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from src.mcp import registry_tools
+
+    class _SourcedSpec:
+        def __init__(self, role: str, source: str) -> None:
+            self.role = role
+            self.source = source
+
+    class _SourcedRegistry:
+        def __init__(self) -> None:
+            self.config = type(
+                "Cfg",
+                (),
+                {
+                    "agents": {
+                        "analytic-1": _SourcedSpec("agent-1", "default"),
+                        "vscode-copilot": _SourcedSpec("vscode-copilot", "default"),
+                        "analytic-2": _SourcedSpec("agent-2", "default"),
+                    },
+                    "role_llm": type("RL", (), {"profiles": {"agent-1": object()}})(),
+                },
+            )()
+
+        def resolve_role_llm(self, role: str):
+            raise ValueError(f"role {role!r} has no llm profile")
+
+    fresh_beat = SimpleNamespace(
+        ts=datetime.now(UTC).isoformat(),
+        payload={"role": "vscode-copilot"},
+    )
+    monkeypatch.setattr(
+        registry_tools.AgentRegistry, "load", lambda _p: _SourcedRegistry()
+    )
+    monkeypatch.setattr(
+        registry_tools,
+        "load_projection",
+        lambda _p, key: (
+            {"records": [{"provider": "anthropic", "account_id": "a1"}]}
+            if key == "pool_records"
+            else {}
+        ),
+    )
+    monkeypatch.setattr(
+        registry_tools,
+        "_native_policy_read",
+        lambda *_a, **_kw: [fresh_beat],
+    )
+    out = registry_tools.pipeline_status(tmp_path)
+    assert out["roles"]["vscode-copilot"] == "working"
+    assert out["roles_without_account"] == ["analytic-1", "vscode-copilot"]
+    assert "analytic-2" not in out["roles_without_account"]
+
+
 # ======================================================================
 # pipeline_status.roles_without_heartbeat (COM-1383)
 # ======================================================================

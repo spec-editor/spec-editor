@@ -54,7 +54,7 @@ from plugins.publish_cloud.team_rooms import (
     publish_room_event,
     room_channel,
 )
-from plugins.publish_cloud.upload_api import handle_publish_upload
+from plugins.publish_cloud.upload_api import handle_publish_upload, handle_unpublish
 from src.events import RedisEventBus
 from src.tracing import implements, implements_module
 
@@ -313,6 +313,35 @@ async def _handle_publish(request: web.Request) -> web.Response:
     if status in (200, 201) and isinstance(result.get("snapshot_id"), str):
         snap_id = result["snapshot_id"]
         asyncio.create_task(asyncio.to_thread(_get_cached_host_data, snap_id))
+    return web.json_response(result, status=status)
+
+
+@implements("COM-3233")
+async def _handle_unpublish(request: web.Request) -> web.Response:
+    snapshot_id = request.match_info.get("snapshot_id", "")
+    token = (request.headers.get("X-Delete-Token") or "").strip()
+    if not token:
+        auth = (request.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    if not token:
+        try:
+            body = await request.read()
+            if body:
+                parsed = json.loads(body.decode("utf-8"))
+                if isinstance(parsed, dict) and isinstance(
+                    parsed.get("delete_token"), str
+                ):
+                    token = parsed["delete_token"].strip()
+        except (UnicodeDecodeError, ValueError, OSError):
+            token = ""
+    result = await asyncio.to_thread(handle_unpublish, snapshot_id, token)
+    if result.get("ok"):
+        with _HOST_CACHE_LOCK:
+            _HOST_CACHE.pop(snapshot_id, None)
+        with _HOST_BUILD_LOCKS_GUARD:
+            _HOST_BUILD_LOCKS.pop(snapshot_id, None)
+    status = int(result.get("status", 200 if result.get("ok") else 400))
     return web.json_response(result, status=status)
 
 
@@ -667,6 +696,7 @@ async def _handle_snapshot_bootstrap_js(request: web.Request) -> web.Response:
     script = (
         f"window.__SPEC_EDITOR_MCP_BASE__={base_js};\n"
         f"window.__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__={js_id};\n"
+        "window.__SPEC_EDITOR_UNAUTHORIZED_VIEW__=true;\n"
         "(function(){"
         "var p=new URLSearchParams(window.location.search);"
         'p.set("time","design");'
@@ -1244,6 +1274,8 @@ def create_app(*, redis_url: str = "") -> web.Application:
     app.router.add_post("/api/v1/snapshots/{snapshot_id}/host/mcp", _handle_host_mcp)
     app.router.add_get("/static/{name}", _handle_static_asset)
     app.router.add_get("/api/v1/snapshots/{snapshot_id}", _handle_snapshot_json)
+    app.router.add_delete("/api/v1/snapshots/{snapshot_id}", _handle_unpublish)
+    app.router.add_post("/api/v1/snapshots/{snapshot_id}/unpublish", _handle_unpublish)
     app.router.add_get("/api/v1/snapshots/{snapshot_id}/graph", _handle_snapshot_graph)
     app.router.add_get(
         "/api/v1/snapshots/{snapshot_id}/element/{element_id}", _handle_snapshot_element

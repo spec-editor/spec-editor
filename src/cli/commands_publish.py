@@ -74,19 +74,29 @@ def _resolve_repo_url(project_path: Path, repo_url: str | None) -> str:
     )
 
 
-def _upload_snapshot(endpoint: str, payload: dict[str, Any]) -> str:
+def _upload_snapshot(
+    endpoint: str,
+    payload: dict[str, Any],
+    project_path: Path | None = None,
+    *,
+    raw_body: bytes | None = None,
+) -> str:
     try:
         from src.export.publish_snapshot import (
             compress_publish_payload,
             serialize_publish_snapshot,
         )
 
-        body = serialize_publish_snapshot(payload)
+        body = raw_body if raw_body is not None else serialize_publish_snapshot(payload)
         body, encoding = compress_publish_payload(body)
     except ImportError:
-        body = json.dumps(
-            payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
+        body = (
+            raw_body
+            if raw_body is not None
+            else json.dumps(
+                payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+        )
         encoding = None
     headers = {"Content-Type": "application/json"}
     repo_url = payload.get("repo_url")
@@ -122,7 +132,70 @@ def _upload_snapshot(endpoint: str, payload: dict[str, Any]) -> str:
         raise click.ClickException(
             "Publish endpoint response did not include a live 'url'."
         )
+    if project_path is not None and isinstance(data, dict):
+        snapshot_id = (
+            data.get("snapshot_id").strip()
+            if isinstance(data.get("snapshot_id"), str)
+            else ""
+        )
+        delete_token = (
+            data.get("delete_token").strip()
+            if isinstance(data.get("delete_token"), str)
+            else ""
+        )
+        if snapshot_id and delete_token:
+            try:
+                from src.export.publish_snapshot import save_published_record
+
+                save_published_record(
+                    project_path,
+                    snapshot_id=snapshot_id,
+                    url=url.strip(),
+                    endpoint=endpoint,
+                    delete_token=delete_token,
+                    expires_at=str(data.get("expires_at") or ""),
+                )
+            except ImportError:
+                pass
     return url.strip()
+
+
+@implements("COM-3231")
+def unpublish_snapshot_cli(path: str, snapshot_id: str | None = None) -> str:
+    """Unpublish the latest (or specified) published snapshot using the stored host delete token."""
+    from src.export.publish_snapshot import (
+        derive_unpublish_url,
+        load_published_record,
+        remove_published_record,
+    )
+
+    project_path = Path(path).resolve()
+    rec = load_published_record(project_path, snapshot_id)
+    if rec is None:
+        raise click.ClickException("No local published snapshot record found.")
+    sid = str(rec.get("snapshot_id") or "")
+    endpoint = str(rec.get("endpoint") or "")
+    delete_token = str(rec.get("delete_token") or "")
+    if not sid or not endpoint or not delete_token:
+        raise click.ClickException("Published snapshot record is missing delete token.")
+    req = urllib.request.Request(
+        derive_unpublish_url(endpoint, sid),
+        headers={"X-Delete-Token": delete_token},
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_UPLOAD_TIMEOUT_S) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise click.ClickException(
+                f"Unpublish failed (HTTP {exc.code}): {detail or exc.reason}"
+            ) from exc
+    except urllib.error.URLError as exc:
+        raise click.ClickException(f"Unpublish failed: {exc.reason}") from exc
+    remove_published_record(project_path, sid)
+    return sid
 
 
 @implements("COM-3231")
@@ -132,10 +205,20 @@ def publish_snapshot_cli(path: str, endpoint: str | None, repo_url: str | None) 
     resolved_endpoint = _resolve_endpoint(project_path, endpoint)
     resolved_repo_url = _resolve_repo_url(project_path, repo_url)
 
-    from src.export.publish_snapshot import export_publish_snapshot
+    try:
+        from src.export.publish_snapshot import export_publish_snapshot_bytes
 
-    snapshot = export_publish_snapshot(project_path, resolved_repo_url)
-    return _upload_snapshot(resolved_endpoint, snapshot)
+        snapshot, raw_body = export_publish_snapshot_bytes(
+            project_path, resolved_repo_url
+        )
+        return _upload_snapshot(
+            resolved_endpoint, snapshot, project_path=project_path, raw_body=raw_body
+        )
+    except ImportError:
+        from src.export.publish_snapshot import export_publish_snapshot
+
+        snapshot = export_publish_snapshot(project_path, resolved_repo_url)
+        return _upload_snapshot(resolved_endpoint, snapshot, project_path=project_path)
 
 
 @cli.command(name="publish")
@@ -159,6 +242,17 @@ def publish_snapshot_cli(path: str, endpoint: str | None, repo_url: str | None) 
     help="Public repository URL for the published snapshot (defaults to git remote origin)",
 )
 @click.option(
+    "--unpublish",
+    is_flag=True,
+    default=False,
+    help="Unpublish the latest (or --snapshot-id) published snapshot",
+)
+@click.option(
+    "--snapshot-id",
+    default=None,
+    help="Snapshot ID to unpublish (used with --unpublish)",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -167,9 +261,23 @@ def publish_snapshot_cli(path: str, endpoint: str | None, repo_url: str | None) 
 )
 @implements("COM-3231")
 def publish_cmd(
-    path: str, endpoint: str | None, repo_url: str | None, as_json: bool
+    path: str,
+    endpoint: str | None,
+    repo_url: str | None,
+    unpublish: bool,
+    snapshot_id: str | None,
+    as_json: bool,
 ) -> None:
     """Build a sanitized snapshot and publish it to the configured endpoint."""
+    if unpublish:
+        removed_id = unpublish_snapshot_cli(path=path, snapshot_id=snapshot_id)
+        if as_json:
+            click.echo(
+                json.dumps({"ok": True, "snapshot_id": removed_id, "unpublished": True})
+            )
+        else:
+            click.echo(f"Unpublished {removed_id}")
+        return
     url = publish_snapshot_cli(path=path, endpoint=endpoint, repo_url=repo_url)
     if as_json:
         click.echo(json.dumps({"ok": True, "url": url}))

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
 import secrets
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +47,16 @@ _SERVER_EXTRA_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 _REPO_PROBE_TIMEOUT_S = 5
+_REPO_CACHE_TTL_S = 300.0
+_PUBLIC_REPO_CACHE: dict[str, float] = {}
+_PUBLIC_REPO_CACHE_LOCK = threading.Lock()
+_EXTRA_SECRET_CRED_URL_RE = re.compile(
+    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@", re.IGNORECASE
+)
+_EXTRA_SECRET_TOKEN_RE = re.compile(
+    r"glpat-[A-Za-z0-9_\-]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AIza[0-9A-Za-z\-_]{35}",
+    re.IGNORECASE,
+)
 
 
 def _error(status: int, code: str, detail: str) -> dict[str, Any]:
@@ -107,6 +121,13 @@ def verify_public_repo(
     if verifier is not None:
         return bool(verifier(canonical_repo_url))
 
+    cache_key = canonical_repo_url.lower()
+    now_mono = time.monotonic()
+    with _PUBLIC_REPO_CACHE_LOCK:
+        cached_until = _PUBLIC_REPO_CACHE.get(cache_key)
+        if cached_until is not None and cached_until > now_mono:
+            return True
+
     req = urllib.request.Request(
         canonical_repo_url,
         headers={"User-Agent": "spec-editor-publish-verifier/1.0"},
@@ -127,9 +148,26 @@ def verify_public_repo(
                     for marker in ("/login", "/users/sign_in", "/account/signin")
                 ):
                     return False
+            with _PUBLIC_REPO_CACHE_LOCK:
+                _PUBLIC_REPO_CACHE[cache_key] = now_mono + _REPO_CACHE_TTL_S
             return True
     except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError):
         return False
+
+
+def _has_server_extra_secret(raw_text: str) -> bool:
+    if not raw_text:
+        return False
+    lower = raw_text.lower()
+    if (
+        "glpat-" in lower or "xox" in lower or "aiza" in lower
+    ) and _EXTRA_SECRET_TOKEN_RE.search(raw_text):
+        return True
+    if "@" in raw_text and "://" in raw_text:
+        for line in raw_text.splitlines():
+            if "@" in line and "://" in line and _EXTRA_SECRET_CRED_URL_RE.search(line):
+                return True
+    return False
 
 
 @implements("COM-3233")
@@ -141,7 +179,7 @@ def verify_bundle_no_secrets_or_pii(
         _, counts = scrub_text(raw_text)
     else:
         _, counts = scrub_value(bundle)
-    if counts["secrets"] > 0 or _SERVER_EXTRA_SECRET_RE.search(raw_text):
+    if counts["secrets"] > 0 or _has_server_extra_secret(raw_text):
         return "secret_detected"
     if counts["pii"] > 0:
         return "pii_detected"
@@ -235,6 +273,8 @@ def handle_publish_upload(
         )
 
     snapshot_id = secrets.token_urlsafe(12)
+    delete_token = secrets.token_urlsafe(24)
+    delete_token_sha256 = hashlib.sha256(delete_token.encode("utf-8")).hexdigest()
     expires_at = now_utc + FREE_TIER_TTL
     live_url = f"{config.base_url}/s/{snapshot_id}"
     stored = config.store.put_snapshot(
@@ -247,6 +287,7 @@ def handle_publish_upload(
             "expires_at": expires_at.isoformat(),
             "ttl_days": FREE_TIER_TTL_DAYS,
             "ttl_seconds": FREE_TIER_TTL_SECONDS,
+            "delete_token_sha256": delete_token_sha256,
         },
     )
     config.quota_tracker.record_upload(ip, repo_quota_key, len(raw_bytes), now_utc)
@@ -262,4 +303,28 @@ def handle_publish_upload(
         "ttl_days": FREE_TIER_TTL_DAYS,
         "ttl_seconds": FREE_TIER_TTL_SECONDS,
         "size_bytes": stored["size_bytes"],
+        "delete_token": delete_token,
+    }
+
+
+@implements("COM-3233")
+def handle_unpublish(snapshot_id: str, delete_token: str) -> dict[str, Any]:
+    """Delete an active snapshot when presented with the matching host delete token."""
+    config = get_publish_cloud_config()
+    meta = config.store.get_metadata(snapshot_id)
+    if meta is None:
+        return _error(404, "not_found", "Snapshot not found.")
+    expected = meta.get("delete_token_sha256")
+    token = (delete_token or "").strip() if isinstance(delete_token, str) else ""
+    if not expected or not token:
+        return _error(403, "invalid_delete_token", "Invalid or missing delete token.")
+    provided = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(provided, str(expected)):
+        return _error(403, "invalid_delete_token", "Invalid or missing delete token.")
+    config.store.delete_snapshot(snapshot_id)
+    return {
+        "ok": True,
+        "status": 200,
+        "snapshot_id": snapshot_id,
+        "unpublished": True,
     }

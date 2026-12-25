@@ -2620,8 +2620,19 @@ def pipeline_status(project_path: str | Path) -> dict[str, Any]:
 
     # COM-1113: a role is listed only when its model cannot be resolved or
     # every pool account of its provider is parked/disabled.
+    role_llm = getattr(registry.config, "role_llm", None)
+    configured_roles = set(getattr(role_llm, "profiles", None) or ())
     for key, spec in registry.config.agents.items():
         role = getattr(spec, "role", None) or key
+        # Skip inactive built-in default template agents (e.g. analytic-1,
+        # analytic-2, vscode-copilot) that are neither running nor configured
+        # in local.yaml/agents.yaml.
+        if (
+            getattr(spec, "source", None) == "default"
+            and roles.get(key) != "working"
+            and role not in configured_roles
+        ):
+            continue
         try:
             provider = registry.resolve_role_llm(role).provider
         except Exception as exc:  # resolve fails / allowed_roles excludes the role

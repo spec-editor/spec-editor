@@ -39,6 +39,7 @@ import { SidebarDrawerToggle } from "@/components/AppBar/SidebarDrawerToggle";
 import { PageContent } from "@/components/PageContent";
 import { ThemeSwitch } from "@/components/AppBar/ThemeSwitch";
 import { PublishAction } from "@/components/AppBar/PublishAction";
+import { isUnauthorizedView } from "@/shell/unauthorizedView";
 import {
   TeamPresenceBar,
   configure_team_host_session,
@@ -154,7 +155,7 @@ export default function Home() {
     () => (typeof window === "undefined" ? "24h" : viewStateFromUrl(window).window),
   );
   const requestedAxisRef = useRef<{ viewMode: ViewMode; timeAxis: TimeAxis; mediaAxis: MediaAxis; applied: boolean } | null>(null);
-  const [isPublishedMode, setIsPublishedMode] = useState(false);
+  const [unauthorizedView, setUnauthorizedView] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [aspects, setAspects] = useState<string[]>([]);
   const [aspectDefaults, setAspectDefaults] = useState<Record<string, string>>(
@@ -321,15 +322,8 @@ export default function Home() {
   // @implements REQ-193 — the root always opens Inbox. Named views and
   // axis addresses still restore their selected tab on reload.
   useEffect(() => {
-    const isPub =
-      typeof window !== "undefined" &&
-      Boolean(
-        String(
-          (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ ?? "",
-        ).trim(),
-      );
-    if (isPub) {
-      setIsPublishedMode(true);
+    if (isUnauthorizedView()) {
+      setUnauthorizedView(true);
       setViewMode("atlas");
       return;
     }
@@ -343,14 +337,14 @@ export default function Home() {
   // once the atlas registers) moves to the view that replaced it instead of falling back elsewhere.
   const registeredSections = useRegisteredSections();
   useEffect(() => {
-    if (isPublishedMode) {
+    if (unauthorizedView) {
       if (viewMode !== "atlas") setViewMode("atlas");
       return;
     }
     const next = replacementOfView(viewMode);
     if (next !== viewMode) setViewMode(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registeredSections, viewMode, isPublishedMode]);
+  }, [registeredSections, viewMode, unauthorizedView]);
 
   // @implements COM-510 @implements REQ-178 — Back/Forward restores the view named by `?view=` (Traces ↔ Model).
   useEffect(() => {
@@ -1113,9 +1107,13 @@ export default function Home() {
         <style>{`@keyframes spin{to{transform:rotate(360deg)}}*,:before,:after{box-sizing:border-box;margin:0;padding:0}body{background:var(--bg);color:var(--text);font-family:var(--font)}`}</style>
       </Head>
 
-      <main className="app app-layout" data-spec-id="SCR-006">
-        <StandBanner />
-        <ArchiveSourcesNotice />
+      <main
+        className="app app-layout"
+        data-spec-id="SCR-006"
+        data-unauthorized-view={unauthorizedView ? "true" : undefined}
+      >
+        {!unauthorizedView && <StandBanner />}
+        {!unauthorizedView && <ArchiveSourcesNotice />}
         {/* CON-020: the failed connection is a finite state with a reason
             and a retry that re-runs initialization, not a page reload. */}
         {error && <ErrorBanner message={error} onRetry={retryConnect} />}
@@ -1145,7 +1143,7 @@ export default function Home() {
             <div id="element-navigation" className={`panel-left${sidebarVisible ? " sidebar-visible" : " sidebar-hidden"}`} style={{ width: panelLeft.width }}>
               {drawerOpen && <div className="sidebar-drawer-header">{sidebarToggle}</div>}
               {ticker?.name && <ProjectTicker name={ticker.name} logo={ticker.logo} />}
-              {!isPublishedMode && (
+              {!unauthorizedView && (
                 <div className="axis-matrix-corner">
                   <AxisMatrix
                     value={viewMode}
@@ -1244,8 +1242,8 @@ export default function Home() {
                 )}
               </div>
             )}
-            <PipelineIndicator />
-            {sectionOfView(viewMode) === "spec" && (
+            {!unauthorizedView && <PipelineIndicator />}
+            {!unauthorizedView && sectionOfView(viewMode) === "spec" && (
               <div className="edit-toolbar-wrap" data-spec-id="WID-023">
                 <EditToolbar
                   defaultAspect={diagramAspect ?? undefined}
@@ -1253,7 +1251,7 @@ export default function Home() {
                 />
               </div>
             )}
-            <HeaderActions actions={headerActions} />
+            {!unauthorizedView && <HeaderActions actions={headerActions} />}
             {teamSnapshotId && (
               <TeamPresenceBar
                 snapshotId={teamSnapshotId}
@@ -1277,17 +1275,23 @@ export default function Home() {
                 }}
               />
             )}
-            <PublishAction
-              onPublished={(snapshotId) => {
-                setTeamSnapshotId(snapshotId);
-                configure_team_host_session({
-                  snapshotId,
-                  transport: teamTransport,
-                  followState: create_initial_follow_state(),
-                  shellRendersBar: true,
-                });
-              }}
-            />
+            {!unauthorizedView && (
+              <PublishAction
+                onPublished={(snapshotId) => {
+                  setTeamSnapshotId(snapshotId);
+                  configure_team_host_session({
+                    snapshotId,
+                    transport: teamTransport,
+                    followState: create_initial_follow_state(),
+                    shellRendersBar: true,
+                  });
+                }}
+                onUnpublished={() => {
+                  setTeamSnapshotId(null);
+                  configure_team_host_session({ snapshotId: null });
+                }}
+              />
+            )}
             <ThemeSwitch />
             </ShellToolsMenu>
           </div>
@@ -1520,7 +1524,7 @@ export default function Home() {
           {/* @implements REQ-403 — the floating widgets (the breakpoint widget, WID-022)
               dock in this bottom-right row, so they never cover a panel, label or control. */}
           <div className="shell-widget-dock" id="shell-widget-dock" />
-          <OssFeedbackWidget />
+          {!unauthorizedView && <OssFeedbackWidget />}
           </div>
         </div>
 

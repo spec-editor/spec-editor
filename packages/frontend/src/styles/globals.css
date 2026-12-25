@@ -7725,3 +7725,35 @@ html, body, #__next {
         transition: none !important;
     }
 }
+
+/* Unauthorized (public read-only) viewer: hide Atlas voice controls while keeping search. */
+[data-unauthorized-view="true"] .voice-mic,
+[data-unauthorized-view="true"] .voice-summary,
+[data-unauthorized-view="true"] .voice-conversation {
+    display: none !important;
+}
+
+/* Active share indicator on AppBar Share button (matches PipelineIndicator). */
+.publish-action-sharing {
+    color: var(--pipeline-normal);
+}
+.publish-action-sharing::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: middle;
+}
+.publish-action-busy {
+    background-image: linear-gradient(
+        to right,
+        var(--accent) var(--publish-progress, 0%),
+        transparent var(--publish-progress, 0%)
+    );
+    background-size: 100% 2px;
+    background-position: bottom left;
+    background-repeat: no-repeat;
+}

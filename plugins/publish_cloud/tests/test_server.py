@@ -332,3 +332,52 @@ def test_sanitize_markdown_no_redos():
     out = sanitize_markdown_to_html(evil)
     assert time.monotonic() - t0 < 0.5
     assert "label" in out
+
+
+def test_unpublish_requires_valid_delete_token_and_removes_snapshot(configured_cloud):
+    async def _run() -> None:
+        async with TestClient(TestServer(create_app())) as client:
+            snapshot = {
+                "repo_url": "https://github.com/spec-editor/spec-editor",
+                "requirements_model": {
+                    "methodology": "waterfall",
+                    "elements": [{"id": "REQ-1", "title": "To be unpublished"}],
+                },
+            }
+            pub_resp = await client.post("/api/v1/publish", json=snapshot)
+            assert pub_resp.status == 201
+            pub = await pub_resp.json()
+            sid = pub["snapshot_id"]
+            token = pub["delete_token"]
+            assert isinstance(token, str) and len(token) >= 16
+
+            # Missing or wrong delete token must be refused with 403
+            missing = await client.delete(f"/api/v1/snapshots/{sid}")
+            assert missing.status == 403
+            wrong = await client.delete(
+                f"/api/v1/snapshots/{sid}",
+                headers={"X-Delete-Token": "wrong-token"},
+            )
+            assert wrong.status == 403
+
+            # Snapshot is still readable after rejected unpublish attempts
+            still_there = await client.get(f"/api/v1/snapshots/{sid}")
+            assert still_there.status == 200
+
+            # Valid token deletes snapshot and returns 200
+            ok_resp = await client.delete(
+                f"/api/v1/snapshots/{sid}",
+                headers={"X-Delete-Token": token},
+            )
+            assert ok_resp.status == 200
+            ok_body = await ok_resp.json()
+            assert ok_body["ok"] is True
+            assert ok_body["unpublished"] is True
+
+            # Snapshot and viewer now return 404
+            gone_json = await client.get(f"/api/v1/snapshots/{sid}")
+            assert gone_json.status == 404
+            gone_html = await client.get(f"/s/{sid}")
+            assert gone_html.status == 404
+
+    asyncio.run(_run())

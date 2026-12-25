@@ -17,6 +17,7 @@ import { loadTreeFilter } from "@/components/sidebar/model";
 import { TRACE_REL_TYPES } from "@/views/traceScope";
 import { getRegisteredDiagramOverlays } from "./registry";
 import { getSelectedId } from "./selection";
+import { isUnauthorizedView } from "./unauthorizedView";
 import type { DiagramOverlay } from "./types";
 
 export type AtlasCoverage = Record<string, unknown> & {
@@ -572,34 +573,39 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
       };
     },
     // Read pins in navigation mode too; every mutation enforces the Edit gate.
-    editing,
+    // Omit editing entirely in unauthorized read-only view so Atlas hides Edit/Create/Delete UI.
+    ...(isUnauthorizedView() ? {} : { editing }),
     loadCoverage: (aspect) => loadCoverage(mcp, aspect),
     loadDuplicationReport: () => loadDuplicationReport(mcp),
     get overlays() {
       return getRegisteredDiagramOverlays();
     },
-    speech: {
-      settings: { provider: "host-whisper" },
-      /** @implements REQ-182 — the microphone asks the server before any recording request. */
-      async status(signal?: AbortSignal) {
-        try {
-          const res = await fetch(route("/api/atlas/speech/status"), { signal });
-          if (!res.ok) return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
-          const body = (await res.json()) as { engine?: string; ready?: boolean; model?: string; maxSeconds?: number };
-          return { engine: body.engine ?? "host-whisper", ready: body.ready === true, model: body.model ?? null, maxSeconds: body.maxSeconds ?? 60 };
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
-        }
-      },
-      async transcribe(audio: Blob, language: string, signal: AbortSignal) {
-        const started = Date.now();
-        const res = await fetch(route(`/api/atlas/speech?language=${encodeURIComponent(language)}`), { method: "POST", body: audio, signal });
-        const body = (await res.json()) as { text?: string; reason?: string };
-        if (!res.ok) throw new Error(body.reason ?? `speech: HTTP ${res.status}`);
-        return { transcript: body.text ?? "", language, engine: "host-whisper", processingMs: Date.now() - started };
-      },
-    },
+    ...(isUnauthorizedView()
+      ? {}
+      : {
+          speech: {
+            settings: { provider: "host-whisper" },
+            /** @implements REQ-182 — the microphone asks the server before any recording request. */
+            async status(signal?: AbortSignal) {
+              try {
+                const res = await fetch(route("/api/atlas/speech/status"), { signal });
+                if (!res.ok) return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
+                const body = (await res.json()) as { engine?: string; ready?: boolean; model?: string; maxSeconds?: number };
+                return { engine: body.engine ?? "host-whisper", ready: body.ready === true, model: body.model ?? null, maxSeconds: body.maxSeconds ?? 60 };
+              } catch (error) {
+                if (signal?.aborted) throw error;
+                return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
+              }
+            },
+            async transcribe(audio: Blob, language: string, signal: AbortSignal) {
+              const started = Date.now();
+              const res = await fetch(route(`/api/atlas/speech?language=${encodeURIComponent(language)}`), { method: "POST", body: audio, signal });
+              const body = (await res.json()) as { text?: string; reason?: string };
+              if (!res.ok) throw new Error(body.reason ?? `speech: HTTP ${res.status}`);
+              return { transcript: body.text ?? "", language, engine: "host-whisper", processingMs: Date.now() - started };
+            },
+          },
+        }),
     reportMetrics() {},
   };
 }

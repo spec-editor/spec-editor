@@ -20,6 +20,7 @@ import type { ViewComponentProps } from "./types";
 import { useResizable } from "@/layout/useResizable";
 import { pluginsState, usePluginsReady } from "./pluginLoader";
 import { AtlasEditSwitch } from "./AtlasEditSwitch";
+import { isUnauthorizedView } from "./unauthorizedView";
 import { LoadingState } from "@/components/ui";
 import { viewQuestionText } from "@/components/ViewQuestionLine";
 import { TraceAspectDiagram } from "./TraceAspectDiagram";
@@ -379,8 +380,9 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     }, []);
     // The shell's callback ref updates this when its toolbar mounts or changes.
     const toolbarHost = props.toolbarHost ?? null;
+    const unauthorizedView = isUnauthorizedView();
     const readOnlyTeamFallback = Boolean(activeSnapshotId && teamPresence?.readOnlyFallback);
-    const effectiveEditingEnabled = readOnlyTeamFallback ? false : editOn;
+    const effectiveEditingEnabled = unauthorizedView || readOnlyTeamFallback ? false : editOn;
     const handleHostFollowChange = useCallback((next: FollowState) => {
       configure_team_host_session({ followState: next });
     }, []);
@@ -461,7 +463,7 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
             )}
           {toolbarHost && hostPresenceBar && createPortal(hostPresenceBar, toolbarHost)}
           {!toolbarHost && hostPresenceBar}
-          {toolbarHost &&
+          {toolbarHost && !unauthorizedView &&
             createPortal(
               <AtlasEditSwitch
                 checked={effectiveEditingEnabled}

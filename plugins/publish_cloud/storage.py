@@ -168,6 +168,38 @@ class SnapshotObjectStore:
         sid = self._validate_id(snapshot_id)
         return self._objects_dir / f"{sid}.json"
 
+    def object_zst_path(self, snapshot_id: str) -> Path:
+        sid = self._validate_id(snapshot_id)
+        return self._objects_dir / f"{sid}.json.zst"
+
+    @staticmethod
+    def _compress_zstd(data: bytes) -> bytes | None:
+        if len(data) < 4096:
+            return None
+        try:
+            from compression import zstd  # type: ignore[import-not-found]
+
+            return zstd.compress(data, level=3)
+        except Exception:
+            pass
+        try:
+            import zstandard  # type: ignore[import-not-found]
+
+            return zstandard.ZstdCompressor(level=3).compress(data)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _decompress_zstd(data: bytes) -> bytes:
+        try:
+            from compression import zstd  # type: ignore[import-not-found]
+
+            return zstd.decompress(data)
+        except Exception:
+            import zstandard  # type: ignore[import-not-found]
+
+            return zstandard.ZstdDecompressor().decompress(data)
+
     def metadata_path(self, snapshot_id: str) -> Path:
         sid = self._validate_id(snapshot_id)
         return self._meta_dir / f"{sid}.json"
@@ -212,7 +244,13 @@ class SnapshotObjectStore:
             "utf-8"
         )
         with self._lock:
-            self._atomic_write_bytes(self.object_path(sid), payload)
+            compressed = self._compress_zstd(payload)
+            if compressed is not None:
+                self._atomic_write_bytes(self.object_zst_path(sid), compressed)
+                self.object_path(sid).unlink(missing_ok=True)
+            else:
+                self._atomic_write_bytes(self.object_path(sid), payload)
+                self.object_zst_path(sid).unlink(missing_ok=True)
             self._atomic_write_bytes(self.metadata_path(sid), meta_bytes)
         return record
 
@@ -247,8 +285,14 @@ class SnapshotObjectStore:
                 expires_dt = ensure_utc(datetime.fromisoformat(expires_raw))
                 if ensure_utc(now_utc) >= expires_dt:
                     return None
+        zst_file = self.object_zst_path(snapshot_id)
         obj_file = self.object_path(snapshot_id)
         with self._lock:
+            if zst_file.is_file():
+                try:
+                    return self._decompress_zstd(zst_file.read_bytes())
+                except Exception:
+                    return None
             if not obj_file.is_file():
                 return None
             try:
@@ -304,6 +348,28 @@ class SnapshotObjectStore:
             return sorted(p.stem for p in self._meta_dir.glob("*.json") if p.is_file())
 
     @implements("COM-3233")
+    def delete_snapshot(self, snapshot_id: str) -> bool:
+        try:
+            sid = self._validate_id(snapshot_id)
+        except ValueError:
+            return False
+        zst_file = self.object_zst_path(sid)
+        obj_file = self.object_path(sid)
+        meta_file = self.metadata_path(sid)
+        removed = False
+        with self._lock:
+            if zst_file.exists():
+                zst_file.unlink(missing_ok=True)
+                removed = True
+            if obj_file.exists():
+                obj_file.unlink(missing_ok=True)
+                removed = True
+            if meta_file.exists():
+                meta_file.unlink(missing_ok=True)
+                removed = True
+        return removed
+
+    @implements("COM-3233")
     def remove_expired(self, now_utc: datetime) -> int:
         ts = ensure_utc(now_utc)
         removed = 0
@@ -329,11 +395,14 @@ class SnapshotObjectStore:
                 if ts < expires_dt:
                     continue
                 sid = str(meta.get("snapshot_id") or meta_file.stem)
-                obj_file = self._objects_dir / f"{sid}.json"
-                try:
-                    obj_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                for candidate in (
+                    self._objects_dir / f"{sid}.json.zst",
+                    self._objects_dir / f"{sid}.json",
+                ):
+                    try:
+                        candidate.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 tombstone = {
                     "snapshot_id": sid,
                     "url": meta.get("url"),

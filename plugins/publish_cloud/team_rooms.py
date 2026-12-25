@@ -230,7 +230,7 @@ def _assign_anonymous_identity(
     session_id: str,
     existing: dict[str, _Participant],
 ) -> tuple[str, str]:
-    seed = hashlib.sha256(f"{snapshot_id}:{session_id}".encode("utf-8")).digest()
+    seed = hashlib.sha256(f"{snapshot_id}:{session_id}".encode()).digest()
     used_names = {p.display_name for p in existing.values()}
     used_colors = {p.color for p in existing.values()}
 
