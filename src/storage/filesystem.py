@@ -1360,6 +1360,7 @@ class FilesystemStorage(StorageAdapter):
             with self._interprocess_lock():
                 if (
                     not self._lock_unchanged
+                    and not is_storage_owner(self._project_path)
                     and self._fingerprint_aspects() != self._last_fingerprint
                 ):
                     self.refresh_if_changed()

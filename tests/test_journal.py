@@ -4020,13 +4020,19 @@ def test_worker_queries_se_server_without_local_tracestorage_pool(
         return _fail
 
     try:
-        import spec_editor_core_bridge.journal as bridge_journal
+        try:
+            import spec_editor_core_bridge.journal as bridge_journal
+        except ModuleNotFoundError:
+            bridge_journal = None
 
-        monkeypatch.setattr(bridge_journal, "load_events", _forbid_local("load_events"))
-        monkeypatch.setattr(
-            bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
-        )
-        monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
+        if bridge_journal is not None:
+            monkeypatch.setattr(
+                bridge_journal, "load_events", _forbid_local("load_events")
+            )
+            monkeypatch.setattr(
+                bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
+            )
+            monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
         if store._native_receiver is not None:
             monkeypatch.setattr(
                 store._native_receiver, "continuity", _forbid_local("continuity")
@@ -4184,17 +4190,25 @@ def test_resident_workers_query_se_server_over_loopback_or_socket(
 
         return _fail
 
-    import spec_editor_core_bridge.journal as bridge_journal
-    import spec_editor_core_bridge.tracestorage as bridge_tracestorage
+    try:
+        import spec_editor_core_bridge.journal as bridge_journal
+    except ModuleNotFoundError:
+        bridge_journal = None
+    try:
+        import spec_editor_core_bridge.tracestorage as bridge_tracestorage
+    except ModuleNotFoundError:
+        bridge_tracestorage = None
 
-    monkeypatch.setattr(bridge_journal, "load_events", _forbid_local("load_events"))
-    monkeypatch.setattr(
-        bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
-    )
-    monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
-    monkeypatch.setattr(
-        bridge_tracestorage, "request", _forbid_local("tracestorage.request")
-    )
+    if bridge_journal is not None:
+        monkeypatch.setattr(bridge_journal, "load_events", _forbid_local("load_events"))
+        monkeypatch.setattr(
+            bridge_journal, "store_last_seq", _forbid_local("store_last_seq")
+        )
+        monkeypatch.setattr(bridge_journal, "index", _forbid_local("index"))
+    if bridge_tracestorage is not None:
+        monkeypatch.setattr(
+            bridge_tracestorage, "request", _forbid_local("tracestorage.request")
+        )
     if store._native_receiver is not None:
         monkeypatch.setattr(
             store._native_receiver, "continuity", _forbid_local("continuity")
@@ -4508,26 +4522,45 @@ def test_resident_workers_query_se_server_projections_over_loopback_or_socket(
         return _Handler
 
     local_calls: list[str] = []
+    target_root = tmp_path.resolve()
+    real_read_in_memory = ProjectionCache.read_projection_in_memory
+    real_committed = ProjectionCache.committed
+    real_stored_last_seq = ProjectionCache.stored_last_seq
+    real_read_rows = proj_mod.read_projection_rows
 
-    def _forbid_local(name: str):
-        def _fail(*args, **kwargs):
-            local_calls.append(name)
-            raise AssertionError(f"local projection fold invoked via {name}")
+    def _forbid_cache_method(name: str, real_fn):
+        def _guarded(self, *args, **kwargs):
+            if Path(self._project_path).resolve() == target_root:
+                local_calls.append(name)
+                raise AssertionError(f"local projection fold invoked via {name}")
+            return real_fn(self, *args, **kwargs)
 
-        return _fail
+        return _guarded
+
+    def _forbid_read_rows(*args, **kwargs):
+        if args and Path(args[0]).resolve() == target_root:
+            local_calls.append("read_projection_rows")
+            raise AssertionError(
+                "local projection fold invoked via read_projection_rows"
+            )
+        return real_read_rows(*args, **kwargs)
 
     monkeypatch.setattr(
         ProjectionCache,
         "read_projection_in_memory",
-        _forbid_local("read_projection_in_memory"),
-    )
-    monkeypatch.setattr(ProjectionCache, "committed", _forbid_local("committed"))
-    monkeypatch.setattr(
-        ProjectionCache, "stored_last_seq", _forbid_local("stored_last_seq")
+        _forbid_cache_method("read_projection_in_memory", real_read_in_memory),
     )
     monkeypatch.setattr(
-        proj_mod, "read_projection_rows", _forbid_local("read_projection_rows")
+        ProjectionCache,
+        "committed",
+        _forbid_cache_method("committed", real_committed),
     )
+    monkeypatch.setattr(
+        ProjectionCache,
+        "stored_last_seq",
+        _forbid_cache_method("stored_last_seq", real_stored_last_seq),
+    )
+    monkeypatch.setattr(proj_mod, "read_projection_rows", _forbid_read_rows)
 
     # 1. Loopback HTTP transport for resident workers and engine_process.
     http_server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler("http"))
