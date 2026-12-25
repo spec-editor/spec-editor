@@ -80,9 +80,10 @@ def _scan_deprecated_sources(
             if not path.is_file():
                 if rglob_map is None:
                     rglob_map = {p.stem: p for p in sorted(src_dir.rglob("*.md"))}
-                path = rglob_map.get(summary.id)
-                if path is None:
+                found = rglob_map.get(summary.id)
+                if found is None:
                     continue
+                path = found
             since = _deprecated_at(project_path, summary.id, path)
             dest = (
                 archive_root(project_path)
