@@ -3983,9 +3983,7 @@ def test_worker_queries_se_server_without_local_tracestorage_pool(
             if command == "journal_query":
                 kinds = args.get("kinds")
                 rows = [
-                    ev
-                    for ev in sample_events
-                    if kinds is None or ev["kind"] in kinds
+                    ev for ev in sample_events if kinds is None or ev["kind"] in kinds
                 ]
                 payload = {"status": "ok", "value": rows}
             elif command == "journal_head":
@@ -4062,9 +4060,7 @@ def test_worker_queries_se_server_without_local_tracestorage_pool(
     assert store.query_remote_journal_events(tmp_path) is None
 
     fallback_events = [JournalEvent.model_validate(sample_events[0])]
-    monkeypatch.setattr(
-        bridge_journal, "load_events", lambda *a, **kw: fallback_events
-    )
+    monkeypatch.setattr(bridge_journal, "load_events", lambda *a, **kw: fallback_events)
     monkeypatch.setattr(bridge_journal, "store_last_seq", lambda *a, **kw: 42)
     if store._native_receiver is not None:
         monkeypatch.setattr(
@@ -4217,13 +4213,21 @@ def test_resident_workers_query_se_server_over_loopback_or_socket(
         seq_cache.invalidate(tmp_path)
 
         for role in ("coding", "tester", "devops", "reengineer", "engine_process"):
-            reader = shared_reader(tmp_path) if role != "engine_process" else JournalReader(tmp_path)
+            reader = (
+                shared_reader(tmp_path)
+                if role != "engine_process"
+                else JournalReader(tmp_path)
+            )
             assert reader.last_seq() == 23
             assert [ev.seq for ev in reader.window(kinds=["run/start"])] == [21]
             assert [ev.seq for ev in reader.events_by_seqs([22])] == [22]
             assert [ev.seq for ev in reader.tail(1)] == [23]
-            assert [ev.seq for ev in reader.iter_events(min_seq=21, kinds=["run/end"])] == [22]
-            calls = reader.read_account_calls(["acct-1"], since_ts="2026-12-24T00:00:00.000Z")
+            assert [
+                ev.seq for ev in reader.iter_events(min_seq=21, kinds=["run/end"])
+            ] == [22]
+            calls = reader.read_account_calls(
+                ["acct-1"], since_ts="2026-12-24T00:00:00.000Z"
+            )
             assert [ev.seq for ev in calls] == [23]
     finally:
         http_server.shutdown()
@@ -4259,7 +4263,9 @@ def test_resident_workers_query_se_server_over_loopback_or_socket(
             assert reader.last_seq() == 23
             assert [ev.seq for ev in reader.window(kinds=["run/start"])] == [21]
             assert [ev.seq for ev in reader.events_by_seqs([21, 23])] == [21, 23]
-            assert [ev.seq for ev in JournalReader(tmp_path).iter_events(min_seq=22)] == [22, 23]
+            assert [
+                ev.seq for ev in JournalReader(tmp_path).iter_events(min_seq=22)
+            ] == [22, 23]
         finally:
             unix_server.shutdown()
             unix_server.server_close()
@@ -4308,8 +4314,17 @@ def test_worker_queries_se_server_without_local_projection_fold(
                 section = args.get("section")
                 row_keys = args.get("row_keys")
                 if key == "duty":
-                    val = {"found": True, "state": duty_state, "last_seq": 7, "partial": False}
-                elif key == "task_records" and section == "task_records" and row_keys is not None:
+                    val = {
+                        "found": True,
+                        "state": duty_state,
+                        "last_seq": 7,
+                        "partial": False,
+                    }
+                elif (
+                    key == "task_records"
+                    and section == "task_records"
+                    and row_keys is not None
+                ):
                     filtered = {k: task_rows[k] for k in row_keys if k in task_rows}
                     val = {
                         "found": True,
@@ -4318,7 +4333,12 @@ def test_worker_queries_se_server_without_local_projection_fold(
                         "partial": True,
                     }
                 elif key == "task_records":
-                    val = {"found": True, "state": task_full_state, "last_seq": 12, "partial": False}
+                    val = {
+                        "found": True,
+                        "state": task_full_state,
+                        "last_seq": 12,
+                        "partial": False,
+                    }
                 else:
                     val = {"found": False, "state": None, "last_seq": 0}
                 payload = {"status": "ok", "value": val}
@@ -4359,9 +4379,7 @@ def test_worker_queries_se_server_without_local_projection_fold(
             "read_projection_in_memory",
             _forbid_local("read_projection_in_memory"),
         )
-        monkeypatch.setattr(
-            ProjectionCache, "committed", _forbid_local("committed")
-        )
+        monkeypatch.setattr(ProjectionCache, "committed", _forbid_local("committed"))
         monkeypatch.setattr(
             ProjectionCache, "stored_last_seq", _forbid_local("stored_last_seq")
         )
@@ -4373,7 +4391,10 @@ def test_worker_queries_se_server_without_local_projection_fold(
         assert get_projection(tmp_path, "duty") == duty_state
         assert get_projection(tmp_path, "duty", committed=True) == duty_state
         assert get_projection(
-            tmp_path, "task_records", section="task_records", row_keys=["T-1", "T-MISSING"]
+            tmp_path,
+            "task_records",
+            section="task_records",
+            row_keys=["T-1", "T-MISSING"],
         ) == {"task_records": {"T-1": task_rows["T-1"]}}
         assert get_projection(tmp_path, "task_records") == task_full_state
         assert local_calls == []
@@ -4609,15 +4630,11 @@ def test_post_system_command_negative_caches_unknown_command(tmp_path, monkeypat
     monkeypatch.setattr(journal_store, "_UNKNOWN_SYSTEM_COMMANDS", set())
 
     # First call hits remote and caches the unknown command.
-    assert (
-        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
-    )
+    assert journal_store._post_system_command(tmp_path, "projection_query", {}) is None
     assert calls == 1
 
     # Second call with same server identity short-circuits without HTTP round-trip.
-    assert (
-        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
-    )
+    assert journal_store._post_system_command(tmp_path, "projection_query", {}) is None
     assert calls == 1
 
     # Changing server pid invalidates the negative cache entry.
@@ -4625,9 +4642,7 @@ def test_post_system_command_negative_caches_unknown_command(tmp_path, monkeypat
         json.dumps({"port": 18080, "pid": os.getpid() + 200002}),
         encoding="utf-8",
     )
-    assert (
-        journal_store._post_system_command(tmp_path, "projection_query", {}) is None
-    )
+    assert journal_store._post_system_command(tmp_path, "projection_query", {}) is None
     assert calls == 2
 
 

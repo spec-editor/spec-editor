@@ -94,7 +94,12 @@ def pack_install(
                 project,
                 catalog_dirs=catalog_dirs,
             )
-    except (FileNotFoundError, SpecPackValidationError, SpecPackConflictError, ValueError) as exc:
+    except (
+        FileNotFoundError,
+        SpecPackValidationError,
+        SpecPackConflictError,
+        ValueError,
+    ) as exc:
         raise click.ClickException(str(exc)) from None
 
     if as_json:

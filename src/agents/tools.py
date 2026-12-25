@@ -2633,7 +2633,10 @@ async def delete_element_tool(
         try:
             if hasattr(storage, "_aspects_path"):
                 archive_dir = (
-                    storage._aspects_path.parent / ".spec-editor" / "archive" / "deleted"
+                    storage._aspects_path.parent
+                    / ".spec-editor"
+                    / "archive"
+                    / "deleted"
                 )
                 archive_dir.mkdir(parents=True, exist_ok=True)
                 import time

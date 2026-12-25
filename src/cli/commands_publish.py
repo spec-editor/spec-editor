@@ -126,9 +126,7 @@ def _upload_snapshot(endpoint: str, payload: dict[str, Any]) -> str:
 
 
 @implements("COM-3231")
-def publish_snapshot_cli(
-    path: str, endpoint: str | None, repo_url: str | None
-) -> str:
+def publish_snapshot_cli(path: str, endpoint: str | None, repo_url: str | None) -> str:
     """Build a sanitized snapshot and upload it to the configured endpoint."""
     project_path = Path(path).resolve()
     resolved_endpoint = _resolve_endpoint(project_path, endpoint)

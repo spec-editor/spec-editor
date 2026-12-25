@@ -1330,12 +1330,8 @@ def test_mcp_upstream_uses_remote_storage_against_se_server(
         )
         monkeypatch.setattr(server, "_record_engine_url", lambda *a, **kw: None)
         monkeypatch.setattr(server, "hold_until_running", lambda _p, fn: fn)
-        monkeypatch.setattr(
-            "src.journal.store.claim_journal_writer", lambda _p: False
-        )
-        monkeypatch.setattr(
-            "src.journal.store.take_store_ownership", lambda _p: None
-        )
+        monkeypatch.setattr("src.journal.store.claim_journal_writer", lambda _p: False)
+        monkeypatch.setattr("src.journal.store.take_store_ownership", lambda _p: None)
         monkeypatch.setattr(
             "src.mcp.loop_down.start_loop_down_watch", lambda *a, **kw: None
         )

@@ -247,8 +247,7 @@ def test_cli_publish_command_configurable_endpoint(monkeypatch, tmp_path):
 
     assert "publish_endpoint" in PROJECT_KEYS
     assert (
-        DEFAULTS["publish_endpoint"]
-        == "https://publish.spec-editor.com/api/v1/publish"
+        DEFAULTS["publish_endpoint"] == "https://publish.spec-editor.com/api/v1/publish"
     )
 
     calls: list[tuple[str, str, dict]] = []

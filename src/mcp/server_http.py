@@ -904,7 +904,9 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
                 raw_err = exc.read()
                 if raw_err:
                     err_data = json.loads(raw_err.decode("utf-8", errors="replace"))
-                    if isinstance(err_data, dict) and isinstance(err_data.get("error"), str):
+                    if isinstance(err_data, dict) and isinstance(
+                        err_data.get("error"), str
+                    ):
                         err_msg = f"{err_msg}: {err_data['error']}"
             except (OSError, ValueError, TypeError):
                 pass

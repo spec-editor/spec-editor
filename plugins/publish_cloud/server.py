@@ -343,7 +343,9 @@ def _parse_frontmatter_fast(content: str) -> tuple[dict[str, Any], str]:
         return {}, content
 
 
-def _parse_methodology_aspects(methodology_raw: Any) -> tuple[list[str], dict[str, str]]:
+def _parse_methodology_aspects(
+    methodology_raw: Any,
+) -> tuple[list[str], dict[str, str]]:
     """Return ``(declared_order, titles_by_name)`` from methodology YAML text."""
     if not isinstance(methodology_raw, str) or not methodology_raw.strip():
         return [], {}
@@ -424,8 +426,10 @@ def _build_snapshot_graph(
             continue
 
         title = str(meta.get("title") or entry.get("title") or eid).strip()
-        default_aspect = path_parts[1] if len(path_parts) >= 3 and path_parts[0] == "aspects" else (
-            path_parts[0] if len(path_parts) >= 2 else "model"
+        default_aspect = (
+            path_parts[1]
+            if len(path_parts) >= 3 and path_parts[0] == "aspects"
+            else (path_parts[0] if len(path_parts) >= 2 else "model")
         )
         aspect = str(meta.get("aspect") or default_aspect).strip().lower() or "model"
         if aspect in ("_deleted", "deleted"):
@@ -566,7 +570,11 @@ def _get_cached_host_data(snapshot_id: str) -> tuple[int, dict[str, Any]]:
         expired = cfg.store.get_expired_record(snapshot_id)
         meta = cfg.store.get_metadata(snapshot_id)
         if expired is not None:
-            return 410, {"ok": False, "error": "link_expired", "snapshot_id": snapshot_id}
+            return 410, {
+                "ok": False,
+                "error": "link_expired",
+                "snapshot_id": snapshot_id,
+            }
         snapshot = cfg.store.get_snapshot(snapshot_id, now_utc=now_utc)
         if snapshot is None:
             status = 410 if meta is not None else 404
@@ -631,16 +639,23 @@ async def _handle_atlas_plugin_asset(request: web.Request) -> web.Response:
         if not manifest_path.is_file():
             return web.Response(status=404, text="Not found")
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if isinstance(data.get("entry"), str) and not data["entry"].startswith(("/", "http")):
+        if isinstance(data.get("entry"), str) and not data["entry"].startswith(
+            ("/", "http")
+        ):
             data["entry"] = f"/api/plugins/atlas/{data['entry']}"
         if isinstance(data.get("styles"), list):
             data["styles"] = [
-                f"/api/plugins/atlas/{s}" if isinstance(s, str) and not s.startswith(("/", "http")) else s
+                f"/api/plugins/atlas/{s}"
+                if isinstance(s, str) and not s.startswith(("/", "http"))
+                else s
                 for s in data["styles"]
             ]
         return web.json_response(
             data,
-            headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"},
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
     return _serve_safe_file(_ATLAS_PLUGIN_DIR, name, "public, max-age=3600")
 
@@ -690,7 +705,13 @@ async def _handle_host_capabilities(_request: web.Request) -> web.Response:
 
 async def _handle_host_update(_request: web.Request) -> web.Response:
     return web.json_response(
-        {"installed": "2.2.0", "newer": None, "notes_url": None, "running_work": [], "state": "idle"}
+        {
+            "installed": "2.2.0",
+            "newer": None,
+            "notes_url": None,
+            "running_work": [],
+            "state": "idle",
+        }
     )
 
 
@@ -716,7 +737,10 @@ async def _handle_host_snapshot(request: web.Request) -> web.Response:
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "private, max-age=60",
     }
-    if "gzip" in request.headers.get("Accept-Encoding", "").lower() and len(body) > 1024:
+    if (
+        "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        and len(body) > 1024
+    ):
         body = gzip.compress(body, compresslevel=5)
         headers["Content-Encoding"] = "gzip"
     return web.Response(status=200, body=body, headers=headers)
@@ -753,12 +777,20 @@ async def _handle_host_mcp(request: web.Request) -> web.Response:
         rpc_body = await request.json()
     except Exception:
         return web.json_response(
-            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            },
             status=400,
         )
     if not isinstance(rpc_body, dict):
         return web.json_response(
-            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+            {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            },
             status=400,
         )
     method = str(rpc_body.get("method") or "")
@@ -771,7 +803,10 @@ async def _handle_host_mcp(request: web.Request) -> web.Response:
     resp = await asyncio.to_thread(handle_readonly_mcp_rpc, host_data, rpc_body)
     body = json.dumps(resp, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json; charset=utf-8"}
-    if "gzip" in request.headers.get("Accept-Encoding", "").lower() and len(body) > 2048:
+    if (
+        "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        and len(body) > 2048
+    ):
         body = gzip.compress(body, compresslevel=5)
         headers["Content-Encoding"] = "gzip"
     return web.Response(status=200, body=body, headers=headers)
@@ -899,8 +934,14 @@ async def _handle_snapshot_graph(request: web.Request) -> web.Response:
         },
         ensure_ascii=False,
     ).encode("utf-8")
-    headers = {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=60"}
-    if "gzip" in request.headers.get("Accept-Encoding", "").lower() and len(body) > 1024:
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "private, max-age=60",
+    }
+    if (
+        "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        and len(body) > 1024
+    ):
         body = gzip.compress(body, compresslevel=5)
         headers["Content-Encoding"] = "gzip"
     return web.Response(status=200, body=body, headers=headers)
@@ -919,7 +960,11 @@ async def _handle_snapshot_element(request: web.Request) -> web.Response:
             {"ok": False, "error": "element_not_found", "element_id": element_id},
             status=404,
         )
-    rendered_html = sanitize_markdown_to_html(item["body"]) if item["body"].strip() else "<p><em>No description body.</em></p>"
+    rendered_html = (
+        sanitize_markdown_to_html(item["body"])
+        if item["body"].strip()
+        else "<p><em>No description body.</em></p>"
+    )
     return web.json_response(
         {
             "ok": True,
@@ -1047,7 +1092,10 @@ async def _handle_ws_room(request: web.Request) -> web.WebSocketResponse:
         join_result = join_published_room(snapshot_id, session_id)
         if not join_result.get("ok"):
             await ws.send_json({"type": "error", **join_result})
-            await ws.close(code=1008, message=str(join_result.get("error", "denied")).encode("utf-8"))
+            await ws.close(
+                code=1008,
+                message=str(join_result.get("error", "denied")).encode("utf-8"),
+            )
             return ws
 
         await ws.send_json({"type": "joined", **join_result})
@@ -1063,11 +1111,15 @@ async def _handle_ws_room(request: web.Request) -> web.WebSocketResponse:
                 if not isinstance(data, dict):
                     await ws.send_json({"ok": False, "error": "invalid_payload"})
                     continue
-                event_type = str(data.get("event_type") or data.get("type") or "").strip()
+                event_type = str(
+                    data.get("event_type") or data.get("type") or ""
+                ).strip()
                 payload = data.get("payload")
                 if not isinstance(payload, dict):
                     payload = {}
-                result = publish_room_event(snapshot_id, session_id, event_type, payload)
+                result = publish_room_event(
+                    snapshot_id, session_id, event_type, payload
+                )
                 if not result.get("ok"):
                     await ws.send_json({"type": "error", **result})
             elif msg.type == WSMsgType.ERROR:
@@ -1140,6 +1192,7 @@ def create_app(*, redis_url: str = "") -> web.Application:
         "/api/v1/snapshots/{snapshot_id}/host/api/plugins/atlas/{name}",
         _handle_atlas_plugin_asset,
     )
+
     def _make_atlas_root_handler(filename: str):
         async def _handler(_req: web.Request) -> web.Response:
             return _serve_safe_file(_ATLAS_PLUGIN_DIR, filename, "public, max-age=3600")
@@ -1156,9 +1209,15 @@ def create_app(*, redis_url: str = "") -> web.Application:
         "whisper.worker.js",
     ):
         app.router.add_get(f"/{_atlas_file}", _make_atlas_root_handler(_atlas_file))
-    app.router.add_get("/api/v1/snapshots/{snapshot_id}/host/capabilities", _handle_host_capabilities)
-    app.router.add_get("/api/v1/snapshots/{snapshot_id}/host/api/update", _handle_host_update)
-    app.router.add_get("/api/v1/snapshots/{snapshot_id}/host/events", _handle_host_events)
+    app.router.add_get(
+        "/api/v1/snapshots/{snapshot_id}/host/capabilities", _handle_host_capabilities
+    )
+    app.router.add_get(
+        "/api/v1/snapshots/{snapshot_id}/host/api/update", _handle_host_update
+    )
+    app.router.add_get(
+        "/api/v1/snapshots/{snapshot_id}/host/events", _handle_host_events
+    )
     app.router.add_get(
         "/api/v1/snapshots/{snapshot_id}/host/api/model/archivable-sources",
         _handle_host_archivable_sources,
@@ -1175,7 +1234,9 @@ def create_app(*, redis_url: str = "") -> web.Application:
         "/api/v1/snapshots/{snapshot_id}/host/funnel/ui-view",
         _handle_host_funnel_ui_view,
     )
-    app.router.add_get("/api/v1/snapshots/{snapshot_id}/host/api/model/snapshot", _handle_host_snapshot)
+    app.router.add_get(
+        "/api/v1/snapshots/{snapshot_id}/host/api/model/snapshot", _handle_host_snapshot
+    )
     app.router.add_get(
         "/api/v1/snapshots/{snapshot_id}/host/api/model/element/{element_id}",
         _handle_host_element,
@@ -1197,9 +1258,7 @@ def main(argv: list[str] | None = None) -> None:
     """CLI entry point: ``python -m plugins.publish_cloud.server``."""
     parser = argparse.ArgumentParser(description="Hosted Publish Cloud Service")
     parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
-    parser.add_argument(
-        "--port", type=int, default=int(os.environ.get("PORT", "8090"))
-    )
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8090")))
     parser.add_argument(
         "--base-url",
         default=os.environ.get("SPEC_EDITOR_PUBLISH_BASE_URL", DEFAULT_BASE_URL),

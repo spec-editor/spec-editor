@@ -270,9 +270,7 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 @implements("COM-3235", "COM-3236", silent=True)
 def _post_unix(socket_path: str, body: bytes, timeout: float) -> dict[str, Any]:
     """Post an MCP JSON-RPC request to ``se-server`` over a Unix domain socket."""
-    pool: dict[str, _UnixHTTPConnection] | None = getattr(
-        _POST_TLS, "unix_conns", None
-    )
+    pool: dict[str, _UnixHTTPConnection] | None = getattr(_POST_TLS, "unix_conns", None)
     if pool is None:
         pool = {}
         _POST_TLS.unix_conns = pool

@@ -186,15 +186,29 @@ def build_host_snapshot(
             if len(parts) >= 3 and parts[0] == "aspects"
             else (parts[0] if len(parts) >= 2 else "model")
         )
-        aspect = str(safe_meta.get("aspect") or default_aspect).strip().lower() or "model"
+        aspect = (
+            str(safe_meta.get("aspect") or default_aspect).strip().lower() or "model"
+        )
         if aspect in ("_deleted", "deleted"):
             continue
-        element_type = str(safe_meta.get("element_type") or "element").strip().lower() or "element"
+        element_type = (
+            str(safe_meta.get("element_type") or "element").strip().lower() or "element"
+        )
         title = str(safe_meta.get("title") or entry.get("title") or eid).strip()
-        status = str(safe_meta.get("status") or "reviewed").strip().lower() or "reviewed"
+        status = (
+            str(safe_meta.get("status") or "reviewed").strip().lower() or "reviewed"
+        )
         parent_raw = safe_meta.get("parent")
-        parent = str(parent_raw).strip() if isinstance(parent_raw, str) and parent_raw.strip() else None
-        tags = [str(t) for t in safe_meta.get("tags", [])] if isinstance(safe_meta.get("tags"), list) else []
+        parent = (
+            str(parent_raw).strip()
+            if isinstance(parent_raw, str) and parent_raw.strip()
+            else None
+        )
+        tags = (
+            [str(t) for t in safe_meta.get("tags", [])]
+            if isinstance(safe_meta.get("tags"), list)
+            else []
+        )
 
         aspect_counts[aspect] = aspect_counts.get(aspect, 0) + 1
         by_status[status] = by_status.get(status, 0) + 1
@@ -280,9 +294,7 @@ def build_host_snapshot(
             )
             linked_ids.add(src)
         if tgt in elements_by_id:
-            elements_by_id[tgt]["incoming"].append(
-                {"type": rtype, "source": src}
-            )
+            elements_by_id[tgt]["incoming"].append({"type": rtype, "source": src})
             linked_ids.add(tgt)
 
     # Order aspects using methodology order (matching Atlas UML 2.5.1 package diagram)
@@ -414,13 +426,20 @@ def _mcp_tool_err(rpc_id: Any, code: str, message: str) -> dict[str, Any]:
         "jsonrpc": "2.0",
         "id": rpc_id,
         "result": {
-            "content": [{"type": "text", "text": json.dumps({"error": code, "message": message})}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps({"error": code, "message": message}),
+                }
+            ],
             "isError": True,
         },
     }
 
 
-def handle_readonly_mcp_rpc(host_data: dict[str, Any], rpc_body: dict[str, Any]) -> dict[str, Any]:
+def handle_readonly_mcp_rpc(
+    host_data: dict[str, Any], rpc_body: dict[str, Any]
+) -> dict[str, Any]:
     """Handle JSON-RPC 2.0 MCP calls against a read-only published snapshot."""
     rpc_id = rpc_body.get("id")
     method = str(rpc_body.get("method") or "")
@@ -468,7 +487,11 @@ def handle_readonly_mcp_rpc(host_data: dict[str, Any], rpc_body: dict[str, Any])
         )
     if tool == "list_all_elements":
         fields = str(args.get("fields") or "")
-        items = host_data["tree_elements"] if fields == "tree" else host_data["full_elements"]
+        items = (
+            host_data["tree_elements"]
+            if fields == "tree"
+            else host_data["full_elements"]
+        )
         return _mcp_tool_ok(
             rpc_id,
             {
@@ -533,7 +556,9 @@ def handle_readonly_mcp_rpc(host_data: dict[str, Any], rpc_body: dict[str, Any])
             },
         )
     if tool == "validate_model":
-        return _mcp_tool_ok(rpc_id, {"errors": [], "warnings": [], "summary": {"total": 0}})
+        return _mcp_tool_ok(
+            rpc_id, {"errors": [], "warnings": [], "summary": {"total": 0}}
+        )
     if tool == "get_operation_log" or tool == "recent_events":
         return _mcp_tool_ok(rpc_id, {"events": [], "items": []})
     if tool in (
@@ -549,7 +574,13 @@ def handle_readonly_mcp_rpc(host_data: dict[str, Any], rpc_body: dict[str, Any])
     ):
         return _mcp_tool_ok(
             rpc_id,
-            {"items": [], "questions": [], "agents": [], "releases": [], "status": "read_only"},
+            {
+                "items": [],
+                "questions": [],
+                "agents": [],
+                "releases": [],
+                "status": "read_only",
+            },
         )
 
     return _mcp_tool_err(

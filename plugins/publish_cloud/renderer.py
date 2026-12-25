@@ -126,9 +126,7 @@ def sanitize_markdown_to_html(text: str) -> str:
         if stripped.startswith("```"):
             _flush_list()
             if in_code_block:
-                blocks.append(
-                    f"<pre><code>{chr(10).join(code_lines)}</code></pre>"
-                )
+                blocks.append(f"<pre><code>{chr(10).join(code_lines)}</code></pre>")
                 code_lines.clear()
                 in_code_block = False
             else:
@@ -275,7 +273,9 @@ def _render_entries_section(
             rendered = sanitize_markdown_to_html(content)
         else:
             rendered = f"<pre><code>{html.escape(content, quote=True)}</code></pre>"
-        parts.append(f"      <article>\n        <h3>{safe_path}</h3>\n        {rendered}\n      </article>")
+        parts.append(
+            f"      <article>\n        <h3>{safe_path}</h3>\n        {rendered}\n      </article>"
+        )
     parts.append("    </section>")
     return "\n".join(parts)
 
@@ -294,11 +294,9 @@ def render_published_snapshot(snapshot_id: str) -> tuple[int, dict[str, str], st
         expired_info = expired or meta or {}
         expires_at = html.escape(str(expired_info.get("expires_at") or ""), quote=True)
         safe_id = html.escape(str(snapshot_id), quote=True)
-        expiry_detail = (
-            f" This link expired at {expires_at}." if expires_at else ""
-        )
+        expiry_detail = f" This link expired at {expires_at}." if expires_at else ""
         body = (
-            "    <main data-status=\"expired\">\n"
+            '    <main data-status="expired">\n'
             "      <h1>Snapshot Link Expired</h1>\n"
             f"      <p>Published snapshot <code>{safe_id}</code> has expired after "
             f"{FREE_TIER_TTL_DAYS} days and has been cleaned up.{expiry_detail}</p>\n"
@@ -310,7 +308,7 @@ def render_published_snapshot(snapshot_id: str) -> tuple[int, dict[str, str], st
     if snapshot is None:
         safe_id = html.escape(str(snapshot_id), quote=True)
         body = (
-            "    <main data-status=\"not-found\">\n"
+            '    <main data-status="not-found">\n'
             "      <h1>Snapshot Not Found</h1>\n"
             f"      <p>Published snapshot <code>{safe_id}</code> could not be found.</p>\n"
             "    </main>"
@@ -331,7 +329,7 @@ def render_published_snapshot(snapshot_id: str) -> tuple[int, dict[str, str], st
     methodology_html = ""
     if isinstance(methodology_text, str) and methodology_text:
         methodology_html = (
-            "    <section id=\"methodology\">\n"
+            '    <section id="methodology">\n'
             "      <h2>Methodology</h2>\n"
             f"      <pre><code>{html.escape(methodology_text, quote=True)}</code></pre>\n"
             "    </section>\n"
@@ -339,11 +337,8 @@ def render_published_snapshot(snapshot_id: str) -> tuple[int, dict[str, str], st
 
     artifacts_html = ""
     if snapshot.get("artifacts"):
-        artifacts_html = (
-            "\n"
-            + _render_entries_section(
-                "artifacts", "Artifacts", snapshot.get("artifacts")
-            )
+        artifacts_html = "\n" + _render_entries_section(
+            "artifacts", "Artifacts", snapshot.get("artifacts")
         )
 
     body = (
@@ -356,15 +351,24 @@ def render_published_snapshot(snapshot_id: str) -> tuple[int, dict[str, str], st
         + "</p>\n"
         "      </header>\n"
         + _render_entries_section(
-            "atlas-diagrams", "Atlas Diagrams", snapshot.get("atlas_diagrams"), snapshot_id=snapshot_id
+            "atlas-diagrams",
+            "Atlas Diagrams",
+            snapshot.get("atlas_diagrams"),
+            snapshot_id=snapshot_id,
         )
         + "\n"
         + methodology_html
-        + _render_entries_section("model-tree", "Model Tree", model_elements, snapshot_id=snapshot_id)
+        + _render_entries_section(
+            "model-tree", "Model Tree", model_elements, snapshot_id=snapshot_id
+        )
         + "\n"
-        + _render_entries_section("traces", "Traces", snapshot.get("traces"), snapshot_id=snapshot_id)
+        + _render_entries_section(
+            "traces", "Traces", snapshot.get("traces"), snapshot_id=snapshot_id
+        )
         + "\n"
-        + _render_entries_section("coverage", "Coverage", snapshot.get("coverage"), snapshot_id=snapshot_id)
+        + _render_entries_section(
+            "coverage", "Coverage", snapshot.get("coverage"), snapshot_id=snapshot_id
+        )
         + artifacts_html
         + "\n    </main>"
     )

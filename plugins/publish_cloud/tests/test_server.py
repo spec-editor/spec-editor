@@ -41,7 +41,7 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert 'rel="canonical"' in root_html
             assert 'rel="icon"' in root_html
             assert 'meta name="description"' in root_html
-            assert 'og:image' in root_html
+            assert "og:image" in root_html
 
             for fav_path in ("/favicon.svg", "/favicon.ico"):
                 fav_resp = await client.get(fav_path)
@@ -130,7 +130,7 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert "connect-src 'self' wss: ws:" in csp
             html_body = await view_resp.text()
             assert "__NEXT_DATA__" in html_body
-            assert f'/s/{snapshot_id}/bootstrap.js' in html_body
+            assert f"/s/{snapshot_id}/bootstrap.js" in html_body
             assert 'rel="icon"' in html_body
             assert 'rel="canonical"' in html_body
             assert 'meta name="description"' in html_body
@@ -143,7 +143,9 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert "__SPEC_EDITOR_MCP_BASE__" in bs_text
             assert "__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__" in bs_text
 
-            cap_resp = await client.get(f"/api/v1/snapshots/{snapshot_id}/host/capabilities")
+            cap_resp = await client.get(
+                f"/api/v1/snapshots/{snapshot_id}/host/capabilities"
+            )
             assert cap_resp.status == 200
             cap_data = await cap_resp.json()
             assert any(p["name"] == "atlas" for p in cap_data["plugins"])
@@ -179,7 +181,9 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                 },
             )
             assert meth_resp.status == 200
-            meth_data = json.loads((await meth_resp.json())["result"]["content"][0]["text"])
+            meth_data = json.loads(
+                (await meth_resp.json())["result"]["content"][0]["text"]
+            )
             assert "aspects" in meth_data
 
             list_resp = await client.post(
@@ -188,11 +192,16 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
-                    "params": {"name": "list_all_elements", "arguments": {"fields": "tree"}},
+                    "params": {
+                        "name": "list_all_elements",
+                        "arguments": {"fields": "tree"},
+                    },
                 },
             )
             assert list_resp.status == 200
-            list_data = json.loads((await list_resp.json())["result"]["content"][0]["text"])
+            list_data = json.loads(
+                (await list_resp.json())["result"]["content"][0]["text"]
+            )
             assert len(list_data["elements"]) == 1
             assert list_data["elements"][0]["id"] == "REQ-1"
 
@@ -202,11 +211,16 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                     "jsonrpc": "2.0",
                     "id": 4,
                     "method": "tools/call",
-                    "params": {"name": "read_element", "arguments": {"element_id": "REQ-1"}},
+                    "params": {
+                        "name": "read_element",
+                        "arguments": {"element_id": "REQ-1"},
+                    },
                 },
             )
             assert read_resp.status == 200
-            read_data = json.loads((await read_resp.json())["result"]["content"][0]["text"])
+            read_data = json.loads(
+                (await read_resp.json())["result"]["content"][0]["text"]
+            )
             assert read_data["id"] == "REQ-1"
 
             # 3b. Pure static HTML fallback via ?static=1 preserves script-src 'none'
@@ -224,9 +238,7 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert len(graph["nodes"]) == 1
             assert graph["nodes"][0]["id"] == "REQ-1"
 
-            el_resp = await client.get(
-                f"/api/v1/snapshots/{snapshot_id}/element/REQ-1"
-            )
+            el_resp = await client.get(f"/api/v1/snapshots/{snapshot_id}/element/REQ-1")
             assert el_resp.status == 200
             el_data = await el_resp.json()
             assert el_data["ok"] is True
@@ -296,7 +308,10 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                 seen_cursor = False
                 for _ in range(5):
                     ev = await asyncio.wait_for(ws_b.receive_json(), timeout=5)
-                    if ev.get("event_type") == "cursor" and ev.get("session_id") == "alice":
+                    if (
+                        ev.get("event_type") == "cursor"
+                        and ev.get("session_id") == "alice"
+                    ):
                         assert ev["payload"]["x"] == 142.5
                         assert ev["payload"]["y"] == 88.0
                         seen_cursor = True

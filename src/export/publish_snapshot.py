@@ -47,7 +47,9 @@ _SECRET_FAST_RE = re.compile(
     re.IGNORECASE,
 )
 _PII_FAST_RE = re.compile(r"@|\d{3}\)?[-.\s]\d{2,3}[-.\s]\d{4}")
-_DEPRECATED_FM_RE = re.compile(r"(?m)^\s*status:\s*['\"]?deprecated['\"]?\s*$", re.IGNORECASE)
+_DEPRECATED_FM_RE = re.compile(
+    r"(?m)^\s*status:\s*['\"]?deprecated['\"]?\s*$", re.IGNORECASE
+)
 
 
 def _is_deprecated_markdown(content: str) -> bool:
@@ -87,6 +89,7 @@ def scrub_text(text: str) -> tuple[str, dict[str, int]]:
     cleaned = text
 
     if _SECRET_FAST_RE.search(cleaned):
+
         def _replace_secret(_match: re.Match[str]) -> str:
             nonlocal secret_count
             secret_count += 1
@@ -95,6 +98,7 @@ def scrub_text(text: str) -> tuple[str, dict[str, int]]:
         cleaned = _SECRET_PATTERN.sub(_replace_secret, cleaned)
 
     if _PII_FAST_RE.search(cleaned):
+
         def _replace_pii(_match: re.Match[str]) -> str:
             nonlocal pii_count
             pii_count += 1

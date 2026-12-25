@@ -61,9 +61,7 @@ def render_opengraph_preview(snapshot_id: str) -> dict[str, str]:
     if expired is not None or _is_meta_expired(meta, now_utc):
         url = str((expired or meta or {}).get("url") or fallback_url)
         title = "Expired Snapshot — Spec Editor"
-        description = (
-            "This published snapshot link has expired after 7 days and is no longer available."
-        )
+        description = "This published snapshot link has expired after 7 days and is no longer available."
         return {
             "og:title": title,
             "og:description": description,

@@ -311,7 +311,9 @@ def _reported(selected):
 @verifies(
     "COM-1623", note="the control process installs through each real bridge signature."
 )
-def test_control_only_install_real_bridge_signatures(tmp_path, monkeypatch, make_bridge):
+def test_control_only_install_real_bridge_signatures(
+    tmp_path, monkeypatch, make_bridge
+):
     """Each supported real bridge signature receives confirm_live=True and a Path build_receipt."""
     calls = []
     install = make_bridge(calls)
@@ -686,7 +688,9 @@ def test_control_only_install(tmp_path, monkeypatch, case):
         expected_sha = hashlib.sha256((build / "module.py").read_bytes()).hexdigest()
         assert receipt_data["modules"]["module"]["sha256"] == expected_sha
 
-        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset(
+            {"model"}
+        )
         assert calls == [(frozenset({"model"}), True, receipt_path, ())]
         assert isinstance(calls[0][2], Path)
         (installed_event,) = store.load_events(tmp_path, kinds=OUTCOMES)
@@ -706,7 +710,10 @@ def test_control_only_install(tmp_path, monkeypatch, case):
         assert resolve_native_core(tmp_path, env={}, control=True) == frozenset()
         (hash_err,) = store.load_events(tmp_path, kinds=OUTCOMES)
         assert hash_err.kind == "native-core/error"
-        assert "module" in hash_err.payload["error"] and "differs" in hash_err.payload["error"]
+        assert (
+            "module" in hash_err.payload["error"]
+            and "differs" in hash_err.payload["error"]
+        )
     elif case == "revision_mismatch":
         _fake_control(
             tmp_path,
@@ -763,7 +770,9 @@ def test_real_bridge_signatures(tmp_path, monkeypatch, variant):
         current_fn = _make_current_bridge(calls)
         assert inspect.signature(current_fn) == inspect.signature(real_mod.install_core)
         build = _fake_control(tmp_path, monkeypatch, current_fn)
-        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset(
+            {"model"}
+        )
         assert calls == [
             (frozenset({"model"}), True, build / tracing.NATIVE_CORE_RECEIPT, ())
         ]
@@ -776,7 +785,9 @@ def test_real_bridge_signatures(tmp_path, monkeypatch, variant):
         calls = []
         task18_fn = _make_without_catalogs_bridge(calls)
         build = _fake_control(tmp_path, monkeypatch, task18_fn)
-        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset({"model"})
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset(
+            {"model"}
+        )
         assert calls == [
             (frozenset({"model"}), True, build / tracing.NATIVE_CORE_RECEIPT)
         ]
@@ -784,6 +795,7 @@ def test_real_bridge_signatures(tmp_path, monkeypatch, variant):
         (ev_task18,) = store.load_events(tmp_path, kinds=OUTCOMES)
         assert ev_task18.kind == "native-core/installed"
     else:
+
         def selection_only(selected):
             return _reported(selected)
 

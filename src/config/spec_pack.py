@@ -228,7 +228,9 @@ def _load_installed_registry(project_path: Path) -> dict[str, InstalledSpecPackR
         return {}
     raw = json.loads(reg_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise ValueError(f"Installed Spec-Pack registry must be a JSON object: {reg_path}")
+        raise ValueError(
+            f"Installed Spec-Pack registry must be a JSON object: {reg_path}"
+        )
     return {
         name: InstalledSpecPackRecord.model_validate(entry)
         for name, entry in raw.items()
@@ -662,9 +664,7 @@ def remove_spec_pack(
 
     records = _load_installed_registry(target)
     if pack_name not in records:
-        raise FileNotFoundError(
-            f"Spec-Pack '{pack_name}' is not installed in {target}"
-        )
+        raise FileNotFoundError(f"Spec-Pack '{pack_name}' is not installed in {target}")
 
     record = records[pack_name]
     owned_paths = {Path(p).resolve() for p in record.installed_files}
@@ -758,9 +758,7 @@ def _extract_tar_safely(archive_bytes: bytes, dest_dir: Path) -> Path:
         for member in members:
             member_path = PurePosixPath(member.name)
             if member_path.is_absolute() or ".." in member_path.parts:
-                raise ValueError(
-                    f"Unsafe path in Spec-Pack archive: '{member.name}'"
-                )
+                raise ValueError(f"Unsafe path in Spec-Pack archive: '{member.name}'")
             if member.issym() or member.islnk():
                 raise ValueError(
                     f"Links are not permitted in Spec-Pack archive: '{member.name}'"
@@ -822,9 +820,7 @@ def install_remote_spec_pack(
     if not isinstance(index_data, dict) or not isinstance(
         index_data.get("packs"), dict
     ):
-        raise ValueError(
-            "Malformed Spec-Pack registry index: missing 'packs' mapping"
-        )
+        raise ValueError("Malformed Spec-Pack registry index: missing 'packs' mapping")
 
     versions_map = index_data["packs"].get(pack_name)
     if not isinstance(versions_map, dict) or not versions_map:

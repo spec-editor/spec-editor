@@ -685,7 +685,10 @@ def test_spec_pack_checksum_and_conflict_validation(tmp_path: Path):
 
     with pytest.raises(SpecPackValidationError):
         install_spec_pack("sample-pack", project, catalog_dirs=[catalog_dir])
-    assert Path(first.methodology_overlay_path).read_text(encoding="utf-8") == original_overlay
+    assert (
+        Path(first.methodology_overlay_path).read_text(encoding="utf-8")
+        == original_overlay
+    )
 
     # Colliding skill path from another pack rejected without mutating project files.
     conflict_bundle = validate_spec_pack(other_pack_dir)

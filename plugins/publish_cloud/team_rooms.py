@@ -18,7 +18,9 @@ implements_module("COM-3241")
 
 DEFAULT_VIEWER_CAP = 12
 DEFAULT_CURSOR_HZ = 20.0
-MIN_CURSOR_INTERVAL_MS = 1000.0 / DEFAULT_CURSOR_HZ  # 50 ms (20 Hz ceiling; 15-20 Hz range)
+MIN_CURSOR_INTERVAL_MS = (
+    1000.0 / DEFAULT_CURSOR_HZ
+)  # 50 ms (20 Hz ceiling; 15-20 Hz range)
 INTRA_REGION_LATENCY_BUDGET_MS = 200.0
 ROOM_CHANNEL_PREFIX = "publish_room"
 ALLOWED_EVENT_TYPES = frozenset({"presence", "cursor", "viewport", "focus"})
@@ -253,7 +255,9 @@ def _assign_anonymous_identity(
     color_start = seed[2] % len(_ANONYMOUS_COLORS)
     color = _ANONYMOUS_COLORS[color_start]
     for offset in range(len(_ANONYMOUS_COLORS)):
-        candidate_color = _ANONYMOUS_COLORS[(color_start + offset) % len(_ANONYMOUS_COLORS)]
+        candidate_color = _ANONYMOUS_COLORS[
+            (color_start + offset) % len(_ANONYMOUS_COLORS)
+        ]
         if candidate_color not in used_colors:
             color = candidate_color
             break

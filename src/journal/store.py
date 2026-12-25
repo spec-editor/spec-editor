@@ -234,7 +234,9 @@ def query_unified_op_events(
 _UNKNOWN_SYSTEM_COMMANDS: set[tuple[str, Any, Any, Any, str]] = set()
 
 
-@implements("COM-3117", "COM-3117.unify_trace_event_store", "COM-3235", "COM-3236", silent=True)
+@implements(
+    "COM-3117", "COM-3117.unify_trace_event_store", "COM-3235", "COM-3236", silent=True
+)
 def _post_system_command(
     project_path: str | Path,
     command: str,
@@ -3561,7 +3563,9 @@ def query_remote_journal_events(
     from src.runtime_stores import store_root
     from src.storage.remote import RemoteStorageError
 
-    record_path = project_runtime_dir(store_root(project_path).resolve()) / "mcp-http.json"
+    record_path = (
+        project_runtime_dir(store_root(project_path).resolve()) / "mcp-http.json"
+    )
     if not record_path.is_file():
         return None
 
@@ -3616,8 +3620,7 @@ def query_remote_journal_events(
         and isinstance(reply.get("value"), list)
     ):
         return [
-            e if as_dicts else JournalEvent.model_validate(e)
-            for e in reply["value"]
+            e if as_dicts else JournalEvent.model_validate(e) for e in reply["value"]
         ]
     return None
 
@@ -3635,9 +3638,7 @@ def _query_remote_last_seq(
     from src.storage.remote import RemoteStorageError
 
     try:
-        reply = _post_system_command(
-            project_path, "journal_head", {}, timeout=timeout
-        )
+        reply = _post_system_command(project_path, "journal_head", {}, timeout=timeout)
     except (
         OSError,
         http.client.HTTPException,
