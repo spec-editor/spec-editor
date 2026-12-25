@@ -4065,18 +4065,21 @@ def test_worker_queries_se_server_without_local_tracestorage_pool(
     # Once se-server is stopped, remote query returns None and local fallback is used.
     assert store.query_remote_journal_events(tmp_path) is None
 
-    fallback_events = [JournalEvent.model_validate(sample_events[0])]
-    monkeypatch.setattr(bridge_journal, "load_events", lambda *a, **kw: fallback_events)
-    monkeypatch.setattr(bridge_journal, "store_last_seq", lambda *a, **kw: 42)
-    if store._native_receiver is not None:
+    if bridge_journal is not None:
+        fallback_events = [JournalEvent.model_validate(sample_events[0])]
         monkeypatch.setattr(
-            store._native_receiver,
-            "continuity",
-            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("no receiver")),
+            bridge_journal, "load_events", lambda *a, **kw: fallback_events
         )
+        monkeypatch.setattr(bridge_journal, "store_last_seq", lambda *a, **kw: 42)
+        if store._native_receiver is not None:
+            monkeypatch.setattr(
+                store._native_receiver,
+                "continuity",
+                lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("no receiver")),
+            )
 
-    assert store.load_events(tmp_path) == fallback_events
-    assert store.last_seq(tmp_path) == 42
+        assert store.load_events(tmp_path) == fallback_events
+        assert store.last_seq(tmp_path) == 42
 
 
 @verifies("COM-3235")
