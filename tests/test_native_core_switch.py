@@ -82,12 +82,15 @@ def _fake_control(tmp_path, monkeypatch, install=None):
 
 def test_nothing_selected_does_not_import_bridge(tmp_path, monkeypatch):
     import builtins
+    import threading
 
+    main_tid = threading.get_ident()
     imports = []
     real_import = builtins.__import__
 
     def track(name, *args, **kwargs):
-        imports.append(name)
+        if threading.get_ident() == main_tid:
+            imports.append(name)
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", track)

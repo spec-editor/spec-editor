@@ -396,12 +396,14 @@ class TestIncrementalProjectionRefresh:
         return event.seq
 
     @staticmethod
-    def _spy(monkeypatch):
+    def _spy(monkeypatch, project_path: Path):
         calls: list[int | None] = []
+        target = project_path.resolve()
         original = JournalReader.iter_events
 
         def _iter_events(reader, **kwargs):
-            calls.append(kwargs.get("min_seq"))
+            if Path(reader._project_path).resolve() == target:
+                calls.append(kwargs.get("min_seq"))
             yield from original(reader, **kwargs)
 
         monkeypatch.setattr(JournalReader, "iter_events", _iter_events)
@@ -419,7 +421,7 @@ class TestIncrementalProjectionRefresh:
 
         self._append(tmp_path, 20)
         cached_seq = save_projection(tmp_path, "element_versions")["last_seq"]
-        calls = self._spy(monkeypatch)
+        calls = self._spy(monkeypatch, tmp_path)
         last_seq = self._append(tmp_path, 3)
         state = get_projection(tmp_path, "element_versions")
         assert calls and all(m == cached_seq + 1 for m in calls)
@@ -506,7 +508,7 @@ class TestIncrementalProjectionRefresh:
         drain_op_events()  # the first save journals a report event
         save_projection(tmp_path, "element_versions")
         first = get_projection(tmp_path, "element_versions")
-        calls = self._spy(monkeypatch)
+        calls = self._spy(monkeypatch, tmp_path)
         second = get_projection(tmp_path, "element_versions")
         assert calls == []
         assert second == first
