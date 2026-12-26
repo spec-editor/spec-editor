@@ -57,7 +57,7 @@ const TraceWorkspace=lazy(()=>import('./ui/TraceWorkspace').then(module=>({defau
 const WorkWorkspace=lazy(()=>import('./ui/WorkWorkspace').then(module=>({default:module.WorkWorkspace})));
 const InvestigationInspector=lazy(()=>import('./ui/InvestigationInspector').then(module=>({default:module.InvestigationInspector})));
 
-export interface KnowledgeCanvasProps extends AtlasChromeOptions {source:KnowledgeSource;selectedId?:string|null;onSelect?:(id:string|null)=>void;theme?:'light'|'dark';features?:{prepared?:boolean;overlays?:readonly DiagramOverlay[];loadCoverage?:LoadCoverage};}
+export interface KnowledgeCanvasProps extends AtlasChromeOptions {source:KnowledgeSource;selectedId?:string|null;onSelect?:(id:string|null)=>void;theme?:'light'|'dark';teamCamera?:{x:number;y:number;zoom:number}|null;teamFollowLocked?:boolean;teamInspectorOpen?:boolean|null;onCameraChange?:(camera:{x:number;y:number;zoom:number})=>void;onInspectorOpenChange?:(open:boolean)=>void;features?:{prepared?:boolean;overlays?:readonly DiagramOverlay[];loadCoverage?:LoadCoverage};}
 export function KnowledgeCanvas(props:KnowledgeCanvasProps){
   const inherited=()=>typeof document!=='undefined'&&(document.documentElement.dataset.theme==='dark'||document.documentElement.classList.contains('dark'))?'dark' as const:'light' as const;
   const [theme,setTheme]=useState(inherited);
@@ -91,6 +91,7 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
   const [hostViewReady,setHostViewReady]=useState(false),hostReady=useRef(false);
   const [viewReport,setViewReport]=useState(''),unavailableRequest=useRef<string|null>(null);
   const hostRequested=useRef<string|null|undefined>(undefined);
+  const applyingTeamCamera=useRef(false);
   const dispatch=useCallback((action:Action,notify=true)=>{if(action.type!=='camera')navigationEpoch.current++;reduceNavigation(action,notify&&hostReady.current);},[reduceNavigation]);
   const {controller:editor,pins}=useCanvasEditing(options.source,snapshot,()=>navigationEpoch.current,options.editingEnabled??true);
   const frame=navigation.current;
@@ -352,9 +353,9 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
   },[options.features?.loadCoverage,options.source,coverageAspect,snapshot,applyPrepared]);
   const openAspect=useCallback((id:string)=>go({location:{aspect:id,parent:null},selection:{kind:'aspect',id},camera:null,limit:60}),[go]);
   const reveal=useCallback((id:string)=>{
-    const e=index.byId.get(id);if(!e)return;setQuery('');setShowInspector(true);
+    const e=index.byId.get(id);if(!e)return;setQuery('');setShowInspector(hostOptions.current.teamFollowLocked&&typeof hostOptions.current.teamInspectorOpen==='boolean'?hostOptions.current.teamInspectorOpen:true);
     go({location:{aspect:e.aspect,parent:index.parent.get(id)??null},selection:{kind:'element',id},camera:null,limit:60});
-  },[go,index]);
+  },[go,index,setShowInspector]);
   const discussionReference=useCallback((id:string,choose:boolean)=>{
     if(choose){reveal(id);return;}
     const current=atlasRef.current,tile=current?.tiles[current.elementTiles[id]];
@@ -456,10 +457,41 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
         cancelAnimationFrame(cameraRaf.current);cameraRaf.current=0;
         const finalCamera=flow.getViewport();pendingCamera.current=finalCamera;setCamera(finalCamera);
         setSettledTransition(navigation.transition);
+        if(!applyingTeamCamera.current&&!hostOptions.current.teamFollowLocked){
+          hostOptions.current.onCameraChange?.(finalCamera);
+        }
       }
     });
     scheduleCamera(next);
   },[atlas,uml,snapshot.revision,navigation.transition,flow,scheduleCamera]);
+
+  // Apply teammate camera when Follow mode is locked.
+  useEffect(()=>{
+    const target=options.teamCamera;
+    if(!options.teamFollowLocked||!target)return;
+    const current=flow.getViewport();
+    if(Math.abs(current.x-target.x)<=1&&Math.abs(current.y-target.y)<=1&&Math.abs(current.zoom-target.zoom)<=0.005)return;
+    applyingTeamCamera.current=true;
+    scheduleCamera(target);
+    dispatch({type:'camera',camera:target});
+    void flow.setViewport(target,{duration:180}).then(()=>{
+      applyingTeamCamera.current=false;
+      cancelAnimationFrame(cameraRaf.current);cameraRaf.current=0;
+      const finalCamera=flow.getViewport();pendingCamera.current=finalCamera;setCamera(finalCamera);
+    });
+  },[options.teamFollowLocked,options.teamCamera?.x,options.teamCamera?.y,options.teamCamera?.zoom,flow,scheduleCamera,dispatch]);
+
+  // Mirror the host/demonstrator's right Inspector open/closed state in Follow mode.
+  useEffect(()=>{
+    if(!options.teamFollowLocked){
+      hostOptions.current.onInspectorOpenChange?.(showInspector);
+    }
+  },[showInspector,options.teamFollowLocked]);
+  useEffect(()=>{
+    if(options.teamFollowLocked&&typeof options.teamInspectorOpen==='boolean'){
+      setShowInspector(options.teamInspectorOpen);
+    }
+  },[options.teamFollowLocked,options.teamInspectorOpen,setShowInspector]);
 
   const visible=useMemo(()=>{
     if(!atlas)return null;
@@ -548,7 +580,7 @@ function Workspace({snapshot,uml,bpmn,er,options}:{snapshot:Snapshot;uml:UmlDocu
         <ReactFlow<UmlCanvasNode,UmlCanvasEdge> className={connections?'has-selection-connections':''} nodes={decoratedNodes.map(node=>({...node,draggable:Boolean(editor&&!editor.pending&&node.data.tile.sourceId),...(dragPositions[node.id]?{position:dragPositions[node.id]}:{})}))} onNodesChange={changes=>{const moved=changes.flatMap(change=>change.type==='position'&&change.position?[[change.id,change.position]]:[]);if(moved.length)setDragPositions(previous=>({...previous,...Object.fromEntries(moved)}));}} edges={scene.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onNodeClick={onNodeClick} onNodeDoubleClick={(_,node)=>openTile(node.id)} onEdgeClick={onEdgeClick}
           onMoveStart={event=>{if(event)cameraMotion.current={generation:cameraMotion.current.generation+1,active:false};}}
-          onMove={(_,next)=>scheduleCamera(next)} onMoveEnd={(_,next)=>{cancelAnimationFrame(cameraRaf.current);cameraRaf.current=0;pendingCamera.current=next;setCamera(next);if(!cameraMotion.current.active)setSettledTransition(navigation.transition);dispatch({type:'camera',camera:next});}}
+          onMove={(_,next)=>scheduleCamera(next)} onMoveEnd={(_,next)=>{cancelAnimationFrame(cameraRaf.current);cameraRaf.current=0;pendingCamera.current=next;setCamera(next);if(!cameraMotion.current.active)setSettledTransition(navigation.transition);dispatch({type:'camera',camera:next});if(!applyingTeamCamera.current&&!hostOptions.current.teamFollowLocked){hostOptions.current.onCameraChange?.(next);}}}
           onNodeDragStop={(_,node)=>{const id=atlas?.tiles[node.id]?.sourceId;if(id&&editor)void editor.pin(id,node.position);}} nodesDraggable={Boolean(editor&&!editor.pending)} nodesConnectable={false} edgesReconnectable={false} elementsSelectable={false} elevateNodesOnSelect={false}
           panOnScroll panOnDrag zoomOnPinch zoomOnScroll={false} zoomOnDoubleClick={false} zoomActivationKeyCode={['Meta','Control']}
           minZoom={.05} maxZoom={maxZoom} onlyRenderVisibleElements preventScrolling>

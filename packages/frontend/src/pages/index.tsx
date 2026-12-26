@@ -1272,9 +1272,14 @@ export default function Home() {
                   if (target.activeTab && findView(target.activeTab)) {
                     setViewMode(target.activeTab as ViewMode);
                   }
-                  if (target.selectedElementId) {
-                    setSelectedElementId(target.selectedElementId);
-                    setShowDetail(true);
+                  if (target.selectedElementId !== undefined) {
+                    setSelectedElementId(target.selectedElementId ?? null);
+                    if (viewMode !== "atlas" && target.selectedElementId) {
+                      setShowDetail(true);
+                    }
+                  }
+                  if (typeof target.inspectorOpen === "boolean") {
+                    configure_team_host_session({ inspectorOpen: target.inspectorOpen });
                   }
                 }}
               />

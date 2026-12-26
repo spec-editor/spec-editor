@@ -128,6 +128,7 @@ describe("team_presence_follow (COM-3243)", () => {
       camera: { x: -40, y: 80, zoom: 1.75 },
       activeTab: "coverage",
       selectedElementId: "COM-3242",
+      inspectorOpen: null,
     });
 
     // Immediate detach on manual navigation (pan, zoom, tab switch, or element select)
@@ -211,6 +212,7 @@ describe("team_presence_follow (COM-3243)", () => {
       camera: { x: 55, y: -30, zoom: 1.4 },
       activeTab: "diagram",
       selectedElementId: "COM-3243",
+      inspectorOpen: null,
     });
 
     // Websocket drops -> graceful fallback to static read-only mode & auto-detach follow

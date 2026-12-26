@@ -32,6 +32,7 @@ export interface TeamParticipantPresence {
   camera?: AtlasCamera | null;
   activeTab?: string | null;
   selectedElementId?: string | null;
+  inspectorOpen?: boolean | null;
   focus?: TeammateFocus | null;
 }
 
@@ -58,6 +59,15 @@ export interface TeamSocketTransport {
     snapshotId: string,
     projection: { cursor: Point; viewportRect: WorldRect },
   ) => void;
+  sendViewport?: (
+    snapshotId: string,
+    viewport: {
+      camera?: AtlasCamera | null;
+      activeTab?: string | null;
+      selectedElementId?: string | null;
+      inspectorOpen?: boolean | null;
+    },
+  ) => void;
 }
 
 export interface WebSocketLike {
@@ -82,6 +92,7 @@ export interface TeamHostSessionConfig {
   followState: FollowState;
   presence: TeamPresenceState | null;
   camera: AtlasCamera;
+  inspectorOpen: boolean | null;
   shellRendersBar: boolean;
 }
 
@@ -101,6 +112,7 @@ export interface FollowTargetSnapshot {
   camera: AtlasCamera | null;
   activeTab: string | null;
   selectedElementId: string | null;
+  inspectorOpen: boolean | null;
 }
 
 export interface FollowState {
@@ -321,6 +333,7 @@ export function apply_follow_viewport(
       camera: participant.camera ? { ...participant.camera } : null,
       activeTab: participant.activeTab ?? null,
       selectedElementId: participant.selectedElementId ?? null,
+      inspectorOpen: typeof participant.inspectorOpen === "boolean" ? participant.inspectorOpen : null,
     },
   };
 }
@@ -372,6 +385,8 @@ function normalizeWireParticipant(raw: Record<string, unknown>): TeamParticipant
     activeTab: typeof raw.activeTab === "string" ? raw.activeTab : null,
     selectedElementId:
       typeof raw.selectedElementId === "string" ? raw.selectedElementId : null,
+    inspectorOpen:
+      typeof raw.inspectorOpen === "boolean" ? raw.inspectorOpen : null,
     focus: (raw.focus as TeammateFocus | null | undefined) ?? null,
   };
 }
@@ -502,8 +517,11 @@ export function create_team_websocket_transport(
               ? { camera: payload.camera as AtlasCamera | null }
               : {}),
             ...(typeof payload.activeTab === "string" ? { activeTab: payload.activeTab } : {}),
-            ...(typeof payload.selectedElementId === "string"
-              ? { selectedElementId: payload.selectedElementId }
+            ...(payload.selectedElementId !== undefined
+              ? { selectedElementId: payload.selectedElementId as string | null }
+              : {}),
+            ...(typeof payload.inspectorOpen === "boolean"
+              ? { inspectorOpen: payload.inspectorOpen }
               : {}),
             ...(payload.focus !== undefined
               ? { focus: payload.focus as TeammateFocus | null }
@@ -568,6 +586,18 @@ export function create_team_websocket_transport(
         }),
       );
     },
+    sendViewport(snapshotId, viewport) {
+      if (!activeSocket || activeSocket.readyState !== 1 || transport.status !== "connected") {
+        return;
+      }
+      activeSocket.send(
+        JSON.stringify({
+          snapshot_id: snapshotId,
+          event_type: "viewport",
+          payload: viewport,
+        }),
+      );
+    },
   };
 
   return transport;
@@ -588,6 +618,7 @@ function createDefaultHostSession(): TeamHostSessionConfig {
     followState: create_initial_follow_state(),
     presence: null,
     camera: { ...DEFAULT_CAMERA },
+    inspectorOpen: null,
     shellRendersBar: false,
   };
 }

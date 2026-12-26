@@ -179,8 +179,14 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
       if (snapshot.activeTab && snapshot.activeTab !== (latest.current.viewMode ?? "atlas")) {
         latest.current.setViewMode(snapshot.activeTab);
       }
-      if (snapshot.selectedElementId && snapshot.selectedElementId !== latest.current.selectedId) {
+      if (
+        snapshot.selectedElementId !== undefined &&
+        snapshot.selectedElementId !== (latest.current.selectedId ?? null)
+      ) {
         latest.current.onSelect(snapshot.selectedElementId);
+      }
+      if (typeof snapshot.inspectorOpen === "boolean") {
+        configure_team_host_session({ inspectorOpen: snapshot.inspectorOpen });
       }
     }, []);
 
@@ -212,6 +218,7 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
           !prev ||
           prev.activeTab !== synced.syncedViewport.activeTab ||
           prev.selectedElementId !== synced.syncedViewport.selectedElementId ||
+          prev.inspectorOpen !== synced.syncedViewport.inspectorOpen ||
           (nextCam?.x ?? null) !== (prevCam?.x ?? null) ||
           (nextCam?.y ?? null) !== (prevCam?.y ?? null) ||
           (nextCam?.zoom ?? null) !== (prevCam?.zoom ?? null);
@@ -225,7 +232,13 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     // The tree owns the Traces scope. Picking a card only changes the plugin's
     // inspector; reporting it as a tree selection would remount and narrow the scope.
     const onSelect = useCallback((id: string | null) => {
-      detachHostFollow("element_select");
+      const current = get_team_host_session();
+      const followedSelection = current.followState.locked
+        ? (current.followState.syncedViewport?.selectedElementId ?? null)
+        : undefined;
+      if (!(current.followState.locked && id === followedSelection)) {
+        detachHostFollow("element_select");
+      }
       if (latest.current.viewMode !== "trace") latest.current.onSelect(id);
     }, [detachHostFollow]);
     const onViewChange = useCallback((state: { viewId: string | null; representation: Representation }) => {
@@ -272,6 +285,55 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     // @implements COM-3242 — throttle outbound world-space cursor updates in Atlas host chrome to 15–20 Hz.
     const sendCursorRef = useRef(teamSession.transport.sendCursor);
     sendCursorRef.current = teamSession.transport.sendCursor;
+    const sendViewportRef = useRef(teamSession.transport.sendViewport);
+    sendViewportRef.current = teamSession.transport.sendViewport;
+    const viewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const localCameraRef = useRef(teamSession.camera);
+    localCameraRef.current = teamSession.camera;
+    const localInspectorOpenRef = useRef<boolean | null>(teamSession.inspectorOpen);
+    localInspectorOpenRef.current = teamSession.inspectorOpen;
+    useEffect(() => () => {
+      if (viewportTimerRef.current !== null) clearTimeout(viewportTimerRef.current);
+    }, []);
+    const broadcastViewport = useCallback(
+      (camera?: { x: number; y: number; zoom: number } | null) => {
+        if (!activeSnapshotId || teamPresence?.mode !== "live" || !sendViewportRef.current) return;
+        if (get_team_host_session().followState.locked) return;
+        sendViewportRef.current(activeSnapshotId, {
+          activeTab: tileId,
+          selectedElementId: latest.current.selectedId ?? null,
+          camera: camera ?? localCameraRef.current,
+          inspectorOpen: localInspectorOpenRef.current,
+        });
+      },
+      [activeSnapshotId, teamPresence?.mode, tileId],
+    );
+    const handleInspectorOpenChange = useCallback(
+      (open: boolean) => {
+        localInspectorOpenRef.current = open;
+        if (!activeSnapshotId || get_team_host_session().followState.locked) return;
+        configure_team_host_session({ inspectorOpen: open });
+        broadcastViewport(localCameraRef.current);
+      },
+      [activeSnapshotId, broadcastViewport],
+    );
+    const handleCameraChange = useCallback(
+      (nextCamera: { x: number; y: number; zoom: number }) => {
+        localCameraRef.current = nextCamera;
+        if (!activeSnapshotId || get_team_host_session().followState.locked) return;
+        configure_team_host_session({ camera: { ...nextCamera } });
+        if (viewportTimerRef.current !== null) return;
+        viewportTimerRef.current = setTimeout(() => {
+          viewportTimerRef.current = null;
+          broadcastViewport(localCameraRef.current);
+        }, 120);
+      },
+      [activeSnapshotId, broadcastViewport],
+    );
+    useEffect(() => {
+      if (!activeSnapshotId || teamPresence?.mode !== "live" || teamSession.followState.locked) return;
+      broadcastViewport(localCameraRef.current);
+    }, [activeSnapshotId, teamPresence?.mode, teamSession.followState.locked, viewProps.selectedId, tileId, broadcastViewport]);
     const cursorThrottle = useMemo(
       () =>
         create_cursor_throttle<{ snapshotId: string; cursor: { x: number; y: number }; viewportRect: { x: number; y: number; width: number; height: number } }>((packet) => {
@@ -401,7 +463,10 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
         ? {
             teamCamera: teamSession.camera,
             teamFollowLocked: teamSession.followState.locked,
+            teamInspectorOpen: teamSession.inspectorOpen,
             teamMode: teamPresence?.mode ?? "static_read_only",
+            onCameraChange: handleCameraChange,
+            onInspectorOpenChange: handleInspectorOpenChange,
           }
         : {}),
       ...viewOptions,

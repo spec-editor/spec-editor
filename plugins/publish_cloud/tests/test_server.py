@@ -72,7 +72,17 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
                 "repo_url": "https://github.com/spec-editor/spec-editor",
                 "requirements_model": {
                     "methodology": "waterfall",
-                    "elements": [{"id": "REQ-1", "title": "Sample requirement"}],
+                    "elements": [
+                        {"id": "REQ-1", "title": "Sample requirement"},
+                        {
+                            "id": "FLD-1",
+                            "title": "id",
+                            "aspect": "data_entities",
+                            "element_type": "field",
+                            "data_type": "string",
+                            "required": True,
+                        },
+                    ],
                 },
             }
             pub_resp = await client.post("/api/v1/publish", json=snapshot)
@@ -179,7 +189,10 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert host_snap_resp.status == 200
             host_snap = await host_snap_resp.json()
             assert host_snap["schemaVersion"] == 1
-            assert len(host_snap["elements"]) == 1
+            assert len(host_snap["elements"]) == 2
+            fld_entry = next(e for e in host_snap["elements"] if e["id"] == "FLD-1")
+            assert fld_entry["projection"]["data_type"] == "string"
+            assert fld_entry["projection"]["required"] is True
             assert len(host_snap["aspects"]) >= 1
 
             init_resp = await client.post(
@@ -220,8 +233,24 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             list_data = json.loads(
                 (await list_resp.json())["result"]["content"][0]["text"]
             )
-            assert len(list_data["elements"]) == 1
-            assert list_data["elements"][0]["id"] == "REQ-1"
+            assert len(list_data["elements"]) == 2
+            assert any(e["id"] == "REQ-1" for e in list_data["elements"])
+
+            jq_resp = await client.post(
+                f"/api/v1/snapshots/{snapshot_id}/host/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools/call",
+                    "params": {"name": "journal_query", "arguments": {"limit": 10}},
+                },
+            )
+            assert jq_resp.status == 200
+            jq_body = await jq_resp.json()
+            assert "result" in jq_body and not jq_body["result"].get("isError")
+            jq_data = json.loads(jq_body["result"]["content"][0]["text"])
+            assert jq_data["events"] == []
+            assert jq_data["truncated"] is False
 
             read_resp = await client.post(
                 f"/api/v1/snapshots/{snapshot_id}/host/mcp",
@@ -253,8 +282,8 @@ def test_health_publish_render_and_ws_room_broadcast(configured_cloud):
             assert graph_resp.status == 200
             graph = await graph_resp.json()
             assert graph["ok"] is True
-            assert len(graph["nodes"]) == 1
-            assert graph["nodes"][0]["id"] == "REQ-1"
+            assert len(graph["nodes"]) == 2
+            assert any(n["id"] == "REQ-1" for n in graph["nodes"])
 
             el_resp = await client.get(f"/api/v1/snapshots/{snapshot_id}/element/REQ-1")
             assert el_resp.status == 200

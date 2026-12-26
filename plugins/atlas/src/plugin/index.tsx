@@ -28,6 +28,7 @@ export default function register(shell:AtlasHostGlobals){
       rootId={props.rootId??shell.atlas?.rootId} onDiagnostics={props.onDiagnostics??shell.atlas?.onDiagnostics} theme={props.theme}
       initialView={props.initialView??shell.atlas?.initialView} representation={props.representation??shell.atlas?.representation} onViewChange={props.onViewChange??shell.atlas?.onViewChange}
       overviewTitle={props.overviewTitle??shell.atlas?.overviewTitle} viewQuestion={props.viewQuestion??shell.atlas?.viewQuestion}emptyInspectorHint={props.emptyInspectorHint??shell.atlas?.emptyInspectorHint}
+      teamCamera={props.teamCamera} teamFollowLocked={props.teamFollowLocked} teamInspectorOpen={props.teamInspectorOpen} onCameraChange={props.onCameraChange} onInspectorOpenChange={props.onInspectorOpenChange}
       features={{prepared:false,overlays:props.overlays??shell.atlas?.overlays,loadCoverage:shell.atlas?.loadCoverage}}/>;
   }
   // Tile label «Model»

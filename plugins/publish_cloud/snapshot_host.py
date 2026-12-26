@@ -216,6 +216,37 @@ def build_host_snapshot(
         if element_type not in types_list:
             types_list.append(element_type)
 
+        projection: dict[str, Any] = {}
+        for pkey in (
+            "operations",
+            "data_type",
+            "required",
+            "unique",
+            "table_name",
+            "change_request",
+            "primary_key",
+            "foreign_key",
+            "primaryKey",
+            "foreignKey",
+            "er",
+        ):
+            pval = (
+                safe_meta.get(pkey)
+                if safe_meta.get(pkey) is not None
+                else entry.get(pkey)
+            )
+            if pval is not None:
+                projection[pkey] = _json_safe(pval)
+        er_meta = (
+            safe_meta.get("er")
+            if isinstance(safe_meta.get("er"), dict)
+            else entry.get("er")
+        )
+        if isinstance(er_meta, dict):
+            for ek in ("primaryKey", "foreignKey"):
+                if isinstance(er_meta.get(ek), bool):
+                    projection[ek] = er_meta[ek]
+
         summary_by_id[eid] = {
             "id": eid,
             "aspect": aspect,
@@ -226,7 +257,7 @@ def build_host_snapshot(
             "children": [],
             "tags": tags,
             "sourcePath": "",
-            "projection": {},
+            "projection": projection,
         }
         elements_by_id[eid] = {
             "id": eid,
@@ -559,6 +590,8 @@ def handle_readonly_mcp_rpc(
         return _mcp_tool_ok(
             rpc_id, {"errors": [], "warnings": [], "summary": {"total": 0}}
         )
+    if tool == "journal_query":
+        return _mcp_tool_ok(rpc_id, {"events": [], "items": [], "truncated": False})
     if tool == "get_operation_log" or tool == "recent_events":
         return _mcp_tool_ok(rpc_id, {"events": [], "items": []})
     if tool in (
