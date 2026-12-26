@@ -368,7 +368,10 @@ def test_stats_mcp_roundtrip_with_cycle_client(tmp_path: Path) -> None:
     import asyncio
     import threading
 
+    import pytest
     from aiohttp import web
+
+    pytest.importorskip("spec_editor_cycle")
     from spec_editor_cycle.stats_priors.client import (
         ExchangeStatus,
         StatsExchangeClient,

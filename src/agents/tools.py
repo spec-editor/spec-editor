@@ -1207,6 +1207,24 @@ async def code_bindings_batch_tool(storage: StorageAdapter, element_ids: list) -
     }
 
 
+def _build_provider_from_block(
+    block: dict[str, Any],
+    project_path: str = "",
+):
+    """Build an LLM provider from a ``{provider, model, ...}`` config dict."""
+    from src.config.settings import AgentConfig, create_provider
+
+    return create_provider(
+        AgentConfig(
+            provider=str(block["provider"]),
+            model=str(block["model"]),
+            temperature=float(block.get("temperature", 0.7)),
+            max_tokens=int(block.get("max_tokens", 4096)),
+        ),
+        project_path=project_path,
+    )
+
+
 @implements("COM-2730", note="the account of init / account setup, never")
 def _get_provider_for_project(project_path: str = ""):
     """Create an LLM provider for a project.

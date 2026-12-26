@@ -1764,9 +1764,8 @@ def select_reengineer_phase_provider(project_path: str, phase: str) -> Any:
     Falls back to ``_get_provider_for_project(project_path)`` when no
     phase-specific model is configured.
     """
-    from src.agents.tools import _get_provider_for_project
+    from src.agents.tools import _build_provider_from_block, _get_provider_for_project
     from src.config.layered_settings import read_project_settings
-    from src.config.settings import AgentConfig, create_provider
 
     if project_path and (Path(project_path) / "local.yaml").is_file():
         raw = read_project_settings(project_path)
@@ -1779,15 +1778,7 @@ def select_reengineer_phase_provider(project_path: str, phase: str) -> Any:
             )
             block = reengineer_cfg.get(key)
             if isinstance(block, dict) and block.get("provider") and block.get("model"):
-                return create_provider(
-                    AgentConfig(
-                        provider=str(block["provider"]),
-                        model=str(block["model"]),
-                        temperature=float(block.get("temperature", 0.7)),
-                        max_tokens=int(block.get("max_tokens", 4096)),
-                    ),
-                    project_path=project_path,
-                )
+                return _build_provider_from_block(block, project_path)
     return _get_provider_for_project(project_path)
 
 
