@@ -431,8 +431,8 @@ def test_solo_fix_one_shot_no_redis_no_daemons(tmp_path: Path, monkeypatch) -> N
             doc = {
                 "elements": [
                     {
-                        "aspect": "backlog",
-                        "element_type": "item",
+                        "aspect": "modules",
+                        "element_type": "module",
                         "title": self._title,
                         "content": "Solo single-shot health marker module.",
                         "acceptance": [

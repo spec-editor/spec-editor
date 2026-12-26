@@ -17,7 +17,7 @@ from src.agents.org_governance_dsl import (
 )
 from src.code_index import semantic_search
 from src.config._data_path import data_path
-from src.config.methodology import load_methodology
+from src.config.methodology import OSS_DEFAULT_METHODOLOGY, load_methodology
 from src.config.requirements_module import (
     RequirementsModule,
     RequirementsModuleElement,
@@ -119,13 +119,20 @@ def _spec_pack_roots(packs_dir: str | Path | None = None) -> list[Path]:
     if packs_dir is not None:
         return [Path(packs_dir)]
     roots = [DEFAULT_SPEC_PACKS_DIR]
-    repo_root = Path(__file__).resolve().parents[2]
-    plugins_dir = repo_root / "plugins"
-    if plugins_dir.is_dir():
-        for pdir in sorted(plugins_dir.iterdir()):
-            candidate = pdir / "spec_packs"
-            if candidate.is_dir():
-                roots.append(candidate)
+    if os.environ.get("SPEC_EDITOR_PROFILE", "").strip() == "oss":
+        return roots
+    env_plugins = os.environ.get("SPEC_EDITOR_PLUGINS_PATH")
+    if env_plugins is not None:
+        plugins_dirs = [Path(env_plugins)] if env_plugins else []
+    else:
+        repo_root = Path(__file__).resolve().parents[2]
+        plugins_dirs = [repo_root / "plugins"]
+    for plugins_dir in plugins_dirs:
+        if plugins_dir.is_dir():
+            for pdir in sorted(plugins_dir.iterdir()):
+                candidate = pdir / "spec_packs"
+                if candidate.is_dir():
+                    roots.append(candidate)
     return roots
 
 
@@ -198,7 +205,7 @@ def default_requirements_modules() -> list[RequirementsModule]:
             id="owner-feedback-widget",
             name="Owner Feedback Drawer Widget",
             version="1.0.0",
-            methodology="waterfall",
+            methodology=OSS_DEFAULT_METHODOLOGY,
             methodology_modification=1,
             description=(
                 "In-app user feedback widget for capturing UI defect reports, "
@@ -271,7 +278,7 @@ def default_requirements_modules() -> list[RequirementsModule]:
             id="subscription-billing-invoicing",
             name="Subscription Billing and Invoicing",
             version="1.2.0",
-            methodology="waterfall",
+            methodology=OSS_DEFAULT_METHODOLOGY,
             methodology_modification=1,
             description=(
                 "Recurring subscription checkout, credit card payment charges, "
@@ -323,7 +330,7 @@ def default_requirements_modules() -> list[RequirementsModule]:
             id="oauth-rbac-access",
             name="OAuth2 SSO and Role-Based Access Control",
             version="1.1.0",
-            methodology="waterfall",
+            methodology=OSS_DEFAULT_METHODOLOGY,
             methodology_modification=1,
             description=(
                 "Single sign-on authentication with OAuth2/OIDC providers, JWT bearer "
@@ -373,7 +380,7 @@ def default_requirements_modules() -> list[RequirementsModule]:
             id="audit-trail-ledger",
             name="Immutable Compliance Audit Ledger",
             version="2.0.0",
-            methodology="waterfall",
+            methodology=OSS_DEFAULT_METHODOLOGY,
             methodology_modification=2,
             description=(
                 "Tamper-evident hash-chained audit event log for administrative "

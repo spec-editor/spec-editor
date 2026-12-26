@@ -425,9 +425,9 @@ class TestMethodologyManager:
 
     def test_find_existing(self):
         mgr = MethodologyManager()
-        path = mgr.find("lean")
+        path = mgr.find("software")
         assert path is not None
-        assert path.name == "lean.yaml"
+        assert path.name == "software.yaml"
 
     def test_find_nonexistent(self):
         mgr = MethodologyManager()
@@ -480,10 +480,14 @@ class TestMethodologyManager:
     def test_get_default(self):
         mgr = MethodologyManager()
         m = mgr.get_default()
-        assert m.name == "lean"
+        assert m.name == "software"
         assert {a.name for a in m.aspects} == {
-            "backlog",
             "sources",
+            "modules",
+            "user_scenarios",
+            "user_interface",
+            "data_entities",
+            "non_functional",
             "implementation",
             "metrics",
         }
@@ -1168,7 +1172,7 @@ def test_init_methodology_language_from_locale(tmp_path):
     )
     assert res.exit_code == 0, res.output
     local = yaml.safe_load((tmp_path / "local.yaml").read_text(encoding="utf-8"))
-    assert local["methodology_file"] == "lean-ru.yaml"
+    assert local["methodology_file"] == "software-ru.yaml"
 
 
 @verifies("COM-1742.seed_starting_kpis", note="starting_kpis per zone.")
@@ -2712,7 +2716,7 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
             "aspects.sources.description": "Beschreibung der Quellanforderungen",
             "aspects.sources.element_types.source.title": "Quellanforderung",
             "aspects.sources.element_types.source.attributes.source_file.title": "Name der Quelldatei",
-            "aspects.backlog.relationship_types.depends_on.title": "Haengt ab von",
+            "aspects.sources.relationship_types.depends_on.title": "Haengt ab von",
         },
     }
 
@@ -2727,7 +2731,7 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
             base_raw,
             {
                 "texts": {
-                    "aspects.backlog.relationship_types.depends_on.cardinality": "1-to-1"
+                    "aspects.sources.relationship_types.depends_on.cardinality": "1-to-1"
                 }
             },
         )
@@ -2768,16 +2772,16 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
     de_risk = next(a for a in de_method.common_attributes if a.name == "risk_level")
     assert de_risk.title == en_risk.title
 
-    en_backlog = get_aspect(en_method, "backlog")
-    de_backlog = get_aspect(de_method, "backlog")
-    assert en_backlog is not None and de_backlog is not None
-    assert de_backlog.title == en_backlog.title
-    assert de_backlog.description == en_backlog.description
+    en_modules = get_aspect(en_method, "modules")
+    de_modules = get_aspect(de_method, "modules")
+    assert en_modules is not None and de_modules is not None
+    assert de_modules.title == en_modules.title
+    assert de_modules.description == en_modules.description
 
-    en_item_et = get_element_type(en_method, "backlog", "item")
-    de_item_et = get_element_type(de_method, "backlog", "item")
-    assert en_item_et is not None and de_item_et is not None
-    assert de_item_et.title == en_item_et.title
+    en_mod_et = get_element_type(en_method, "modules", "module")
+    de_mod_et = get_element_type(de_method, "modules", "module")
+    assert en_mod_et is not None and de_mod_et is not None
+    assert de_mod_et.title == en_mod_et.title
 
     en_prio = next(
         a
@@ -2801,14 +2805,14 @@ def test_merge_language_layer_and_english_fallback(tmp_path: Path):
 
     # MethodologyManager.load and describe_catalog both work seamlessly on the layer
     manager = MethodologyManager(tmp_path)
-    loaded_via_mgr = manager.load("lean-de")
+    loaded_via_mgr = manager.load("software-de")
     assert loaded_via_mgr.description == "Deutsche Methodikbeschreibung"
 
     entries = {e.name: e for e in describe_catalog(manager)}
-    assert "lean-de" in entries
-    assert entries["lean-de"].error is None
-    assert entries["lean-de"].language == "de"
-    assert entries["lean-de"].description == "Deutsche Methodikbeschreibung"
+    assert "software-de" in entries
+    assert entries["software-de"].error is None
+    assert entries["software-de"].language == "de"
+    assert entries["software-de"].description == "Deutsche Methodikbeschreibung"
 
 
 @verifies(
@@ -3260,14 +3264,14 @@ def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
     kernel_src = (
         Path(__file__).resolve().parents[1] / "data" / "methodologies" / "_kernel.yaml"
     )
-    lean_src = (
-        Path(__file__).resolve().parents[1] / "data" / "methodologies" / "lean.yaml"
+    software_src = (
+        Path(__file__).resolve().parents[1] / "data" / "methodologies" / "software.yaml"
     )
     (core_dir / "_kernel.yaml").write_text(
         kernel_src.read_text(encoding="utf-8"), encoding="utf-8"
     )
-    (core_dir / "lean.yaml").write_text(
-        lean_src.read_text(encoding="utf-8"), encoding="utf-8"
+    (core_dir / "software.yaml").write_text(
+        software_src.read_text(encoding="utf-8"), encoding="utf-8"
     )
 
     packs_dir = tmp_path / "spec_packs"
@@ -3276,14 +3280,14 @@ def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
         pack_dir = packs_dir / pack_name
         pack_dir.mkdir()
         (pack_dir / "methodology.yaml").write_text(
-            lean_src.read_text(encoding="utf-8").replace(
-                "name: lean", f"name: {pack_name}", 1
+            software_src.read_text(encoding="utf-8").replace(
+                "name: software", f"name: {pack_name}", 1
             ),
             encoding="utf-8",
         )
 
     mgr = MethodologyManager(methodologies_dir=core_dir, modules_dirs=[packs_dir])
-    assert mgr.get_default().name == OSS_DEFAULT_METHODOLOGY == "lean"
+    assert mgr.get_default().name == OSS_DEFAULT_METHODOLOGY == "software"
     assert set(COMMERCIAL_SPEC_PACK_METHODOLOGIES) == {
         "waterfall",
         "archimate",
@@ -3296,21 +3300,23 @@ def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
         modules_dirs=[packs_dir],
     )
     assert bundle["kernel"] == core_dir / "_kernel.yaml"
-    assert bundle["default_methodology"] == "lean"
-    assert bundle["default_path"] == core_dir / "lean.yaml"
+    assert bundle["default_methodology"] == "software"
+    assert bundle["default_path"] == core_dir / "software.yaml"
     assert set(bundle["spec_packs"].keys()) == set(COMMERCIAL_SPEC_PACK_METHODOLOGIES)
     for pack_name, pack_path in bundle["spec_packs"].items():
         assert mgr.is_module_path(pack_path)
         assert mgr.load(pack_name).name == pack_name
 
-    # Without modules_dirs, heavyweight Spec-Packs are not discovered in the OSS core dir.
+    # Without modules_dirs, heavyweight Spec-Packs are not discovered in the OSS core dir;
+    # "waterfall" resolves as a backwards-compatible alias to software.yaml.
     oss_only = resolve_oss_methodology_bundle(methodologies_dir=core_dir)
     assert oss_only["spec_packs"] == {}
     oss_mgr = MethodologyManager(methodologies_dir=core_dir)
-    assert oss_mgr.get_default().name == "lean"
-    assert oss_mgr.list_available() == ["lean"]
+    assert oss_mgr.get_default().name == "software"
+    assert oss_mgr.list_available() == ["software"]
+    assert oss_mgr.find("waterfall") == core_dir / "software.yaml"
 
-    # Wheel data checks require _kernel.yaml and the lean default, not waterfall.yaml.
+    # Wheel data checks require _kernel.yaml and the software default (not waterfall.yaml).
     check_path = (
         Path(__file__).resolve().parents[1] / "scripts" / "check_wheel_frontend.py"
     )
@@ -3318,13 +3324,14 @@ def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
     check_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(check_mod)
     assert "data/methodologies/_kernel.yaml" in check_mod.REQUIRED_DATA_FILES
+    assert "data/methodologies/software.yaml" in check_mod.REQUIRED_DATA_FILES
     assert "data/methodologies/lean.yaml" in check_mod.REQUIRED_DATA_FILES
     assert "data/methodologies/waterfall.yaml" not in check_mod.REQUIRED_DATA_FILES
 
 
 @verifies("COM-3202", "COM-3202.ship_oss_lean_methodology")
 def test_oss_lean_default_methodology(tmp_path: Path):
-    """OSS ships _kernel.yaml and lean.yaml as DEFAULT_METHODOLOGY with a complete kernel."""
+    """OSS ships _kernel.yaml and software.yaml (8 aspects) as DEFAULT_METHODOLOGY with a complete kernel."""
     from src.agents.constants import DEFAULT_METHODOLOGY
     from src.config.methodology import (
         MethodologyManager,
@@ -3334,25 +3341,27 @@ def test_oss_lean_default_methodology(tmp_path: Path):
 
     methodologies_dir = Path(__file__).resolve().parents[1] / "data" / "methodologies"
     kernel_path = methodologies_dir / "_kernel.yaml"
-    lean_path = methodologies_dir / "lean.yaml"
+    software_path = methodologies_dir / "software.yaml"
 
-    assert DEFAULT_METHODOLOGY == "lean"
+    assert DEFAULT_METHODOLOGY == "software"
     assert kernel_path.is_file()
-    assert lean_path.is_file()
+    assert software_path.is_file()
 
-    lean_methodology = load_methodology(lean_path)
-    assert lean_methodology.name == DEFAULT_METHODOLOGY
-    assert check_kernel(lean_methodology) == []
+    software_methodology = load_methodology(software_path)
+    assert software_methodology.name == DEFAULT_METHODOLOGY
+    assert len(software_methodology.aspects) == 8
+    assert check_kernel(software_methodology) == []
 
     oss_dir = tmp_path / "methodologies"
     oss_dir.mkdir()
     (oss_dir / "_kernel.yaml").write_text(
         kernel_path.read_text(encoding="utf-8"), encoding="utf-8"
     )
-    (oss_dir / "lean.yaml").write_text(
-        lean_path.read_text(encoding="utf-8"), encoding="utf-8"
+    (oss_dir / "software.yaml").write_text(
+        software_path.read_text(encoding="utf-8"), encoding="utf-8"
     )
 
     oss_mgr = MethodologyManager(methodologies_dir=oss_dir)
     assert oss_mgr.list_available() == [DEFAULT_METHODOLOGY]
     assert oss_mgr.get_default().name == DEFAULT_METHODOLOGY
+    assert oss_mgr.find("waterfall") == oss_dir / "software.yaml"

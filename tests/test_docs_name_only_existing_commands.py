@@ -351,3 +351,43 @@ def test_readme_reengineering_free():
     assert "by hand" in flat
     assert "agents start" not in flat
     assert "delivery of changes through the pipeline" in flat
+
+
+@verifies("REQ-521")
+def test_online_documentation_proposal_document():
+    """Verify the online documentation proposal in docs/ covers E14, E15, E16, and E17."""
+    proposal_path = ROOT / "docs/ONLINE_DOCUMENTATION_PROPOSAL.md"
+    assert proposal_path.is_file(), f"Missing proposal document: {proposal_path}"
+    text = proposal_path.read_text(encoding="utf-8")
+    lower = text.lower()
+
+    # E14: grounded in measured numbers from repository runs (first-pass & incremental cost).
+    assert "measure_reengineer_and_docs_cost" in text
+    assert re.search(r"\$\d+\.\d+", text), (
+        "Proposal must include measured USD cost numbers"
+    )
+    assert "first-pass" in lower and "incremental" in lower
+    assert "small" in lower and "medium" in lower and "large" in lower
+
+    # E15: how a model reaches the hosted view, comparing committed by a maintainer vs built by us.
+    assert "publish.spec-editor.com" in text
+    assert "/api/v1/publish" in text
+    assert "committed by a maintainer" in lower
+    assert "built by us" in lower
+
+    # E16: README badge with a backlink.
+    assert "readme" in lower and "badge" in lower and "backlink" in lower
+    assert "img.shields.io/badge" in text
+    assert "https://publish.spec-editor.com/s/" in text
+
+    # E17: limits and who pays for which run.
+    assert "5 mib" in lower
+    assert "7 days" in lower
+    assert "10 uploads" in lower and "5 uploads" in lower
+    assert "who pays" in lower
+
+    # All documented spec-editor CLI commands in the proposal resolve to real commands.
+    for _doc, path, cmd_text in _named({"docs/ONLINE_DOCUMENTATION_PROPOSAL.md": text}):
+        assert path, (
+            f"docs/ONLINE_DOCUMENTATION_PROPOSAL.md: `{cmd_text}` is not a spec-editor command"
+        )

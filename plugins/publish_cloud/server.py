@@ -38,6 +38,11 @@ from plugins.publish_cloud.snapshot_host import (
     build_host_snapshot,
     handle_readonly_mcp_rpc,
 )
+from plugins.publish_cloud.stats_mcp import (
+    StatsMcpConfig,
+    StatsMcpService,
+    dispatch_stats_mcp,
+)
 from plugins.publish_cloud.storage import (
     DEFAULT_BASE_URL,
     PublishQuotaPolicy,
@@ -107,6 +112,7 @@ _CLEANUP_TASK_KEY: web.AppKey[asyncio.Task[None]] = web.AppKey(
     "cleanup_task", asyncio.Task
 )
 _REDIS_URL_KEY: web.AppKey[str] = web.AppKey("redis_url", str)
+_STATS_MCP_KEY: web.AppKey[StatsMcpService] = web.AppKey("stats_mcp", StatsMcpService)
 
 
 def _client_ip(request: web.Request) -> str:
@@ -261,14 +267,30 @@ async def _handle_sitemap(_request: web.Request) -> web.Response:
     )
 
 
-async def _handle_health(_request: web.Request) -> web.Response:
+async def _handle_health(request: web.Request) -> web.Response:
     cfg = get_publish_cloud_config()
-    return web.json_response(
-        {
-            "status": "ok",
-            "service": "publish_cloud",
-            "base_url": cfg.base_url,
-        }
+    stats_service = request.app.get(_STATS_MCP_KEY)
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "service": "publish_cloud",
+        "base_url": cfg.base_url,
+    }
+    if stats_service is not None:
+        payload["stats"] = await asyncio.to_thread(stats_service.stats_summary)
+    return web.json_response(payload)
+
+
+async def _handle_stats_mcp(request: web.Request) -> web.Response:
+    stats_service = request.app[_STATS_MCP_KEY]
+    raw_body = await request.read()
+    auth_header = request.headers.get("Authorization")
+    client_ip = _client_ip(request)
+    return await asyncio.to_thread(
+        dispatch_stats_mcp,
+        stats_service,
+        raw_body=raw_body,
+        auth_header=auth_header,
+        client_ip=client_ip,
     )
 
 
@@ -730,13 +752,13 @@ async def _handle_host_capabilities(_request: web.Request) -> web.Response:
                 "ui": {"manifest_url": "/api/plugins/atlas/manifest.json"},
             }
         )
-    return web.json_response({"core": {"version": "2.3.0"}, "plugins": plugins})
+    return web.json_response({"core": {"version": "2.3.1"}, "plugins": plugins})
 
 
 async def _handle_host_update(_request: web.Request) -> web.Response:
     return web.json_response(
         {
-            "installed": "2.3.0",
+            "installed": "2.3.1",
             "newer": None,
             "notes_url": None,
             "running_work": [],
@@ -1199,16 +1221,29 @@ async def _on_cleanup(app: web.Application) -> None:
 
 
 @implements("COM-3233", "COM-3234", "COM-3241")
-def create_app(*, redis_url: str = "") -> web.Application:
+def create_app(
+    *,
+    redis_url: str = "",
+    stats_config: StatsMcpConfig | None = None,
+) -> web.Application:
     """Create the aiohttp application for the Hosted Publish Cloud Service."""
     app = web.Application(client_max_size=64 * 1024 * 1024)
-    app[_REDIS_URL_KEY] = redis_url.strip()
+    clean_redis_url = redis_url.strip()
+    app[_REDIS_URL_KEY] = clean_redis_url
+    resolved_stats_config = stats_config or StatsMcpConfig.from_env(
+        fallback_publish_dir=get_publish_cloud_config().store.root_dir
+    )
+    app[_STATS_MCP_KEY] = StatsMcpService(
+        resolved_stats_config,
+        redis_url=clean_redis_url,
+    )
     app.router.add_get("/", _handle_landing)
     app.router.add_get("/favicon.svg", _handle_favicon)
     app.router.add_get("/favicon.ico", _handle_favicon)
     app.router.add_get("/robots.txt", _handle_robots)
     app.router.add_get("/sitemap.xml", _handle_sitemap)
     app.router.add_get("/health", _handle_health)
+    app.router.add_post("/api/v1/stats/mcp", _handle_stats_mcp)
     app.router.add_post("/api/v1/publish", _handle_publish)
     app.router.add_post("/publish", _handle_publish)
     app.router.add_get("/s/{snapshot_id}", _handle_render_snapshot)
@@ -1300,6 +1335,10 @@ def main(argv: list[str] | None = None) -> None:
         default=os.environ.get("SPEC_EDITOR_PUBLISH_STORAGE_DIR", ""),
     )
     parser.add_argument(
+        "--priors-storage-dir",
+        default=os.environ.get("SPEC_EDITOR_PRIORS_STORAGE_DIR", ""),
+    )
+    parser.add_argument(
         "--redis-url",
         default=os.environ.get("SPEC_EDITOR_PUBLISH_REDIS_URL", ""),
     )
@@ -1338,8 +1377,12 @@ def main(argv: list[str] | None = None) -> None:
         args.base_url,
         "enabled" if redis_url else "in-memory",
     )
+    stats_config = StatsMcpConfig.from_env(
+        storage_dir=args.priors_storage_dir.strip() or None,
+        fallback_publish_dir=storage_dir,
+    )
     web.run_app(
-        create_app(redis_url=redis_url),
+        create_app(redis_url=redis_url, stats_config=stats_config),
         host=args.host,
         port=args.port,
         print=None,

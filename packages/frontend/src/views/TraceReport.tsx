@@ -7,10 +7,10 @@
  * `?window=` observation window are highlighted, none are hidden. Colours come
  * from the theme variables, so it follows the light and dark themes.
  *
- * @implements WID-116, CON-119, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, CON-215, CON-216, REQ-192
+ * @implements WID-116, CON-119, CON-119.load_report_attributes, CON-120, CON-121, CON-122, CON-157, CON-158, CON-162, CON-215, CON-216, REQ-192
  * @implements COM-014 — shared report styles; only tree indentation is computed per row.
  */
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ElementSummary } from "@/graph/types";
 import { selectOpenDefects, openDefectsTooltip } from "@/graph/openDefects";
 import {
@@ -62,7 +62,68 @@ const COLS: Array<{ key: SortKey; label: string }> = [
 
 const uniq = (xs: string[]) => [...new Set(xs)].sort();
 
-/** @implements CON-119 — Age uses list_all_elements.file_modified without a journal query. */
+const BASE_REPORT_DEADLINE_MS = 3_000;
+const LARGE_MODEL_ELEMENT_THRESHOLD = 500;
+const MIN_LARGE_MODEL_DEADLINE_MS = 15_000;
+const MAX_REPORT_DEADLINE_MS = 60_000;
+const DEADLINE_MS_PER_ELEMENT = 4;
+
+// @implements CON-119, CON-119.load_report_attributes
+export function reportReadDeadlineMs(elementCount: number): number {
+  if (elementCount <= LARGE_MODEL_ELEMENT_THRESHOLD) return BASE_REPORT_DEADLINE_MS;
+  return Math.min(
+    MAX_REPORT_DEADLINE_MS,
+    Math.max(MIN_LARGE_MODEL_DEADLINE_MS, BASE_REPORT_DEADLINE_MS + elementCount * DEADLINE_MS_PER_ELEMENT),
+  );
+}
+
+export interface ReportAttributesClient {
+  callToolJson<T = unknown>(toolName: string, args: Record<string, unknown>): Promise<T>;
+}
+
+/**
+ * Load element attributes for the Trace report columns (COLS), reusing any
+ * preloaded summary attributes on initial mount and extending the RPC deadline
+ * on large models so delivery state, release state, and acceptance criteria
+ * load without hitting the 3 s small-model cutoff.
+ *
+ * @implements CON-119, CON-119.load_report_attributes
+ */
+export async function load_report_attributes(
+  mcp: ReportAttributesClient,
+  elements: readonly (string | Pick<ElementSummary, "id" | "attributes">)[],
+  options?: { forceReload?: boolean },
+): Promise<Record<string, Record<string, unknown>>> {
+  const preloaded: Record<string, Record<string, unknown>> = {};
+  const missingIds: string[] = [];
+  for (const entry of elements) {
+    if (typeof entry === "string") {
+      missingIds.push(entry);
+    } else if (!options?.forceReload && entry.attributes !== undefined) {
+      preloaded[entry.id] = entry.attributes;
+    } else {
+      missingIds.push(entry.id);
+    }
+  }
+  const elementIds = uniq(missingIds);
+  if (elementIds.length === 0) {
+    return preloaded;
+  }
+  const r = await readWithDeadline(
+    mcp.callToolJson<{ attributes?: Record<string, Record<string, unknown>>; error?: string }>(
+      "element_attributes",
+      { element_ids: elementIds },
+    ),
+    "Acceptance criteria",
+    reportReadDeadlineMs(elements.length),
+  );
+  if (r?.error || !r?.attributes) {
+    throw new Error(r?.error ?? "No element attributes returned");
+  }
+  return Object.keys(preloaded).length > 0 ? { ...preloaded, ...r.attributes } : r.attributes;
+}
+
+/** @implements CON-119, CON-119.load_report_attributes — Age uses list_all_elements.file_modified without a journal query. */
 export function TraceReport({ elements, selectedId, onSelect, window: win }: TraceReportProps) {
   const [filters, setFilters] = useState<TraceFilters>(() => readSharedFilters());
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" } | undefined>();
@@ -70,21 +131,34 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
   const [reload, setReload] = useState(0);
 
   const mcp = useMcp();
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
   const [attributes, setAttributes] = useState<Remote<Record<string, Record<string, unknown>>>>({ state: "loading" });
+  const [attributesSettledReload, setAttributesSettledReload] = useState<number | null>(null);
   const [observedShare, setObservedShare] = useState<Remote<ObservedShareSummary | null>>({ state: "loading" });
   const [duplication, setDuplication] = useState<Remote<DuplicationReportData | null>>({ state: "loading" });
   const idsKey = useMemo(() => elements.map((e) => e.id).sort().join("\n"), [elements]);
+  const elementCount = useMemo(() => (idsKey ? idsKey.split("\n").length : 0), [idsKey]);
+  const isLargeModel = elementCount > LARGE_MODEL_ELEMENT_THRESHOLD;
+  const reportDeadlineMs = reportReadDeadlineMs(elementCount);
+  const attributesSettled = !isLargeModel || attributesSettledReload === reload;
+
   useEffect(() => {
     let live = true;
     setAttributes({ state: "loading" });
-    readWithDeadline(mcp.callToolJson<{ attributes?: Record<string, Record<string, unknown>>; error?: string }>("element_attributes", {
-      element_ids: idsKey ? idsKey.split("\n") : [],
-    }), "Acceptance criteria", 3000)
-      .then((r) => {
-        if (r.error || !r.attributes) throw new Error(r.error ?? "No element attributes returned");
-        if (live) setAttributes({ state: "ok", data: r.attributes });
+    load_report_attributes(mcp, elementsRef.current, { forceReload: reload > 0 })
+      .then((data) => {
+        if (live) {
+          setAttributes({ state: "ok", data });
+          setAttributesSettledReload(reload);
+        }
       })
-      .catch((e) => live && setAttributes({ state: "error", message: String(e?.message ?? e) }));
+      .catch((e) => {
+        if (live) {
+          setAttributes({ state: "error", message: String(e?.message ?? e) });
+          setAttributesSettledReload(reload);
+        }
+      });
     return () => { live = false; };
   }, [mcp, idsKey, reload]);
 
@@ -98,7 +172,7 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
         { kinds: [OBSERVED_SHARE_KIND], order: "desc", limit: 1 },
       ),
       "Observed live share",
-      3000,
+      reportDeadlineMs,
     )
       .then((r) => {
         if (r?.error) throw new Error(r.error);
@@ -106,16 +180,17 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
       })
       .catch((e) => live && setObservedShare({ state: "error", message: String(e?.message ?? e) }));
     return () => { live = false; };
-  }, [mcp, reload]);
+  }, [mcp, reload, reportDeadlineMs]);
 
   // @implements CON-215 — load project/module duplication metrics and text report once per load/retry.
   useEffect(() => {
+    if (!attributesSettled) return;
     let live = true;
     setDuplication({ state: "loading" });
     readWithDeadline(
       mcp.callToolJson<Record<string, unknown> & { error?: string }>("duplication_report", {}),
       "Duplication metrics",
-      3000,
+      reportDeadlineMs,
     )
       .then((r) => {
         if (r?.error) throw new Error(r.error);
@@ -123,7 +198,7 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
       })
       .catch((e) => live && setDuplication({ state: "error", message: String(e?.message ?? e) }));
     return () => { live = false; };
-  }, [mcp, reload]);
+  }, [mcp, reload, attributesSettled, reportDeadlineMs]);
 
   const missingAttributes = useMemo(
     () => new Set(attributes.state === "ok" ? elements.filter((e) => !attributes.data[e.id]).map((e) => e.id) : []),
@@ -375,7 +450,7 @@ export function TraceReport({ elements, selectedId, onSelect, window: win }: Tra
           {filterIssue ?? `${summary.total} of ${elements.length} elements`}
         </span>
       </div>
-      <table className="report-table">
+      <table className="report-table" data-spec-id="CON-119">
         <thead>
           <tr>
             <th>

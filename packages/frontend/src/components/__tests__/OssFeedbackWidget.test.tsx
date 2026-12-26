@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+// @implements COM-029
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BreakpointPayload, SpecEditorSdkConfig } from "@spec-editor/sdk-web";
+import { init, type BreakpointPayload, type SpecEditorSdkConfig } from "@spec-editor/sdk-web";
 
 const destroyMock = vi.fn();
 let capturedConfig: SpecEditorSdkConfig | null = null;
@@ -33,7 +34,7 @@ vi.mock("@/mcp/elementList", () => ({
   invalidateElementList: () => invalidateElementList(),
 }));
 
-import { OssFeedbackWidget } from "../OssFeedbackWidget";
+import { OssFeedbackWidget, PRODUCT_SDK_EVENT } from "../OssFeedbackWidget";
 import { formatWhen } from "@/views/board/DeliveryColumns";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,9 +45,22 @@ let root: Root;
 beforeEach(() => {
   capturedConfig = null;
   destroyMock.mockClear();
+  vi.mocked(init).mockReset();
+  vi.mocked(init).mockImplementation((config: SpecEditorSdkConfig) => {
+    capturedConfig = config;
+    return {
+      start: vi.fn(),
+      stop: vi.fn(),
+      capture: vi.fn(),
+      status: vi.fn(),
+      destroy: destroyMock,
+      sessionId: "sess-1",
+    } as unknown as ReturnType<typeof init>;
+  });
   callToolJson.mockReset();
   fetchElementList.mockReset();
   invalidateElementList.mockClear();
+  document.getElementById("spec-editor-sdk-host")?.remove();
   delete (window as unknown as Record<string, unknown>).__specEditorProductSdk;
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -56,6 +70,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
+  document.getElementById("spec-editor-sdk-host")?.remove();
+  delete (window as unknown as Record<string, unknown>).__specEditorProductSdk;
 });
 
 describe("OssFeedbackWidget", () => {
@@ -195,5 +212,179 @@ describe("OssFeedbackWidget", () => {
       root.render(<OssFeedbackWidget />);
     });
     expect(capturedConfig).toBeNull();
+  });
+
+  it("yields and destroys its local SDK instance immediately when window.__specEditorProductSdk becomes active after mount", async () => {
+    await act(async () => {
+      root.render(<OssFeedbackWidget />);
+    });
+    expect(capturedConfig).not.toBeNull();
+    expect(destroyMock).not.toHaveBeenCalled();
+
+    const hostedInstance = { sessionId: "hosted-sdk", destroy: vi.fn() };
+    act(() => {
+      (window as unknown as Record<string, unknown>).__specEditorProductSdk = hostedInstance;
+      window.dispatchEvent(new CustomEvent(PRODUCT_SDK_EVENT, { detail: hostedInstance }));
+    });
+
+    expect(destroyMock).toHaveBeenCalledTimes(1);
+    expect((window as unknown as Record<string, unknown>).__specEditorProductSdk).toBe(hostedInstance);
+
+    act(() => root.unmount());
+    expect(destroyMock).toHaveBeenCalledTimes(1);
+    root = createRoot(container);
+  });
+
+  it("keeps at most one shadow-DOM widget host when yielding to window.__specEditorProductSdk and exposes Vote and Boost controls when configured", async () => {
+    const realSdkWeb = await vi.importActual<typeof import("@spec-editor/sdk-web")>(
+      "@spec-editor/sdk-web",
+    );
+    vi.mocked(init).mockImplementation((cfg: SpecEditorSdkConfig) => realSdkWeb.init(cfg));
+
+    let likes = 4;
+    const voteCalls: Array<{ requestId: string; userId: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, reqInit?: RequestInit) => {
+        const url = String(input);
+        const method = (reqInit?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.includes("/hooks/breakpoint/requests")) {
+          return new Response(
+            JSON.stringify({
+              requests: [
+                {
+                  id: "SRC-BP-301",
+                  title: "Unified widget mount",
+                  state: "asked",
+                  likes,
+                  app: "spec-editor",
+                },
+              ],
+              vote_enabled: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "POST" && url.endsWith("/hooks/breakpoint/requests/SRC-BP-301/vote")) {
+          const body = JSON.parse(String(reqInit?.body ?? "{}")) as { user_id?: string };
+          voteCalls.push({ requestId: "SRC-BP-301", userId: String(body.user_id ?? "") });
+          likes += 1;
+          return new Response(
+            JSON.stringify({
+              id: "SRC-BP-301",
+              likes,
+              voted: true,
+              already_voted: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url.includes("/hooks/breakpoint/boost/config")) {
+          return new Response(
+            JSON.stringify({
+              enabled: true,
+              mode: "estimate",
+              payment_channel: { provider: "sample-pay", label: "Sample Pay" },
+              currency: "USD",
+              min_amount: 5,
+              max_amount: 50,
+              step_amount: 5,
+              default_amount: 10,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url.includes("/hooks/breakpoint/boost/estimate")) {
+          return new Response(
+            JSON.stringify({
+              request_id: "SRC-BP-301",
+              amount_usd: 10,
+              mode: "estimate",
+              estimated_hours: 8,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url.includes("/hooks/breakpoint/boost/account")) {
+          return new Response(
+            JSON.stringify({ balance_available: 0, total_boosted: 0, boosts: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      }),
+    );
+
+    // Mount OssFeedbackWidget first (before the hosted plugin SDK resolves).
+    await act(async () => {
+      root.render(<OssFeedbackWidget />);
+    });
+    expect(document.querySelectorAll("#spec-editor-sdk-host")).toHaveLength(1);
+
+    // Bootstrap the hosted SDK and register it on window.__specEditorProductSdk.
+    const hostedSdk = realSdkWeb.init({
+      endpoint: "http://127.0.0.1:8088",
+      token: "tok-ui",
+      app: "spec-editor",
+      reporter: "local-ui",
+      userId: "local-ui",
+      button: true,
+      buttonAction: "panel",
+      requestListEnabled: true,
+      voteEnabled: true,
+      boostEnabled: true,
+      successToastMs: 0,
+    });
+
+    try {
+      await act(async () => {
+        (window as unknown as Record<string, unknown>).__specEditorProductSdk = hostedSdk;
+        window.dispatchEvent(new CustomEvent(PRODUCT_SDK_EVENT, { detail: hostedSdk }));
+        root.render(<OssFeedbackWidget />);
+      });
+
+      // Exactly one shadow-DOM widget host exists in the hosted web UI.
+      const hosts = document.querySelectorAll("#spec-editor-sdk-host");
+      expect(hosts).toHaveLength(1);
+
+      const shadow = hosts[0].shadowRoot!;
+      const fabButtons = shadow.querySelectorAll<HTMLButtonElement>("button.fab");
+      expect(fabButtons).toHaveLength(1);
+
+      fabButtons[0].click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const panels = shadow.querySelectorAll<HTMLElement>('[data-panel="feedback-requests"]');
+      expect(panels).toHaveLength(1);
+      const panel = panels[0];
+      expect(panel.querySelectorAll("button.close")).toHaveLength(1);
+      expect(panel.querySelector('[data-action="pick-element"]')?.textContent).toBe("Pick element");
+      expect(panel.querySelector('[data-action="add-your-own"]')?.textContent).toBe("Add your own");
+
+      const voteBtn = panel.querySelector<HTMLButtonElement>('[data-vote-id="SRC-BP-301"]');
+      expect(voteBtn).toBeTruthy();
+      expect(voteBtn!.textContent).toBe("Like");
+      expect(panel.querySelector('[data-boost-id="SRC-BP-301"]')).toBeNull();
+
+      voteBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(voteCalls).toEqual([{ requestId: "SRC-BP-301", userId: "local-ui" }]);
+      expect(panel.querySelector('[data-votes-for="SRC-BP-301"]')?.textContent).toBe("5");
+      expect(voteBtn!.textContent).toBe("Voted");
+
+      const boostBtn = panel.querySelector<HTMLButtonElement>('[data-boost-id="SRC-BP-301"]');
+      expect(boostBtn).toBeTruthy();
+      expect(boostBtn!.textContent).toBe("Boost");
+
+      boostBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const boostDialog = shadow.querySelector<HTMLElement>('[data-dialog="boost"]');
+      expect(boostDialog).toBeTruthy();
+      expect(boostDialog!.getAttribute("data-boost-request-id")).toBe("SRC-BP-301");
+    } finally {
+      hostedSdk.destroy();
+    }
   });
 });

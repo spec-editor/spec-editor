@@ -33,6 +33,7 @@ REQUIRED_DATA_FILES: tuple[str, ...] = (
     INDEX,
     "spec_editor/mcp/snapshot.schema.json",
     "data/methodologies/_kernel.yaml",
+    "data/methodologies/software.yaml",
     "data/methodologies/lean.yaml",
     "data/calibration_rules.yaml",
     "data/prompts/en.yaml",

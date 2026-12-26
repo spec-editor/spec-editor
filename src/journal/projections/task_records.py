@@ -243,7 +243,9 @@ def _validated_records_cache(project_path: str | Path) -> _ValidatedRecordsCache
 #: compares a cached state's ``"version"`` against this before folding new
 #: events into it, so a state folded under an older shape is discarded and
 #: refolded from scratch instead of being fed into :meth:`fold`.
-_STATE_VERSION = 7  # COM-245: refold events carrying pre-start difficulty.
+_STATE_VERSION = (
+    8  # COM-2889: refold arm and task_class from flat payloads and later events.
+)
 
 
 class TaskRecordsProjection:
@@ -270,7 +272,7 @@ class TaskRecordsProjection:
             "seq": 0,
         }
 
-    @implements("COM-337", "COM-245")
+    @implements("COM-337", "COM-245", "COM-2889")
     def fold(self, state: dict[str, Any], event: JournalEvent) -> dict[str, Any]:
         record = record_from_event(event, difficulty_policy=self.difficulty_policy)
         if record is not None:

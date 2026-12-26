@@ -315,7 +315,10 @@ def _split_finding_location(location: str) -> tuple[str, int]:
     return location, 1
 
 
-@implements("COM-2674", note="rule-format JSON list of {file, line, rule} for check_public_tree.")
+@implements(
+    "COM-2674",
+    note="rule-format JSON list of {file, line, rule} for check_public_tree.",
+)
 def format_rule_findings(flagged: list[tuple[str, str]]) -> list[dict[str, object]]:
     """Convert ``(location, reason)`` findings to rule-format ``{file, line, rule}`` dicts."""
     out: list[dict[str, object]] = []
@@ -356,7 +359,9 @@ def plugin_test_findings(files: list[str]) -> list[tuple[str, str]]:
         if not (rel.startswith("tests/") and rel.endswith(".py")):
             continue
         try:
-            tree = ast.parse(_resolve_file(rel).read_text(encoding="utf-8", errors="replace"))
+            tree = ast.parse(
+                _resolve_file(rel).read_text(encoding="utf-8", errors="replace")
+            )
         except SyntaxError:
             continue
         for node in ast.walk(tree):
@@ -476,7 +481,7 @@ def translation_findings() -> list[tuple[str, str]]:
         elif lang != "en":
             found.extend(
                 (rel, f"methodology structure: {d}")
-                for d in methodology_differences(methods / "lean.yaml", path)
+                for d in methodology_differences(methods / "software.yaml", path)
             )
     return found
 
@@ -665,9 +670,7 @@ def _walk_files() -> list[str]:
         path = Path(d)
         base = "" if path == ROOT else path.relative_to(ROOT).as_posix() + "/"
         rules = inherited[base] + _ignore_rules(path, base)
-        kept = [
-            x for x in dirs if x != ".git" and not _ignored(base + x, True, rules)
-        ]
+        kept = [x for x in dirs if x != ".git" and not _ignored(base + x, True, rules)]
         dirs[:] = kept
         inherited.update({f"{base}{x}/": rules for x in kept})
         found.extend(
@@ -837,7 +840,7 @@ def check_translation_completeness() -> list[tuple[str, str]]:
         (path.relative_to(ROOT).as_posix(), "missing translation reference")
         for path in (
             prompts / "en.yaml",
-            meth / "lean.yaml",
+            meth / "software.yaml",
             meth / "_kernel.yaml",
         )
         if not path.is_file()
@@ -845,10 +848,10 @@ def check_translation_completeness() -> list[tuple[str, str]]:
     if missing:
         return missing
     ref_prompts = _yaml_load(prompts / "en.yaml")
-    ref_meth = meth / "lean.yaml"
+    ref_meth = meth / "software.yaml"
     for lang in LANGUAGES:
         p = prompts / f"{lang}.yaml"
-        m = meth / ("lean.yaml" if lang == "en" else f"lean-{lang}.yaml")
+        m = meth / ("software.yaml" if lang == "en" else f"software-{lang}.yaml")
         for path, check in (
             (p, lambda p, r: prompt_findings(lang, ref_prompts, _yaml_load(p), r)),
             (m, lambda p, r: methodology_findings(ref_meth, p, r)),
@@ -868,7 +871,7 @@ def check_translation_completeness() -> list[tuple[str, str]]:
     # Each other canonical methodology has its own language counterparts.
     for ref in sorted(meth.glob("*.yaml")):
         base, _, lang = ref.stem.rpartition("-")
-        if ref.stem in ("lean", "_kernel") or (base and lang in LANGUAGES):
+        if ref.stem in ("software", "_kernel") or (base and lang in LANGUAGES):
             continue
         for lang in LANGUAGES[1:]:
             path = meth / f"{ref.stem}-{lang}.yaml"
@@ -885,7 +888,7 @@ def translation_artefacts(rel: str) -> list[str]:
     prompts = [f"data/prompts/{lang}.yaml" for lang in LANGUAGES]
     meth = [
         "data/methodologies/"
-        + ("lean.yaml" if lang == "en" else f"lean-{lang}.yaml")
+        + ("software.yaml" if lang == "en" else f"software-{lang}.yaml")
         for lang in LANGUAGES
     ]
     for group in (prompts, meth):

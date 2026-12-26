@@ -11,10 +11,12 @@ import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import path from "node:path";
 import esbuild from "esbuild";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const pkgRequire = createRequire(path.join(here, "package.json"));
 const entry = path.join(here, "src/index.ts");
 const outIife = path.join(here, "dist/spec-editor-sdk.js");
 const outEsm = path.join(here, "dist/index.js");
@@ -24,7 +26,7 @@ const GZIP_BUDGET_BYTES = 16 * 1024;
 console.log("[sdk-web] type-checking + emitting declarations (tsc)...");
 execFileSync(
   process.execPath,
-  [path.join(here, "node_modules/typescript/bin/tsc"), "-p", here, "--emitDeclarationOnly"],
+  [pkgRequire.resolve("typescript/bin/tsc"), "-p", here, "--emitDeclarationOnly"],
   { stdio: "inherit" },
 );
 

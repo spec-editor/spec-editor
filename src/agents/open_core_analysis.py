@@ -25,7 +25,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
@@ -1724,6 +1724,103 @@ def apply_marker_consent(
     }
 
 
+REENGINEER_RECONCILIATION_PHASES: frozenset[str] = frozenset(
+    {"connectivity", "quality_gaps"}
+)
+
+
+def _normalize_changed_files(
+    code_dir: Path, changed_files: Collection[str]
+) -> set[str]:
+    root = code_dir.resolve()
+    normalized: set[str] = set()
+    for raw in changed_files:
+        text = str(raw).strip()
+        if not text:
+            continue
+        candidate = Path(text)
+        if candidate.is_absolute():
+            try:
+                rel = candidate.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+        else:
+            rel = text.replace("\\", "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = rel.lstrip("/")
+        if rel:
+            normalized.add(rel)
+    return normalized
+
+
+@implements("COM-3257")
+def select_reengineer_phase_provider(project_path: str, phase: str) -> Any:
+    """Return the LLM provider for ``phase`` of a reengineer run.
+
+    Routes reconciliation phases (``connectivity``, ``quality_gaps``) to
+    ``reengineer.reconciliation_model`` and extraction phases to
+    ``reengineer.extraction_model`` in ``local.yaml`` when configured.
+    Falls back to ``_get_provider_for_project(project_path)`` when no
+    phase-specific model is configured.
+    """
+    from src.agents.tools import _get_provider_for_project
+    from src.config.layered_settings import read_project_settings
+    from src.config.settings import AgentConfig, create_provider
+
+    if project_path and (Path(project_path) / "local.yaml").is_file():
+        raw = read_project_settings(project_path)
+        reengineer_cfg = raw.get("reengineer")
+        if isinstance(reengineer_cfg, dict):
+            key = (
+                "reconciliation_model"
+                if phase in REENGINEER_RECONCILIATION_PHASES
+                else "extraction_model"
+            )
+            block = reengineer_cfg.get(key)
+            if isinstance(block, dict) and block.get("provider") and block.get("model"):
+                return create_provider(
+                    AgentConfig(
+                        provider=str(block["provider"]),
+                        model=str(block["model"]),
+                        temperature=float(block.get("temperature", 0.7)),
+                        max_tokens=int(block.get("max_tokens", 4096)),
+                    ),
+                    project_path=project_path,
+                )
+    return _get_provider_for_project(project_path)
+
+
+@implements("COM-3256")
+async def run_incremental_reengineer(
+    storage: Any,
+    methodology: Any,
+    code_dir: Path,
+    run_analyst: AnalystRunner,
+    project_path: str,
+    changed_files: Collection[str],
+    phases: tuple[str, ...] = tuple(REENGINEER_PHASES),
+    report: Callable[[str], None] = lambda line: None,
+    max_passes: int = MAX_PASSES,
+    ci_threshold: float | None = None,
+    add_markers: bool = False,
+) -> dict:
+    """Update an existing model by re-extracting only ``changed_files``."""
+    return await run_open_core_reengineer(
+        storage,
+        methodology,
+        code_dir,
+        run_analyst,
+        project_path,
+        phases=phases,
+        report=report,
+        max_passes=max_passes,
+        ci_threshold=ci_threshold,
+        add_markers=add_markers,
+        changed_files=changed_files,
+    )
+
+
 @implements(
     "COM-2822.keep_model_across_runs",
     "COM-2815.run_reengineer_in_process",
@@ -1741,6 +1838,8 @@ def apply_marker_consent(
     "COM-3064",
     "COM-3066",
     "COM-3067",
+    "COM-3256",
+    "COM-3257",
     "REQ-490",
     note="coverage, further passes; the same coverage shortfall is partial on both routes.; (index, orphans) now, and before a connectivity pass.; a connectivity pass is told the gaps to close.; unnamed source files passes name the largest unnamed files.",
 )
@@ -1755,6 +1854,7 @@ async def run_open_core_reengineer(
     max_passes: int = MAX_PASSES,
     ci_threshold: float | None = None,
     add_markers: bool = False,
+    changed_files: Collection[str] | None = None,
 ) -> dict:
     """Model the code of ``code_dir`` with ``run_analyst``, phase by phase and
     batch by batch within each phase, pass after pass while a coverage counter
@@ -1786,8 +1886,19 @@ async def run_open_core_reengineer(
             f"known: {', '.join(REENGINEER_PHASES)}",
         }
     files = _scope_files(code_dir)
-    batches = _code_batches(files)
-    if not batches:
+    is_incremental = changed_files is not None
+    changed_set = (
+        _normalize_changed_files(code_dir, changed_files)
+        if changed_files is not None
+        else set()
+    )
+    batch_files = (
+        {rel: path for rel, path in files.items() if rel in changed_set}
+        if is_incremental
+        else files
+    )
+    batches = _code_batches(batch_files)
+    if not batches and not is_incremental:
         return {"status": "error", "message": f"no code files in {code_dir}"}
     types: list[str] = []
     relations: set[str] = set()
@@ -1823,6 +1934,32 @@ async def run_open_core_reengineer(
         validation_note,
     )
 
+    if is_incremental and not batches:
+        retired = retire_removed_code_elements(storage, code_dir)
+        elements = [storage.read_element(s.id) for s in storage.list_all()]
+        cov = coverage(code_dir, elements, methodology)
+        return {
+            "status": "ok",
+            "message": "" if retired else "no changed code files in scope",
+            "written": [],
+            "merged": [],
+            "retired": [r["element_id"] for r in retired],
+            "per_aspect": {},
+            "phases_completed": [],
+            "passes": 0,
+            "coverage": cov,
+            "end_reason": "incremental update complete",
+            "connectivity": None,
+            "markers": {
+                "consented": add_markers,
+                "marked": [],
+                "skipped": [],
+                "files_modified": [],
+            },
+            "incremental": True,
+            "changed_files": sorted(changed_set),
+        }
+
     run_id = new_run_id("reengineer")
     layer_cm: Any = nullcontext()
     if project_path and (Path(project_path) / "project.yaml").is_file():
@@ -1843,7 +1980,7 @@ async def run_open_core_reengineer(
         tools, call_tool = _reengineer_tools(
             storage,
             methodology,
-            files,
+            batch_files,
             project_path,
             written,
             merged,
@@ -1863,7 +2000,7 @@ async def run_open_core_reengineer(
         due = list(requested)
         failed = False
         passes = 0
-        cov: dict = {}
+        cov = {}
         gap: dict[str, int] | None = None
         ended = ""
         short_note: list[str] = []
@@ -1910,6 +2047,8 @@ async def run_open_core_reengineer(
                         "tools": tools,
                         "call_tool": call_tool,
                         "project_path": project_path,
+                        "phase": phase,
+                        "select_provider": select_reengineer_phase_provider,
                     }
                     try:
                         doc = await run_analyst("reengineer", context)
@@ -1967,6 +2106,9 @@ async def run_open_core_reengineer(
             invalid = validate_reengineer_pass(
                 storage, methodology, set(written) | set(merged)
             )
+            if is_incremental:
+                ended = "incremental update complete"
+                break
             previous, gap = gap, shortfall(cov)
             due = [p for p in requested if p not in finished_phases(requested, cov)]
             # No requested phase owns a short counter: another pass cannot move it.
@@ -2130,6 +2272,14 @@ async def run_open_core_reengineer(
         **(
             {"duplication": duplication_result}
             if duplication_result is not None
+            else {}
+        ),
+        **(
+            {
+                "incremental": True,
+                "changed_files": sorted(batch_files.keys()),
+            }
+            if is_incremental
             else {}
         ),
     }

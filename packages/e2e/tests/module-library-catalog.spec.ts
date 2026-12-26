@@ -23,6 +23,7 @@ test("Design × Text module library catalog ranks modules by semantic search and
     consoleErrors.push(err.message);
   });
   await page.route("**/api/funnel/ui-view", (route) => route.fulfill({ status: 204 }));
+  await page.setViewportSize({ width: 1440, height: 1200 });
 
   await openElementViewByUrl(page, {
     time: "design",
@@ -40,7 +41,10 @@ test("Design × Text module library catalog ranks modules by semantic search and
   await expect(catalog).toBeVisible();
   await expect(catalog).toHaveAttribute("data-loading", "false");
   await expect(catalog).toHaveAttribute("data-loaded-query", "");
-  await expect(catalog.getByTestId("module-catalog-count")).toHaveText("4 of 4 modules");
+  await expect(catalog.getByTestId("module-catalog-count")).toHaveText("7 of 7 modules");
+  await expect(catalog.getByTestId("module-catalog-project-context")).toHaveText(
+    "Open project: software · mod 1",
+  );
 
   const query = "capture annotated UI defect reports from reviewers";
   const searchInput = catalog.getByTestId("module-catalog-search-input");
@@ -50,17 +54,17 @@ test("Design × Text module library catalog ranks modules by semantic search and
   await expect(catalog).toHaveAttribute("data-loaded-query", query, { timeout: 15_000 });
   await expect(catalog).toHaveAttribute("data-loading", "false");
   await expect(catalog.getByTestId("module-catalog-search-mode")).toHaveText("Semantic match");
-  await expect(catalog.getByTestId("module-catalog-count")).toHaveText("2 of 4 modules");
+  await expect(catalog.getByTestId("module-catalog-count")).toHaveText("4 of 7 modules");
 
   const cards = catalog.getByTestId("module-catalog-card");
-  await expect(cards).toHaveCount(2);
+  await expect(cards).toHaveCount(4);
 
   const feedbackCard = cards.nth(0);
   await expect(feedbackCard).toHaveAttribute("data-module-id", "owner-feedback-widget");
   await expect(feedbackCard.getByTestId("module-card-title")).toHaveText(
     "Owner Feedback Drawer Widget",
   );
-  await expect(feedbackCard.getByTestId("module-card-methodology")).toHaveText("waterfall · mod 1");
+  await expect(feedbackCard.getByTestId("module-card-methodology")).toHaveText("software · mod 1");
   await expect(feedbackCard.getByTestId("module-card-author")).toHaveText("spec-editor");
   await expect(feedbackCard.getByTestId("module-card-price")).toHaveText("$15.00");
   await expect(feedbackCard.getByTestId("module-card-rating")).toHaveText("★ 4.9 / 5");
@@ -68,7 +72,7 @@ test("Design × Text module library catalog ranks modules by semantic search and
 
   const auditCard = cards.nth(1);
   await expect(auditCard).toHaveAttribute("data-module-id", "audit-trail-ledger");
-  await expect(auditCard.getByTestId("module-card-methodology")).toHaveText("waterfall · mod 2");
+  await expect(auditCard.getByTestId("module-card-methodology")).toHaveText("software · mod 2");
   await expect(auditCard.getByTestId("module-card-author")).toHaveText("governance-team");
   await expect(auditCard.getByTestId("module-card-price")).toHaveText("$20.00");
   await expect(auditCard.getByTestId("module-card-rating")).toHaveText("★ 4.5 / 5");
@@ -79,5 +83,6 @@ test("Design × Text module library catalog ranks modules by semantic search and
   ).toHaveCount(0);
   expect(consoleErrors).toEqual([]);
 
+  await page.mouse.move(0, 0);
   await expect(catalog).toHaveScreenshot("module-library-catalog-search.png");
 });

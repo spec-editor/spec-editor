@@ -23,7 +23,7 @@ from src.memory.role_memory import (
     reject_self_instruction,
     validate_statement,
 )
-from src.tracing import implements_module
+from src.tracing import implements_module, verifies
 
 implements_module("COM-053")
 
@@ -446,3 +446,48 @@ class TestRoleMemoryProvider:
         provider.initialize("pm")
         line = provider.prefetch("", "pm")
         assert "run/start" in line
+
+
+@verifies("COM-2206")
+def test_role_memory_store_emits_read_and_write_events(tmp_path: Path, monkeypatch):
+    from src.journal.reader import JournalReader
+    from src.roles.self_improvement import begin_role_run, finish_role_run
+
+    monkeypatch.delenv("SPEC_EDITOR_MEMORY", raising=False)
+    store = RoleMemoryStore(tmp_path)
+    store.add(
+        "coding",
+        "CI runs on Python 3.12",
+        MemorySource.ENV_FACT,
+        status=MemoryStatus.APPROVED,
+    )
+
+    writes = list(JournalReader(tmp_path).iter_events(kinds=["memory/write"]))
+    assert len(writes) == 1
+    assert writes[0].payload["role"] == "coding"
+    assert writes[0].payload["entries"] == 1
+
+    mech = begin_role_run(tmp_path, "coding", run_id="r-mem")
+    assert mech.memory_hits == 1
+    assert "CI runs on Python 3.12" in mech.memory_text
+    finish_role_run(tmp_path, "coding", "d1", True, run_id="r-mem")
+
+    events = list(JournalReader(tmp_path).iter_events())
+    (config,) = [e for e in events if e.kind == "config/version"]
+    assert config.payload["role"] == "coding"
+    assert config.payload["run_id"] == "r-mem"
+    assert config.payload["memory_hits"] == 1
+
+    reads = [e for e in events if e.kind == "memory/read"]
+    assert len(reads) == 1
+    assert reads[0].payload["role"] == "coding"
+    assert reads[0].payload["hits"] == 1
+    assert reads[0].run_id == "r-mem"
+
+    (outcome,) = [e for e in events if e.kind == "outcome/labeled"]
+    assert outcome.payload["role"] == "coding"
+    assert outcome.payload["run_id"] == "r-mem"
+    assert outcome.payload["label"] == "positive"
+
+    begin_role_run(tmp_path, "empty-role", run_id="r-empty")
+    assert len(list(JournalReader(tmp_path).iter_events(kinds=["memory/read"]))) == 1

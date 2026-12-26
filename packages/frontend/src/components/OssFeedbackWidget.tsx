@@ -4,10 +4,13 @@
  * OssFeedbackWidget — mounts the canonical `@spec-editor/sdk-web` feedback
  * widget directly inside the OSS web shell in local MCP capture mode.
  *
- * When a plugin already mounts its own product/breakpoint SDK instance
- * (`window.__specEditorProductSdk`) or populates `#shell-widget-dock`, this
- * component defers so there is never a duplicate floating button.
+ * When a plugin mounts its own hosted SDK instance
+ * (`window.__specEditorProductSdk`) or populates `#shell-widget-dock` —
+ * either before mount or asynchronously after mount — this component yields
+ * and destroys any local SDK instance so at most one `#spec-editor-sdk-host`
+ * shadow-DOM widget host exists in the web UI.
  *
+ * @implements COM-029
  * @implements WID-031
  * @implements COM-3201
  */
@@ -27,6 +30,7 @@ import { useMcp } from "@/mcp/McpContext";
 import { formatWhen } from "@/views/board/DeliveryColumns";
 
 const DOCK_ID = "shell-widget-dock";
+export const PRODUCT_SDK_EVENT = "spec-editor:product-sdk";
 const FEEDBACK_WIDGET_TAG = "widget-feedback";
 const UI_CONTEXT_MARKER = "## UI Context";
 const STATE_QUERY_KEYS = [
@@ -47,6 +51,62 @@ function hasPluginWidget(): boolean {
   if (win.__specEditorProductSdk) return true;
   const dock = document.getElementById(DOCK_ID);
   return Boolean(dock && dock.childElementCount > 0);
+}
+
+// @implements COM-029
+function watchWindowProductSdk(onActivated: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const win = window as unknown as Record<string, unknown>;
+  const onEvent = () => {
+    if (win.__specEditorProductSdk) onActivated();
+  };
+  window.addEventListener(PRODUCT_SDK_EVENT, onEvent);
+
+  const desc = Object.getOwnPropertyDescriptor(win, "__specEditorProductSdk");
+  let hooked = false;
+  let current = win.__specEditorProductSdk;
+  if (!desc || (desc.configurable && "value" in desc && desc.writable)) {
+    try {
+      Object.defineProperty(win, "__specEditorProductSdk", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return current;
+        },
+        set(next: unknown) {
+          current = next;
+          if (next) {
+            onActivated();
+          }
+        },
+      });
+      hooked = true;
+    } catch {
+      hooked = false;
+    }
+  }
+
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    window.removeEventListener(PRODUCT_SDK_EVENT, onEvent);
+    if (hooked) {
+      const activeDesc = Object.getOwnPropertyDescriptor(win, "__specEditorProductSdk");
+      if (activeDesc && activeDesc.get && activeDesc.configurable) {
+        if (current !== undefined) {
+          Object.defineProperty(win, "__specEditorProductSdk", {
+            value: current,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        } else {
+          delete win.__specEditorProductSdk;
+        }
+      }
+    }
+  };
 }
 
 function collectAppState(): StateData {
@@ -189,6 +249,7 @@ function mapSourceStatusToRequestState(status: string | undefined): FeedbackRequ
   return "asked";
 }
 
+// @implements COM-029
 export function OssFeedbackWidget() {
   const mcp = useMcp();
 
@@ -307,22 +368,40 @@ export function OssFeedbackWidget() {
     } catch {
       sdk = null;
     }
-    const dock = document.getElementById(DOCK_ID);
     let observer: MutationObserver | null = null;
+    let unwatchProductSdk: (() => void) | null = null;
+    const teardownLocalSdk = () => {
+      observer?.disconnect();
+      observer = null;
+      unwatchProductSdk?.();
+      unwatchProductSdk = null;
+      if (sdk) {
+        sdk.destroy();
+        sdk = null;
+      }
+    };
+    if (hasPluginWidget()) {
+      teardownLocalSdk();
+      return undefined;
+    }
+    if (sdk) {
+      unwatchProductSdk = watchWindowProductSdk(() => {
+        if (hasPluginWidget()) {
+          teardownLocalSdk();
+        }
+      });
+    }
+    const dock = document.getElementById(DOCK_ID);
     if (sdk && dock && typeof MutationObserver !== "undefined") {
       observer = new MutationObserver(() => {
         if (hasPluginWidget()) {
-          sdk?.destroy();
-          sdk = null;
-          observer?.disconnect();
-          observer = null;
+          teardownLocalSdk();
         }
       });
       observer.observe(dock, { childList: true });
     }
     return () => {
-      observer?.disconnect();
-      sdk?.destroy();
+      teardownLocalSdk();
     };
   }, [mcp]);
 

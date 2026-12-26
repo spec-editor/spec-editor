@@ -878,11 +878,23 @@ export class SpecEditorSdkImpl implements SpecEditorSdk {
 }
 
 /**
+ * The most recent browser-side instance returned by {@link init}. Repeated
+ * `init()` calls are a single idempotent mount: each one destroys the prior
+ * active instance (removing its listeners and host element) before mounting
+ * the new one, so the hosted web UI always carries exactly one shadow-DOM
+ * widget host and one Submit feedback popup.
+ *
+ * @implements COM-3003
+ */
+let activeBrowserSdk: SpecEditorSdkImpl | null = null;
+
+/**
  * Initializes the SDK. Safe to call in non-browser environments (SSR): it
  * degrades to a set of no-op methods rather than throwing, since `document`
  * and friends are unavailable there.
  */
 // @implements COM-3201
+// @implements COM-3003
 export function init(config: SpecEditorSdkConfig): SpecEditorSdk {
   const isLocal = config?.captureMode === "local";
   if (!config || !config.app || (!isLocal && !config.endpoint)) {
@@ -932,5 +944,13 @@ export function init(config: SpecEditorSdkConfig): SpecEditorSdk {
     };
   }
 
-  return new SpecEditorSdkImpl(config, document, window);
+  // @implements COM-3003 — idempotent mount: retire the prior active
+  // instance (its keydown/mousemove/click listeners and its host element)
+  // before mounting the replacement.
+  if (activeBrowserSdk) {
+    activeBrowserSdk.destroy();
+  }
+  const sdk = new SpecEditorSdkImpl(config, document, window);
+  activeBrowserSdk = sdk;
+  return sdk;
 }

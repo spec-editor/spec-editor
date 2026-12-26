@@ -1200,8 +1200,8 @@ def _migrate_methodology(project_path: Path, *, dry_run: bool, emit: EmitFn) -> 
         if {"implementation", "sources"} <= aspect_names:
             from src.config.methodology import MethodologyManager
 
-            template_path = MethodologyManager().find("waterfall") or (
-                _BUILTIN_METHODOLOGIES / "lean.yaml"
+            template_path = MethodologyManager().find("software") or (
+                _BUILTIN_METHODOLOGIES / "software.yaml"
             )
         else:
             emit(

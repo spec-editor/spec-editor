@@ -605,12 +605,16 @@ def collects(kind: str) -> bool:
     return kind.startswith(RUN_NAMESPACE) or kind in COLLECTED_KINDS
 
 
+@implements("COM-2889")
 def _task_class(payload: Mapping[str, Any], role: str) -> TaskClass | None:
     """The class the event carries, ready-made or computed from its sources."""
 
-    ready = _validated(TaskClass, payload.get("class"))
-    if ready is not None:
-        return ready
+    for key in ("class", "task_class"):
+        raw = payload.get(key)
+        if isinstance(raw, Mapping) and raw:
+            ready = _validated(TaskClass, raw)
+            if ready is not None:
+                return ready
 
     plan_task = payload.get("plan_task")
     estimate = payload.get("analyst_estimate")
@@ -628,6 +632,40 @@ def _task_class(payload: Mapping[str, Any], role: str) -> TaskClass | None:
         analyst_estimate=estimate if isinstance(estimate, Mapping) else None,
         fingerprint=fingerprint if isinstance(fingerprint, Mapping) else None,
     )
+
+
+@implements("COM-2889")
+def _arm(payload: Mapping[str, Any]) -> Arm | None:
+    """The arm the event carries, from nested ``arm`` or flat provider/model."""
+
+    nested = _validated(Arm, payload.get("arm"))
+    if nested is not None and nested.provider.strip() and nested.model.strip():
+        return nested
+
+    provider = _text(payload.get("provider"))
+    model = _text(payload.get("model"))
+    if not provider or not model:
+        return None
+    arm_fields: dict[str, Any] = {
+        "provider": provider,
+        "model": model,
+    }
+    account_id = _text(_first(payload.get("account_id"), payload.get("account")))
+    if account_id:
+        arm_fields["account_id"] = account_id
+    effort = _text(payload.get("effort"))
+    if effort:
+        arm_fields["effort"] = effort
+    skills = _strings(payload.get("skills"))
+    if skills:
+        arm_fields["skills"] = skills
+    soul_version = _text(payload.get("soul_version"))
+    if soul_version:
+        arm_fields["soul_version"] = soul_version
+    brief_version = _text(payload.get("brief_version"))
+    if brief_version:
+        arm_fields["brief_version"] = brief_version
+    return _validated(Arm, arm_fields)
 
 
 @implements("COM-337", "COM-340")
@@ -774,7 +812,7 @@ def record_from_event(
     difficulty = _difficulty(payload, neighbours, difficulty_policy)
     if difficulty is not None:
         fields["difficulty"] = difficulty
-    arm = _validated(Arm, payload.get("arm"))
+    arm = _arm(payload)
     if arm is not None:
         fields["arm"] = arm
 

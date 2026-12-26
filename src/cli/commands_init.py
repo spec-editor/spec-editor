@@ -1705,8 +1705,8 @@ def propose_starting_kpis_command(path: str, dry_run: bool) -> None:
     from src.config.methodology import MethodologyManager
     from src.mcp.kpi import propose_missing_starting_kpis, seed_starting_kpis
 
-    method_path = MethodologyManager().find("waterfall") or data_path(
-        "methodologies/lean.yaml"
+    method_path = MethodologyManager().find("software") or data_path(
+        "methodologies/software.yaml"
     )
     method = load_methodology(method_path)
     method.kpi_templates = seed_starting_kpis(method)

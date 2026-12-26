@@ -739,6 +739,24 @@ class TaskRecordStore:
         )
 
 
+def _task_class_is_unknown(task_class: TaskClass) -> bool:
+    """Whether ``task_class`` carries no known classification attributes."""
+
+    return (
+        task_class.size == UNKNOWN
+        and task_class.novelty == UNKNOWN
+        and task_class.risk == UNKNOWN
+        and task_class.domain == UNKNOWN
+        and not task_class.modules
+        and task_class.aspect is None
+        and task_class.element_type is None
+        and task_class.n_ac is None
+        and not task_class.ac_kinds
+        and not task_class.facet_sources
+    )
+
+
+@implements("COM-2889")
 def merge_records(existing: TaskRecord, incoming: TaskRecord) -> TaskRecord:
     """``existing`` updated with everything ``incoming`` actually carries.
 
@@ -750,7 +768,14 @@ def merge_records(existing: TaskRecord, incoming: TaskRecord) -> TaskRecord:
     """
 
     merged: dict[str, Any] = existing.model_dump()
-    for name, value in incoming.model_dump().items():
+    incoming_data = incoming.model_dump()
+    if existing.arm is None and incoming.arm is not None:
+        merged["arm"] = incoming_data["arm"]
+    if _task_class_is_unknown(existing.task_class) and not _task_class_is_unknown(
+        incoming.task_class
+    ):
+        merged["task_class"] = incoming_data["task_class"]
+    for name, value in incoming_data.items():
         if name in FROZEN_AT_START or value is None:
             continue
         if isinstance(value, list | dict | str) and not value:

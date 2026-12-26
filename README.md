@@ -496,15 +496,16 @@ or use the built-in ones:
 
 | Methodology | What it generates | Status |
 |-------------|-------------------|--------|
-| **waterfall** | Full spec: modules, scenarios, UI, entities, non-functional, implementation, metrics, sources | ✅ Bundled |
+| **software** *(alias: `waterfall`)* | Full software spec: modules, scenarios, UI, entities, non-functional, implementation, metrics, sources | ✅ Bundled (default) |
+| **lean** | Lightweight 4-aspect backlog: backlog, sources, implementation, metrics | ✅ Bundled |
 | **agile** | Sprint backlog: epics → user stories → acceptance criteria + Jira CSV | 🔜 Coming |
 | **scrum** | Agile + sprints (goal, capacity, focus factor, velocity, DoD) | 🔜 Coming |
 | **kanban** | Agile + workflow stages (WIP limits, cycle time, throughput) | 🔜 Coming |
 | **api-first** | OpenAPI 3.0 contract (service → endpoint → schema + auth) | 🔜 Coming |
 
 Create your own methodology in YAML — define aspects, element types,
-cross-aspect relationships, and agent skills. See `data/methodologies/waterfall.yaml`
-for the waterfall example.
+cross-aspect relationships, and agent skills. See `data/methodologies/software.yaml`
+for the default 8-aspect software example (`waterfall` remains available as an alias).
 
 ### Reverse Engineering
 

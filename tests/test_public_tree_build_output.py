@@ -34,9 +34,9 @@ def public_tree(tmp_path):
     for lang in ("en", "es", "pt", "fr", "de", "ru", "tr", "id", "zh", "ko"):
         for rel in (
             f"data/prompts/{lang}.yaml",
-            "data/methodologies/lean.yaml"
+            "data/methodologies/software.yaml"
             if lang == "en"
-            else f"data/methodologies/lean-{lang}.yaml",
+            else f"data/methodologies/software-{lang}.yaml",
             "data/methodologies/_kernel.yaml",
         ):
             dest = tmp_path / rel

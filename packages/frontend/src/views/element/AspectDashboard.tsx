@@ -13,6 +13,7 @@
  * answers, never 0 %, and carries the no-data tooltip when it has no value.
  * @implements CON-033 — with nothing selected, the same dashboard with one
  * row per aspect.
+ * @implements CON-033.render_spec_summary_table — Spec summary table headers and aspect column stay on one line.
  * @implements CON-034 — a validation count opens the list of the issues
  * behind it; an issue row selects its element in the tree and shows it.
  * @implements WID-079
@@ -54,6 +55,7 @@ type Severity = "error" | "warning";
 
 type ValidationContentProps = Omit<ComponentProps<typeof ValidationPanel>, "className" | "onNavigate" | "aspect">;
 
+// @implements CON-033.render_spec_summary_table
 export function AspectDashboard({
   aspect,
   onSelectElement,
@@ -200,6 +202,7 @@ export function AspectDashboard({
       className="themed-panel"
       style={{ overflow: "auto" }}
     >
+      {/* @implements CON-033.render_spec_summary_table */}
       <table className="report-table">
         <thead>
           <tr>

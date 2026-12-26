@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir aiohttp redis pyyaml python-frontmatter zstandard backports.zstd
+RUN pip install --no-cache-dir aiohttp redis pyyaml python-frontmatter pydantic zstandard backports.zstd
 
 # Minimal OSS runtime modules imported by plugins.publish_cloud
 RUN mkdir -p src && touch src/__init__.py
@@ -19,7 +19,8 @@ ENV PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     PORT=8090 \
     SPEC_EDITOR_PUBLISH_BASE_URL=https://publish.spec-editor.com \
-    SPEC_EDITOR_PUBLISH_STORAGE_DIR=/data/snapshots
+    SPEC_EDITOR_PUBLISH_STORAGE_DIR=/data/snapshots \
+    SPEC_EDITOR_PRIORS_STORAGE_DIR=/data/priors
 
 EXPOSE 8090
 

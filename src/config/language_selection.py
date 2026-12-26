@@ -32,11 +32,11 @@ def select_language_files(
     methodology = (
         base
         / "methodologies"
-        / ("lean.yaml" if language == "en" else f"lean-{language}.yaml")
+        / ("software.yaml" if language == "en" else f"software-{language}.yaml")
     )
     prompt = base / "prompts" / f"{language}.yaml"
     if not methodology.exists():
-        methodology = base / "methodologies" / "lean.yaml"
+        methodology = base / "methodologies" / "software.yaml"
     if not prompt.exists():
         prompt = base / "prompts" / "en.yaml"
     return methodology, prompt

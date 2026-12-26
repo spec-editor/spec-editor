@@ -12,10 +12,16 @@ services:
       PORT: 8090
       SPEC_EDITOR_PUBLISH_BASE_URL: https://publish.spec-editor.com
       SPEC_EDITOR_PUBLISH_STORAGE_DIR: /data/snapshots
+      SPEC_EDITOR_PRIORS_STORAGE_DIR: /data/priors
+      SPEC_EDITOR_STATS_CLIENT_TOKENS: ${SPEC_EDITOR_STATS_CLIENT_TOKENS:-}
+      SPEC_EDITOR_STATS_ADMIN_TOKEN: ${SPEC_EDITOR_STATS_ADMIN_TOKEN:-}
+      SPEC_EDITOR_PRIORS_INCLUDE_ANONYMOUS: ${SPEC_EDITOR_PRIORS_INCLUDE_ANONYMOUS:-true}
+      SPEC_EDITOR_PRIORS_MIN_ANON_SOURCES: ${SPEC_EDITOR_PRIORS_MIN_ANON_SOURCES:-1}
       SPEC_EDITOR_PUBLISH_REDIS_URL: redis://redis:6379/0
       SPEC_EDITOR_PUBLISH_MAX_PAYLOAD_MB: "50"
     volumes:
       - publish_snapshots:/data/snapshots
+      - priors_data:/data/priors
     depends_on:
       - redis
     healthcheck:
@@ -31,3 +37,4 @@ services:
 
 volumes:
   publish_snapshots:
+  priors_data:

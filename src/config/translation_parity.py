@@ -303,7 +303,7 @@ def methodology_differences(en_path: Path, lang_path: Path) -> list[str]:
 
 
 def methodology_file(language: str) -> str:
-    return "lean.yaml" if language == "en" else f"lean-{language}.yaml"
+    return "software.yaml" if language == "en" else f"software-{language}.yaml"
 
 
 def require_supported(language: str) -> str:

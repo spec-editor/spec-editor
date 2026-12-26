@@ -30,6 +30,7 @@ import re
 import shlex
 import sys
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +277,7 @@ def _reengineer_in_process(
     deep: bool = False,
     ci_threshold: float | None = None,
     add_markers: bool = False,
+    changed_files: Collection[str] | None = None,
 ) -> None:
     """Run reengineer with the core alone in the foreground; Ctrl-C ends it.
 
@@ -287,9 +289,11 @@ def _reengineer_in_process(
 
     from src.agents.open_core_analysis import (
         provider_analyst,
+        run_incremental_reengineer,
         run_open_core_reengineer,
+        select_reengineer_phase_provider,
     )
-    from src.agents.tools import _get_provider_for_project, system_caller
+    from src.agents.tools import system_caller
     from src.config.methodology import load_methodology
     from src.storage.filesystem import shared_storage
 
@@ -299,13 +303,28 @@ def _reengineer_in_process(
 
     async def analyst(name: str, context: dict) -> dict:
         # built on the first call: a folder with no code needs no model
-        provider = _get_provider_for_project(str(project))
+        provider = select_reengineer_phase_provider(
+            str(project), str(context.get("phase") or "")
+        )
         return await provider_analyst(provider)(name, context)
 
     try:
         with system_caller(project):
-            result = asyncio.run(
-                run_open_core_reengineer(
+            if changed_files is not None:
+                coro = run_incremental_reengineer(
+                    storage,
+                    load_methodology(project / "methodology.yaml"),
+                    Path(code_dir).resolve(),
+                    analyst,
+                    str(project),
+                    changed_files,
+                    tuple(phases),
+                    lambda line: click.echo(line, err=as_json),
+                    ci_threshold=ci_threshold,
+                    add_markers=add_markers,
+                )
+            else:
+                coro = run_open_core_reengineer(
                     storage,
                     load_methodology(project / "methodology.yaml"),
                     Path(code_dir).resolve(),
@@ -316,7 +335,7 @@ def _reengineer_in_process(
                     ci_threshold=ci_threshold,
                     add_markers=add_markers,
                 )
-            )
+            result = asyncio.run(coro)
     except KeyboardInterrupt:
         added = len(
             {e.id for e in storage.list_all() if e.aspect != "sources"} - before
@@ -2386,6 +2405,13 @@ def model_user_scenarios(code_dir: str | Path) -> dict[str, Any]:
     default=False,
     help="Explicitly consent to adding @implements markers to source files",
 )
+@click.option(
+    "--changed-files",
+    "changed_files",
+    type=str,
+    default=None,
+    help="Comma-separated relative paths of changed files for incremental reengineer",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 @_path_option
 @dry_run_option
@@ -2409,6 +2435,7 @@ def reengineer(
     phases: str,
     ci: float | None,
     add_markers: bool,
+    changed_files: str | None,
     as_json: bool,
     path: str,
     dry_run: bool,
@@ -2477,6 +2504,11 @@ def reengineer(
         # Before anything that records events: a refused run writes nothing.
         require_usable_model_pool(path, core_only=True)
     threshold = resolve_connectivity_threshold(ci, path)
+    changed_list = (
+        [p.strip() for p in changed_files.split(",") if p.strip()]
+        if changed_files is not None
+        else None
+    )
     if core_only:
         if not dry_run:
             _require_writable_methodology(path)
@@ -2492,6 +2524,7 @@ def reengineer(
             deep,
             threshold,
             add_markers=add_markers,
+            changed_files=changed_list,
         )
         return
     if not dry_run:
@@ -2532,6 +2565,8 @@ def reengineer(
     }
     if add_markers:
         payload["add_markers"] = True
+    if changed_list is not None:
+        payload["changed_files"] = changed_list
     if "behaviour" in payload["phases"]:
         flows = model_user_scenarios(payload["code_dir"])["scenarios"]
         if flows:

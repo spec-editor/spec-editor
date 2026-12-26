@@ -479,3 +479,150 @@ def test_records_unchanged_no_deepcopy(tmp_path: Path, monkeypatch):
         len(rows) for rows in state.values() if isinstance(rows, dict)
     )
     assert ProjectionCache(tmp_path).committed(TaskRecordsProjection()) == state
+
+
+@verifies("COM-2889")
+def test_arm_and_task_class_facets_populated_end_to_end(tmp_path: Path):
+    """COM-2889: arm (nested or flat) and task_class facets populate and backfill cleanly."""
+    (tmp_path / "config" / "llm.models.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "providers": {"sample-provider": {}, "other-provider": {}},
+                "models": [
+                    {
+                        "id": "sample-model",
+                        "provider": "sample-provider",
+                        "model": "sample-model",
+                        "price": {"input_per_m": 1.0, "output_per_m": 1.0},
+                        "efforts": {"high": 1.0, "medium": 1.0},
+                        "vision": True,
+                        "max_cost_usd": 1.0,
+                    },
+                    {
+                        "id": "sample-primary",
+                        "provider": "sample-provider",
+                        "model": "sample-primary",
+                        "price": {"input_per_m": 1.0, "output_per_m": 1.0},
+                        "efforts": {"medium": 1.0},
+                        "vision": True,
+                        "max_cost_usd": 1.0,
+                    },
+                    {
+                        "id": "other-model",
+                        "provider": "other-provider",
+                        "model": "other-model",
+                        "price": {"input_per_m": 1.0, "output_per_m": 1.0},
+                        "efforts": {"medium": 1.0},
+                        "vision": True,
+                        "max_cost_usd": 1.0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    writer = JournalWriter(tmp_path)
+
+    # Attempt 1: initial run/start omits arm and classification inputs; later
+    # task/done supplies flat provider/model/effort/account_id and planning
+    # inputs with status="ok" and unset outcome.
+    writer.append(
+        "run/start",
+        {
+            "task_id": "P-2889::T-1",
+            "attempt": 1,
+            "plan_id": "P-2889",
+            "role": "coder",
+        },
+    )
+    writer.append(
+        "task/done",
+        {
+            "task_id": "P-2889::T-1",
+            "attempt": 1,
+            "plan_id": "P-2889",
+            "role": "coder",
+            "status": "ok",
+            "provider": "sample-provider",
+            "model": "sample-model",
+            "effort": "high",
+            "account_id": "acct-flat",
+            "analyst_estimate": {"size": "m", "novelty": "new", "risk": "low"},
+            "plan_task": {"domain": "backend"},
+            "fingerprint": {"modules": ["src/sample"]},
+        },
+    )
+
+    # Attempt 2: initial run/start populates preassigned task_class and nested
+    # arm; a later task/done with different values must not overwrite them.
+    writer.append(
+        "run/start",
+        {
+            "task_id": "P-2889::T-2",
+            "attempt": 1,
+            "plan_id": "P-2889",
+            "role": "coder",
+            "arm": {
+                "provider": "sample-provider",
+                "model": "sample-primary",
+                "effort": "medium",
+                "account_id": "acct-primary",
+            },
+            "task_class": {
+                "size": "s",
+                "novelty": "known",
+                "risk": "low",
+                "domain": "core",
+                "modules": ["src/core"],
+            },
+        },
+    )
+    writer.append(
+        "task/done",
+        {
+            "task_id": "P-2889::T-2",
+            "attempt": 1,
+            "plan_id": "P-2889",
+            "role": "coder",
+            "status": "ok",
+            "provider": "other-provider",
+            "model": "other-model",
+            "class": {
+                "size": "xl",
+                "novelty": "new",
+                "risk": "high",
+                "domain": "other",
+            },
+        },
+    )
+
+    state = get_projection(tmp_path, "task_records")
+    assert state["version"] >= 8
+    by_task = {rec.task_id: rec for rec in stored_records(state)}
+
+    rec1 = by_task["P-2889::T-1"]
+    assert rec1.outcome is Outcome.SUCCESS
+    assert rec1.arm is not None
+    assert rec1.arm.provider == "sample-provider"
+    assert rec1.arm.model == "sample-model"
+    assert rec1.arm.effort == "high"
+    assert rec1.arm.account_id == "acct-flat"
+    assert rec1.task_class.size == "m"
+    assert rec1.task_class.novelty == "new"
+    assert rec1.task_class.risk == "low"
+    assert rec1.task_class.domain == "backend"
+    assert rec1.task_class.modules == ["src/sample"]
+
+    rec2 = by_task["P-2889::T-2"]
+    assert rec2.outcome is Outcome.SUCCESS
+    assert rec2.arm is not None
+    assert rec2.arm.provider == "sample-provider"
+    assert rec2.arm.model == "sample-primary"
+    assert rec2.arm.effort == "medium"
+    assert rec2.arm.account_id == "acct-primary"
+    assert rec2.task_class.size == "s"
+    assert rec2.task_class.novelty == "known"
+    assert rec2.task_class.risk == "low"
+    assert rec2.task_class.domain == "core"
+    assert rec2.task_class.modules == ["src/core"]

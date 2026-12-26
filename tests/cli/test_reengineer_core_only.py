@@ -1609,8 +1609,8 @@ def test_in_process_reengineer_records_kpis_findings_and_blocks_tool_own_writes(
                 (
                     "write_element",
                     {
-                        "aspect": "backlog",
-                        "element_type": "item",
+                        "aspect": "modules",
+                        "element_type": "module",
                         "title": "Shop",
                         "content": "Handles purchases.",
                         "provenance_source": "shop.py:1",
@@ -1646,7 +1646,7 @@ def test_in_process_reengineer_records_kpis_findings_and_blocks_tool_own_writes(
     )
     assert not list((project / "aspects").rglob("*reengineer*"))
     assert not list((project / "aspects").rglob("KPI-*.md"))
-    assert any(e.aspect == "backlog" and e.title == "Shop" for e in all_elements)
+    assert any(e.aspect == "modules" and e.title == "Shop" for e in all_elements)
 
     # Reengineer KPIs are readable from the installation store outside the project.
     store = _tool_store_dir(project)
@@ -3494,3 +3494,417 @@ def test_reengineer_detailed_scenario_links_screens_endpoints(tmp_path):
     assert not val_report.errors, [e.message for e in val_report.errors]
     again = link_detailed_scenario_targets(storage, methodology)
     assert again["linked_count"] == 0
+
+
+@verifies("COM-3256")
+def test_reengineer_incremental_changed_files_only(tmp_path, monkeypatch):
+    import asyncio
+
+    from src.agents.open_core_analysis import (
+        run_incremental_reengineer,
+        run_open_core_reengineer,
+    )
+    from src.config.methodology import load_methodology
+    from src.storage.filesystem import shared_storage
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, proj / "methodology.yaml")
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "alpha.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (code / "beta.py").write_text("def beta():\n    return 2\n", encoding="utf-8")
+    (code / "gamma.py").write_text("def gamma():\n    return 3\n", encoding="utf-8")
+
+    storage = shared_storage(proj)
+    methodology = load_methodology(proj / "methodology.yaml")
+
+    full_sources: list[str] = []
+
+    async def full_analyst(name: str, context: dict) -> dict:
+        full_sources.append(context["source_text"])
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Alpha",
+                    "content": "Alpha module.",
+                    "provenance_source": "alpha.py:1",
+                },
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Beta",
+                    "content": "Beta module.",
+                    "provenance_source": "beta.py:1",
+                },
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Gamma",
+                    "content": "Gamma module.",
+                    "provenance_source": "gamma.py:1",
+                },
+            ]
+        }
+
+    from src.agents.tools import system_caller
+
+    with system_caller(proj):
+        first = asyncio.run(
+            run_open_core_reengineer(
+                storage,
+                methodology,
+                code,
+                full_analyst,
+                str(proj),
+                phases=("structure",),
+                max_passes=1,
+            )
+        )
+    assert first["status"] in ("ok", "partial"), first
+    assert len(full_sources) == 1
+    assert "--- alpha.py" in full_sources[0]
+    assert "--- beta.py" in full_sources[0]
+    assert "--- gamma.py" in full_sources[0]
+
+    # Modify alpha.py and delete gamma.py; beta.py is untouched.
+    (code / "alpha.py").write_text("def alpha():\n    return 42\n", encoding="utf-8")
+    (code / "gamma.py").unlink()
+
+    inc_sources: list[str] = []
+
+    async def inc_analyst(name: str, context: dict) -> dict:
+        inc_sources.append(context["source_text"])
+        return {
+            "elements": [
+                {
+                    "aspect": "modules",
+                    "element_type": "module",
+                    "title": "Alpha",
+                    "content": "Alpha module updated.",
+                    "provenance_source": "alpha.py:1",
+                }
+            ]
+        }
+
+    with system_caller(proj):
+        second = asyncio.run(
+            run_incremental_reengineer(
+                storage,
+                methodology,
+                code,
+                inc_analyst,
+                str(proj),
+                changed_files=["alpha.py", "gamma.py"],
+                phases=("structure",),
+                max_passes=3,
+            )
+        )
+    assert second["status"] in ("ok", "partial"), second
+    assert second["incremental"] is True
+    assert second["changed_files"] == ["alpha.py"]
+    assert second["passes"] == 1
+    assert len(inc_sources) == 1
+    assert "--- alpha.py" in inc_sources[0]
+    assert "--- beta.py" not in inc_sources[0]
+    assert "--- gamma.py" not in inc_sources[0]
+
+    elements_by_title = {
+        el.title: storage.read_element(el.id)
+        for el in storage.list_all()
+        if el.aspect == "modules"
+    }
+    assert "Beta" in elements_by_title
+    assert elements_by_title["Beta"].status.value != "deprecated"
+    assert "Gamma" in elements_by_title
+    assert elements_by_title["Gamma"].status.value == "deprecated"
+    assert second["retired"] == [elements_by_title["Gamma"].id]
+
+    # CLI --changed-files routes to run_incremental_reengineer on core-only route.
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+    monkeypatch.setattr("src.extensions.registry._registered", {})
+    monkeypatch.setattr("src.extensions.registry._discovery_attempted", True)
+    monkeypatch.setattr("src.cli.commands_agents.agent_runtime_present", lambda: False)
+    monkeypatch.setattr(
+        "src.cli.commands_agents.require_usable_model_pool", lambda *a, **kw: None
+    )
+
+    seen_changed: list[list[str]] = []
+
+    async def fake_inc(*args, **kwargs):
+        seen_changed.append(list(args[5]))
+        return {
+            "status": "ok",
+            "message": "",
+            "written": [],
+            "merged": [],
+            "retired": [],
+            "per_aspect": {},
+            "phases_completed": ["structure"],
+            "passes": 1,
+            "coverage": {},
+            "end_reason": "incremental update complete",
+            "incremental": True,
+            "changed_files": list(args[5]),
+        }
+
+    monkeypatch.setattr(
+        "src.agents.open_core_analysis.run_incremental_reengineer", fake_inc
+    )
+    cli_res = CliRunner().invoke(
+        cli,
+        [
+            "reengineer",
+            str(code),
+            "-p",
+            str(proj),
+            "--phases",
+            "structure",
+            "--changed-files",
+            "alpha.py",
+            "--json",
+        ],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    assert seen_changed == [["alpha.py"]]
+
+
+@verifies("COM-3257")
+def test_reengineer_phase_provider_split(tmp_path, monkeypatch):
+    from src.agents.open_core_analysis import select_reengineer_phase_provider
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    shutil.copy(SAMPLE_METHODOLOGY_PATH, proj / "methodology.yaml")
+
+    fallback_provider = object()
+    monkeypatch.setattr(
+        "src.agents.tools._get_provider_for_project",
+        lambda path: fallback_provider,
+    )
+
+    # Without a split config, every phase falls back to the default project provider.
+    assert select_reengineer_phase_provider(str(proj), "structure") is fallback_provider
+    assert (
+        select_reengineer_phase_provider(str(proj), "connectivity") is fallback_provider
+    )
+
+    # With a split config in local.yaml, extraction phases use extraction_model
+    # and reconciliation phases use reconciliation_model.
+    (proj / "local.yaml").write_text(
+        "reengineer:\n"
+        "  extraction_model:\n"
+        "    provider: ollama\n"
+        "    model: sample-small\n"
+        "  reconciliation_model:\n"
+        "    provider: openai\n"
+        "    model: sample-strong\n",
+        encoding="utf-8",
+    )
+
+    created: list[tuple[str, str, str]] = []
+
+    def fake_create_provider(cfg, project_path=""):
+        token = f"{cfg.provider}:{cfg.model}"
+        created.append((cfg.provider, cfg.model, project_path))
+        return token
+
+    monkeypatch.setattr("src.config.settings.create_provider", fake_create_provider)
+
+    for phase in ("structure", "devops", "api", "ui", "behaviour", "unnamed_files"):
+        assert (
+            select_reengineer_phase_provider(str(proj), phase) == "ollama:sample-small"
+        )
+    for phase in ("connectivity", "quality_gaps"):
+        assert (
+            select_reengineer_phase_provider(str(proj), phase) == "openai:sample-strong"
+        )
+
+    assert created[:2] == [
+        ("ollama", "sample-small", str(proj)),
+        ("ollama", "sample-small", str(proj)),
+    ]
+    assert created[-2:] == [
+        ("openai", "sample-strong", str(proj)),
+        ("openai", "sample-strong", str(proj)),
+    ]
+
+    # _reengineer_in_process routes via select_reengineer_phase_provider using context["phase"].
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "sample.py").write_text("def sample():\n    return 1\n", encoding="utf-8")
+
+    selected_phases: list[str] = []
+
+    class _StubProvider:
+        def supports_tools(self):
+            return False
+
+        async def complete(
+            self, messages, tools=None, temperature=0.7, max_tokens=4096
+        ):
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "elements": [
+                            {
+                                "aspect": "modules",
+                                "element_type": "module",
+                                "title": "Sample",
+                                "content": "Sample module.",
+                                "provenance_source": "sample.py:1",
+                            }
+                        ]
+                    }
+                )
+            )
+
+    def spy_select(project_path: str, phase: str):
+        selected_phases.append(phase)
+        return _StubProvider()
+
+    monkeypatch.setattr(
+        "src.agents.open_core_analysis.select_reengineer_phase_provider", spy_select
+    )
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [])
+    monkeypatch.setattr("src.extensions.registry._registered", {})
+    monkeypatch.setattr("src.extensions.registry._discovery_attempted", True)
+    monkeypatch.setattr("src.cli.commands_agents.agent_runtime_present", lambda: False)
+    monkeypatch.setattr(
+        "src.cli.commands_agents.require_usable_model_pool", lambda *a, **kw: None
+    )
+
+    res = CliRunner().invoke(
+        cli,
+        [
+            "reengineer",
+            str(code),
+            "-p",
+            str(proj),
+            "--phases",
+            "structure",
+            "--json",
+        ],
+        env={"SPEC_EDITOR_QUIET": "1"},
+    )
+    assert res.exit_code in (0, 2), res.output
+    assert selected_phases
+    assert selected_phases[0] == "structure"
+
+
+@verifies("COM-3258")
+def test_measure_reengineer_and_docs_cost_multi_repo(tmp_path, monkeypatch):
+    from src.cli.reengineer_cost_measurement import measure_reengineer_and_docs_cost
+    from src.providers.base import LLMUsage
+
+    def _make_repo(name: str, file_count: int, lines_per_file: int) -> Path:
+        repo = tmp_path / name
+        repo.mkdir()
+        for idx in range(file_count):
+            body = "\n".join(
+                f"def fn_{idx}_{line}():\n    return {idx + line}"
+                for line in range(lines_per_file)
+            )
+            (repo / f"mod_{idx:02d}.py").write_text(body + "\n", encoding="utf-8")
+        return repo
+
+    small_repo = _make_repo("sample_small", file_count=2, lines_per_file=5)
+    medium_repo = _make_repo("sample_medium", file_count=6, lines_per_file=20)
+    large_repo = _make_repo("sample_large", file_count=22, lines_per_file=55)
+
+    class _MeteredStubProvider:
+        def supports_tools(self) -> bool:
+            return False
+
+        async def complete(
+            self, messages, tools=None, temperature=0.7, max_tokens=4096
+        ):
+            prompt_text = "\n".join(str(m.content or "") for m in messages)
+            prompt_tokens = max(10, len(prompt_text) // 4)
+            completion_tokens = 40
+            cost_usd = round(prompt_tokens * 0.00001 + completion_tokens * 0.00003, 6)
+            return LLMResponse(
+                content=json.dumps(
+                    {
+                        "elements": [
+                            {
+                                "aspect": "modules",
+                                "element_type": "module",
+                                "title": "Core Module",
+                                "content": "Extracted core module summary.",
+                                "provenance_source": "mod_00.py:1",
+                            }
+                        ]
+                    }
+                ),
+                usage=LLMUsage(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=prompt_tokens + completion_tokens,
+                ),
+                cost_usd=cost_usd,
+            )
+
+    monkeypatch.setattr(
+        "src.cli.reengineer_cost_measurement.select_reengineer_phase_provider",
+        lambda project_path, phase: _MeteredStubProvider(),
+    )
+
+    output_file = tmp_path / "measurement_report.json"
+    report = measure_reengineer_and_docs_cost(
+        [small_repo, medium_repo, large_repo], output_path=output_file
+    )
+
+    assert report["repo_count"] == 3
+    assert output_file.is_file()
+    persisted = json.loads(output_file.read_text(encoding="utf-8"))
+    assert persisted == report
+
+    repos_by_name = {entry["repo"]: entry for entry in report["repositories"]}
+    assert set(repos_by_name) == {"sample_small", "sample_medium", "sample_large"}
+
+    assert repos_by_name["sample_small"]["size"]["size_bucket"] == "small"
+    assert repos_by_name["sample_medium"]["size"]["size_bucket"] == "medium"
+    assert repos_by_name["sample_large"]["size"]["size_bucket"] == "large"
+    assert (
+        repos_by_name["sample_small"]["size"]["file_count"]
+        < repos_by_name["sample_medium"]["size"]["file_count"]
+        < repos_by_name["sample_large"]["size"]["file_count"]
+    )
+
+    for name in ("sample_small", "sample_medium", "sample_large"):
+        entry = repos_by_name[name]
+        fp = entry["first_pass"]
+        inc = entry["incremental_update"]
+        docs = entry["documentation"]
+
+        assert fp["status"] in ("ok", "partial")
+        assert fp["model_calls"] >= 1
+        assert fp["cost_usd"] > 0
+        assert fp["total_tokens"] > 0
+
+        assert inc["status"] in ("ok", "partial")
+        assert inc["model_calls"] >= 1
+        assert inc["cost_usd"] > 0
+        assert inc["changed_files"] == ["mod_00.py"]
+        assert inc["source_chars_sent"] < fp["source_chars_sent"]
+        assert inc["cost_usd"] < fp["cost_usd"]
+
+        srs_path = Path(docs["srs_path"])
+        html_path = Path(docs["html_path"])
+        assert srs_path.is_file() and docs["srs_bytes"] > 0
+        assert html_path.is_file() and docs["html_bytes"] > 0
+        assert "Core Module" in srs_path.read_text(encoding="utf-8")
+        assert "<html" in html_path.read_text(encoding="utf-8").lower()
+
+    assert (
+        report["totals"]["first_pass_cost_usd"]
+        > report["totals"]["incremental_update_cost_usd"]
+    )
+    assert (
+        report["totals"]["first_pass_tokens"]
+        > report["totals"]["incremental_update_tokens"]
+    )

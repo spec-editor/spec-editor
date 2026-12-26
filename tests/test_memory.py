@@ -1165,33 +1165,370 @@ def test_planner_rule_experiment(tmp_path: Path):
     assert _kinds(tmp_path).count("experiment/assigned") == 1
 
 
-@verifies("COM-2206", note="a real role run emits every mechanism event.")
-def test_role_run_through_loop_entry(tmp_path: Path):
-    """"""
-    from src.roles.self_improvement import run_role
+def _isolated_loop_project(project: Path, monkeypatch: pytest.MonkeyPatch):
+    """Set up an isolated project wired to the real task queue, worker loop and engine sweep."""
+    import asyncio
+    import shutil
+    import sys
+    import threading
+    import time
+    from contextlib import contextmanager
 
-    assert run_role(tmp_path, "coding", lambda: True, soul_version="v2")
-    kinds = _kinds(tmp_path)
-    for k in ("run/start", "config/version", "outcome/labeled"):
-        assert kinds.count(k) == 1
-    assert "soul/loaded" not in kinds and "memory/write" not in kinds
+    from src import tracing
+    from src.mcp.system_tools import handle_system_command
+    from src.providers.base import LLMResponse, Message, MessageRole
+    from src.providers.factory import ProviderDecision
+    from src.storage.filesystem import _shared_storage_cache, _shared_storage_lock
+    from src.tracing import drain_op_events
+    from tests._methodology_fixture import SAMPLE_METHODOLOGY_PATH
+    from tests.needs_plugin import plugin_or_skip
+
+    worker_cls = plugin_or_skip("persistent_agent", "AgentWorker")
+    file_queue_cls = plugin_or_skip("task_queue", "FileTaskQueue")
+    task_cls = plugin_or_skip("task_queue", "Task")
+    get_provider_fn = plugin_or_skip("providers", "get_provider")
+    providers_module = sys.modules[get_provider_fn.__module__]
+    set_writable = plugin_or_skip("pipeline.engine", "set_project_writable")
+    engines = plugin_or_skip("pipeline.engine", "_ENGINES")
+    writable_projects = plugin_or_skip("pipeline.engine", "_WRITABLE_PROJECTS")
+    managers = plugin_or_skip("pipeline.workers", "_MANAGERS")
+
+    def _join_sweep_threads() -> None:
+        current = threading.current_thread()
+        deadline = time.monotonic() + 5.0
+        for thread in list(threading.enumerate()):
+            if (
+                thread is current
+                or thread.name not in ("ops-tick", "idle-audit")
+                or not thread.is_alive()
+            ):
+                continue
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    class _LoopLlmDouble:
+        model = "fake/echo"
+
+        def __init__(self) -> None:
+            self.messages: list[list[Message]] = []
+            self.fail = False
+
+        def supports_tools(self) -> bool:
+            return False
+
+        async def complete(self, messages, **_kwargs):
+            self.messages.append(list(messages))
+            if self.fail:
+                raise RuntimeError("model failed")
+            return LLMResponse(content="done", cost_usd=0.0)
+
+    llm_double = _LoopLlmDouble()
+    state: dict[str, object] = {
+        "worker": None,
+        "current_task_id": None,
+        "write_lesson": "",
+    }
+
+    class _LoopCodingBackend:
+        def __init__(self, project_path: Path) -> None:
+            self._project_path = Path(project_path)
+
+        async def run(self, storage, task, model="sonnet", effort="", **_kw):
+            del storage
+            active_worker = state["worker"]
+            active_task_id = str(state["current_task_id"] or "")
+            assert active_worker is not None
+            with active_worker._gateway.run(
+                "coding",
+                task_id=active_task_id or None,
+                provider=llm_double,
+            ) as gw_run:
+                await gw_run.complete([Message(role=MessageRole.USER, content=task)])
+            lesson = str(state["write_lesson"] or "")
+            if lesson:
+                assert active_worker._memory is not None
+                raw = active_worker._memory.handle_tool_call(
+                    "propose_memory_lesson",
+                    {"statement": lesson, "source": "run_lesson"},
+                )
+                assert json.loads(raw)["ok"] is True
+            return {
+                "status": "ok",
+                "output": f"Completed {model} {effort}".strip(),
+                "error": "",
+                "files_changed": ["checkout.py"],
+            }
+
+        def shutdown(self) -> None:
+            pass
+
+    @contextmanager
+    def _activate():
+        _join_sweep_threads()
+        engines.clear()
+        writable_projects.clear()
+        managers.clear()
+        project.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SAMPLE_METHODOLOGY_PATH, project / "methodology.yaml")
+        (project / "project.yaml").write_text("key: tst\n", encoding="utf-8")
+        (project / "local.yaml").write_text(
+            "llm:\n  provider: fake\n  model: echo\n"
+            "queue_url: file://tasks\n"
+            "code:\n  snapshot_runs: false\n"
+            "delivery:\n  workers:\n    auto_start: false\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("SPEC_EDITOR_QUEUE_URL", f"file://{project / 'tasks'}")
+        monkeypatch.setattr(tracing, "_process_project", project.resolve())
+        set_writable(project, True)
+        decision = ProviderDecision(
+            role="coding",
+            provider="claude-code",
+            model="sonnet",
+            provider_model="sonnet",
+            effort="medium",
+            account_id="test",
+        )
+        monkeypatch.setattr(
+            worker_cls, "_provider_decision", lambda _self, _task: decision
+        )
+        monkeypatch.setattr(
+            providers_module,
+            "get_provider",
+            lambda _name, path, **_kw: _LoopCodingBackend(Path(path)),
+        )
+        worker = worker_cls(role="coding", project_path=project)
+        state["worker"] = worker
+
+        async def _claim_and_run_once(expected_task_id: str | None = None):
+            queue = file_queue_cls(f"file://{project / 'tasks'}")
+            await queue.connect()
+            subscription = queue.subscribe("coding")
+            try:
+                claimed = await asyncio.wait_for(anext(subscription), timeout=5.0)
+                if expected_task_id is not None:
+                    assert claimed.task_id == expected_task_id
+                state["current_task_id"] = claimed.task_id
+                await worker.run_manager_tick(queue, claimed)
+                return claimed
+            finally:
+                await subscription.aclose()
+                await queue.close()
+
+        def claim_and_run(expected_task_id: str | None = None):
+            claimed = asyncio.run(_claim_and_run_once(expected_task_id))
+            drain_op_events()
+            return claimed
+
+        try:
+            yield {
+                "worker": worker,
+                "task_cls": task_cls,
+                "file_queue_cls": file_queue_cls,
+                "llm_double": llm_double,
+                "state": state,
+                "claim_and_run": claim_and_run,
+                "handle_system_command": handle_system_command,
+                "drain_op_events": drain_op_events,
+            }
+        finally:
+            _join_sweep_threads()
+            for manager in list(managers.values()):
+                manager.stop_all()
+            managers.clear()
+            engines.clear()
+            writable_projects.clear()
+            with _shared_storage_lock:
+                _shared_storage_cache.pop(str(project.resolve()), None)
+
+    return _activate()
+
+
+@verifies("COM-2206", note="a real role run emits every mechanism event.")
+def test_role_run_through_loop_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """"""
+    from src.journal.store import last_seq
+    from src.llm.gateway import _current_soul_version
+    from src.memory.role_memory import MemorySource, MemoryStatus, RoleMemoryStore
+
+    monkeypatch.delenv("SPEC_EDITOR_MEMORY", raising=False)
+    project = tmp_path / "loop_project"
+    with _isolated_loop_project(project, monkeypatch) as env:
+        handle_cmd = env["handle_system_command"]
+        expected_soul_version = _current_soul_version("coding")
+        assert expected_soul_version not in (None, "", "none")
+
+        bug = handle_cmd(
+            {
+                "command": "report_bug",
+                "project_path": str(project),
+                "title": "Checkout times out",
+                "description": "Checkout fails after 10s under load.",
+            }
+        )
+        assert bug["status"] == "draft"
+
+        # First real role run through the loop entry point without memory use:
+        # neither memory/read nor memory/write may be emitted.
+        seq_before_no_mem = last_seq(project) + 1
+        pushed_no_mem = handle_cmd(
+            {
+                "command": "run_agent",
+                "project_path": str(project),
+                "agent_key": "coder",
+                "params": {
+                    "goal": "Increase checkout timeout without memory",
+                    "element_id": bug["id"],
+                },
+            }
+        )
+        claimed_no_mem = env["claim_and_run"](pushed_no_mem["task_id"])
+        no_mem_events = list(
+            JournalReader(project).iter_events(min_seq=seq_before_no_mem)
+        )
+        no_mem_kinds = [e.kind for e in no_mem_events]
+        assert "soul/loaded" not in no_mem_kinds
+        assert "memory/read" not in no_mem_kinds
+        assert "memory/write" not in no_mem_kinds
+
+        (cfg_no_mem,) = [e for e in no_mem_events if e.kind == "config/version"]
+        assert cfg_no_mem.run_id == claimed_no_mem.task_id
+        assert cfg_no_mem.payload["role"] == "coding"
+        assert cfg_no_mem.payload["run_id"] == claimed_no_mem.task_id
+        assert cfg_no_mem.payload["soul_version"] == expected_soul_version
+        assert cfg_no_mem.payload["variant"] == "default"
+        assert cfg_no_mem.payload["memory_hits"] == 0
+
+        (out_no_mem,) = [e for e in no_mem_events if e.kind == "outcome/labeled"]
+        assert out_no_mem.run_id == claimed_no_mem.task_id == cfg_no_mem.run_id
+        assert out_no_mem.payload["role"] == "coding"
+        assert out_no_mem.payload["run_id"] == claimed_no_mem.task_id
+        assert out_no_mem.payload["label"] == "positive"
+
+        # Seed approved role memory before the second run, then verify one real
+        # role run through the loop entry point journals config/version,
+        # memory/read, memory/write and outcome/labeled with full payloads.
+        store = RoleMemoryStore(project)
+        store.add(
+            "coding",
+            "Checkout tests run in foreground with pytest",
+            MemorySource.ENV_FACT,
+            status=MemoryStatus.APPROVED,
+        )
+        env["state"]["write_lesson"] = "Timeout setting lives in checkout.py"
+        seq_before_mem_run = last_seq(project) + 1
+        pushed_mem = handle_cmd(
+            {
+                "command": "run_agent",
+                "project_path": str(project),
+                "agent_key": "coder",
+                "params": {
+                    "goal": "Increase checkout timeout using memory",
+                    "element_id": bug["id"],
+                },
+            }
+        )
+        claimed_mem = env["claim_and_run"](pushed_mem["task_id"])
+        mem_events = list(
+            JournalReader(project).iter_events(min_seq=seq_before_mem_run)
+        )
+        mem_kinds = [e.kind for e in mem_events]
+        assert "soul/loaded" not in mem_kinds
+        for required_kind in (
+            "run/start",
+            "config/version",
+            "memory/read",
+            "memory/write",
+            "outcome/labeled",
+        ):
+            assert required_kind in mem_kinds
+
+        (cfg_mem,) = [e for e in mem_events if e.kind == "config/version"]
+        assert cfg_mem.run_id == claimed_mem.task_id
+        assert cfg_mem.payload["role"] == "coding"
+        assert cfg_mem.payload["run_id"] == claimed_mem.task_id
+        assert cfg_mem.payload["soul_version"] == expected_soul_version
+        assert cfg_mem.payload["variant"] == "default"
+        assert cfg_mem.payload["memory_hits"] == 1
+
+        reads_mem = [
+            e
+            for e in mem_events
+            if e.kind == "memory/read" and e.run_id == claimed_mem.task_id
+        ]
+        assert len(reads_mem) == 1
+        assert reads_mem[0].payload["role"] == "coding"
+        assert reads_mem[0].payload["hits"] == 1
+        prompt_sent = "\n".join(m.content or "" for m in env["llm_double"].messages[-1])
+        assert "Checkout tests run in foreground with pytest" in prompt_sent
+
+        (write_mem,) = [e for e in mem_events if e.kind == "memory/write"]
+        assert write_mem.payload["role"] == "coding"
+        assert write_mem.payload["entries"] == 2
+
+        (out_mem,) = [e for e in mem_events if e.kind == "outcome/labeled"]
+        assert out_mem.run_id == claimed_mem.task_id == cfg_mem.run_id
+        assert out_mem.payload["role"] == "coding"
+        assert out_mem.payload["run_id"] == claimed_mem.task_id
+        assert out_mem.payload["label"] == "positive"
 
 
 @verifies(
     "COM-2206",
     note="a gateway run inside the loop's layer adds no second config/version.",
 )
-def test_role_run_through_loop_entry_nested_gateway(tmp_path: Path):
+def test_role_run_through_loop_entry_nested_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """"""
-    from src.llm.gateway import LlmGateway
-    from src.roles.self_improvement import role_layer
+    import asyncio
 
-    with role_layer(tmp_path, "coding", run_id="T-1", decision_id="T-1") as layer:
-        with LlmGateway(project_path=tmp_path).run("coding", task_id="T-1"):
-            pass
-        layer.positive = True
-    kinds = _kinds(tmp_path)
-    assert kinds.count("config/version") == 1 and kinds.count("outcome/labeled") == 1
+    from src.journal.store import last_seq
+    from src.llm.gateway import _current_soul_version
+
+    monkeypatch.delenv("SPEC_EDITOR_MEMORY", raising=False)
+    project = tmp_path / "nested_project"
+    with _isolated_loop_project(project, monkeypatch) as env:
+        expected_soul_version = _current_soul_version("coding")
+        assert expected_soul_version not in (None, "", "none")
+        bug = env["handle_system_command"](
+            {
+                "command": "report_bug",
+                "project_path": str(project),
+                "title": "Nested gateway check",
+                "description": "Ensure nested gateway reuses active role layer.",
+            }
+        )
+        seq_before = last_seq(project) + 1
+        task = env["task_cls"](
+            task_id="T-nested-1",
+            role="coding",
+            payload={
+                "action": "implement_task",
+                "goal": "Verify nested gateway reuse",
+                "element_ids": [bug["id"]],
+            },
+        )
+        env["state"]["current_task_id"] = task.task_id
+        result = asyncio.run(env["worker"].handle_task(task))
+        env["drain_op_events"]()
+        assert result.status == "ok"
+        assert len(env["llm_double"].messages) == 1
+
+        events = list(JournalReader(project).iter_events(min_seq=seq_before))
+        kinds = [e.kind for e in events]
+        assert kinds.count("config/version") == 1
+        assert kinds.count("outcome/labeled") == 1
+        assert "memory/read" not in kinds and "memory/write" not in kinds
+
+        (cfg,) = [e for e in events if e.kind == "config/version"]
+        (out,) = [e for e in events if e.kind == "outcome/labeled"]
+        assert cfg.run_id == out.run_id == "T-nested-1"
+        assert cfg.payload["role"] == out.payload["role"] == "coding"
+        assert cfg.payload["run_id"] == out.payload["run_id"] == "T-nested-1"
+        assert cfg.payload["soul_version"] == expected_soul_version
+        assert cfg.payload["variant"] == "default"
+        assert cfg.payload["memory_hits"] == 0
+        assert out.payload["label"] == "positive"
 
 
 @verifies("COM-2208", note="an event before the promotion does not confirm.")
@@ -1319,23 +1656,89 @@ def test_experiment_live_event_required(tmp_path: Path):
 
 
 @verifies(
-    "COM-2206", note="the gateway run path writes config/version and outcome/labeled."
+    "COM-2206",
+    note="pushed task and engine sweep journal config/version and outcome/labeled via enable_mechanisms_for_role.",
 )
-def test_role_run_live_journal_end_to_end(tmp_path: Path):
+def test_role_run_live_journal_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """"""
-    from src.journal.reader import JournalReader
-    from src.llm.gateway import LlmGateway
+    import src.roles.self_improvement as si
+    from src.journal.store import last_seq
+    from src.llm.gateway import _current_soul_version
 
-    gw = LlmGateway(project_path=tmp_path)
-    with gw.run("coding", run_id="run-e2e"):
-        pass
-    events = list(JournalReader(tmp_path).iter_events())
-    cfg = [e for e in events if e.kind == "config/version"]
-    assert len(cfg) == 1
-    assert {"run_id", "soul_version", "variant", "memory_hits"} <= set(cfg[0].payload)
-    (lab,) = [e for e in events if e.kind == "outcome/labeled"]
-    assert lab.payload["run_id"] == "run-e2e" and lab.payload["label"] == "positive"
-    assert not {"soul/loaded", "memory/read", "memory/write"} & {e.kind for e in events}
+    monkeypatch.delenv("SPEC_EDITOR_MEMORY", raising=False)
+    project = tmp_path / "isolated_e2e"
+    real_enable = si.enable_mechanisms_for_role
+    enable_calls: list[tuple[str, si.RoleMechanisms, int]] = []
+
+    def tracked_enable(role: str, soul_roots=None, *, project_path=None):
+        mech = real_enable(role, soul_roots, project_path=project_path)
+        enable_calls.append((role, mech, last_seq(project)))
+        return mech
+
+    monkeypatch.setattr(si, "enable_mechanisms_for_role", tracked_enable)
+
+    with _isolated_loop_project(project, monkeypatch) as env:
+        handle_cmd = env["handle_system_command"]
+        expected_soul_version = _current_soul_version("coding")
+        assert expected_soul_version not in (None, "", "none")
+
+        bug = handle_cmd(
+            {
+                "command": "report_bug",
+                "project_path": str(project),
+                "title": "Invoice rounding fails",
+                "description": "Rounding drops cents on split line items.",
+            }
+        )
+        assert bug["status"] == "draft"
+
+        pushed = handle_cmd(
+            {
+                "command": "run_agent",
+                "project_path": str(project),
+                "agent_key": "coder",
+                "params": {
+                    "goal": "Fix split line item rounding",
+                    "element_id": bug["id"],
+                },
+            }
+        )
+        assert pushed["role"] == "coding" and pushed["task_id"]
+
+        claimed = env["claim_and_run"](pushed["task_id"])
+        assert claimed.task_id == pushed["task_id"]
+
+        swept = handle_cmd({"command": "engine_step", "project_path": str(project)})
+        assert "fired" in swept, swept
+        env["drain_op_events"]()
+
+        events = list(JournalReader(project).iter_events())
+        kinds = {e.kind for e in events}
+        assert {"task/queued", "task/done", "engine/sweep-profile"} <= kinds
+        assert not {"soul/loaded", "memory/read", "memory/write"} & kinds
+
+        assert len(enable_calls) == 1
+        called_role, mech, seq_at_enable = enable_calls[0]
+        assert called_role == "coding"
+        assert mech.enabled == si.MECHANISMS
+        assert not mech.soul_missing and mech.soul_text
+
+        (cfg,) = [e for e in events if e.kind == "config/version"]
+        assert cfg.seq == seq_at_enable + 1
+        assert cfg.run_id == pushed["task_id"]
+        assert cfg.payload["role"] == "coding"
+        assert cfg.payload["run_id"] == pushed["task_id"]
+        assert cfg.payload["soul_version"] == expected_soul_version
+        assert cfg.payload["variant"] == "default"
+        assert cfg.payload["memory_hits"] == mech.memory_hits == 0
+
+        (lab,) = [e for e in events if e.kind == "outcome/labeled"]
+        assert lab.run_id == cfg.run_id == pushed["task_id"]
+        assert lab.payload["run_id"] == cfg.payload["run_id"] == pushed["task_id"]
+        assert lab.payload["role"] == "coding"
+        assert lab.payload["label"] == "positive"
 
 
 @verifies(

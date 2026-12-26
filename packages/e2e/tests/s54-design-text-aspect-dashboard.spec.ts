@@ -12,6 +12,7 @@ import { openView, readPorts, step, uiLabel, mcpCallTool } from "./helpers.js";
  *
  * @implements CON-032
  * @implements CON-033
+ * @implements CON-033.render_spec_summary_table
  * @implements CON-034
  * @implements CON-053
  */
@@ -141,6 +142,84 @@ test("S54 design × text whole-model dashboard @design-text-model-dashboard", as
   }
   await expect(page.locator(".mermaid, [data-testid='mermaid-diagram']")).toHaveCount(0);
   await step(page, null, "design-text-model-dashboard", { description: "one row per aspect" });
+});
+
+/** @implements CON-033 @implements CON-033.render_spec_summary_table */
+test("S54 design × text whole-model Spec summary table header and aspect column nowrap @design-text-spec-nowrap", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+  });
+  await page.route("**/api/funnel/ui-view", (route) => route.fulfill({ status: 204 }));
+
+  await openView(page, "diagram");
+  const dash = page.locator('[data-spec-id="CON-033"]');
+  await expect(dash).toBeVisible();
+  const table = dash.locator("table.report-table").first();
+  await expect(table).toBeVisible();
+
+  const rows = table.locator('tbody tr[data-testid="aspect-dashboard-row"]');
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeGreaterThan(1);
+  await expect(dash.locator('[data-testid="aspect-reviewed-skeleton"]')).toHaveCount(0, { timeout: 10_000 });
+  await expectColumns(dash);
+  await expect(table.locator("table[style], thead[style], tbody[style], tr[style], th[style], td[style]")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+
+  await step(page, null, "design-text-spec-nowrap", {
+    description: "whole-model Spec summary table header and aspect column nowrap",
+  });
+
+  const checkNoWrapCells = async (cells: Locator, kind: string) => {
+    const count = await cells.count();
+    expect(count, `${kind}: non-empty`).toBeGreaterThan(0);
+    const metrics = await cells.evaluateAll((els) =>
+      els.map((el) => {
+        const node = el as HTMLElement;
+        const cs = getComputedStyle(node);
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+        const first = rects[0];
+        const wrappedInline = rects.some(
+          (r) => first !== undefined && (r.top >= first.bottom - 1 || first.top >= r.bottom - 1),
+        );
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let maxTextNodeLines = 0;
+        for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+          if (!(t.textContent ?? "").trim()) continue;
+          const tr = document.createRange();
+          tr.selectNodeContents(t);
+          const lineRects = [...tr.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+          if (lineRects.length > maxTextNodeLines) maxTextNodeLines = lineRects.length;
+        }
+        return {
+          text: (node.textContent ?? "").replace(/\s+/g, " ").trim(),
+          whiteSpace: cs.whiteSpace,
+          clientWidth: node.clientWidth,
+          scrollWidth: node.scrollWidth,
+          maxTextNodeLines,
+          wrappedInline,
+        };
+      }),
+    );
+    for (const m of metrics) {
+      expect(m.text.length, `${kind} text present`).toBeGreaterThan(0);
+      expect(m.whiteSpace, `${kind} "${m.text}" white-space`).toBe("nowrap");
+      expect(m.maxTextNodeLines, `${kind} "${m.text}" single line without trailing-letter wrap`).toBe(1);
+      expect(m.wrappedInline, `${kind} "${m.text}" inline children on single line`).toBe(false);
+      expect(m.scrollWidth, `${kind} "${m.text}" fits cell width`).toBeLessThanOrEqual(m.clientWidth + 2);
+    }
+  };
+
+  await checkNoWrapCells(table.locator("thead th"), "header");
+  await checkNoWrapCells(rows.locator(":scope > :first-child"), "aspect");
+
+  await expect(
+    page.locator('[role="alert"]:not(#__next-route-announcer__), .toast-error, [data-testid="error-toast"], [data-testid*="toast"][data-kind="error"]'),
+  ).toHaveCount(0);
+  expect(errors, "no console or page errors").toEqual([]);
 });
 
 test("S54 dashboard validation count drills down to issues @dashboard-validation-drilldown", async ({ page }) => {

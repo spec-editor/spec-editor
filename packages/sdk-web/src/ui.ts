@@ -298,6 +298,10 @@ export class SdkUi {
 
   constructor(doc: Document, options: SdkUiOptions) {
     this.doc = doc;
+    // Single idempotent mount: drop any pre-existing host left behind by a
+    // prior instance (whose destroy never ran) or foreign markup before
+    // attaching our shadow root, so the page carries exactly one widget host.
+    doc.getElementById(HOST_ID)?.remove();
     this.host = doc.createElement("div");
     this.host.id = HOST_ID;
     this.host.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483000;";

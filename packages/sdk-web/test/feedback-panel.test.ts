@@ -9,6 +9,7 @@ interface PanelMockOptions {
   requests: FeedbackRequestItem[];
   requestListEnabled?: boolean;
   voteEnabled?: boolean;
+  boostConfig?: Record<string, unknown>;
 }
 
 function createPanelBackend(options: PanelMockOptions) {
@@ -33,6 +34,22 @@ function createPanelBackend(options: PanelMockOptions) {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    if (method === "GET" && url.includes("/hooks/breakpoint/boost/account")) {
+      return new Response(
+        JSON.stringify({ balance_available: 0, total_boosted: 0, boosts: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (method === "GET" && url.includes("/hooks/breakpoint/boost/config")) {
+      return new Response(
+        JSON.stringify(
+          options.boostConfig ?? { enabled: false, mode: "estimate", payment_channel: null },
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
     }
 
     const voteMatch = url.match(/\/hooks\/breakpoint\/requests\/([^/]+)\/vote$/);
@@ -368,6 +385,148 @@ describe("COM-3003 open_feedback_panel", () => {
       expect(row.querySelector<HTMLButtonElement>('[data-vote-id="SRC-BP-601"]')?.disabled).toBe(true);
     } finally {
       authSdk.destroy();
+    }
+  });
+});
+
+describe("COM-3003 single idempotent mount", () => {
+  it("repeated init() destroys the prior active SDK instance and keeps exactly one host, one FAB, and one popup", async () => {
+    document.body.innerHTML = `<main data-spec-id="SCR-001"><p>Customer app</p></main>`;
+    const { fetchMock } = createPanelBackend({
+      requestListEnabled: true,
+      voteEnabled: true,
+      requests: [
+        { id: "SRC-BP-701", title: "Order search filter", state: "asked", likes: 1, app: "acme-shop" },
+      ],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const baseConfig = {
+      endpoint: "https://feedback.acme.test",
+      token: "tok-owner",
+      app: "acme-shop",
+      userId: "user-carol",
+      requestListEnabled: true,
+      voteEnabled: true,
+      successToastMs: 0,
+    };
+
+    // Mount twice WITHOUT destroying the first instance: repeated init must
+    // remain a single idempotent mount.
+    const first = init(baseConfig);
+    const second = init(baseConfig);
+    expect(second).not.toBe(first);
+
+    try {
+      // Exactly one shadow-DOM host survives in the document.
+      const hosts = document.querySelectorAll("#spec-editor-sdk-host");
+      expect(hosts).toHaveLength(1);
+
+      const shadow = getShadow();
+      expect(shadow.querySelectorAll("button.fab")).toHaveLength(1);
+
+      // One press of the widget button yields exactly one Submit feedback popup.
+      shadow.querySelector<HTMLButtonElement>("button.fab")!.click();
+      await flushMicrotasks();
+
+      expect(shadow.querySelectorAll('[data-panel="feedback-requests"]')).toHaveLength(1);
+      expect(shadow.querySelectorAll(".toast:not([hidden])")).toHaveLength(1);
+    } finally {
+      second.destroy();
+    }
+  });
+
+  it("removes a pre-existing HOST_ID element before attaching the shadow root", async () => {
+    document.body.innerHTML = `<main data-spec-id="SCR-001"><p>Customer app</p><div id="spec-editor-sdk-host" data-preexisting="true"></div></main>`;
+    const { fetchMock } = createPanelBackend({
+      requestListEnabled: true,
+      requests: [
+        { id: "SRC-BP-801", title: "Stale host victim", state: "asked", likes: 0, app: "acme-shop" },
+      ],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sdk = init({
+      endpoint: "https://feedback.acme.test",
+      token: "tok-owner",
+      app: "acme-shop",
+      requestListEnabled: true,
+      successToastMs: 0,
+    });
+
+    try {
+      const hosts = document.querySelectorAll("#spec-editor-sdk-host");
+      expect(hosts).toHaveLength(1);
+      // The surviving host is ours: it has a shadow root and no stale marker.
+      expect(hosts[0].hasAttribute("data-preexisting")).toBe(false);
+      expect(getShadow().querySelector("style")).toBeTruthy();
+    } finally {
+      sdk.destroy();
+    }
+  });
+
+  it("wires Boost controls when enabled alongside the request list and Vote (SRC-1437)", async () => {
+    document.body.innerHTML = `<main data-spec-id="SCR-001"><p>Customer app</p></main>`;
+    const { fetchMock } = createPanelBackend({
+      requestListEnabled: true,
+      voteEnabled: true,
+      requests: [
+        { id: "SRC-BP-901", title: "Priority support queue", state: "asked", likes: 2, app: "acme-shop" },
+      ],
+      boostConfig: {
+        enabled: true,
+        mode: "estimate",
+        payment_channel: { provider: "sample-stripe", label: "Sample Payments" },
+        currency: "USD",
+        min_amount: 5,
+        max_amount: 100,
+        step_amount: 5,
+        default_amount: 10,
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sdk = init({
+      endpoint: "https://feedback.acme.test",
+      token: "tok-owner",
+      app: "acme-shop",
+      userId: "user-dave",
+      requestListEnabled: true,
+      voteEnabled: true,
+      boostEnabled: true,
+      successToastMs: 0,
+    });
+
+    try {
+      const shadow = getShadow();
+      shadow.querySelector<HTMLButtonElement>("button.fab")!.click();
+      await flushMicrotasks();
+
+      const panel = shadow.querySelector<HTMLElement>('[data-panel="feedback-requests"]')!;
+      const row = panel.querySelector<HTMLElement>('[data-request-id="SRC-BP-901"]')!;
+
+      // Vote is wired and Boost waits until the request is voted.
+      expect(row.querySelector('[data-vote-id="SRC-BP-901"]')).toBeTruthy();
+      expect(row.querySelector('[data-boost-id="SRC-BP-901"]')).toBeNull();
+
+      row.querySelector<HTMLButtonElement>('[data-vote-id="SRC-BP-901"]')!.click();
+      await flushMicrotasks();
+
+      const boostBtn = row.querySelector<HTMLButtonElement>('[data-boost-id="SRC-BP-901"]');
+      expect(boostBtn).toBeTruthy();
+      expect(boostBtn!.textContent).toBe("Boost");
+
+      // Opening Boost shows the estimate-mode slider dialog for the request.
+      boostBtn!.click();
+      await flushMicrotasks();
+
+      const dialog = shadow.querySelector<HTMLElement>('[data-dialog="boost"]');
+      expect(dialog).toBeTruthy();
+      expect(dialog!.getAttribute("data-boost-request-id")).toBe("SRC-BP-901");
+      expect(dialog!.getAttribute("data-boost-mode")).toBe("estimate");
+      expect(dialog!.querySelector('[data-boost-channel="sample-stripe"]')).toBeTruthy();
+    } finally {
+      sdk.destroy();
     }
   });
 });

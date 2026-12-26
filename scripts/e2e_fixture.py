@@ -104,8 +104,8 @@ def build_project(
     from src.config.methodology import MethodologyManager
 
     shutil.copy(
-        MethodologyManager().find("waterfall")
-        or data_path("methodologies/lean.yaml"),
+        MethodologyManager().find("software")
+        or data_path("methodologies/software.yaml"),
         project / "methodology.yaml",
     )
     agents_yaml_path = project / "agents.yaml"

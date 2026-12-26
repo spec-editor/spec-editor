@@ -67,11 +67,13 @@ def test_translation_completeness_prints_each_value_path(tmp_path, monkeypatch, 
             yaml.safe_dump(reference), encoding="utf-8"
         )
     (methods / "_kernel.yaml").write_text("{}\n", encoding="utf-8")
-    english_before = (methods / "lean.yaml").read_bytes()
+    english_before = (methods / "software.yaml").read_bytes()
     reference["relationship_types"][0].update(
         source_aspects=["implementation", "metrics"], cardinality="1-to-many"
     )
-    (methods / "lean-de.yaml").write_text(yaml.safe_dump(reference), encoding="utf-8")
+    (methods / "software-de.yaml").write_text(
+        yaml.safe_dump(reference), encoding="utf-8"
+    )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
     differences = audit.check_translation_completeness()
     paths = [
@@ -81,7 +83,7 @@ def test_translation_completeness_prints_each_value_path(tmp_path, monkeypatch, 
     ]
     assert len(differences) == len(paths)
     for (file, difference), path in zip(differences, paths, strict=True):
-        assert file == "data/methodologies/lean-de.yaml"
+        assert file == "data/methodologies/software-de.yaml"
         assert f"value differs at {path}:" in difference
 
     # Exercise the named completeness operation through the audit's CLI output.
@@ -92,8 +94,8 @@ def test_translation_completeness_prints_each_value_path(tmp_path, monkeypatch, 
     assert audit.main() == 1
     output = capsys.readouterr().out
     assert all(path in output for path in paths)
-    assert output.count("data/methodologies/lean-de.yaml") == len(paths)
-    assert (methods / "lean.yaml").read_bytes() == english_before
+    assert output.count("data/methodologies/software-de.yaml") == len(paths)
+    assert (methods / "software.yaml").read_bytes() == english_before
 
 
 @verifies("COM-1544", note="a changed file pulls in its language counterparts only.")
@@ -108,7 +110,7 @@ def test_changed_translations_audit_counterparts_only(tmp_path, monkeypatch):
         (methods / methodology_file(lang)).write_text("types: [a]\n", encoding="utf-8")
     (methods / "_kernel.yaml").write_text("{}\n", encoding="utf-8")
     (prompts / "ko.yaml").unlink()
-    (methods / "lean-de.yaml").write_text("types: [b]\n", encoding="utf-8")
+    (methods / "software-de.yaml").write_text("types: [b]\n", encoding="utf-8")
     monkeypatch.setattr(audit, "ROOT", tmp_path)
 
     assert audit.check_changed_translations(["README.md"]) == []
@@ -116,8 +118,8 @@ def test_changed_translations_audit_counterparts_only(tmp_path, monkeypatch):
     assert [
         f for f, _ in audit.check_changed_translations(["data/prompts/en.yaml"])
     ] == ["data/prompts/ko.yaml"]
-    found = audit.check_changed_translations(["data/methodologies/lean-fr.yaml"])
-    assert [f for f, _ in found] == ["data/methodologies/lean-de.yaml"]
+    found = audit.check_changed_translations(["data/methodologies/software-fr.yaml"])
+    assert [f for f, _ in found] == ["data/methodologies/software-de.yaml"]
     assert "value differs at types[0]" in found[0][1]
 
 

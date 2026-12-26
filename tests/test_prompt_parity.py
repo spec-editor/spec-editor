@@ -80,18 +80,18 @@ def test_prompt_completeness_detects_truncated_template(tmp_path):
 @pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)
 @verifies(
     "COM-1544",
-    note="every language methodology matches waterfall.yaml in structure and values.",
+    note="every language methodology matches software.yaml in structure and values.",
 )
 def test_methodology_parity(lang):
     """"""
     from src.config.methodology import MethodologyManager
 
-    if MethodologyManager().find("waterfall") is None:
-        pytest.skip("waterfall methodology pack is not installed")
+    if MethodologyManager().find("software") is None:
+        pytest.skip("software methodology pack is not installed")
     methods = PROMPTS.parent / "methodologies"
     path = methods / methodology_file(lang)
     assert path.is_file(), f"{path} is missing"
-    assert methodology_differences(methods / "waterfall.yaml", path) == [], lang
+    assert methodology_differences(methods / "software.yaml", path) == [], lang
 
 
 @pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)

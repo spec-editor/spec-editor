@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** @implements REQ-192, WID-116, CON-119, CON-162, CON-215, CON-216 */
+/** @implements REQ-192, WID-116, CON-119, CON-119.load_report_attributes, CON-162, CON-215, CON-216 */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -188,6 +188,196 @@ describe("Report reads and rendering", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(cell("P", 5).textContent).toContain("Acceptance criteria did not answer within 3 s");
     expect(cell("P", 8).textContent).toBe("2h");
+  });
+
+  // @implements CON-119, CON-119.load_report_attributes
+  it("large model acceptance criteria fetch", async () => {
+    vi.useFakeTimers();
+    const twoHoursAgo = new Date(Date.now() - 7_200_000).toISOString();
+    const suspectRel = {
+      role: "depends_on",
+      target: "COM-002",
+      suspected: true,
+    } as unknown as ElementSummary["relationships"][string][number];
+
+    const largeElements: ElementSummary[] = [
+      {
+        id: "MOD-001",
+        aspect: "modules",
+        element_type: "module",
+        title: "Core module",
+        status: "confirmed",
+        parent: null,
+        children: ["COM-001", "COM-002"],
+        relationships: { depends_on: [suspectRel] },
+        derived_from: [],
+        tags: [],
+        file_modified: twoHoursAgo,
+      },
+      {
+        id: "COM-001",
+        aspect: "modules",
+        element_type: "component",
+        title: "Verified component",
+        status: "tested",
+        parent: "MOD-001",
+        children: [],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+        file_modified: twoHoursAgo,
+      },
+      {
+        id: "COM-002",
+        aspect: "modules",
+        element_type: "component",
+        title: "Implementing component",
+        status: "reviewed",
+        parent: "MOD-001",
+        children: [],
+        relationships: { implements: [{ role: "implements", target: "COM-001" }] },
+        derived_from: [],
+        tags: [],
+        file_modified: twoHoursAgo,
+      },
+      {
+        id: "SRC-BUG-1",
+        aspect: "sources",
+        element_type: "source",
+        title: "Open defect on COM-001",
+        status: "draft",
+        parent: null,
+        children: [],
+        relationships: { violates: [{ role: "violates", target: "COM-001" }] },
+        derived_from: [],
+        tags: [],
+        file_modified: twoHoursAgo,
+      },
+      ...Array.from({ length: 1_196 }, (_, i) => ({
+        id: `REQ-${String(i + 1).padStart(4, "0")}`,
+        aspect: "requirements",
+        element_type: "requirement",
+        title: `Requirement ${i + 1}`,
+        status: "confirmed",
+        parent: null,
+        children: [],
+        relationships: {},
+        derived_from: [],
+        tags: [],
+        file_modified: twoHoursAgo,
+      })),
+    ];
+
+    const largeAttrs: Record<string, Record<string, unknown>> = Object.fromEntries(
+      largeElements.map((el) => [el.id, { acceptance: [{ id: "AC-1" }], delivery_state: "released" }]),
+    );
+    largeAttrs["MOD-001"] = { acceptance: [{ id: "AC-1" }, { id: "AC-2" }], delivery_state: "released" };
+    largeAttrs["COM-001"] = { acceptance: [{ id: "AC-1" }, { id: "AC-2" }], delivery_state: "verifying" };
+    largeAttrs["COM-002"] = { acceptance: [{ id: "AC-1" }], delivery_state: "coding" };
+    largeAttrs["SRC-BUG-1"] = { delivery_state: "draft" };
+
+    mcp.callToolJson.mockImplementation((name: string) => {
+      if (name === "element_attributes") {
+        return new Promise((resolve) => {
+          setTimeout(() => resolve({ attributes: largeAttrs }), 4_500);
+        });
+      }
+      if (name === "journal_query") {
+        return Promise.resolve({ events: [] });
+      }
+      if (name === "duplication_report") {
+        return new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                project: { copy_share: 0.08, copied_lines: 16, total_lines: 200, multi_place_rule_count: 1, conflict_count: 0 },
+                modules: [
+                  { module_id: "MOD-001", title: "Core module", copy_share: 0.08, copied_lines: 16, total_lines: 200, multi_place_rule_count: 1, conflict_count: 0 },
+                ],
+                groups: [
+                  {
+                    id: "DUP-1",
+                    kind: "code_block",
+                    title: "Sample shared helper",
+                    conflict: false,
+                    conflict_status: "consistent",
+                    elements: ["COM-001"],
+                    code_places: [
+                      { path: "src/sample/a.ts", start_line: 1, end_line: 12 },
+                      { path: "src/sample/b.ts", start_line: 4, end_line: 15 },
+                    ],
+                  },
+                ],
+              }),
+            4_500,
+          );
+        });
+      }
+      return Promise.reject(new Error(`Unexpected tool ${name}`));
+    });
+
+    await act(async () => root.render(<TraceReport elements={largeElements} selectedId={null} onSelect={() => {}} />));
+
+    const headers = [...container.querySelectorAll('table[data-spec-id="CON-119"] thead th')].map((th) => th.textContent?.trim());
+    expect(headers).toEqual([
+      "Element",
+      "Status",
+      "Delivery",
+      "Open defects",
+      "Implemented by",
+      "Tested",
+      "Suspect links",
+      "Stale paths",
+      "Age",
+    ]);
+
+    // Past the 3 s small-model deadline: large-model fetch stays in loading state instead of timing out.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_500);
+    });
+    expect(cell("COM-001", 2).textContent).toBe("Loading delivery…");
+    expect(cell("COM-001", 5).textContent).toBe("Loading criteria…");
+
+    // Finish element_attributes (at 4.5 s) and then duplication_report (4.5 s after attributes settle).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    // Every CON-119 column renders in order without timeout errors.
+    expect(cell("COM-001", 1).textContent).toBe("tested");
+    expect(cell("COM-001", 2).textContent).toBe("verifying");
+    expect(cell("COM-001", 3).textContent).toBe("1");
+    expect(cell("COM-001", 3).getAttribute("title")).toContain("SRC-BUG-1");
+    expect(cell("COM-001", 4).textContent).toBe("1");
+    expect(cell("COM-001", 5).textContent).toBe("2/2");
+    expect(cell("COM-001", 6).textContent).toBe("0");
+    expect(cell("COM-001", 7).textContent).toBe("0");
+    expect(cell("COM-001", 8).textContent).toBe("2h");
+
+    expect(cell("MOD-001", 2).textContent).toBe("released");
+    expect(cell("MOD-001", 6).textContent).toBe("1");
+
+    // Release state, filters, and CON-215 duplication summary are unblocked.
+    // In modules group (MOD-001 released, COM-001 tested/verifying, COM-002 reviewed/coding): 1 of 3 is live-confirmed/released (33%).
+    expect(container.querySelector('[data-group-key="modules"]')!.textContent).toContain("3 elements · 33% released · 1 open defects");
+    expect(container.querySelector('[data-testid="report-summary-released"]')).not.toBeNull();
+    expect((container.querySelector('select[aria-label="Delivery"]') as HTMLSelectElement).disabled).toBe(false);
+    expect((container.querySelectorAll('input[type="checkbox"]')[1] as HTMLInputElement).disabled).toBe(false);
+
+    const dupSection = container.querySelector('[data-testid="duplication-metrics"]');
+    expect(dupSection).not.toBeNull();
+    expect(dupSection!.getAttribute("data-spec-id")).toBe("CON-215");
+    expect(container.querySelector('[data-testid="duplication-project-copy-share"]')!.textContent).toBe("8% copy share");
+    expect(container.querySelector('[data-testid="duplication-text-report"]')!.textContent).toContain("[DUP-1] Sample shared helper");
+
+    const journalCalls = mcp.callToolJson.mock.calls.filter(([name]) => name === "journal_query");
+    for (const [, args] of journalCalls) {
+      expect(args ?? {}).not.toHaveProperty("element");
+      expect(args ?? {}).not.toHaveProperty("elements");
+    }
   });
 
   it("explains a missing file timestamp and a missing attributes record", async () => {

@@ -334,92 +334,85 @@ export function PublishAction(props: PublishActionProps = {}) {
         typeof document !== "undefined" &&
         createPortal(
           <AccessibleModal labelledBy="share-model-modal-title" onDismiss={onClose}>
-            <div style={{ padding: "4px 2px", minWidth: "340px", maxWidth: "480px" }}>
-              <h2 id="share-model-modal-title" style={{ margin: "0 0 10px", fontSize: "1.05rem" }}>
-                {liveUrl ? "Share model link" : notice ? "Link unpublished" : "Share failed"}
-              </h2>
-              {liveUrl && (
-                <>
-                  <p style={{ margin: "0 0 10px", fontSize: "0.86rem", opacity: 0.85 }}>
-                    7-day read-only link with live Figma-style team cursors.
-                  </p>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      padding: "8px 10px",
-                      borderRadius: "6px",
-                      border: "1px solid var(--border)",
-                      background: "var(--surface-2, rgba(148,163,184,0.12))",
-                      marginBottom: "14px",
-                      overflow: "hidden",
-                    }}
+            <div className="share-modal">
+              <div className="share-modal-header">
+                <div className="share-modal-title-row">
+                  <h2 id="share-model-modal-title" className="share-modal-title">
+                    {liveUrl ? "Share model link" : notice ? "Link unpublished" : "Share failed"}
+                  </h2>
+                  {liveUrl && <span className="share-modal-badge">Live</span>}
+                </div>
+                <button
+                  type="button"
+                  className="share-modal-icon-close"
+                  aria-label="Close share dialog"
+                  onClick={onClose}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="share-modal-body">
+                {liveUrl && (
+                  <>
+                    <p className="share-modal-desc">
+                      7-day read-only link with live Figma-style team cursors.
+                    </p>
+                    <div className="share-modal-url-box">
+                      <a
+                        className="publish-action-link"
+                        data-testid="publish-action-link"
+                        href={liveUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={liveUrl}
+                      >
+                        {liveUrl}
+                      </a>
+                      <button
+                        type="button"
+                        className={copied ? "share-modal-copy-btn is-copied" : "share-modal-copy-btn"}
+                        data-testid="publish-copy-button"
+                        onClick={onCopy}
+                      >
+                        {copied ? "Copied!" : "Copy link"}
+                      </button>
+                    </div>
+                  </>
+                )}
+                {notice && (
+                  <p
+                    className="share-modal-notice"
+                    role="status"
+                    data-testid="publish-action-notice"
                   >
-                    <a
-                      className="publish-action-link"
-                      data-testid="publish-action-link"
-                      href={liveUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        fontSize: "0.86rem",
-                      }}
-                    >
-                      {liveUrl}
-                    </a>
-                    <button
-                      type="button"
-                      className="toolbar-btn"
-                      data-testid="publish-copy-button"
-                      onClick={onCopy}
-                      style={{ flexShrink: 0 }}
-                    >
-                      {copied ? "Copied!" : "Copy link"}
-                    </button>
-                  </div>
-                </>
-              )}
-              {notice && (
-                <p
-                  role="status"
-                  data-testid="publish-action-notice"
-                  style={{ margin: "0 0 14px", fontSize: "0.88rem" }}
-                >
-                  {notice}
-                </p>
-              )}
-              {error && (
-                <p
-                  className="publish-action-error"
-                  role="alert"
-                  data-testid="publish-action-error"
-                  style={{ margin: "0 0 14px", fontSize: "0.88rem" }}
-                >
-                  {error}
-                </p>
-              )}
-              <div style={{ display: "flex", justifyContent: liveUrl ? "space-between" : "flex-end", gap: "8px" }}>
+                    {notice}
+                  </p>
+                )}
+                {error && (
+                  <p
+                    className="publish-action-error share-modal-error"
+                    role="alert"
+                    data-testid="publish-action-error"
+                  >
+                    {error}
+                  </p>
+                )}
+              </div>
+              <div className={liveUrl ? "share-modal-footer" : "share-modal-footer share-modal-footer--end"}>
                 {liveUrl && (
                   <button
                     type="button"
-                    className="toolbar-btn"
+                    className="share-modal-danger-btn"
                     data-testid="publish-unpublish-button"
                     disabled={unpublishing}
                     onClick={onUnpublish}
-                    style={{ color: "var(--status-fail, var(--text))" }}
                   >
                     {unpublishing ? "Unpublishing…" : "Unpublish"}
                   </button>
                 )}
                 <button
                   type="button"
-                  className="toolbar-btn"
+                  className="share-modal-close-btn"
                   data-testid="publish-modal-close"
                   onClick={onClose}
                 >

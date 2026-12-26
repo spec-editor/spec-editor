@@ -22,8 +22,9 @@
   "scripts": {
     "build": "node build.mjs",
     "pretest": "node build.mjs",
-    "test": "node --test test/*.test.ts",
-    "test:unit": "node --test test/*.test.ts",
+    "test": "node --test test/css-path.test.ts test/disclosure.test.ts test/hotkey.test.ts test/oss-capture.test.ts test/payload.test.ts test/queue.test.ts test/redact.test.ts test/route.test.ts test/session.test.ts test/spec-id.test.ts test/transport.test.ts && vitest run",
+    "test:unit": "node --test test/css-path.test.ts test/disclosure.test.ts test/hotkey.test.ts test/oss-capture.test.ts test/payload.test.ts test/queue.test.ts test/redact.test.ts test/route.test.ts test/session.test.ts test/spec-id.test.ts test/transport.test.ts",
+    "test:vitest": "vitest run",
     "test:e2e": "npx playwright test"
   },
   "engines": {
