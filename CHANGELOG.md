@@ -2,6 +2,23 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.3.1] — 2026-12-27
+
+Patch release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), restoring the 8-aspect `software` default methodology for `spec-editor init`, adding centralized privacy-preserving priors ingestion on `publish.spec-editor.com`, polishing the Share modal and Trace/Aspect UI, fixing duplicate feedback widget mounting, and resolving live KPI/RSI pipeline & code-review gate bugs.
+
+### Added
+- **Default 8-aspect `software` methodology (`data/methodologies/software.yaml` + 9 localized overlays)**: Restored the full 8-aspect software engineering methodology as the default for `spec-editor init` (while preserving `lean` and localized translation parity).
+- **Centralized Priors Gathering (`plugins/publish_cloud/stats_mcp.py`)**: Mounted `POST /api/v1/stats/mcp` on `publish.spec-editor.com` (`stats_push`, `priors_pull`, admin-only `tester_funnel_status`) with closed Pydantic schemas, strictly separated authed vs. anonymous SQLite WAL stores, decayed per-source-capped priors aggregation, sliding-window rate limits, and non-sensitive `/health` stats.
+- **Documentation quality & reengineer cost measurement**: Added `src/export/doc_quality.py`, `src/cli/reengineer_cost_measurement.py`, and `docs/ONLINE_DOCUMENTATION_PROPOSAL.md`.
+
+### Fixed & Changed
+- **Web UI & Feedback Widget (`SRC-BUG-2571`–`2577`)**:
+  - Polished the **Share** modal with dedicated `.share-modal*` styling in `packages/frontend/src/styles/globals.css`.
+  - Fixed duplicate shadow-DOM feedback widget mounting (`OssFeedbackWidget` yields cleanly when `@spec-editor/sdk-web` is active on `window.__specEditorProductSdk`) and wired hosted Vote/Boost controls.
+  - Improved `TraceReport` rendering speed and `AspectDashboard` header layout (`<3s` render target, clean heading wrapping).
+  - Updated `packages/sdk-web/` build, UI, and tests for panel/vote/boost parity.
+- **Task records, RSI loop & KPI projections**: Fixed `src/journal/projections/task_records.py`, `src/task_data/task_collector.py`, `src/task_data/task_record.py`, and `scripts/check_public_tree.py` / `scripts/check_wheel_frontend.py` alongside resolving `plugins/publish_cloud/tests/test_publish_cloud_server.py` pytest basename collision.
+
 ## [2.3.0] — 2026-12-25
 
 Release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), introducing Hosted Publish Cloud (`publish.spec-editor.com`) powered by the shared Spec Editor frontend and Atlas WASM plugin, host-only Unpublish, live Figma-style team presence and unauthorized view cleanup, real-time Share progress reporting, publish latency optimizations, and conveyor/CI reliability hardening.
