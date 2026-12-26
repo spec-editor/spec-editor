@@ -2900,13 +2900,11 @@ class MethodologyManager:
         if name in discovered:
             return discovered[name]
 
-        # Fallback: root methodology.yaml or bundled 'software' alias for 'waterfall'
+        # Fallback: root methodology.yaml for 'waterfall'
         if name == "waterfall":
             root_candidate = self._methodologies_dir.parent / "methodology.yaml"
             if root_candidate.is_file():
                 return root_candidate
-            if "software" in discovered:
-                return discovered["software"]
 
         return None
 

@@ -214,10 +214,11 @@ async def test_add_relationship_refusal_leaves_allowed_relationship_written(tmp_
 async def test_waterfall_next_step_cardinality_is_many_to_many(tmp_path):
     from src.config.methodology import MethodologyManager
 
-    if MethodologyManager().find("waterfall") is None:
+    wf = MethodologyManager().find("waterfall")
+    if wf is None:
         pytest.skip("waterfall methodology pack is not installed")
     for name in ("waterfall.yaml", "waterfall-ru.yaml"):
-        methodology = load_methodology(data_path("methodologies") / name)
+        methodology = load_methodology(wf.parent / name)
         assert methodology.version == "1.4"
         next_step = next(
             r

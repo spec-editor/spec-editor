@@ -3307,14 +3307,13 @@ def test_oss_methodology_manager_and_spec_packs(tmp_path: Path):
         assert mgr.is_module_path(pack_path)
         assert mgr.load(pack_name).name == pack_name
 
-    # Without modules_dirs, heavyweight Spec-Packs are not discovered in the OSS core dir;
-    # "waterfall" resolves as a backwards-compatible alias to software.yaml.
+    # Without modules_dirs, heavyweight Spec-Packs are not discovered in the OSS core dir.
     oss_only = resolve_oss_methodology_bundle(methodologies_dir=core_dir)
     assert oss_only["spec_packs"] == {}
     oss_mgr = MethodologyManager(methodologies_dir=core_dir)
     assert oss_mgr.get_default().name == "software"
     assert oss_mgr.list_available() == ["software"]
-    assert oss_mgr.find("waterfall") == core_dir / "software.yaml"
+    assert oss_mgr.find("waterfall") is None
 
     # Wheel data checks require _kernel.yaml and the software default (not waterfall.yaml).
     check_path = (
@@ -3364,4 +3363,4 @@ def test_oss_lean_default_methodology(tmp_path: Path):
     oss_mgr = MethodologyManager(methodologies_dir=oss_dir)
     assert oss_mgr.list_available() == [DEFAULT_METHODOLOGY]
     assert oss_mgr.get_default().name == DEFAULT_METHODOLOGY
-    assert oss_mgr.find("waterfall") == oss_dir / "software.yaml"
+    assert oss_mgr.find("waterfall") is None

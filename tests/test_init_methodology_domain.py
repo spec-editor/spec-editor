@@ -128,7 +128,7 @@ class TestNonInteractiveDomainSelection:
         )
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
-        assert data["name"] == "lean"
+        assert data["name"] == "software"
 
     def test_no_domain_no_methodology_is_unchanged_default(
         self, runner: CliRunner, tmp_path: Path
@@ -137,7 +137,7 @@ class TestNonInteractiveDomainSelection:
         result = runner.invoke(cli, ["init", "-p", str(proj), "--non-interactive"])
         assert result.exit_code == 0, result.output
         data = yaml.safe_load((proj / "methodology.yaml").read_text())
-        assert data["name"] == "lean"
+        assert data["name"] == "software"
 
     def test_explicit_methodology_flag_skips_domain_selection_entirely(
         self, runner: CliRunner, tmp_path: Path
