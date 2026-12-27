@@ -2619,7 +2619,7 @@ wheels = [
 
 [[package]]
 name = "spec-editor"
-version = "2.3.1"
+version = "2.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2644,9 +2644,9 @@ dependencies = [
     { name = "tree-sitter" },
     { name = "tree-sitter-language-pack" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/52/500aefeb548116a6c5b2af114bd2684926879ed96e8fb72480e7af2177b5/spec_editor-2.3.1.tar.gz", hash = "sha256:1ae3c02b6b8ef900268cb4b88e81b62cbb828356844e22a1025a6beda9a95b1b", size = 6388624, upload-time = "2026-12-27T01:59:59.944Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/86/d7b6cc4dbe4a77ff33844d40b5fb1cb7a1f072142aa58aad0043ac51f019/spec_editor-2.3.2.tar.gz", hash = "sha256:2b001f5ac41e94a8b169242e18131f743ead9e6ee9a99d21cbf1b28994f59e2e", size = 6394694, upload-time = "2026-12-27T11:49:28.241Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/fe/55d0c00b36919544c82a123e8cfe6a73f9a2194afeb90a9ba7f4de70de39/spec_editor-2.3.1-py3-none-any.whl", hash = "sha256:d1d68b79e68b2f7f8c55d02d083a240cb0e01a55c6ccda818a1968beedc93768", size = 5740590, upload-time = "2026-12-27T01:59:58.047Z" },
+    { url = "https://files.pythonhosted.org/packages/62/b3/3a409d0446b8eca6985a6df56984b5e6b9787ebcabb8c00e74465fbea424/spec_editor-2.3.2-py3-none-any.whl", hash = "sha256:0a2be5b4bac8e419f7e4c503dfeda04960aa7f90e989080f396944998fbdc8e2", size = 5745450, upload-time = "2026-12-27T11:49:26.614Z" },
 ]
 
 [[package]]
@@ -2658,7 +2658,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "spec-editor", specifier = "==2.3.1" }]
+requires-dist = [{ name = "spec-editor", specifier = "==2.3.2" }]
 
 [[package]]
 name = "structlog"
