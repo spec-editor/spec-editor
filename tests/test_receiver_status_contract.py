@@ -116,8 +116,10 @@ assert paths.resolve(project) == str(project.resolve())
 (project / "runtime").mkdir()
 assert paths.runtime_dir(project) == project / "runtime"
 """
+    isolated = tmp_path / "clean_project"
+    isolated.mkdir()
     run = subprocess.run(
-        [sys.executable, "-I", "-c", code, str(BRIDGE), str(tmp_path)],
+        [sys.executable, "-I", "-c", code, str(BRIDGE), str(isolated)],
         capture_output=True,
         text=True,
         check=False,
