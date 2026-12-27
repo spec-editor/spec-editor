@@ -13,7 +13,6 @@ import pytest
 
 from src.agents import tools
 from src.agents.tools import add_relationship_tool, write_element_tool
-from src.config._data_path import data_path
 from src.config.methodology import Methodology, load_methodology
 from src.storage.filesystem import FilesystemStorage
 from src.storage.models import DependencyCycleRefusedError, Element, RelationshipEntry
