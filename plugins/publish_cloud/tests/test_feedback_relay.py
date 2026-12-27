@@ -29,7 +29,18 @@ def _make_app(tmp_path: Path, **relay_kwargs):
     return create_app(feedback_config=fcfg)
 
 
-def test_feedback_relay_full_lifecycle_and_sdk_compat(tmp_path: Path) -> None:
+def test_feedback_relay_full_lifecycle_and_sdk_compat(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import plugins.publish_cloud.server as publish_server
+
+    if not publish_server._SDK_WEB_BUNDLE.is_file():
+        stub_bundle = tmp_path / "spec-editor-sdk.js"
+        stub_bundle.write_text(
+            "window.SpecEditorSDK = { init: function() {} };\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(publish_server, "_SDK_WEB_BUNDLE", stub_bundle)
+
     app = _make_app(tmp_path)
 
     async def _scenario() -> None:

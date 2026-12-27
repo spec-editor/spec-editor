@@ -51,6 +51,8 @@ def test_op_event_stored_in_project_event_store(monkeypatch, tmp_path, _in_model
     project = _store_project(tmp_path)
     monkeypatch.chdir(project)
     monkeypatch.delenv("SPEC_EDITOR_LOG_BEGIN_END", raising=False)
+    monkeypatch.delenv("SPEC_EDITOR_HOST", raising=False)
+    tracing._op_stand_hosts.pop(str(project), None)
     monkeypatch.setattr(tracing, "get_trace", lambda element_id, *_a, **_k: "info")
 
     def body():
