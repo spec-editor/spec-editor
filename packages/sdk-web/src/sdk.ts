@@ -353,7 +353,7 @@ export class SpecEditorSdkImpl implements SpecEditorSdk {
 
   // @implements COM-3004
   private isAuthenticated(): boolean {
-    return Boolean(this.config.userId?.trim() || this.config.reporter?.trim());
+    return Boolean(this.config.allowAnonymous || this.config.userId?.trim() || this.config.reporter?.trim());
   }
 
   // @implements COM-3004

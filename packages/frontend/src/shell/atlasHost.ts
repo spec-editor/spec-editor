@@ -10,7 +10,8 @@
 import { createElement, type ReactNode } from "react";
 import { ElementDiscussChat, type DiscussPresentation } from "@/components/ElementDiscussChat";
 import { elementDiscussStore } from "./elementDiscussStore";
-import { McpClient, getMcpBaseUrl, getMcpUrl } from "@/mcp/McpClient";
+import { McpClient, getMcpBaseUrl, getMcpUrl, projectKeyHeaders } from "@/mcp/McpClient";
+import { areCapabilitiesLoaded, hasCapabilityFeature } from "./capabilities";
 import type { MethodologyClient } from "@/mcp/methodologyStore";
 import { fetchElementTree } from "@/mcp/elementList";
 import { loadTreeFilter } from "@/components/sidebar/model";
@@ -111,7 +112,9 @@ function route(path: string): string {
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(route(path), { signal });
+  const headers = projectKeyHeaders();
+  const init: RequestInit = Object.keys(headers).length ? { signal, headers } : { signal };
+  const res = await fetch(route(path), init);
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
   return (await res.json()) as T;
 }
@@ -518,7 +521,9 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
     loadPrepared,
     subscribe(listener) {
       if (typeof EventSource === "undefined") return () => {};
-      const es = new EventSource(route("/api/model/events"));
+      const key = projectKeyHeaders()["X-Project-Key"];
+      const eventsPath = key ? `/api/model/events?project=${encodeURIComponent(key)}` : "/api/model/events";
+      const es = new EventSource(route(eventsPath));
       let last = "";
       let lastFetchAt = 0;
       let inFlight = false;
@@ -587,19 +592,51 @@ export function createAtlasHost(mcp: MethodologyClient = new McpClient(getMcpUrl
             settings: { provider: "host-whisper" },
             /** @implements REQ-182 — the microphone asks the server before any recording request. */
             async status(signal?: AbortSignal) {
+              if (areCapabilitiesLoaded() && !hasCapabilityFeature("voice-input")) {
+                return {
+                  engine: "host-off",
+                  ready: false,
+                  model: null,
+                  maxSeconds: 0,
+                  paidRequired: true,
+                };
+              }
               try {
-                const res = await fetch(route("/api/atlas/speech/status"), { signal });
+                const headers = projectKeyHeaders();
+                const init: RequestInit = Object.keys(headers).length ? { signal, headers } : { signal };
+                const res = await fetch(route("/api/atlas/speech/status"), init);
                 if (!res.ok) return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
-                const body = (await res.json()) as { engine?: string; ready?: boolean; model?: string; maxSeconds?: number };
-                return { engine: body.engine ?? "host-whisper", ready: body.ready === true, model: body.model ?? null, maxSeconds: body.maxSeconds ?? 60 };
+                const body = (await res.json()) as {
+                  engine?: string;
+                  ready?: boolean;
+                  model?: string | null;
+                  maxSeconds?: number;
+                  paid_required?: boolean;
+                };
+                return {
+                  engine: body.engine ?? "host-whisper",
+                  ready: body.ready === true,
+                  model: body.model ?? null,
+                  maxSeconds: body.maxSeconds ?? 60,
+                  ...(body.paid_required ? { paidRequired: true } : {}),
+                };
               } catch (error) {
                 if (signal?.aborted) throw error;
                 return { engine: "host-whisper", ready: false, model: null, maxSeconds: 60 };
               }
             },
             async transcribe(audio: Blob, language: string, signal: AbortSignal) {
+              if (areCapabilitiesLoaded() && !hasCapabilityFeature("voice-input")) {
+                throw new Error("Voice input is available in paid editions only");
+              }
               const started = Date.now();
-              const res = await fetch(route(`/api/atlas/speech?language=${encodeURIComponent(language)}`), { method: "POST", body: audio, signal });
+              const headers = projectKeyHeaders();
+              const res = await fetch(route(`/api/atlas/speech?language=${encodeURIComponent(language)}`), {
+                method: "POST",
+                body: audio,
+                signal,
+                ...(Object.keys(headers).length ? { headers } : {}),
+              });
               const body = (await res.json()) as { text?: string; reason?: string };
               if (!res.ok) throw new Error(body.reason ?? `speech: HTTP ${res.status}`);
               return { transcript: body.text ?? "", language, engine: "host-whisper", processingMs: Date.now() - started };

@@ -65,3 +65,23 @@ def test_speech_cloud_key():
     assert "sekret" not in str(
         proxy_cloud_speech(b"a", cfg, S("sekret"), post=lambda *a: 1 / 0)
     )
+
+
+def test_speech_http_paid_only_gate(monkeypatch):
+    from src.mcp.server_http import _has_plugin_feature
+
+    class _OssPlugin:
+        def capabilities(self):
+            return {"name": "atlas", "features": ["atlas"]}
+
+    class _PaidPlugin:
+        def capabilities(self):
+            return {"name": "paid", "features": ["tablet-ui", "voice-input"]}
+
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [_OssPlugin()])
+    assert _has_plugin_feature("voice-input") is False
+    assert _has_plugin_feature("tablet-ui") is False
+
+    monkeypatch.setattr("src.hooks.get_plugins", lambda: [_OssPlugin(), _PaidPlugin()])
+    assert _has_plugin_feature("voice-input") is True
+    assert _has_plugin_feature("tablet-ui") is True

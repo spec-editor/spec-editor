@@ -208,8 +208,8 @@ def default_requirements_modules() -> list[RequirementsModule]:
             methodology=OSS_DEFAULT_METHODOLOGY,
             methodology_modification=1,
             description=(
-                "In-app user feedback widget for capturing UI defect reports, "
-                "annotated screenshots, and element markers on test environments."
+                "In-app user feedback widget (@spec-editor/sdk-web) with screenshot "
+                "capture, public Requests, Voting, Boosting, and cloud inbox sync."
             ),
             author="spec-editor",
             price_usd=15.0,
@@ -222,8 +222,10 @@ def default_requirements_modules() -> list[RequirementsModule]:
                     element_type="widget",
                     title="Floating Feedback Capture Drawer",
                     content=(
-                        "Renders an expandable feedback drawer allowing reviewers "
-                        "to select a DOM element and submit notes with context."
+                        "Renders an expandable feedback drawer powered by "
+                        "https://publish.spec-editor.com/sdk/spec-editor-sdk.js "
+                        "(packages/sdk-web) supporting Feedback with screenshot, "
+                        "Requests list, Voting, and Boosting."
                     ),
                     tags=["ui", "feedback"],
                 ),

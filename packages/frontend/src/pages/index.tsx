@@ -40,6 +40,7 @@ import { PageContent } from "@/components/PageContent";
 import { ThemeSwitch } from "@/components/AppBar/ThemeSwitch";
 import { PublishAction } from "@/components/AppBar/PublishAction";
 import { isUnauthorizedView } from "@/shell/unauthorizedView";
+import { useCapabilityFeature } from "@/shell/capabilities";
 import {
   TeamPresenceBar,
   configure_team_host_session,
@@ -179,6 +180,7 @@ export default function Home() {
   // stack and crush or overlap the main view across every web UI screen.
   const [drawerMode, setDrawerMode] = useState(false);
   const [compactLayout, setCompactLayout] = useState(false);
+  const tabletUiEnabled = useCapabilityFeature("tablet-ui", false);
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 900px)");
     const compactMq = window.matchMedia("(max-width: 1199px)");
@@ -1216,7 +1218,7 @@ export default function Home() {
               <div ref={setViewToolbarHost} className="slim-toolbar-view-tools" id="atlas-toolbar-host" />
             )}
             {/* REQ-176: a view hosting its controls in this row gets the rest behind one menu. */}
-            <ShellToolsMenu collapsed={!!activeView?.hostsToolbar}>
+            <ShellToolsMenu collapsed={!!activeView?.hostsToolbar || (tabletUiEnabled && compactLayout)}>
             {(ActiveViewTools || crossViewTools.length > 0 || (viewMode === "diagram" && dirty)) && (
               <div className="slim-toolbar-view-tools">
                 {ActiveViewTools && <ActiveViewTools {...viewProps} />}

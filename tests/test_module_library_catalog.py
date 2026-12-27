@@ -644,3 +644,125 @@ def test_spec_pack_manifest_and_cli_install(tmp_path: Path):
         Path(payload["governance_gate_path"]).read_text(encoding="utf-8")
     )
     assert gov.version == "1.0"
+
+
+@verifies("COM-3217")
+def test_initial_three_spec_packs_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from click.testing import CliRunner
+
+    from src.agents.org_governance_dsl import (
+        load_org_governance,
+        verify_guardrail_precedence,
+    )
+    from src.cli.commands import cli
+    from src.config.methodology import MethodologyManager
+    from src.config.requirements_module import (
+        load_requirements_module,
+        validate_requirements_module,
+    )
+    from src.config.spec_pack import PACK_MANIFEST_FILENAME
+    from src.delegation.skill_md import load_skill_catalog
+    from src.mcp.module_library_catalog import (
+        default_requirements_modules,
+        load_initial_spec_packs,
+        load_module_library_catalog,
+    )
+
+    monkeypatch.setattr(semantic_search, "_extra_installed", lambda: False)
+
+    expected_pack_ids = (
+        "1c-enterprise-integration",
+        "legacy-web-ecommerce",
+        "saas-billing-auth-rbac",
+    )
+    packs = load_initial_spec_packs()
+    if not packs:
+        pytest.skip("initial Spec-Packs are not installed")
+
+    assert tuple(p.manifest.name for p in packs) == expected_pack_ids
+
+    packs_by_id = {p.manifest.name: p for p in packs}
+    for pack_id, bundle in packs_by_id.items():
+        assert (bundle.pack_dir / PACK_MANIFEST_FILENAME).is_file()
+        overlay = load_methodology(bundle.methodology_overlay_path)
+        validation = validate_requirements_module(
+            bundle.catalog_module,
+            overlay,
+            package_dir=bundle.catalog_subgraph_path.parent,
+        )
+        assert validation.valid, validation.errors
+
+        skills = load_skill_catalog([bundle.pack_dir / "skills"], [bundle.skill_id])
+        assert bundle.skill_id in skills
+        assert skills[bundle.skill_id].prompt.strip()
+
+        gov = load_org_governance(
+            bundle.governance_gate_path.read_text(encoding="utf-8")
+        )
+        verify_guardrail_precedence(gov)
+        assert gov.version == "1.0"
+        assert bundle.catalog_module.id == pack_id
+
+    defaults = {m.id: m for m in default_requirements_modules()}
+    for pack_id in expected_pack_ids:
+        assert pack_id in defaults
+
+    catalog_ids = [m.id for m in load_module_library_catalog()]
+    assert len(catalog_ids) == len(set(catalog_ids))
+    for pack_id in expected_pack_ids:
+        assert pack_id in catalog_ids
+
+    legacy_hits = search_module_library(
+        query="legacy web ecommerce checkout regression"
+    )
+    assert legacy_hits["modules"][0]["id"] == "legacy-web-ecommerce"
+
+    saas_hits = search_module_library(query="multi-tenant saas billing oauth2 rbac")
+    assert saas_hits["modules"][0]["id"] == "saas-billing-auth-rbac"
+
+    onec_hits = search_module_library(query="1c enterprise odata exchange plan")
+    assert onec_hits["modules"][0]["id"] == "1c-enterprise-integration"
+
+    runner = CliRunner()
+    for pack_id, bundle in packs_by_id.items():
+        target_project = tmp_path / f"proj-{pack_id}"
+        target_project.mkdir()
+        (target_project / "methodology.yaml").write_text(
+            bundle.methodology_overlay_path.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        res = runner.invoke(
+            cli,
+            [
+                "pack",
+                "install",
+                pack_id,
+                "--path",
+                str(target_project),
+                "--json",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output.strip().splitlines()[-1])
+        assert payload["pack_name"] == pack_id
+
+        mgr = MethodologyManager(modules_dirs=[target_project / "modules"])
+        assert pack_id in mgr.list_available()
+
+        installed_mod = load_requirements_module(
+            Path(payload["catalog_module_path"]),
+            target_methodology=target_project / "methodology.yaml",
+        )
+        assert installed_mod.id == pack_id
+
+        installed_skills = load_skill_catalog(
+            [target_project / "skills"], [payload["skill_id"]]
+        )
+        assert payload["skill_id"] in installed_skills
+
+        installed_gov = load_org_governance(
+            Path(payload["governance_gate_path"]).read_text(encoding="utf-8")
+        )
+        assert installed_gov.version == "1.0"

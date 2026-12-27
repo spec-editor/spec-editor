@@ -254,6 +254,8 @@ export interface SpecEditorSdkConfig {
   // @implements COM-3003
   // @implements COM-3004
   userId?: string;
+  /** Allow anonymous visitors (using sessionId) to vote and boost in addition to logged-in users. */
+  allowAnonymous?: boolean;
   /** Whether the product owner enabled the feedback request list in the panel (off by default). */
   // @implements COM-3003
   requestListEnabled?: boolean;

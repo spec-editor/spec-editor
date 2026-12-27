@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMcp } from "@/mcp/McpContext";
 import { EmptyState, ErrorBanner, LoadingState } from "@/components/ui";
 import { uiText } from "@/config/uiPresentation";
+import { isUnauthorizedView } from "@/shell/unauthorizedView";
 import type { ViewComponentProps } from "@/shell/types";
 
 export interface ModuleProjectFit {
@@ -91,7 +92,14 @@ export function ModuleLibraryCatalogView(_props: Partial<ViewComponentProps> = {
   const [data, setData] = useState<ModuleLibrarySearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [settledKey, setSettledKey] = useState<string | null>(null);
+  const [busyModuleId, setBusyModuleId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    moduleId: string;
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
   const requestSeqRef = useRef(0);
+  const readOnlyView = isUnauthorizedView();
 
   useEffect(() => {
     const trimmed = inputQuery.trim();
@@ -154,6 +162,86 @@ export function ModuleLibraryCatalogView(_props: Partial<ViewComponentProps> = {
   const handleRetry = () => {
     setError(null);
     setNonce((n) => n + 1);
+  };
+
+  const handleIncludeModule = async (entry: ModuleCatalogEntry) => {
+    if (readOnlyView || busyModuleId) return;
+    setBusyModuleId(entry.id);
+    setActionNotice(null);
+    try {
+      const res = await mcp.callToolJson<{
+        ok?: boolean;
+        error?: string;
+        source_id?: string;
+        relay?: { provisioned?: boolean; endpoint?: string };
+      }>("include_module", {
+        module_id: entry.id,
+        version: entry.version,
+      });
+      if (res && res.ok === false) {
+        setActionNotice({
+          moduleId: entry.id,
+          kind: "error",
+          text: res.error || `Failed to add ${entry.name}`,
+        });
+      } else {
+        const parts = [`Added ${entry.name}`];
+        if (res?.source_id) parts.push(`(${res.source_id})`);
+        if (res?.relay?.provisioned) parts.push("· Cloud inbox provisioned");
+        setActionNotice({
+          moduleId: entry.id,
+          kind: "ok",
+          text: parts.join(" "),
+        });
+        setNonce((n) => n + 1);
+      }
+    } catch (err: unknown) {
+      setActionNotice({
+        moduleId: entry.id,
+        kind: "error",
+        text: err instanceof Error ? err.message : `Failed to add ${entry.name}`,
+      });
+    } finally {
+      setBusyModuleId(null);
+    }
+  };
+
+  const handleRemoveModule = async (entry: ModuleCatalogEntry) => {
+    if (readOnlyView || busyModuleId) return;
+    setBusyModuleId(entry.id);
+    setActionNotice(null);
+    try {
+      const res = await mcp.callToolJson<{
+        ok?: boolean;
+        error?: string;
+        source_id?: string;
+      }>("remove_module", {
+        module_id: entry.id,
+        reason: "Removed from Module Library UI",
+      });
+      if (res && res.ok === false) {
+        setActionNotice({
+          moduleId: entry.id,
+          kind: "error",
+          text: res.error || `Failed to remove ${entry.name}`,
+        });
+      } else {
+        setActionNotice({
+          moduleId: entry.id,
+          kind: "ok",
+          text: `Removed ${entry.name}${res?.source_id ? ` (${res.source_id})` : ""}`,
+        });
+        setNonce((n) => n + 1);
+      }
+    } catch (err: unknown) {
+      setActionNotice({
+        moduleId: entry.id,
+        kind: "error",
+        text: err instanceof Error ? err.message : `Failed to remove ${entry.name}`,
+      });
+    } finally {
+      setBusyModuleId(null);
+    }
   };
 
   const modules = data?.modules ?? [];
@@ -320,7 +408,41 @@ export function ModuleLibraryCatalogView(_props: Partial<ViewComponentProps> = {
                       ))}
                     </div>
                   )}
+                  {!readOnlyView && (
+                    <div className="module-catalog-card-actions">
+                      {entry.fit?.included ? (
+                        <button
+                          type="button"
+                          className="module-catalog-btn module-catalog-btn--danger"
+                          data-testid="module-card-remove"
+                          disabled={busyModuleId !== null}
+                          onClick={() => void handleRemoveModule(entry)}
+                        >
+                          {busyModuleId === entry.id ? "Removing…" : "Remove"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="module-catalog-btn module-catalog-btn--primary"
+                          data-testid="module-card-add"
+                          disabled={busyModuleId !== null}
+                          onClick={() => void handleIncludeModule(entry)}
+                        >
+                          {busyModuleId === entry.id ? "Adding…" : "Add to project"}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </footer>
+                {actionNotice && actionNotice.moduleId === entry.id && (
+                  <p
+                    className={`module-catalog-notice module-catalog-notice--${actionNotice.kind}`}
+                    data-testid="module-card-notice"
+                    role="status"
+                  >
+                    {actionNotice.text}
+                  </p>
+                )}
               </article>
             );
           })}

@@ -170,7 +170,7 @@ def collect_bootstrap_candidates(
     )
     events = list(
         JournalReader(project_path).iter_events(
-            kinds=["task/attributed", "task/failed", "task/verify"],
+            kinds=["task/attributed", "task/failed", "task/verify", "run/end"],
             since_ts=cutoff_iso,
         )
     )
@@ -187,18 +187,48 @@ def collect_bootstrap_candidates(
             cat = str(payload.get("category") or "").strip().lower()
             if cat in {"prompt_skill", "brief_spec"}:
                 attr_tasks.setdefault((role, cat), set()).add(task_id)
-        if ev.kind in {"task/failed", "task/verify"}:
+        if ev.kind in {"task/failed", "task/verify", "run/end"}:
             if ev.kind == "task/verify" and str(payload.get("verdict") or "") != "fail":
+                continue
+            if ev.kind == "run/end" and str(payload.get("status") or "") not in {
+                "failed",
+                "escalated",
+                "blocked",
+                "partial",
+            }:
                 continue
             sig = _normalize_failure_sig(payload)
             if sig:
                 sig_tasks.setdefault((role, sig), set()).add(task_id)
+
+    distill_fn = None
+    try:
+        distill_fn = plugin_symbol("skills_memory.distiller", "distill_actionable_rule")
+    except Exception:
+        distill_fn = None
 
     candidates: list[dict[str, object]] = []
     for (role, sig), tasks in sig_tasks.items():
         if len(tasks) < 2:
             continue
         sorted_tasks = sorted(tasks)
+        rule_text = (
+            f"Guard against recurring failure signature '{sig}' "
+            f"in {role} tasks (bootstrapped from {len(sorted_tasks)} historical failures)."
+        )
+        if distill_fn is not None:
+            try:
+                lesson = distill_fn(
+                    project_path,
+                    role=role,
+                    failure_signature=sig,
+                    task_id=sorted_tasks[-1],
+                    reason="recurring_failure_signature",
+                )
+                if getattr(lesson, "rule_text", ""):
+                    rule_text = str(lesson.rule_text)
+            except Exception:
+                pass
         candidates.append(
             {
                 "role": role,
@@ -206,10 +236,7 @@ def collect_bootstrap_candidates(
                 "failure_signature": sig,
                 "task_count": len(sorted_tasks),
                 "task_ids": sorted_tasks[:10],
-                "rule_text": (
-                    f"Guard against recurring failure signature '{sig}' "
-                    f"in {role} tasks (bootstrapped from {len(sorted_tasks)} historical failures)."
-                ),
+                "rule_text": rule_text,
             }
         )
     for (role, cat), tasks in attr_tasks.items():
@@ -272,7 +299,10 @@ def bootstrap(
         if service is not None:
             for cand in candidates:
                 role = str(cand["role"])
-                if service.read_soul(role) is None:
+                soul_text = service.read_soul(role)
+                if soul_text is None and hasattr(service, "read_shipped_soul"):
+                    soul_text = service.read_shipped_soul(role)
+                if soul_text is None:
                     skipped_missing_soul.append(cand)
                     continue
                 soul_version = service.read_soul_version(role)
@@ -282,12 +312,22 @@ def bootstrap(
                     if isinstance(raw_task_ids, (list, tuple))
                     else ()
                 )
-                service.add_learned_rule(
-                    role,
-                    str(cand["rule_text"]),
-                    task_ids=task_ids,
-                    soul_version=str(soul_version),
-                )
+                sig_val = str(cand.get("failure_signature") or "").strip() or None
+                try:
+                    service.add_learned_rule(
+                        role,
+                        str(cand["rule_text"]),
+                        task_ids=task_ids,
+                        soul_version=str(soul_version),
+                        failure_signature=sig_val,
+                    )
+                except TypeError:
+                    service.add_learned_rule(
+                        role,
+                        str(cand["rule_text"]),
+                        task_ids=task_ids,
+                        soul_version=str(soul_version),
+                    )
                 applied.append(cand)
         else:
             skipped_missing_soul = list(candidates)

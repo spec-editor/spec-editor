@@ -73,9 +73,47 @@ def trace_till_debug(
         except Exception as exc:
             trace = {"error": str(exc)}
         if "error" in trace:
-            missing.append(f"runtime_trace: {trace['error']}")
-            result["operations"] = []
-            result["chain"] = []
+            fallback_ops: list[dict[str, Any]] = []
+            try:
+                from src.journal.store import is_unified_store, query_unified_op_events
+
+                if is_unified_store(project_path):
+                    q = query_unified_op_events(project_path, element=element, limit=25)
+                    for ev in list(q.get("events") or []):
+                        ev_payload = (
+                            ev.get("payload")
+                            if isinstance(ev.get("payload"), dict)
+                            else {}
+                        )
+                        inputs = ev_payload.get("inputs")
+                        outputs = ev_payload.get("outputs")
+                        fallback_ops.append(
+                            {
+                                "element_id": ev.get("element_id")
+                                or ev.get("element")
+                                or element,
+                                "operation": ev.get("operation")
+                                or ev.get("event")
+                                or ev.get("kind"),
+                                "ts": ev.get("ts"),
+                                "outcome": ev.get("outcome"),
+                                "inputs": inputs,
+                                "outputs": outputs,
+                                "data_missing": inputs is None and outputs is None,
+                            }
+                        )
+            except Exception:
+                fallback_ops = []
+            if fallback_ops:
+                result["operations"] = fallback_ops
+                result["chain"] = [
+                    {"element": op["element_id"], "operation": op["operation"]}
+                    for op in fallback_ops
+                ]
+            else:
+                missing.append(f"runtime_trace: {trace['error']}")
+                result["operations"] = []
+                result["chain"] = []
         else:
             result["operations"] = trace["operations"]
             result["chain"] = [
@@ -118,6 +156,7 @@ def trace_till_debug(
                     project_path=project_path,
                     elements=[attach_to],
                     element_id="COM-572",
+                    delivery=True,
                     operation="trace_till_debug",
                 )
             except Exception:

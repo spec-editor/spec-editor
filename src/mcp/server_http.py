@@ -46,6 +46,23 @@ implements_module(
 )
 
 
+def _has_plugin_feature(feature: str) -> bool:
+    """Return True when any loaded plugin advertises ``feature`` in its capabilities."""
+    from src.hooks import get_plugins
+
+    for plugin in get_plugins():
+        try:
+            caps = plugin.capabilities()
+        except Exception:
+            continue
+        if not isinstance(caps, dict):
+            continue
+        features = caps.get("features")
+        if isinstance(features, (list, tuple, set)) and feature in features:
+            return True
+    return False
+
+
 logger = get_logger("src.mcp.server")
 
 # ======================================================================
@@ -134,7 +151,20 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         elif path_only == "/api/model/archivable-sources":
             self._handle_model_archivable_sources()
         elif path_only == "/api/atlas/speech/status":
-            self._send_json(200, self.server.atlas_speech.status())
+            if not _has_plugin_feature("voice-input"):
+                self._send_json(
+                    200,
+                    {
+                        "engine": "host-off",
+                        "ready": False,
+                        "model": None,
+                        "maxSeconds": 0,
+                        "reason": "Voice input is available in paid editions only",
+                        "paid_required": True,
+                    },
+                )
+            else:
+                self._send_json(200, self.server.atlas_speech.status())
         elif path_only.startswith("/api/model/element/"):
             self._handle_model_element(path_only[len("/api/model/element/") :])
         elif path_only.startswith("/api/v1/elements/"):
@@ -1143,6 +1173,15 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             return
 
         if self.path.split("?", 1)[0] == "/api/atlas/speech":
+            if not _has_plugin_feature("voice-input"):
+                self._send_json(
+                    403,
+                    {
+                        "reason": "Voice input is available in paid editions only",
+                        "paid_required": True,
+                    },
+                )
+                return
             from urllib.parse import parse_qs, urlsplit
 
             length = int(self.headers.get("Content-Length", 0))

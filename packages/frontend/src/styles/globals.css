@@ -7281,6 +7281,88 @@ html, body, #__next {
     .inbox-details-panel-close { min-width: 36px; min-height: 36px; }
 }
 
+/* Paid-only Tablet Web UI ergonomics (activated via capabilities feature "tablet-ui"). */
+.workspace-paid-gate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 32px 24px;
+    text-align: center;
+    color: var(--text-secondary);
+}
+.workspace-paid-gate h2 { margin: 0; font-size: 18px; color: var(--text); }
+.workspace-paid-gate p { margin: 0; font-size: 13px; max-width: 420px; }
+
+html[data-tablet-ui="enabled"] .module-library-catalog,
+html[data-tablet-ui="enabled"] .owner-inbox-view,
+html[data-tablet-ui="enabled"] .workspace-panels {
+    padding-bottom: 72px;
+}
+
+@media (max-width: 1279px) {
+    html[data-tablet-ui="enabled"] .slim-toolbar {
+        flex-wrap: nowrap;
+        min-height: 48px;
+        gap: 8px;
+    }
+    html[data-tablet-ui="enabled"] .slim-toolbar:has(#atlas-toolbar-host) {
+        flex-wrap: wrap;
+        row-gap: 4px;
+    }
+    html[data-tablet-ui="enabled"] #atlas-toolbar-host {
+        flex: 1 1 320px;
+        min-width: 280px;
+    }
+    html[data-tablet-ui="enabled"] #atlas-toolbar-host .voice-controls form {
+        flex: 1 1 180px;
+        min-width: 160px;
+    }
+    html[data-tablet-ui="enabled"] #atlas-toolbar-host .voice-controls form input {
+        min-width: 120px;
+    }
+    html[data-tablet-ui="enabled"] #atlas-toolbar-host [data-testid="push-to-talk"] {
+        min-width: 44px;
+        min-height: 38px;
+    }
+    html[data-tablet-ui="enabled"] .slim-toolbar > .slim-toolbar-title {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    html[data-tablet-ui="enabled"] .slim-toolbar-more-toggle,
+    html[data-tablet-ui="enabled"] .sidebar-drawer-toggle {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    html[data-tablet-ui="enabled"] .workspace-tab {
+        min-height: 44px;
+        padding-inline: 14px;
+    }
+    html[data-tablet-ui="enabled"] .module-catalog-btn {
+        min-height: 40px;
+        padding: 8px 14px;
+    }
+    html[data-tablet-ui="enabled"] .owner-inbox-tabs button,
+    html[data-tablet-ui="enabled"] .inbox-filter-bar button {
+        min-height: 38px;
+    }
+}
+
+@media (pointer: coarse) {
+    html[data-tablet-ui="enabled"] .slim-toolbar-more-toggle,
+    html[data-tablet-ui="enabled"] .panel-close,
+    html[data-tablet-ui="enabled"] .inbox-details-panel-close,
+    html[data-tablet-ui="enabled"] .workspace-tab,
+    html[data-tablet-ui="enabled"] .module-catalog-btn {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
 /* @implements WID-164 — phone-width single-column Owner Inbox list and detail layout (<= 650px):
    no overlapping side panel, wrapped single-column rows, full-width question details with evidence
    links and touch-sized desktop answer choices. */
@@ -7632,6 +7714,14 @@ html, body, #__next {
 .module-catalog-relevance { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
 .module-catalog-tags { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .module-catalog-tag { padding: 1px 6px; font-size: 11px; border-radius: var(--radius-sm); background: var(--bg-panel); border: 1px solid var(--border); color: var(--text-secondary); }
+.module-catalog-card-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.module-catalog-btn { padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 600; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); cursor: pointer; }
+.module-catalog-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.module-catalog-btn--primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.module-catalog-btn--danger { background: var(--error-bg); border-color: var(--error); color: var(--error-text); }
+.module-catalog-notice { margin: 0; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); }
+.module-catalog-notice--ok { border-color: var(--success); }
+.module-catalog-notice--error { background: var(--error-bg); border-color: var(--error); color: var(--error-text); }
 
 /* WID-169: Start-time Methodology Selection Wizard (Design × Text) */
 .methodology-wizard { display: flex; flex-direction: column; gap: 16px; padding: 14px 4px 20px; max-width: 960px; }

@@ -21,6 +21,7 @@
  */
 import { useEffect, useState } from "react";
 import { getMcpBaseUrl } from "@/mcp/McpClient";
+import { setCapabilityFeatures } from "./capabilities";
 import { addPluginLoadNotice } from "./PluginLoadNotice";
 import { getAllViews, getRegisteredSections } from "./registry";
 import { setRegisteringPlugin, validateRegistrations, type SlotProblem } from "./slotValidation";
@@ -150,6 +151,16 @@ async function resolveManifestUrls(): Promise<ManifestDiscovery> {
     console.error(`[spec-editor] plugin discovery failed (${capabilitiesUrl}): ${message}`);
     return { urls: [], error: message, capabilitiesUrl };
   }
+
+  const allFeatures: string[] = [];
+  for (const plugin of caps.plugins ?? []) {
+    if (Array.isArray(plugin.features)) {
+      for (const f of plugin.features) {
+        if (typeof f === "string" && f.trim()) allFeatures.push(f.trim());
+      }
+    }
+  }
+  setCapabilityFeatures(allFeatures);
 
   const urls = (caps.plugins ?? [])
     .filter((p): p is CapabilitiesPlugin & { ui: { manifest_url: string } } => !!p.ui?.manifest_url)

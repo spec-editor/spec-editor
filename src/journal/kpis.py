@@ -81,6 +81,7 @@ def _iter_events_by_kinds(
 ) -> list[tuple[str, dict[str, Any]]]:
     """Read events of specific kinds from the unified journal or legacy runtime/events.db."""
     from src.journal.reader import JournalReader
+    from src.journal.store import db_path as journal_db_path
     from src.journal.store import is_unified_store
 
     if is_unified_store(project_path):
@@ -101,12 +102,21 @@ def _iter_events_by_kinds(
             for e in events
         ]
 
-    db_path = project_path / "runtime" / "events.db"
-    if not db_path.is_file():
+    db_candidates = [project_path / "runtime" / "events.db"]
+    try:
+        resolved_db = journal_db_path(project_path)
+        if resolved_db not in db_candidates:
+            db_candidates.append(resolved_db)
+    except Exception:
+        pass
+    db_file = next(
+        (p for p in db_candidates if p.is_file() and p.stat().st_size > 0), None
+    )
+    if db_file is None:
         return []
 
     target_set = set(target_kinds)
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
     try:
         rows = list(
             conn.execute(
@@ -560,9 +570,10 @@ def collect_learning_loop_kpis(
 ) -> dict:
     """Compute Learning Loop Liveness and Impact KPIs from the unified journal."""
     from src.journal.reader import JournalReader
+    from src.journal.store import db_path as journal_db_path
     from src.journal.store import is_unified_store
 
-    if not is_unified_store(project_path):
+    if not (is_unified_store(project_path) or journal_db_path(project_path).is_file()):
         return {
             "since_hours": since_hours,
             "rule_captures": 0,
@@ -683,8 +694,37 @@ def collect_learning_loop_kpis(
             key = run_id or task_id
             if key:
                 skill_used_keys.add(key)
-        elif kind == "run/end" and agent == "coding":
-            coding_runs += 1
+        elif kind == "run/start":
+            if task_id:
+                raw_cohort = str(
+                    payload.get("cohort") or payload.get("group") or ""
+                ).lower()
+                if raw_cohort == "holdout" or payload.get("holdout") is True:
+                    holdout_tasks.add(task_id)
+                elif raw_cohort == "treatment":
+                    treatment_tasks.add(task_id)
+        elif kind == "run/end":
+            if agent == "coding":
+                coding_runs += 1
+            if task_id:
+                raw_cohort = str(
+                    payload.get("cohort") or payload.get("group") or ""
+                ).lower()
+                if raw_cohort == "holdout" or payload.get("holdout") is True:
+                    holdout_tasks.add(task_id)
+                elif raw_cohort == "treatment":
+                    treatment_tasks.add(task_id)
+            if str(payload.get("status") or "") in {
+                "failed",
+                "escalated",
+                "blocked",
+                "partial",
+            }:
+                sig = str(
+                    payload.get("failure_signature") or payload.get("signature") or ""
+                )
+                if sig and ts_num is not None:
+                    failure_events.append((sig, ts_num))
         elif kind == "llm/call-finished":
             tokens = int(payload.get("prompt_tokens") or 0) + int(
                 payload.get("completion_tokens") or 0
@@ -1420,6 +1460,17 @@ def collect_hermes_adaptives_kpis(
 
     total_experiments = 0
     active_experiments = 0
+    seen_exp_ids: set[str] = set()
+    terminal_statuses = {
+        "deprecated",
+        "closed",
+        "done",
+        "decided",
+        "stopped",
+        "aborted",
+        "rejected",
+        "reverted",
+    }
     store = storage if storage is not None else _open_storage(project_path)
     if store is not None:
         try:
@@ -1427,12 +1478,44 @@ def collect_hermes_adaptives_kpis(
         except Exception:
             exp_summaries = []
         for summary in exp_summaries:
-            if not str(getattr(summary, "id", "")).startswith("EXP-"):
+            exp_id = str(getattr(summary, "id", ""))
+            if not exp_id.startswith("EXP-") or exp_id in seen_exp_ids:
                 continue
+            seen_exp_ids.add(exp_id)
             total_experiments += 1
             raw_status = getattr(summary, "status", "")
             status = str(getattr(raw_status, "value", raw_status) or "").lower()
-            if status not in {"deprecated", "closed", "done", "rejected", "reverted"}:
+            if status not in terminal_statuses:
+                active_experiments += 1
+
+    # Runtime experiment JSON store (runtime/experiments/EXP-*.json)
+    exp_dirs: list[Path] = []
+    try:
+        from src.config.project_runtime_paths import project_runtime_dir
+
+        exp_dirs.append(project_runtime_dir(project_path) / "experiments")
+    except Exception:
+        pass
+    fallback_exp_dir = project_path / "runtime" / "experiments"
+    if fallback_exp_dir not in exp_dirs:
+        exp_dirs.append(fallback_exp_dir)
+    for exp_dir in exp_dirs:
+        if not exp_dir.is_dir():
+            continue
+        for exp_file in sorted(exp_dir.glob("EXP-*.json")):
+            try:
+                raw_exp = json.loads(exp_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(raw_exp, dict):
+                continue
+            exp_id = str(raw_exp.get("id") or exp_file.stem)
+            if not exp_id.startswith("EXP-") or exp_id in seen_exp_ids:
+                continue
+            seen_exp_ids.add(exp_id)
+            total_experiments += 1
+            status = str(raw_exp.get("status") or "").lower()
+            if status not in terminal_statuses:
                 active_experiments += 1
 
     return {

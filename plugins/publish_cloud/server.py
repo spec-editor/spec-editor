@@ -28,6 +28,12 @@ import yaml
 from aiohttp import WSMsgType, web
 
 from plugins.publish_cloud.cleanup import cleanup_expired_snapshots
+from plugins.publish_cloud.feedback_relay import (
+    FEEDBACK_RELAY_KEY,
+    FeedbackRelayConfig,
+    FeedbackRelayService,
+    register_feedback_relay_routes,
+)
 from plugins.publish_cloud.opengraph import render_opengraph_preview
 from plugins.publish_cloud.renderer import (
     _render_og_meta_tags,
@@ -73,6 +79,7 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FRONTEND_OUT_DIR = _REPO_ROOT / "packages" / "frontend" / "out"
 _ATLAS_PLUGIN_DIR = _REPO_ROOT / "plugins" / "atlas" / "dist-plugin"
+_SDK_WEB_BUNDLE = _REPO_ROOT / "packages" / "sdk-web" / "dist" / "spec-editor-sdk.js"
 _HOST_CACHE_MAX = 24
 _HOST_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _HOST_CACHE_LOCK = threading.Lock()
@@ -270,6 +277,7 @@ async def _handle_sitemap(_request: web.Request) -> web.Response:
 async def _handle_health(request: web.Request) -> web.Response:
     cfg = get_publish_cloud_config()
     stats_service = request.app.get(_STATS_MCP_KEY)
+    feedback_service = request.app.get(FEEDBACK_RELAY_KEY)
     payload: dict[str, Any] = {
         "status": "ok",
         "service": "publish_cloud",
@@ -277,6 +285,8 @@ async def _handle_health(request: web.Request) -> web.Response:
     }
     if stats_service is not None:
         payload["stats"] = await asyncio.to_thread(stats_service.stats_summary)
+    if feedback_service is not None:
+        payload["feedback_relay"] = await asyncio.to_thread(feedback_service.summary)
     return web.json_response(payload)
 
 
@@ -1225,18 +1235,26 @@ def create_app(
     *,
     redis_url: str = "",
     stats_config: StatsMcpConfig | None = None,
+    feedback_config: FeedbackRelayConfig | None = None,
 ) -> web.Application:
     """Create the aiohttp application for the Hosted Publish Cloud Service."""
     app = web.Application(client_max_size=64 * 1024 * 1024)
     clean_redis_url = redis_url.strip()
     app[_REDIS_URL_KEY] = clean_redis_url
+    cfg = get_publish_cloud_config()
     resolved_stats_config = stats_config or StatsMcpConfig.from_env(
-        fallback_publish_dir=get_publish_cloud_config().store.root_dir
+        fallback_publish_dir=cfg.store.root_dir
     )
     app[_STATS_MCP_KEY] = StatsMcpService(
         resolved_stats_config,
         redis_url=clean_redis_url,
     )
+    resolved_feedback_config = feedback_config or FeedbackRelayConfig.from_env(
+        fallback_dir=cfg.store.root_dir,
+        base_url=cfg.base_url,
+    )
+    app[FEEDBACK_RELAY_KEY] = FeedbackRelayService(resolved_feedback_config)
+    register_feedback_relay_routes(app, sdk_bundle_path=_SDK_WEB_BUNDLE)
     app.router.add_get("/", _handle_landing)
     app.router.add_get("/favicon.svg", _handle_favicon)
     app.router.add_get("/favicon.ico", _handle_favicon)
@@ -1339,6 +1357,10 @@ def main(argv: list[str] | None = None) -> None:
         default=os.environ.get("SPEC_EDITOR_PRIORS_STORAGE_DIR", ""),
     )
     parser.add_argument(
+        "--feedback-storage-dir",
+        default=os.environ.get("SPEC_EDITOR_FEEDBACK_STORAGE_DIR", ""),
+    )
+    parser.add_argument(
         "--redis-url",
         default=os.environ.get("SPEC_EDITOR_PUBLISH_REDIS_URL", ""),
     )
@@ -1381,8 +1403,17 @@ def main(argv: list[str] | None = None) -> None:
         storage_dir=args.priors_storage_dir.strip() or None,
         fallback_publish_dir=storage_dir,
     )
+    feedback_config = FeedbackRelayConfig.from_env(
+        storage_dir=args.feedback_storage_dir.strip() or None,
+        fallback_dir=storage_dir,
+        base_url=args.base_url,
+    )
     web.run_app(
-        create_app(redis_url=redis_url, stats_config=stats_config),
+        create_app(
+            redis_url=redis_url,
+            stats_config=stats_config,
+            feedback_config=feedback_config,
+        ),
         host=args.host,
         port=args.port,
         print=None,

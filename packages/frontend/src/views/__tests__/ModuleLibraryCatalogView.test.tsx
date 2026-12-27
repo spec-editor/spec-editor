@@ -305,4 +305,55 @@ describe("WID-168 ModuleLibraryCatalogView", () => {
 
     expect(host.querySelectorAll('[data-testid="module-catalog-card"]')).toHaveLength(1);
   });
+
+  it("calls include_module and remove_module and hides actions in unauthorized view", async () => {
+    callToolJson.mockImplementation(async (tool: string) => {
+      if (tool === "include_module") {
+        return { ok: true, source_id: "SRC-777", relay: { provisioned: true } };
+      }
+      if (tool === "remove_module") {
+        return { ok: true, source_id: "SRC-777" };
+      }
+      return buildResponse(BROWSE_MODULES, "");
+    });
+
+    await act(async () => {
+      root.render(<ModuleLibraryCatalogView />);
+    });
+
+    const addBtn = host.querySelector<HTMLButtonElement>('[data-testid="module-card-add"]')!;
+    expect(addBtn).not.toBeNull();
+    await act(async () => {
+      addBtn.click();
+    });
+    expect(callToolJson).toHaveBeenCalledWith("include_module", {
+      module_id: "feedback-drawer",
+      version: "1.0.0",
+    });
+    expect(host.querySelector('[data-testid="module-card-notice"]')?.textContent).toContain(
+      "SRC-777",
+    );
+
+    const removeBtn = host.querySelector<HTMLButtonElement>('[data-testid="module-card-remove"]')!;
+    expect(removeBtn).not.toBeNull();
+    await act(async () => {
+      removeBtn.click();
+    });
+    expect(callToolJson).toHaveBeenCalledWith("remove_module", {
+      module_id: "audit-ledger",
+      reason: "Removed from Module Library UI",
+    });
+
+    // Unauthorized view hides both Add and Remove actions
+    (window as unknown as Record<string, unknown>).__SPEC_EDITOR_UNAUTHORIZED_VIEW__ = true;
+    try {
+      await act(async () => {
+        root.render(<ModuleLibraryCatalogView key="unauth" />);
+      });
+      expect(host.querySelector('[data-testid="module-card-add"]')).toBeNull();
+      expect(host.querySelector('[data-testid="module-card-remove"]')).toBeNull();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__SPEC_EDITOR_UNAUTHORIZED_VIEW__;
+    }
+  });
 });

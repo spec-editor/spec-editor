@@ -6,6 +6,7 @@ import type {Frame,PreparedRequestContext,PreparedView,Representation,Selection,
 import {useKnowledgeSource} from '../sources/source-context';
 import {contextKey,interpret,producerRequest,shortSpeech,summarize,type Command} from '../voice/commands';
 import {localOutput,recordPcm,type Recording} from '../voice/providers';
+import {startWebSpeechRecognition,webSpeechAvailable,type WebSpeechSession} from '../voice/web-speech';
 import {defaultVoiceLocale,followUpIndex,voiceLocales} from '../voice/locales';
 import '../voice.css';
 
@@ -62,18 +63,20 @@ export function VoicePanel({snapshot,frame,context,actions,disabled,input,onInpu
   const [phase,setPhase]=useState<Phase>('idle'),[status,setStatus]=useState<SpeechStatus|null>(null),[statusError,setStatusError]=useState('');
   const [message,setMessage]=useState(''),[turns,setTurns]=useState<Turn[]>([]),[speaking,setSpeaking]=useState(false);
   const [outputError,setOutputError]=useState('');
-  const generation=useRef(0),controller=useRef<AbortController|null>(null),recording=useRef<Recording|null>(null),phaseRef=useRef<Phase>('idle');
+  const generation=useRef(0),controller=useRef<AbortController|null>(null),recording=useRef<Recording|null>(null),webSpeech=useRef<WebSpeechSession|null>(null),phaseRef=useRef<Phase>('idle');
   const doc=useRef({value:frame.preparedView,version:0});if(doc.current.value!==frame.preparedView)doc.current={value:frame.preparedView,version:doc.current.version+1};
   const key=useMemo(()=>contextKey(context)+`|doc:${doc.current.version}`,[context,doc.current.version]);
-  const speechReady=status?.ready===true;
-  const live=useRef({frame,context,key,actions,language,mode,demo,speakReplies,disabled,speechReady});live.current={frame,context,key,actions,language,mode,demo,speakReplies,disabled,speechReady};
+  const paidRequired=Boolean((status as {paidRequired?:boolean;paid_required?:boolean}|null)?.paidRequired||(status as {paid_required?:boolean}|null)?.paid_required);
+  const browserSpeechFallback=!paidRequired&&!status?.ready&&typeof webSpeechAvailable==='function'&&webSpeechAvailable();
+  const speechReady=!paidRequired&&(status?.ready===true||browserSpeechFallback);
+  const live=useRef({frame,context,key,actions,language,mode,demo,speakReplies,disabled,speechReady,browserSpeechFallback,paidRequired});live.current={frame,context,key,actions,language,mode,demo,speakReplies,disabled,speechReady,browserSpeechFallback,paidRequired};
   const anchor=useRef(key),lastTurn=turns.at(-1);
   const committing=useRef(false);
   const setState=(next:Phase)=>{phaseRef.current=next;setPhase(next);};
   const stopOutput=useCallback(()=>{localOutput.stop();setSpeaking(false);setOutputError('');},[]);
   const cancel=useCallback((reason='Cancelled.')=>{
     committing.current=false;
-    generation.current++;controller.current?.abort();controller.current=null;recording.current?.cancel();recording.current=null;
+    generation.current++;controller.current?.abort();controller.current=null;recording.current?.cancel();recording.current=null;webSpeech.current?.cancel();webSpeech.current=null;
     phaseRef.current='idle';setPhase('idle');localOutput.stop();setSpeaking(false);setOutputError('');setMessage(reason);
   },[]);
   const refresh=useCallback(()=>{const abort=new AbortController();(speech?.status(abort.signal)??Promise.resolve({engine:'No speech provider configured',ready:false,model:null,maxSeconds:30})).then(value=>{if(!abort.signal.aborted){setStatus(value);setStatusError('');}}).catch(error=>{if(!abort.signal.aborted)setStatusError(String(error));});return()=>abort.abort();},[speech]);
@@ -196,6 +199,16 @@ export function VoicePanel({snapshot,frame,context,actions,disabled,input,onInpu
     if(phaseRef.current!=='recording')return;
     setState('transcribing');
     if(state.mode==='demo'){setInput(state.demo);await submitRef.current(state.demo,undefined,capturedKey);return;}
+    const activeWeb=webSpeech.current;
+    if(activeWeb){
+      webSpeech.current=null;
+      try{
+        const transcript=await activeWeb.finish();
+        if(token!==generation.current||controller.current?.signal.aborted)return;
+        setInput(transcript);await submitRef.current(transcript,undefined,capturedKey);
+      }catch(error){if(token===generation.current){setState('idle');setMessage(error instanceof Error?error.message:String(error));}}
+      return;
+    }
     const current=recording.current;recording.current=null;if(!current)return;
     try{
       const audio=await current.finish();const abort=controller.current;
@@ -206,9 +219,15 @@ export function VoicePanel({snapshot,frame,context,actions,disabled,input,onInpu
     }catch(error){if(token===generation.current){setState('idle');setMessage(error instanceof Error?error.message:String(error));}}
   },[cancel,speech]);finishRef.current=()=>{void finish();};
   const begin=useCallback(async()=>{
-    const state=live.current;if(state.disabled||(state.mode==='local'&&(!state.speechReady||micPermission==='denied'))||phaseRef.current!=='idle')return;
+    const state=live.current;if(state.disabled||state.paidRequired||(state.mode==='local'&&(!state.speechReady||micPermission==='denied'))||phaseRef.current!=='idle')return;
     stopOutput();const token=++generation.current,abort=new AbortController();controller.current=abort;anchor.current=state.key;
     if(state.mode==='demo'){setState('recording');setMessage('Demo input · no microphone is used. Release to run the configured transcript.');return;}
+    if(state.browserSpeechFallback){
+      setState('recording');setMessage('Listening via browser speech… release to finish. Escape cancels.');
+      try{webSpeech.current=startWebSpeechRecognition(state.language,abort.signal);}
+      catch(error){if(token===generation.current){setState('idle');setMessage(error instanceof Error?error.message:String(error));}}
+      return;
+    }
     setState('permission');setMessage('Waiting for microphone… keep holding to talk.');
     try{const capture=await recordPcm(abort.signal,()=>finishRef.current());
       if(token!==generation.current||abort.signal.aborted){capture.cancel();return;}
@@ -226,14 +245,14 @@ export function VoicePanel({snapshot,frame,context,actions,disabled,input,onInpu
         if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();setSuggestions(true);const length=suggestionPanel.current?.querySelectorAll('button').length??1;setHighlighted(value=>(value+(event.key==='ArrowDown'?1:-1)+length)%length);}
         if(event.key==='Escape'&&showSuggestions){event.preventDefault();event.stopPropagation();setSuggestions(false);}
       }} onChange={event=>{setInput(event.target.value);setForceAsk(false);setHighlighted(0);setSuggestions(true);}}/>
-      <button type="button" className={'voice-mic '+(recordingNow?'listening':'')} data-testid="push-to-talk" disabled={disabled||(mode==='local'&&(!status?.ready||micPermission==='denied'))||(!recordingNow&&busy)} title={mode==='local'&&micPermission==='denied'?'Allow microphone access in your browser to talk':mode==='local'&&!status?.ready?'Voice input is not available on this server':'Hold to talk'} aria-label="Hold to talk" aria-pressed={recordingNow}
+      {!paidRequired&&<button type="button" className={'voice-mic '+(recordingNow?'listening':'')} data-testid="push-to-talk" disabled={disabled||(mode==='local'&&(!speechReady||micPermission==='denied'))||(!recordingNow&&busy)} title={mode==='local'&&micPermission==='denied'?'Allow microphone access in your browser to talk':mode==='local'&&!speechReady?'Voice input is not available on this server':'Hold to talk'} aria-label="Hold to talk" aria-pressed={recordingNow}
         onPointerDown={event=>{if(event.button!==0||disabled||(mode==='local'&&(!speechReady||micPermission==='denied')))return;event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);void begin();}}
         onPointerUp={event=>{event.preventDefault();void finish();if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}}
         onPointerCancel={()=>cancel('Pointer gesture cancelled.')} onLostPointerCapture={()=>{if(phaseRef.current==='recording'||phaseRef.current==='permission')cancel('Microphone hold cancelled.');}}
         onKeyDown={event=>{if((event.key===' '||event.key==='Enter')&&!event.repeat){event.preventDefault();void begin();}}}
         onKeyUp={event=>{if(event.key===' '||event.key==='Enter'){event.preventDefault();void finish();}}}>
         <span aria-hidden="true">{recordingNow?'●':'🎙'}</span><span className="voice-button-label">{mode==='demo'?'Hold demo':'Hold to talk'}</span>
-      </button>
+      </button>}
       {/* Run always runs the typed command; Enter (the form submit) picks the highlighted suggestion. SRC-BUG-1117 */}
       <button type="button" className="voice-run" aria-label="Run" title="Run" disabled={disabled||busy||!input.trim()} onClick={()=>void submit(input)}><svg className="voice-run-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m8 5 11 7-11 7Z"/></svg><span className="voice-run-label">Run</span></button>
       {showSuggestions&&<div ref={suggestionPanel} id={suggestionId} className="search-results" popover="manual" aria-label="Search suggestions">{askVisible&&<button type="button" data-testid="atlas-ask" data-spec-id="CON-135" onClick={()=>void submit(input,undefined,undefined,true)}>✦ Ask the analyst about {askedElement??'the model'}: {input}<small>⌘/Ctrl ↵</small></button>}{searchResults??<button type="button" onClick={()=>void submit(input)}>Run command: {input}</button>}</div>}
@@ -251,7 +270,7 @@ export function VoicePanel({snapshot,frame,context,actions,disabled,input,onInpu
         <label><input type="checkbox" checked={speakReplies} onChange={event=>setSpeakReplies(event.target.checked)}/>Speak replies using a local voice</label>
         <button onClick={()=>refresh()}>Check model</button>
       </div>
-      <p className="voice-provider" data-testid="speech-status">{mode==='demo'?'Deterministic demo input; speech recognition is bypassed.':status?.ready?`${status.engine} · ${status.model} · up to ${status.maxSeconds}s · ${speech?.kind==='browser-whisper'?'recognition in this browser':speech?.kind==='cloud'?'cloud recognition through the host':'recognition on the configured host'}`:statusError||status?.engine||'Speech is unavailable. Search and typed commands work now.'}</p>
+      <p className="voice-provider" data-testid="speech-status">{paidRequired?'Voice input is available in paid editions only.':mode==='demo'?'Deterministic demo input; speech recognition is bypassed.':status?.ready?`${status.engine} · ${status.model} · up to ${status.maxSeconds}s · ${speech?.kind==='browser-whisper'?'recognition in this browser':speech?.kind==='cloud'?'cloud recognition through the host':'recognition on the configured host'}`:browserSpeechFallback?'Browser speech recognition · ready':statusError||status?.engine||'Speech is unavailable. Search and typed commands work now.'}</p>
       {mode==='demo'&&<p>Use the shared field above as the demo transcript; hold and release its microphone button.</p>}
       <p className="voice-help">Try: open DSC-029; show links; show code for this; show traces; next step; show WIP; show priorities; show gaps; show ER model; back. Demo data loads only with “load scenario demo” or “load coverage demo”.</p>
       <ol className="voice-history" aria-label="Conversation history">{turns.map(turn=><li key={turn.id}><strong>{turn.utterance}</strong><p>{turn.reply}</p>{turn.request&&<button onClick={()=>exportRequest(turn.request!)}>Export request</button>}</li>)}</ol>

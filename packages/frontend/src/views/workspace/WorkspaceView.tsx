@@ -42,6 +42,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { AgentsLog } from "@/components/Agents/Log";
+import { useCapabilityFeature } from "@/shell/capabilities";
 import type { ViewComponentProps } from "@/shell/types";
 import { FilesPanel } from "./FilesPanel";
 import { RemoteControlPanel } from "./RemoteControlPanel";
@@ -107,6 +108,7 @@ function renderTabPanel(tab: WorkspaceTab, slotClassName: string) {
 }
 
 export function WorkspaceView(_props: ViewComponentProps) {
+  const tabletUiEnabled = useCapabilityFeature("tablet-ui", true);
   const [activeTab, setActiveTab] = useWorkspaceTabUrlState();
   const isTabletViewport = useIsTabletViewport();
   const panelsRef = useRef<HTMLDivElement>(null);
@@ -115,9 +117,19 @@ export function WorkspaceView(_props: ViewComponentProps) {
   const secondaryTab = WORKSPACE_TABS[(activeIndex + 1) % WORKSPACE_TABS.length];
 
   useWorkspaceSwipe(panelsRef, (direction) => {
+    if (!tabletUiEnabled) return;
     const nextIndex = (activeIndex + direction + WORKSPACE_TABS.length) % WORKSPACE_TABS.length;
     setActiveTab(WORKSPACE_TABS[nextIndex]);
   });
+
+  if (!tabletUiEnabled) {
+    return (
+      <div className="workspace-view workspace-paid-gate" data-testid="workspace-paid-gate" data-spec-id="SCR-020">
+        <h2>Tablet Workspace</h2>
+        <p>Tablet multi-panel Workspace mode is available in paid Spec Editor editions.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="workspace-view" data-testid="view-workspace" data-spec-id="SCR-020">
