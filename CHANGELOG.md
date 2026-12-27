@@ -2,6 +2,23 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.3.2] — 2026-12-27
+
+Feature & self-improvement release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), adding capability-gated Tablet Web UI and Voice Input with Web Speech fallback, Feedback Widget end-to-end relay and Module Library integration, and Self-Improvement (RSI) & Trace-Till-Debug KPI closure upgrades.
+
+### Added
+- **Capability-Gated Tablet Web UI & Voice Input**:
+  - Added backend entitlement gate for `/api/atlas/speech` and `/api/atlas/speech/status` (`paid_required: true` in OSS) in `src/mcp/server_http.py`, plus frontend capability store (`packages/frontend/src/shell/capabilities.ts`) hydrated from `/capabilities`.
+  - Added tablet-responsive workspace layout, secondary toolbar collapse into `ShellToolsMenu` (`<= 1199px`), touch-target polish, and browser Web Speech API fallback (`plugins/atlas/src/voice/web-speech.ts`) in `VoicePanel.tsx`.
+  - Fixed live Atlas `HTTP 403 project_mismatch` by forwarding `X-Project-Key` and `?project=<key>` on `/api/model/events` in `packages/frontend/src/shell/atlasHost.ts`.
+- **Feedback Widget End-to-End Relay & Module Library Integration**:
+  - Added hosted feedback relay (`plugins/publish_cloud/feedback_relay.py`) and `/sdk/spec-editor-sdk.js` serving on `publish.spec-editor.com`, plus `allowAnonymous` support in `packages/sdk-web/`.
+  - Added Add/Enable/Remove controls in `ModuleLibraryCatalogView.tsx` and `src/mcp/module_library_catalog.py`.
+- **Self-Improvement (RSI) & Trace-Till-Debug KPI Closure**:
+  - Fixed `trace/evidence-attached` journal delivery (`delivery=True`) and element op-event fallback in `src/storage/trace_till_debug.py`.
+  - Updated `src/journal/kpis.py` to track runtime `EXP-*` experiments (`runtime/experiments/EXP-*.json`), failed `run/end` repeat-failure signatures, and treatment/holdout cohorts across unified and legacy journal stores.
+  - Upgraded `src/cli/commands_adaptation.py` bootstrap to fall back to shipped default SOULs, include failed `run/end` signatures, and distill actionable prevention rules.
+
 ## [2.3.1] — 2026-12-27
 
 Patch release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), restoring the 8-aspect `software` default methodology for `spec-editor init`, adding centralized privacy-preserving priors ingestion on `publish.spec-editor.com`, polishing the Share modal and Trace/Aspect UI, fixing duplicate feedback widget mounting, and resolving live KPI/RSI pipeline & code-review gate bugs.
