@@ -536,9 +536,14 @@ Commands are organized into four primary groups (`spec-editor --help`). Pass `sp
 ```bash
 # Project
 spec-editor init -p ./my-project             # Initialize project (--with-example for sample data)
+spec-editor start                            # Start full stack: MCP, web UI, delivery engine & workers (--all / --no-ui / --dry-run)
+spec-editor stop                             # Stop full stack gracefully (--cut / --force / --no-ui / --all)
 spec-editor account setup main --provider chatgpt-subscription -p ./my-project
 spec-editor account login --account main     # Authorize a subscription connection
 spec-editor account logout --account main    # Revoke a subscription connection
+spec-editor account list -p ./my-project     # List configured accounts and enabled/disabled state
+spec-editor account enable <id>              # Re-enable a disabled provider account
+spec-editor account disable <id>             # Disable a provider account (excludes it from routing)
 spec-editor account status -p ./my-project   # Active provider & quota (--all / --models / --probe)
 spec-editor ui -p ./my-project               # Start web UI on 127.0.0.1 (--port / --no-open)
 spec-editor status -p ./my-project           # Summary counts & connectivity metrics
@@ -546,11 +551,11 @@ spec-editor validate -p ./my-project         # Validate specification & code lin
 spec-editor update                           # Update spec-editor to the newer release
 
 # Agents
-spec-editor agents start -p ./my-project     # Start execution contour and workers
+spec-editor agents start -p ./my-project     # Start execution contour and workers (alias; prefer top-level `spec-editor start`)
 spec-editor agents status -p ./my-project    # Contours, roles, slots busy/total, active tasks
 spec-editor agents slots -p ./my-project     # Slot pool summary per role
 spec-editor agents restart -p ./my-project   # Drain with SIGTERM and restart
-spec-editor agents stop -p ./my-project      # Graceful stop (runs in flight finish)
+spec-editor agents stop -p ./my-project      # Graceful stop (runs in flight finish; prefer top-level `spec-editor stop`)
 spec-editor agents cancel -p ./my-project    # Remove a refused/stuck task
 spec-editor questions list -p ./my-project   # List open agent questions
 spec-editor questions answer -p ./my-project # Answer an open agent question

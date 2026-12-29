@@ -77,7 +77,25 @@ template does), `init` also proposes a starter `agents.yaml` instantiated
 from those roles instead of the generic two-agent default — see
 [MIGRATION-1.4.md](MIGRATION-1.4.md) §3.
 
-## 3. Open the web interface
+## 3. Start Spec Editor (or open only the web interface)
+
+From your project folder (or any subfolder inside it — `-p` is optional):
+
+```bash
+spec-editor start
+```
+
+`spec-editor start` starts the project's full stack (MCP server, web UI, delivery engine, and workers, plus the native receiver when available) and prints the URLs. Use `spec-editor start --no-ui` to start only the delivery contours, or `spec-editor start --all` to start every registered project.
+
+Stop the full stack cleanly with:
+
+```bash
+spec-editor stop            # Graceful stop (in-flight runs finish)
+spec-editor stop --cut      # Interrupt active runs and return tasks to the queue
+spec-editor stop --all      # Stop every registered project
+```
+
+To open **only** the web interface without starting the delivery stack:
 
 ```bash
 spec-editor ui
