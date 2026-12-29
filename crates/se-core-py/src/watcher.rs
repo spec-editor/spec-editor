@@ -495,6 +495,7 @@ impl PyProjectWatcher {
                 #[cfg(target_os = "macos")]
                 self.poll_macos_supplement(&mut state);
                 if !state.has_pending() && !state.closed && timeout_ms > 0 {
+                    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
                     let (mut guard, _) = cvar
                         .wait_timeout(state, Duration::from_millis(timeout_ms))
                         .map_err(|e| e.to_string())?;
@@ -548,7 +549,7 @@ impl PyProjectWatcher {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -566,7 +567,6 @@ mod tests {
         canonical_or_owned(&dir)
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn macos_kqueue_supplement_delivers_create_modify_delete_synchronously() {
         let root = temp_dir("kq-sync");
