@@ -885,8 +885,26 @@ fn list_pending_files(pending_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn drain_file_matches_pid(path: &Path, my_pid: u64) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    match val.get("pid").and_then(|v| v.as_u64()) {
+        Some(target_pid) => target_pid == my_pid,
+        None => true,
+    }
+}
+
 fn drain_requested(project: &Path) -> bool {
-    project.join("runtime").join("drain.json").is_file()
+    let my_pid = u64::from(std::process::id());
+    drain_file_matches_pid(&project.join(".spec-editor").join("drain.json"), my_pid)
+        || drain_file_matches_pid(&project.join("runtime").join("drain.json"), my_pid)
 }
 
 /// Native multi-threaded tokio execution loop entry point matching the COM-3072 contract.
@@ -1973,6 +1991,42 @@ mod tests {
         {
             assert_eq!(resolve_startup_build_revision(&project), "deadbeef42");
         }
+
+        let _ = fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn drain_requested_checks_spec_editor_and_runtime_paths_with_pid_guard() {
+        let project = temp_dir("drain-paths");
+        let spec_dir = project.join(".spec-editor");
+        let runtime_dir = project.join("runtime");
+        fs::create_dir_all(&spec_dir).unwrap();
+        fs::create_dir_all(&runtime_dir).unwrap();
+
+        assert!(!drain_requested(&project));
+
+        // Stale drain file for a different PID must be ignored.
+        let other_pid = u64::from(std::process::id()) + 999_999;
+        fs::write(
+            spec_dir.join("drain.json"),
+            format!(r#"{{"pid":{other_pid},"requested_at":1.0,"timeout":600.0}}"#),
+        )
+        .unwrap();
+        assert!(!drain_requested(&project));
+
+        // Drain file matching our PID in .spec-editor/drain.json triggers drain.
+        let my_pid = u64::from(std::process::id());
+        fs::write(
+            spec_dir.join("drain.json"),
+            format!(r#"{{"pid":{my_pid},"requested_at":1.0,"timeout":600.0}}"#),
+        )
+        .unwrap();
+        assert!(drain_requested(&project));
+        fs::remove_file(spec_dir.join("drain.json")).unwrap();
+
+        // Legacy runtime/drain.json without a pid field still triggers drain.
+        fs::write(runtime_dir.join("drain.json"), "{}").unwrap();
+        assert!(drain_requested(&project));
 
         let _ = fs::remove_dir_all(&project);
     }

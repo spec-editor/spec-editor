@@ -1967,6 +1967,7 @@ name = "se-core-py"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
  "notify",
  "pyo3",
  "rayon",

@@ -248,6 +248,13 @@ class _LiveParseCache(dict):
             self[k] = v
 
 
+def _close_watcher_ref(watcher: Any) -> None:
+    try:
+        watcher.close()
+    except Exception:
+        pass
+
+
 def _evict_parse_cache_if_unused(cache_key: str) -> None:
     try:
         bucket = _storages_by_aspects_key.get(cache_key)
@@ -1632,7 +1639,6 @@ class FilesystemStorage(StorageAdapter):
                         and not is_storage_owner(self._project_path)
                         and (
                             not self._lock_unchanged
-                            or self._watcher_stamps is not None
                             or "_fingerprint_aspects" in self.__dict__
                             or "_interprocess_lock" in self.__dict__
                         )
@@ -3158,8 +3164,10 @@ class FilesystemStorage(StorageAdapter):
             return None
         try:
             resolved = str(self._aspects_path.resolve())
-            self._aspects_watcher = factory([resolved])
+            watcher = factory([resolved])
+            self._aspects_watcher = watcher
             self._watcher_aspects_resolved = resolved
+            weakref.finalize(self, _close_watcher_ref, watcher)
             return self._aspects_watcher
         except Exception:
             return None
