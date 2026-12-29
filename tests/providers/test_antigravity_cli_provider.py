@@ -16,6 +16,7 @@ from src.agents.constants import GEMINI_SUBSCRIPTION
 from src.providers.antigravity_cli_provider import (
     AntigravityCliProvider,
     classify_agy_error,
+    global_mcp_server_names,
     parse_agy_stream,
     parse_usage_report,
     render_mcp_config,
@@ -1223,3 +1224,80 @@ def test_cli_account_status_defaults_to_project_provider_and_account(
     )
     assert override.exit_code == 0, override.output
     assert seen == [(str(tmp_path), "custom-alias")]
+
+
+def test_foreign_global_mcp_servers_are_disabled_and_denied(tmp_path: Path) -> None:
+    cfg = tmp_path / "mcp_config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "spec-editor": {"serverUrl": "http://127.0.0.1:8001/mcp"},
+                    "spec-editor-spec-editor2-7c6224": {
+                        "serverUrl": "http://127.0.0.1:8088/mcp"
+                    },
+                    "other-srv": {"command": "other"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert global_mcp_server_names(cfg) == (
+        "other-srv",
+        "spec-editor-spec-editor2-7c6224",
+    )
+    assert global_mcp_server_names(tmp_path / "missing.json") == ()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert global_mcp_server_names(bad) == ()
+
+    access = _http_access()
+    rendered_cfg = render_mcp_config(
+        access, global_servers=("spec-editor-spec-editor2-7c6224", "spec-editor")
+    )
+    assert rendered_cfg is not None
+    assert rendered_cfg["mcpServers"]["spec-editor"]["serverUrl"] == (
+        "http://127.0.0.1:8001/mcp"
+    )
+    assert rendered_cfg["mcpServers"]["spec-editor-spec-editor2-7c6224"] == {
+        "disabled": True
+    }
+    assert render_mcp_config(None, global_servers=("other-srv",)) is None
+
+    perms = render_permissions(
+        access, global_servers=("spec-editor-spec-editor2-7c6224", "spec-editor")
+    )["permissions"]
+    assert perms["allow"] == ["mcp(spec-editor/*)"]
+    assert "mcp(spec-editor-spec-editor2-7c6224/*)" in perms["deny"]
+    assert "mcp(spec-editor/*)" not in perms["deny"]
+
+
+async def test_success_with_empty_response_raises_empty_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import src.providers.errors as errors
+
+    monkeypatch.setattr(errors.asyncio, "sleep", _no_sleep)
+    result_path = _result_file(
+        tmp_path,
+        status="SUCCESS",
+        response="",
+        finished_reason="canceled",
+        usage={"input_tokens": 10, "output_tokens": 0},
+    )
+    binary = _fake_agy(tmp_path, result_path, exit_code=0)
+    provider = _provider(binary, monkeypatch)
+    calls = 0
+    orig = provider._complete_once
+
+    async def _counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await orig(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "_complete_once", _counting)
+    with pytest.raises(ProviderError) as info:
+        await provider.complete(_messages())
+    assert info.value.code is ProviderErrorCode.EMPTY_RESPONSE
+    assert "empty response" in str(info.value)
+    assert calls >= 2

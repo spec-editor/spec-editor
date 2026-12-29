@@ -357,3 +357,28 @@ def test_build_command_folds_effort_for_gemini_4_carbon(tmp_path: Path) -> None:
     neon_cmd = client._build_command("gemini-4-neon", "medium", "", {})
     assert neon_cmd[neon_cmd.index("--model") + 1] == "gemini-4-neon"
     assert neon_cmd[neon_cmd.index("--effort") + 1] == "medium"
+
+
+def test_render_coding_permissions_denies_foreign_global_mcp_servers() -> None:
+    access = McpAccess(
+        transport="http",
+        config={"mcpServers": {"spec-editor": {"url": "http://127.0.0.1:9999/mcp"}}},
+        allowed_tools=("read_element",),
+        extra_allowed_tools=("Read",),
+    )
+    perms = render_coding_permissions(
+        access,
+        {"allowed_tools": ["Read"]},
+        global_servers=("spec-editor-spec-editor2-7c6224", "spec-editor"),
+    )["permissions"]
+    assert "mcp(spec-editor/*)" in perms["allow"]
+    assert "mcp(spec-editor-spec-editor2-7c6224/*)" in perms["deny"]
+    assert "mcp(spec-editor/*)" not in perms["deny"]
+
+    no_mcp = render_coding_permissions(
+        None,
+        {"allowed_tools": ["Read"]},
+        global_servers=("spec-editor-spec-editor2-7c6224",),
+    )["permissions"]
+    assert "mcp(*)" in no_mcp["deny"]
+    assert "mcp(spec-editor-spec-editor2-7c6224/*)" not in no_mcp["deny"]

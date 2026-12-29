@@ -22,7 +22,7 @@ import contextlib
 import json
 import os
 import signal
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from src.providers.antigravity_cli_provider import (
     _STDERR_TAIL_CHARS,
     _trace_entry,
     classify_agy_error,
+    global_mcp_server_names,
     normalize_agy_model_effort,
     render_mcp_config,
 )
@@ -138,6 +139,8 @@ def _scoped_deny_rule(entry: str) -> tuple[str | None, str | None]:
 def render_coding_permissions(
     access: McpAccess | None,
     tool_policy: Mapping[str, Any] | None = None,
+    *,
+    global_servers: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Build session-only ``--settings`` permissions for a coding run.
 
@@ -184,6 +187,16 @@ def render_coding_permissions(
         deny.append("read_file(*)")
     if not any(rule.startswith("mcp(") for rule in allow):
         deny.append("mcp(*)")
+    else:
+        foreign = (
+            global_mcp_server_names()
+            if global_servers is None
+            else tuple(global_servers)
+        )
+        for name in sorted(set(foreign)):
+            rule = f"mcp({name}/*)"
+            if name and name != MCP_SERVER_NAME and rule not in deny:
+                deny.append(rule)
 
     return {
         "toolPermission": "request-review",

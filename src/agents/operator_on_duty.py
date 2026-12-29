@@ -416,8 +416,16 @@ def guard_auto_answer(
     """
     decided = (decision or "").strip().lower()
     routing_meta = (question.context or {}).get("routing")
+    stale_tier3_product_lock = (
+        allow_product
+        and isinstance(routing_meta, dict)
+        and routing_meta.get("rule_id") == "tier3-human-owner-invariant"
+        and getattr(question, "audience", "team") != "owner"
+    )
     if never_auto or (
-        isinstance(routing_meta, dict) and routing_meta.get("never_auto") is True
+        isinstance(routing_meta, dict)
+        and routing_meta.get("never_auto") is True
+        and not stale_tier3_product_lock
     ):
         return "never-automatic"
     if question.category == "product" and not allow_product:
@@ -459,7 +467,16 @@ def source_owner_approved(project_path: Any, text: str) -> bool:
     m = re.search(r"\[(SRC(?:-BUG)?-\d+)\]", text)
     if not m:
         return False
-    path = Path(project_path) / "aspects" / "sources" / f"{m.group(1)}.md"
+    source_id = m.group(1)
+    sources_dir = Path(project_path) / "aspects" / "sources"
+    path = sources_dir / f"{source_id}.md"
+    if not path.is_file() and sources_dir.is_dir():
+        nested = next(
+            (p for p in sorted(sources_dir.rglob(f"{source_id}.md")) if p.is_file()),
+            None,
+        )
+        if nested is not None:
+            path = nested
     try:
         front = path.read_text(encoding="utf-8").split("---", 2)[1]
         return (yaml.safe_load(front) or {}).get("owner_approved") is True
@@ -1110,11 +1127,14 @@ def propose_from_duty_agent(
         error = f"duty agent failed: {exc}"
     if error:
         _duty_stop(ql, q, error)
-        if live_plan_blocked:
+        if live_plan_blocked or _is_retryable_duty_failure(error):
             q = next((x for x in ql.list_open() if x.id == q.id), q)
             ql._store.update(
                 q.id,
-                context={**q.context, "duty_defer_until": time.time() + 300.0},
+                context={
+                    **q.context,
+                    "duty_defer_until": time.time() + DUTY_FAILURE_RETRY_BACKOFF_S,
+                },
             )
         report_unappliable_proposal(
             ql,
@@ -1175,8 +1195,14 @@ def propose_from_duty_agent(
         and proposal["risk"] == "low"
         and proposal["answer"] == "retry"
     )
+    approved_intake = cls == "3f" and source_owner_approved(
+        ql._store.project_path, q.question or ""
+    )
     blocked = guard_auto_answer(
-        q, confidence=DUTY_CONFIDENCE, decision=proposal["answer"]
+        q,
+        confidence=DUTY_CONFIDENCE,
+        decision=proposal["answer"],
+        allow_product=approved_intake,
     )
     if cls in OWNER_ONLY_CLASSES:
         blocked = blocked or "owner-only-class"
@@ -2807,6 +2833,76 @@ _POLICY_REEVAL_CLEAR_KEYS = (
     "unappliable_policy_fingerprint",
 )
 
+MAX_DUTY_FAILURE_RETRIES = 3
+DUTY_FAILURE_RETRY_BACKOFF_S = 300.0
+_TRANSIENT_FAILURE_CLEAR_KEYS = (
+    "unappliable_reported",
+    "unappliable_class",
+    "unappliable_subject",
+    "unappliable_reason",
+    "unappliable_policy_fingerprint",
+    "duty_defer_until",
+)
+
+
+def _is_retryable_duty_failure(reason: str) -> bool:
+    r = (reason or "").strip()
+    return (
+        r == "missing or invalid duty decision"
+        or r.startswith("duty agent failed:")
+        or (r.startswith("plan ") and "has live task(s):" in r)
+    )
+
+
+def reevaluate_duty_on_transient_failure(
+    ql: QuestionList,
+    q: Question,
+    *,
+    max_attempts: int = MAX_DUTY_FAILURE_RETRIES,
+) -> bool:
+    """Clear ``unappliable_*`` flags so a retryable duty failure climbs the ladder.
+
+    Preserves ``duty_failures`` (so the next attempt climbs one rung) and
+    ``duty_incident`` (so duplicate incidents are not emitted). Stops once
+    ``duty_failures >= max_attempts``.
+    """
+    if q.status != "open" or getattr(q, "audience", "team") == "owner":
+        return False
+    ctx = q.context or {}
+    routing = ctx.get("routing")
+    if isinstance(routing, dict) and routing.get("never_auto") is True:
+        return False
+    approved_intake = classify_escalation(q) == "3f" and source_owner_approved(
+        ql._store.project_path, q.question or ""
+    )
+    if not approved_intake and enforce_tier3_human_invariant(q) is not None:
+        return False
+    if ctx.get("unappliable_reported") is not True or ctx.get("proposal"):
+        return False
+    previous_reason = str(ctx.get("unappliable_reason") or "")
+    if not _is_retryable_duty_failure(previous_reason):
+        return False
+    failures = int(ctx.get("duty_failures") or 0)
+    if failures >= max_attempts:
+        return False
+    _emit_duty(
+        ql,
+        "duty/reevaluate",
+        {
+            "question_id": q.id,
+            "reason": "transient_failure_retry",
+            "duty_failures": failures,
+            "previous_reason": previous_reason,
+        },
+    )
+    ql._store.update(
+        q.id,
+        context={
+            k: v for k, v in ctx.items() if k not in _TRANSIENT_FAILURE_CLEAR_KEYS
+        },
+    )
+    return True
+
 
 @implements("COM-2164")
 def reevaluate_duty_on_policy_change(
@@ -3030,6 +3126,20 @@ def run_duty_proposals(
         ):
             continue
         if (
+            approved_intake
+            and routing_decision is None
+            and isinstance((q.context or {}).get("routing"), dict)
+            and (q.context or {})["routing"].get("rule_id")
+            == "tier3-human-owner-invariant"
+        ):
+            cleaned_ctx = {
+                k: v
+                for k, v in (q.context or {}).items()
+                if k not in ("routing", "rule_id", "owner")
+            }
+            ql._store.update(q.id, context=cleaned_ctx)
+            q = next((x for x in ql.list_open() if x.id == q.id), q)
+        if (
             routing_decision is not None
             and routing_decision.owner == "operator-on-duty"
             and routing_decision.on_repeat is not None
@@ -3081,12 +3191,41 @@ def run_duty_proposals(
         defer_until = float((q.context or {}).get("duty_defer_until") or 0.0)
         if defer_until > time.time():
             continue
-        if (q.context or {}).get("proposal") or (q.context or {}).get(
-            "unappliable_reported"
-        ):
+        existing_proposal = (q.context or {}).get("proposal")
+        if existing_proposal or (q.context or {}).get("unappliable_reported"):
+            effective_answer_mode = policy.answer_mode_for(
+                routing_decision, default_answer_mode=answer_mode
+            )
+            if (
+                approved_intake
+                and isinstance(existing_proposal, dict)
+                and effective_answer_mode
+                and existing_proposal.get("class") == "3f"
+                and existing_proposal.get("answer") in (q.options or [])
+                and class_enabled_map(ql).get("3f") is True
+                and not guard_auto_answer(
+                    q,
+                    confidence=DUTY_CONFIDENCE,
+                    decision=str(existing_proposal["answer"]),
+                    allow_product=True,
+                )
+            ):
+                applied = answer_as_operator(
+                    ql,
+                    q.id,
+                    {
+                        **existing_proposal,
+                        "cost_usd": float(existing_proposal.get("cost_usd", 0.0) or 0.0),
+                    },
+                )
+                if applied is not None:
+                    out.append(applied)
+                    continue
             reevaluated = reevaluate_duty_on_cause_change(ql, q)
             if not reevaluated:
                 reevaluated = reevaluate_duty_on_policy_change(ql, q, policy_fp)
+            if not reevaluated:
+                reevaluated = reevaluate_duty_on_transient_failure(ql, q)
             if not reevaluated:
                 continue
             q = next((x for x in ql.list_open() if x.id == q.id), q)

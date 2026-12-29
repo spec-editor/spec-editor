@@ -61,6 +61,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -226,14 +227,48 @@ def normalize_agy_model_effort(model: str, effort: str) -> tuple[str, str]:
     return clean_model, effort
 
 
-def render_mcp_config(access: McpAccess | None) -> dict[str, Any] | None:
+def global_mcp_server_names(config_path: Path | None = None) -> tuple[str, ...]:
+    """Return sorted foreign MCP server names from agy's global config file.
+
+    Headless ``agy`` loads ``~/.gemini/config/mcp_config.json`` in addition to
+    the workspace ``.agents/mcp_config.json``. Any foreign server listed there
+    (other than :data:`MCP_SERVER_NAME`) must be explicitly disabled/denied so
+    a call under ``request-review`` never triggers an interactive denial that
+    cancels the turn.
+    """
+    path = config_path or (Path.home() / ".gemini" / "config" / "mcp_config.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ()
+    if not isinstance(payload, dict):
+        return ()
+    servers = payload.get("mcpServers")
+    if not isinstance(servers, dict):
+        return ()
+    return tuple(
+        sorted(
+            name
+            for name in servers
+            if isinstance(name, str) and name and name != MCP_SERVER_NAME
+        )
+    )
+
+
+def render_mcp_config(
+    access: McpAccess | None,
+    *,
+    global_servers: Collection[str] | None = None,
+) -> dict[str, Any] | None:
     """The workspace ``.agents/mcp_config.json`` for ``access``; ``None``
     when the role gets no MCP server at all.
 
     The spec-editor server keeps the URL/headers (or the stdio command)
     :func:`~src.providers.mcp_access.build_mcp_access` resolved, and only the
     role's allowlist is enabled — eagerly, so the model sees each tool's
-    schema up front instead of guessing argument names.
+    schema up front instead of guessing argument names. Foreign servers from
+    agy's global config are emitted with ``{"disabled": True}`` so headless
+    runs cannot invoke them.
     """
     if access is None or not access.available or not access.config:
         return None
@@ -257,10 +292,21 @@ def render_mcp_config(access: McpAccess | None) -> dict[str, Any] | None:
     tools = list(access.allowed_tools)
     server["enabledTools"] = tools
     server["tools"] = {name: {"eager": True} for name in tools}
-    return {"mcpServers": {MCP_SERVER_NAME: server}}
+    rendered: dict[str, Any] = {MCP_SERVER_NAME: server}
+    foreign = (
+        global_mcp_server_names() if global_servers is None else tuple(global_servers)
+    )
+    for name in sorted(set(foreign)):
+        if name and name != MCP_SERVER_NAME:
+            rendered[name] = {"disabled": True}
+    return {"mcpServers": rendered}
 
 
-def render_permissions(access: McpAccess | None) -> dict[str, Any]:
+def render_permissions(
+    access: McpAccess | None,
+    *,
+    global_servers: Collection[str] | None = None,
+) -> dict[str, Any]:
     """The session-only ``--settings`` of one call: allow what the role was
     granted, deny everything else (deny beats every mode, headless included).
     """
@@ -276,6 +322,16 @@ def render_permissions(access: McpAccess | None) -> dict[str, Any]:
         deny.append("read_file(*)")
     if not any(rule.startswith("mcp(") for rule in allow):
         deny.append("mcp(*)")
+    else:
+        foreign = (
+            global_mcp_server_names()
+            if global_servers is None
+            else tuple(global_servers)
+        )
+        for name in sorted(set(foreign)):
+            rule = f"mcp({name}/*)"
+            if name and name != MCP_SERVER_NAME and rule not in deny:
+                deny.append(rule)
     return {
         "toolPermission": "request-review",
         "artifactReviewPolicy": "always-proceed",
@@ -941,8 +997,17 @@ class AntigravityCliProvider(LLMProvider):
             session_resumed=bool(resumed_session_id),
             tool_calls_seen=len(tool_trace),
         )
+        content = str(data.get("response") or "").rstrip("\n")
+        if not content.strip():
+            raise ProviderError(
+                ProviderErrorCode.EMPTY_RESPONSE,
+                f"{PROVIDER_KEY}: agy returned empty response "
+                f"(tool_calls={len(tool_trace)}, finished_reason={finished_reason!r})",
+                provider=PROVIDER_KEY,
+                detail="empty_response",
+            )
         return LLMResponse(
-            content=str(data.get("response") or "").rstrip("\n"),
+            content=content,
             tool_calls=None,
             usage=usage,
             cost_usd=None,

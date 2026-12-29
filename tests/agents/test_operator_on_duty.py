@@ -808,3 +808,344 @@ def test_reevaluate_open_questions_on_policy_change(
         if (e.payload or {}).get("reason") == "policy_change"
     ]
     assert {e["question_id"] for e in policy_events} == {q_canary.id, q_canary_2.id}
+
+
+def test_nested_split_source_approval_and_3f_auto_answer(
+    tmp_path: Path,
+) -> None:
+    proj = tmp_path / "proj"
+    sources_root = proj / "aspects" / "sources" / "SRC-5272"
+    sources_root.mkdir(parents=True)
+    (sources_root / "SRC-5301.md").write_text(
+        "---\nid: SRC-5301\nowner_approved: true\n---\nSplit child approved.\n",
+        encoding="utf-8",
+    )
+    (sources_root / "SRC-5309.md").write_text(
+        "---\nid: SRC-5309\nowner_approved: false\n---\nSplit child unapproved.\n",
+        encoding="utf-8",
+    )
+    local_yaml = proj / "local.yaml"
+    local_yaml.write_text(
+        "duty:\n  answer_mode: true\n",
+        encoding="utf-8",
+    )
+
+    assert duty.source_owner_approved(proj, "[team:analysis][SRC-5301] intake") is True
+    assert duty.source_owner_approved(proj, "[team:analysis][SRC-5309] intake") is False
+
+    ql = QuestionList(proj)
+    state_path = duty._class_state_path(ql)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"3f": True}), encoding="utf-8")
+    q_approved = ql.ask(
+        "analysis-coordinator",
+        "[team:analysis][SRC-5301] Which elements does this source affect?",
+        options=["analyze", "park"],
+        audience="team",
+        category="product",
+        context={"affected_elements": ["COM-1"]},
+    )
+    q_unapproved = ql.ask(
+        "analysis-coordinator",
+        "[team:analysis][SRC-5309] Which elements does this source affect?",
+        options=["analyze", "park"],
+        audience="team",
+        category="product",
+        context={"affected_elements": ["COM-2"]},
+    )
+    q_owner = ql.ask(
+        "analysis-coordinator",
+        "[team:analysis][SRC-5301] Which elements does this source affect? (owner)",
+        options=["analyze", "park"],
+        audience="owner",
+        category="product",
+        context={"affected_elements": ["COM-3"]},
+    )
+    q_stale_lock = ql.ask(
+        "analysis-coordinator",
+        "[team:analysis][SRC-5301] Which elements does this source affect? (stale lock)",
+        options=["analyze", "park"],
+        audience="team",
+        category="product",
+        context={"affected_elements": ["COM-4"]},
+    )
+    ql._store.update(
+        q_stale_lock.id,
+        context={
+            **q_stale_lock.context,
+            "routing": {
+                "rule_id": "tier3-human-owner-invariant",
+                "owner": "human",
+                "mode": "escalate_owner",
+                "never_auto": True,
+            },
+            "rule_id": "tier3-human-owner-invariant",
+            "owner": "human",
+            "proposal": {
+                "question_id": q_stale_lock.id,
+                "class": "3f",
+                "answer": "analyze",
+                "risk": "low",
+                "reason": "owner already approved split source",
+                "cost_usd": 0.0,
+                "actor": duty.ACTOR,
+            },
+        },
+    )
+
+    # Guard keeps blocking explicit never_auto, non-tier3 never_auto, and audience=owner.
+    assert (
+        duty.guard_auto_answer(
+            q_approved,
+            confidence=duty.DUTY_CONFIDENCE,
+            decision="analyze",
+            allow_product=True,
+            never_auto=True,
+        )
+        == "never-automatic"
+    )
+    assert (
+        duty.guard_auto_answer(
+            q_owner,
+            confidence=duty.DUTY_CONFIDENCE,
+            decision="analyze",
+            allow_product=True,
+        )
+        == "owner"
+    )
+    q_other_lock = q_approved.model_copy(
+        update={
+            "context": {
+                **q_approved.context,
+                "routing": {"rule_id": "explicit-lock", "never_auto": True},
+            }
+        }
+    )
+    assert (
+        duty.guard_auto_answer(
+            q_other_lock,
+            confidence=duty.DUTY_CONFIDENCE,
+            decision="analyze",
+            allow_product=True,
+        )
+        == "never-automatic"
+    )
+
+    def _reply(_q: Question) -> tuple[str, float]:
+        return (
+            json.dumps(
+                {
+                    "class": "3f",
+                    "decision": "analyze",
+                    "risk": "low",
+                    "reason": "approved intake",
+                }
+            ),
+            0.0,
+        )
+
+    res_approved = duty.propose_from_duty_agent(
+        ql, q_approved.id, _reply, mode="answer"
+    )
+    assert res_approved is not None and res_approved["answer"] == "analyze"
+    assert any(x.id == q_approved.id and x.answer == "analyze" for x in ql.list_answered())
+
+    res_unapproved = duty.propose_from_duty_agent(
+        ql, q_unapproved.id, _reply, mode="answer"
+    )
+    assert res_unapproved is not None
+    assert any(x.id == q_unapproved.id for x in ql.list_open())
+
+    res_owner = duty.propose_from_duty_agent(ql, q_owner.id, _reply, mode="answer")
+    assert res_owner is not None
+    assert any(x.id == q_owner.id for x in ql.list_open())
+
+    # run_duty_proposals strips stale tier3-human-owner-invariant and applies the
+    # existing 3f proposal without invoking the agent again.
+    agent_calls: list[str] = []
+
+    def _no_call(q: Question) -> tuple[str, float]:
+        agent_calls.append(q.id)
+        return _reply(q)
+
+    applied = duty.run_duty_proposals(ql, agent=_no_call)
+    assert any(p["question_id"] == q_stale_lock.id and p["answer"] == "analyze" for p in applied)
+    assert q_stale_lock.id not in agent_calls
+    answered_stale = next(
+        x for x in ql.list_answered() if x.id == q_stale_lock.id
+    )
+    assert answered_stale.answer == "analyze"
+    assert "routing" not in (answered_stale.context or {})
+    assert "rule_id" not in (answered_stale.context or {})
+    assert "owner" not in (answered_stale.context or {})
+
+
+def test_transient_duty_failure_retries_with_backoff_and_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    proj = tmp_path / "proj"
+    proj.mkdir(parents=True)
+    (proj / "project.yaml").write_text("key: sample-transient-retry\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    (proj / "local.yaml").write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  apply_classes:\n"
+        "    canary_hold: true\n",
+        encoding="utf-8",
+    )
+    ql = QuestionList(proj)
+
+    # 1. Fresh failure writes duty_failures=1, duty_defer_until > now, unappliable_reported=True.
+    #    Immediate second run skips while deferred; after defer expires it re-evaluates and answers.
+    q_fresh = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-RETRY-1::T1 failed on the coder path "
+            "(gate: test_failure, build rev-1). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-101", "plan_id": "PLAN-RETRY-1"},
+    )
+    calls_fresh: list[int] = []
+
+    def _fail_then_succeed(q: Question) -> tuple[str | None, float]:
+        calls_fresh.append(int((q.context or {}).get("duty_failures") or 0))
+        if len(calls_fresh) == 1:
+            return ("", 0.0)
+        return (_reply("canary_hold", "retry"), 0.0)
+
+    before = time.time()
+    duty.run_duty_proposals(ql, agent=_fail_then_succeed)
+    cur = next(x for x in ql.list_open() if x.id == q_fresh.id)
+    assert cur.context["duty_failures"] == 1
+    assert cur.context["unappliable_reported"] is True
+    assert cur.context["unappliable_reason"] == "missing or invalid duty decision"
+    assert float(cur.context["duty_defer_until"]) > before
+
+    # Still deferred -> skipped without invoking agent.
+    duty.run_duty_proposals(ql, agent=_fail_then_succeed)
+    assert len(calls_fresh) == 1
+
+    # Expire backoff -> clears unappliable_*, preserves duty_failures=1, retries and answers.
+    ql._store.update(
+        q_fresh.id,
+        context={**cur.context, "duty_defer_until": time.time() - 1.0},
+    )
+    duty.run_duty_proposals(ql, agent=_fail_then_succeed)
+    assert calls_fresh == [0, 1]
+    assert any(x.id == q_fresh.id and x.answer == "retry" for x in ql.list_answered())
+    reeval_events = [
+        e.payload
+        for e in JournalReader(proj).iter_events(kinds=["duty/reevaluate"])
+        if (e.payload or {}).get("question_id") == q_fresh.id
+    ]
+    assert any(
+        e.get("reason") == "transient_failure_retry" and e.get("duty_failures") == 1
+        for e in reeval_events
+    )
+
+    # 2. Historical 429 failure without duty_defer_until retries immediately.
+    q_hist = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-HIST-429::T1 failed on the coder path "
+            "(gate: test_failure, build rev-2). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-102", "plan_id": "PLAN-HIST-429"},
+    )
+    ql._store.update(
+        q_hist.id,
+        context={
+            **q_hist.context,
+            "unappliable_reported": True,
+            "unappliable_reason": "duty agent failed: RESOURCE_EXHAUSTED (code 429)",
+            "unappliable_class": "other",
+            "unappliable_subject": "PLAN-HIST-429",
+            "duty_failures": 1,
+            "duty_incident": True,
+        },
+    )
+    hist_calls: list[int] = []
+
+    def _hist_succeed(q: Question) -> tuple[str | None, float]:
+        hist_calls.append(int((q.context or {}).get("duty_failures") or 0))
+        return (_reply("canary_hold", "retry"), 0.0)
+
+    duty.run_duty_proposals(ql, agent=_hist_succeed)
+    assert hist_calls == [1]
+    assert any(x.id == q_hist.id and x.answer == "retry" for x in ql.list_answered())
+
+    # 3. Repeated failures stop permanently at MAX_DUTY_FAILURE_RETRIES.
+    q_cap = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-CAP::T1 failed on the coder path "
+            "(gate: test_failure, build rev-3). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-103", "plan_id": "PLAN-CAP"},
+    )
+    cap_calls = 0
+
+    def _always_fail(_q: Question) -> tuple[str | None, float]:
+        nonlocal cap_calls
+        cap_calls += 1
+        raise RuntimeError("still failing")
+
+    for _ in range(duty.MAX_DUTY_FAILURE_RETRIES):
+        cur_cap = next(x for x in ql.list_open() if x.id == q_cap.id)
+        if cur_cap.context.get("duty_defer_until"):
+            ql._store.update(
+                q_cap.id,
+                context={**cur_cap.context, "duty_defer_until": time.time() - 1.0},
+            )
+        duty.run_duty_proposals(ql, agent=_always_fail)
+
+    assert cap_calls == duty.MAX_DUTY_FAILURE_RETRIES
+    cur_cap = next(x for x in ql.list_open() if x.id == q_cap.id)
+    assert cur_cap.context["duty_failures"] == duty.MAX_DUTY_FAILURE_RETRIES
+    ql._store.update(
+        q_cap.id,
+        context={**cur_cap.context, "duty_defer_until": time.time() - 1.0},
+    )
+    duty.run_duty_proposals(ql, agent=_always_fail)
+    assert cap_calls == duty.MAX_DUTY_FAILURE_RETRIES
+
+    # 4. Non-transient reasons are never cleared.
+    for reason in (
+        "class-off",
+        "never-automatic",
+        "owner-only-class",
+        "retry is not allowed at the round limit",
+    ):
+        q_nt = ql.ask(
+            "delivery-coordinator",
+            f"[team:delivery] Non-transient ({reason})",
+            options=["retry", "close"],
+            audience="team",
+            category="technical",
+            context={"element_id": "COM-104"},
+        )
+        ql._store.update(
+            q_nt.id,
+            context={
+                **q_nt.context,
+                "unappliable_reported": True,
+                "unappliable_reason": reason,
+                "duty_failures": 1,
+            },
+        )
+        q_nt_obj = next(x for x in ql.list_open() if x.id == q_nt.id)
+        assert duty.reevaluate_duty_on_transient_failure(ql, q_nt_obj) is False
+        reloaded = next(x for x in ql.list_open() if x.id == q_nt.id)
+        assert reloaded.context["unappliable_reported"] is True
