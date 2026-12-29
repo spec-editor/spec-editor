@@ -47,6 +47,7 @@ import {
   create_initial_follow_state,
   create_team_websocket_transport,
   get_team_host_session,
+  is_hosted_published_viewer,
   reset_team_host_session,
   subscribe_team_host_session,
   toggle_follow_participant,
@@ -747,8 +748,12 @@ export default function Home() {
   // ships them as props.
   const [teamSnapshotId, setTeamSnapshotId] = useState<string | null>(() => get_team_host_session().snapshotId);
   const [teamFollowState, setTeamFollowState] = useState<FollowState>(() => get_team_host_session().followState);
+  const [teamHostedViewer, setTeamHostedViewer] = useState<boolean>(() => {
+    const session = get_team_host_session();
+    return session.hostedViewer ?? session.transport.hostedViewer ?? is_hosted_published_viewer();
+  });
   const defaultTeamTransport = useMemo<TeamSocketTransport>(
-    () => ({ status: "disconnected", participants: [] }),
+    () => ({ status: "disconnected", participants: [], hostedViewer: false }),
     [],
   );
   const [teamTransport, setTeamTransport] = useState<TeamSocketTransport>(
@@ -761,6 +766,9 @@ export default function Home() {
       setTeamSnapshotId(next.snapshotId);
       setTeamFollowState(next.followState);
       setTeamTransport(next.transport);
+      setTeamHostedViewer(
+        next.hostedViewer ?? next.transport.hostedViewer ?? is_hosted_published_viewer(),
+      );
     };
     const unsub = subscribe_team_host_session(sync);
     sync();
@@ -796,12 +804,14 @@ export default function Home() {
     const transport = create_team_websocket_transport({
       url: (id) =>
         `${wsProto}//${window.location.host}/ws/rooms/${encodeURIComponent(id)}?session_id=${encodeURIComponent(sid)}`,
+      hostedViewer: true,
     });
     configure_team_host_session({
       snapshotId: publishedId,
       transport,
       localSessionId: sid,
       shellRendersBar: true,
+      hostedViewer: true,
     });
   }, []);
 
@@ -1258,10 +1268,12 @@ export default function Home() {
             {!unauthorizedView && <HeaderActions actions={headerActions} />}
             <ThemeSwitch />
             </ShellToolsMenu>
+            {/* @implements COM-3243 — scope static read-only fallback badge exclusively to hosted published-link viewers. */}
             {teamSnapshotId && (
               <TeamPresenceBar
                 snapshotId={teamSnapshotId}
                 transport={teamTransport}
+                hostedViewer={teamHostedViewer}
                 followState={teamFollowState}
                 onFollowChange={updateTeamFollowState}
                 onPresenceChange={(nextPresence) => {
@@ -1289,17 +1301,24 @@ export default function Home() {
             {!unauthorizedView && (
               <PublishAction
                 onPublished={(snapshotId) => {
+                  const hosted = is_hosted_published_viewer();
+                  const localTransport =
+                    typeof teamTransport.hostedViewer === "boolean"
+                      ? teamTransport
+                      : { ...teamTransport, hostedViewer: hosted };
                   setTeamSnapshotId(snapshotId);
+                  setTeamHostedViewer(hosted);
                   configure_team_host_session({
                     snapshotId,
-                    transport: teamTransport,
+                    transport: localTransport,
                     followState: create_initial_follow_state(),
                     shellRendersBar: true,
+                    hostedViewer: hosted,
                   });
                 }}
                 onUnpublished={() => {
                   setTeamSnapshotId(null);
-                  configure_team_host_session({ snapshotId: null });
+                  configure_team_host_session({ snapshotId: null, presence: null });
                 }}
               />
             )}

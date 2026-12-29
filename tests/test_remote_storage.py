@@ -325,21 +325,58 @@ def test_remote_element_location_falls_back_to_get_element_path(tmp_path, monkey
         client.element_location("MOD-004")
 
 
+_BUILT_SE_SERVER: Path | None = None
+
+
 def _se_server_binary() -> Path:
+    import shutil
     import subprocess
 
+    global _BUILT_SE_SERVER
+    if _BUILT_SE_SERVER is not None and _BUILT_SE_SERVER.is_file():
+        return _BUILT_SE_SERVER
+
     repo_root = Path(__file__).resolve().parent.parent
+    target_root = Path(os.environ.get("CARGO_TARGET_DIR") or (repo_root / "target"))
+    rust_inputs = [
+        repo_root / "Cargo.toml",
+        repo_root / "Cargo.lock",
+        *(repo_root / "crates").rglob("Cargo.toml"),
+        *(repo_root / "crates").rglob("*.rs"),
+        *(repo_root / "crates").rglob("*.sql"),
+    ]
+    latest_mtime = max(
+        (p.stat().st_mtime_ns for p in rust_inputs if p.is_file()), default=0
+    )
     for profile in ("debug", "release"):
-        candidate = repo_root / "target" / profile / "se-server"
-        if candidate.is_file():
+        candidate = target_root / profile / "se-server"
+        if candidate.is_file() and candidate.stat().st_mtime_ns >= latest_mtime:
+            _BUILT_SE_SERVER = candidate
             return candidate
+
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        cargo_home_bin = Path.home() / ".cargo" / "bin" / "cargo"
+        if cargo_home_bin.is_file() and os.access(cargo_home_bin, os.X_OK):
+            cargo = str(cargo_home_bin)
+    assert cargo is not None, "cargo is required to build se-server"
+
+    env = dict(os.environ)
+    cargo_dir = str(Path(cargo).parent)
+    if cargo_dir not in env.get("PATH", "").split(os.pathsep):
+        env["PATH"] = f"{cargo_dir}{os.pathsep}{env.get('PATH', '')}".rstrip(os.pathsep)
+    if Path("/tmp").is_dir() and len(env.get("TMPDIR", "")) > 40:
+        env["TMPDIR"] = "/tmp"
+
     subprocess.run(
-        ["cargo", "build", "-p", "se-server"],
+        [cargo, "build", "-p", "se-server"],
         cwd=repo_root,
+        env=env,
         check=True,
     )
-    candidate = repo_root / "target" / "debug" / "se-server"
+    candidate = target_root / "debug" / "se-server"
     assert candidate.is_file(), f"se-server binary not built at {candidate}"
+    _BUILT_SE_SERVER = candidate
     return candidate
 
 
@@ -494,35 +531,561 @@ def test_se_server_http_storage_call(tmp_path: Path) -> None:
         _stop_se_server(proc)
 
 
-@verifies("COM-3071")
+@verifies(
+    "COM-3071",
+    "COM-3071.serve_mcp_http",
+    "COM-3071.execute_native_journal_query",
+    "COM-3071.journal_ids_subset",
+)
 def test_se_server_rss_and_concurrency(tmp_path: Path) -> None:
+    import shutil
+    import sqlite3
     import subprocess
+    import urllib.request
     from concurrent.futures import ThreadPoolExecutor
 
-    proc, port = _start_se_server(tmp_path)
+    from src.journal import store as jstore
+    from src.journal.models import JournalEvent
+
+    repo_root = Path(__file__).resolve().parent.parent
+    archimate_fixture = repo_root / "data" / "examples" / "archimate_demo"
+    bookstore_fixture = repo_root / "data" / "examples" / "bookstore"
+    software_methodology = repo_root / "data" / "methodologies" / "software.yaml"
+    assert (archimate_fixture / "aspects").is_dir()
+    assert (archimate_fixture / "methodology.yaml").is_file()
+    assert (bookstore_fixture / "aspects").is_dir()
+    assert software_methodology.is_file()
+
+    # 1. Stage real-data repository fixtures (E8): ArchiMate 3.2 enterprise model
+    #    (66 elements across 6 aspects with nested hierarchy & relationships) and
+    #    Bookstore model (15 elements across 4 software aspects).
+    archimate_dir = shutil.copytree(archimate_fixture, tmp_path / "archimate_demo")
+    bookstore_dir = shutil.copytree(bookstore_fixture, tmp_path / "bookstore")
+    shutil.copyfile(software_methodology, bookstore_dir / "methodology.yaml")
+
+    real_archimate_files = sorted((archimate_dir / "aspects").rglob("*.md"))
+    real_bookstore_files = sorted((bookstore_dir / "aspects").rglob("*.md"))
+    assert len(real_archimate_files) >= 60
+    assert len(real_bookstore_files) >= 15
+
+    # Seed realistic multi-chunk journal history before se-server migration:
+    # 1,200 events touching APP-001 (spanning >2 chunks of 500 sequences,
+    # alternating loop/heartbeat and agent/task) plus 600 agent/task events on
+    # sibling real-data elements so journal_ids_subset must seek by sequence
+    # rather than scanning all rows of agent/task.
+    first_ev = jstore.append_event(
+        archimate_dir,
+        JournalEvent(
+            seq=1,
+            ts="2026-12-20T00:00:01.000Z",
+            kind="loop/heartbeat",
+            agent="worker-1",
+            run_id="run-real-1",
+            elements=["APP-001"],
+            payload={"pid": 1001, "status": "running"},
+        ),
+    )
+    assert first_ev.seq == 1
+
+    seed_rows: list[tuple[int, str, str]] = []
+    for seq in range(2, 1201):
+        ts = f"2026-12-20T00:{(seq // 60) % 60:02d}:{seq % 60:02d}.{seq % 1000:03d}Z"
+        kind = "agent/task" if seq % 2 == 0 else "loop/heartbeat"
+        ev_doc = {
+            "seq": seq,
+            "ts": ts,
+            "kind": kind,
+            "agent": f"worker-{(seq % 8) + 1}",
+            "run_id": f"run-real-{(seq % 16) + 1}",
+            "elements": ["APP-001"] if seq % 6 != 0 else ["APP-001", "ASV-001"],
+            "payload": {
+                "task_id": f"TASK-{seq}",
+                "status": "done",
+                "message": f"completed step {seq} for Shipper Booking Portal",
+            },
+        }
+        seed_rows.append((seq, ts, json.dumps(ev_doc)))
+
+    other_real_ids = ["APP-002", "PRC-001", "ROL-001", "NOD-001", "SRC-001", "DAT-001"]
+    for offset in range(1, 601):
+        seq = 1200 + offset
+        ts = f"2026-12-20T02:{(offset // 60) % 60:02d}:{offset % 60:02d}.{offset % 1000:03d}Z"
+        el_id = other_real_ids[offset % len(other_real_ids)]
+        ev_doc = {
+            "seq": seq,
+            "ts": ts,
+            "kind": "agent/task",
+            "agent": f"worker-{(offset % 8) + 1}",
+            "run_id": f"run-other-{(offset % 12) + 1}",
+            "elements": [el_id],
+            "payload": {"task_id": f"OTHER-{offset}", "status": "done"},
+        }
+        seed_rows.append((seq, ts, json.dumps(ev_doc)))
+
+    seed_conn = sqlite3.connect(str(jstore.db_path(archimate_dir)))
     try:
-        client = remote.RemoteStorage(tmp_path, port=port, retry_s=2.0)
-        for i in range(1, 13):
-            client.write_element(
-                _module(f"MOD-{i:03d}", f"Module {i}"), intent="create"
+        with seed_conn:
+            seed_conn.executemany(
+                "INSERT INTO journal_events (seq, ts, data) VALUES (?, ?, ?)",
+                seed_rows,
+            )
+    finally:
+        seed_conn.close()
+
+    def _mcp_tool_raw(port: int, name: str, arguments: dict, req_id: int = 1) -> dict:
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/mcp",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    remote.ensure_token(bookstore_dir)
+    proc, port = _start_se_server(archimate_dir)
+    try:
+        archimate_client = remote.RemoteStorage(archimate_dir, port=port, retry_s=2.0)
+        bookstore_client = remote.RemoteStorage(bookstore_dir, port=port, retry_s=2.0)
+
+        assert archimate_client.count_all() == len(real_archimate_files)
+        assert bookstore_client.count_all() == len(real_bookstore_files)
+        assert (
+            archimate_client.read_element("APP-001").title == "Shipper Booking Portal"
+        )
+        assert bookstore_client.read_element("MOD-001").title == "Book Catalog"
+
+        events_sqlite = (
+            project_runtime_dir(archimate_dir) / "tracestorage" / "events.sqlite"
+        )
+        assert events_sqlite.is_file()
+
+        # Verify subject_sequences over MCP resolves all 1,200 APP-001 sequences.
+        subj_rpc = _mcp_tool_raw(
+            port,
+            "spec_editor_system",
+            {
+                "command": "subject_sequences",
+                "project_path": str(archimate_dir),
+                "args": {"elements": ["APP-001"]},
+            },
+        )
+        assert subj_rpc["result"]["isError"] is False
+        app1_seqs = subj_rpc["result"]["structuredContent"]["value"]
+        assert len(app1_seqs) == 1200
+        assert app1_seqs[0] == 1 and app1_seqs[-1] == 1200
+
+        # 2. Verify journal_ids_subset index selection: when explicit sequences are
+        #    supplied (via execute_native_journal_query's subject_sequences chunks
+        #    or direct sequence-batch queries), tracestorage MUST NOT force
+        #    INDEXED BY event_kind_seq and must seek via the sequence index
+        #    instead of scanning all rows of the requested kinds.
+        idx_conn = sqlite3.connect(str(events_sqlite))
+        try:
+            with idx_conn:
+                idx_conn.execute("DROP INDEX event_kind_seq")
+
+            # Without explicit sequences, kind-filtered query forces event_kind_seq.
+            unfiltered_kind_rpc = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {"kinds": ["agent/task"], "limit": 4, "order": "desc"},
+                req_id=10,
+            )
+            assert unfiltered_kind_rpc["result"]["isError"] is True
+            assert (
+                "event_kind_seq" in unfiltered_kind_rpc["result"]["content"][0]["text"]
             )
 
-        def _read_one(idx: int) -> str:
-            c = remote.RemoteStorage(tmp_path, port=port, retry_s=2.0)
-            return c.read_element(f"MOD-{(idx % 12) + 1:03d}").title
+            # Direct sequence-batch lookup with kinds seeks via sequence index.
+            direct_seqs_rpc = _mcp_tool_raw(
+                port,
+                "spec_editor_system",
+                {
+                    "command": "journal_query",
+                    "project_path": str(archimate_dir),
+                    "args": {
+                        "kinds": ["agent/task"],
+                        "seqs": [1193, 1194, 1196, 1198, 1200],
+                        "sequence_order": True,
+                    },
+                },
+                req_id=11,
+            )
+            assert direct_seqs_rpc["result"]["isError"] is False
+            direct_seqs_rows = direct_seqs_rpc["result"]["structuredContent"]["value"]
+            assert [e["seq"] for e in direct_seqs_rows] == [1194, 1196, 1198, 1200]
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            titles = list(pool.map(_read_one, range(48)))
-        assert len(titles) == 48
-        assert all(t.startswith("Module ") for t in titles)
+            # With element filter -> subject_sequences -> explicit seqs, journal_ids_subset
+            # does NOT force event_kind_seq and succeeds via the sequence index.
+            seq_indexed_rpc = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {
+                    "element": "APP-001",
+                    "kinds": ["agent/task"],
+                    "limit": 4,
+                    "order": "desc",
+                    "fields": "summary",
+                },
+                req_id=12,
+            )
+            assert seq_indexed_rpc["result"]["isError"] is False
+            seq_indexed_res = json.loads(
+                seq_indexed_rpc["result"]["content"][0]["text"]
+            )
+            assert seq_indexed_res["count"] == 4
+            assert seq_indexed_res["truncated"] is True
+            assert seq_indexed_res["last_seq"] == 1800
+            assert [e["seq"] for e in seq_indexed_res["events"]] == [
+                1200,
+                1198,
+                1196,
+                1194,
+            ]
 
-        # RSS must stay well under the 300 MB budget.
-        rss_kb = int(
-            subprocess.check_output(
-                ["ps", "-o", "rss=", "-p", str(proc.pid)], text=True
-            ).strip()
+            with idx_conn:
+                idx_conn.execute(
+                    "CREATE INDEX IF NOT EXISTS event_kind_seq ON events(kind,stream,seq)"
+                )
+                idx_conn.execute("ANALYZE")
+
+            for batch_len in (16, 64):
+                placeholders = ",".join(["?"] * batch_len)
+                plan_rows = idx_conn.execute(
+                    f"EXPLAIN QUERY PLAN SELECT e.id FROM events e "
+                    f"WHERE e.stream=0 AND e.seq<=? AND e.archived=0 "
+                    f"AND e.kind IN (SELECT id FROM kinds WHERE name IN (?)) "
+                    f"AND e.seq IN ({placeholders}) ORDER BY e.seq",
+                    [1800, "agent/task", *range(1201 - batch_len, 1201)],
+                ).fetchall()
+                plan_details = " ".join(str(r[3]) for r in plan_rows)
+                assert "event_kind_seq" not in plan_details
+                assert (
+                    "journal_sequence" in plan_details
+                    or "event_partition" in plan_details
+                )
+        finally:
+            idx_conn.close()
+
+        # 3. Verify execute_native_journal_query bounded subject_sequences traversal:
+        #    se-server traverses bounded chunks newest-first for descending and
+        #    oldest-first for ascending, stopping once limit + 1 matching rows are
+        #    collected instead of fetching every chunk for the requested elements.
+        exact_limit_rpc = _mcp_tool_raw(
+            port,
+            "journal_query",
+            {
+                "element": "APP-001",
+                "kinds": ["agent/task"],
+                "min_seq": 1194,
+                "limit": 4,
+                "order": "desc",
+                "fields": "summary",
+            },
+            req_id=18,
         )
-        assert rss_kb < 300 * 1024, f"se-server RSS too high: {rss_kb} KB"
+        assert exact_limit_rpc["result"]["isError"] is False
+        exact_limit_res = json.loads(exact_limit_rpc["result"]["content"][0]["text"])
+        assert [e["seq"] for e in exact_limit_res["events"]] == [
+            1200,
+            1198,
+            1196,
+            1194,
+        ]
+        assert exact_limit_res["truncated"] is False
+
+        extra_row_rpc = _mcp_tool_raw(
+            port,
+            "journal_query",
+            {
+                "element": "APP-001",
+                "kinds": ["agent/task"],
+                "min_seq": 1192,
+                "limit": 4,
+                "order": "desc",
+                "fields": "summary",
+            },
+            req_id=19,
+        )
+        assert extra_row_rpc["result"]["isError"] is False
+        extra_row_res = json.loads(extra_row_rpc["result"]["content"][0]["text"])
+        assert [e["seq"] for e in extra_row_res["events"]] == [
+            1200,
+            1198,
+            1196,
+            1194,
+        ]
+        assert extra_row_res["truncated"] is True
+
+        bound_conn = sqlite3.connect(str(events_sqlite))
+        try:
+
+            def _fetch_payload(seq_num: int):
+                row = bound_conn.execute(
+                    "SELECT p.event, p.family, p.inline, p.blob, p.extra "
+                    "FROM payloads p JOIN events e ON e.id = p.event "
+                    "WHERE e.stream = 0 AND e.seq = ?",
+                    (seq_num,),
+                ).fetchone()
+                assert row is not None
+                return row
+
+            saved_seq2 = _fetch_payload(2)
+            saved_seq400 = _fetch_payload(400)
+            saved_seq1100 = _fetch_payload(1100)
+            saved_seq1200 = _fetch_payload(1200)
+
+            # Delete payloads of seq=1100 (immediately in the 3rd chunk after the
+            # 2 bounded chunks [1200..1196] and [1195..1132] needed for 5 matches)
+            # and seq=2 (oldest chunk). Confirm descending limit=4 stops right
+            # after collecting limit + 1 (5) newest matches without touching chunk 3.
+            with bound_conn:
+                bound_conn.execute(
+                    "DELETE FROM payloads WHERE event IN (?, ?)",
+                    (saved_seq1100[0], saved_seq2[0]),
+                )
+            desc_bounded_rpc = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {
+                    "element": "APP-001",
+                    "kinds": ["agent/task"],
+                    "limit": 4,
+                    "order": "desc",
+                    "fields": "summary",
+                },
+                req_id=20,
+            )
+            assert desc_bounded_rpc["result"]["isError"] is False
+            desc_bounded = json.loads(desc_bounded_rpc["result"]["content"][0]["text"])
+            assert [e["seq"] for e in desc_bounded["events"]] == [
+                1200,
+                1198,
+                1196,
+                1194,
+            ]
+            assert desc_bounded["truncated"] is True
+
+            # Confirm a larger descending limit=60 DOES reach chunk 3 (seq=1100 sentinel).
+            desc_hits_chunk3 = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {
+                    "element": "APP-001",
+                    "kinds": ["agent/task"],
+                    "limit": 60,
+                    "order": "desc",
+                },
+                req_id=21,
+            )
+            assert desc_hits_chunk3["result"]["isError"] is True
+
+            # Restore seq=1100 and seq=2, then remove seq=400 (3rd chunk past
+            # [300..304] and [305..368] for min_seq=300) and seq=1200 (newest chunk).
+            # Confirm ascending limit=4 with min_seq=300 stops right after collecting
+            # limit + 1 (5) oldest matches >= 300 without touching chunk 3 or newest.
+            with bound_conn:
+                bound_conn.executemany(
+                    "INSERT INTO payloads (event, family, inline, blob, extra) VALUES (?, ?, ?, ?, ?)",
+                    [saved_seq1100, saved_seq2],
+                )
+                bound_conn.execute(
+                    "DELETE FROM payloads WHERE event IN (?, ?)",
+                    (saved_seq400[0], saved_seq1200[0]),
+                )
+
+            asc_bounded_rpc = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {
+                    "elements": ["APP-001", "ASV-001"],
+                    "kinds": ["agent/task"],
+                    "min_seq": 300,
+                    "limit": 4,
+                    "order": "asc",
+                    "fields": "full",
+                },
+                req_id=22,
+            )
+            assert asc_bounded_rpc["result"]["isError"] is False
+            asc_bounded = json.loads(asc_bounded_rpc["result"]["content"][0]["text"])
+            assert [e["seq"] for e in asc_bounded["events"]] == [300, 302, 304, 306]
+            assert asc_bounded["truncated"] is True
+
+            # Confirm a larger ascending limit=60 DOES reach chunk 3 (seq=400 sentinel).
+            asc_hits_chunk3 = _mcp_tool_raw(
+                port,
+                "journal_query",
+                {
+                    "elements": ["APP-001", "ASV-001"],
+                    "kinds": ["agent/task"],
+                    "min_seq": 300,
+                    "limit": 60,
+                    "order": "asc",
+                },
+                req_id=23,
+            )
+            assert asc_hits_chunk3["result"]["isError"] is True
+
+            # Restore seq=400 and seq=1200 payloads before multi-core concurrent workload.
+            with bound_conn:
+                bound_conn.executemany(
+                    "INSERT INTO payloads (event, family, inline, blob, extra) VALUES (?, ?, ?, ?, ?)",
+                    [saved_seq400, saved_seq1200],
+                )
+        finally:
+            bound_conn.close()
+
+        # 4. Multi-core concurrent workload on real-data fixtures under 300 MB RSS (E8):
+        #    24-32 concurrent workers exercise storage_call reads/listings/searches/updates,
+        #    native element-filtered journal_query (desc & asc), get_project_info,
+        #    and incremental projection_fold across both real-data projects while
+        #    sampling peak RSS in flight and post-load.
+        import threading
+        import time as _time
+
+        archimate_ids = [s.id for s in archimate_client.list_all()]
+        bookstore_ids = [s.id for s in bookstore_client.list_all()]
+        workers = max(24, min(32, (os.cpu_count() or 8) * 2))
+
+        def _read_rss_kb() -> int:
+            return int(
+                subprocess.check_output(
+                    ["ps", "-o", "rss=", "-p", str(proc.pid)], text=True
+                ).strip()
+            )
+
+        rss_samples: list[int] = [_read_rss_kb()]
+        stop_sampling = threading.Event()
+
+        def _sample_rss() -> None:
+            while not stop_sampling.is_set():
+                try:
+                    rss_samples.append(_read_rss_kb())
+                except Exception:
+                    break
+                _time.sleep(0.02)
+
+        def _concurrent_op(idx: int) -> str:
+            mode = idx % 8
+            if mode == 0:
+                c = remote.RemoteStorage(archimate_dir, port=port, retry_s=2.0)
+                el_id = archimate_ids[idx % len(archimate_ids)]
+                el = c.read_element(el_id)
+                assert el.id == el_id and el.title
+                return el.id
+            if mode == 1:
+                c = remote.RemoteStorage(bookstore_dir, port=port, retry_s=2.0)
+                el_id = bookstore_ids[idx % len(bookstore_ids)]
+                el = c.read_element(el_id)
+                assert len(c.search("Book")) >= 1
+                return el.id
+            if mode == 2:
+                rpc = _mcp_tool_raw(
+                    port,
+                    "journal_query",
+                    {
+                        "element": "APP-001",
+                        "kinds": ["agent/task"],
+                        "limit": 10,
+                        "order": "desc",
+                        "fields": "summary",
+                    },
+                    req_id=100 + idx,
+                )
+                assert rpc["result"]["isError"] is False
+                payload = json.loads(rpc["result"]["content"][0]["text"])
+                assert payload["count"] == 10
+                assert payload["truncated"] is True
+                assert payload["events"][0]["seq"] == 1200
+                return "jq-desc"
+            if mode == 3:
+                rpc = _mcp_tool_raw(
+                    port,
+                    "journal_query",
+                    {
+                        "elements": ["APP-001", "PRC-001"],
+                        "kinds": ["agent/task"],
+                        "min_seq": 100,
+                        "limit": 8,
+                        "order": "asc",
+                        "fields": "summary",
+                    },
+                    req_id=400 + idx,
+                )
+                assert rpc["result"]["isError"] is False
+                payload = json.loads(rpc["result"]["content"][0]["text"])
+                assert payload["count"] == 8
+                assert payload["events"][0]["seq"] >= 100
+                return "jq-asc"
+            if mode == 4:
+                c = remote.RemoteStorage(archimate_dir, port=port, retry_s=2.0)
+                summaries = c.list_aspect("application")
+                assert len(summaries) >= 10
+                return f"aspect:{len(summaries)}"
+            if mode == 5:
+                rpc = _mcp_tool_raw(
+                    port,
+                    "get_project_info",
+                    {"project_path": str(archimate_dir)},
+                    req_id=700 + idx,
+                )
+                assert rpc["result"]["isError"] is False
+                info = json.loads(rpc["result"]["content"][0]["text"])
+                assert info["element_count"] == len(real_archimate_files)
+                return "project-info"
+            if mode == 6:
+                c = remote.RemoteStorage(bookstore_dir, port=port, retry_s=2.0)
+                mod1 = c.read_element("MOD-001")
+                updated = c.write_element(mod1, intent="update", actor="load-worker")
+                assert updated.element_id == "MOD-001"
+                return "update"
+            rpc = _mcp_tool_raw(
+                port,
+                "spec_editor_system",
+                {
+                    "command": "projection_fold",
+                    "project_path": str(archimate_dir),
+                },
+                req_id=1000 + idx,
+            )
+            assert rpc["result"]["isError"] is False
+            assert rpc["result"]["structuredContent"]["status"] == "ok"
+            assert rpc["result"]["structuredContent"]["value"]["seq"] >= 1800
+            return "fold"
+
+        total_requests = workers * 8
+        sampler = threading.Thread(target=_sample_rss, daemon=True)
+        sampler.start()
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                outcomes = list(pool.map(_concurrent_op, range(total_requests)))
+        finally:
+            stop_sampling.set()
+            sampler.join(timeout=2.0)
+        rss_samples.append(_read_rss_kb())
+
+        assert len(outcomes) == total_requests
+        assert outcomes.count("jq-desc") == workers
+        assert outcomes.count("jq-asc") == workers
+        assert outcomes.count("project-info") == workers
+        assert outcomes.count("update") == workers
+        assert outcomes.count("fold") == workers
+
+        # Peak and post-load RSS must stay well under the 300 MB budget.
+        peak_rss_kb = max(rss_samples)
+        assert peak_rss_kb > 0
+        assert peak_rss_kb < 300 * 1024, f"se-server RSS too high: {peak_rss_kb} KB"
     finally:
         _stop_se_server(proc)
 
@@ -842,59 +1405,6 @@ def test_unified_trace_event_store_no_split_brain(tmp_path: Path) -> None:
             assert expected_op in ops_seen
     finally:
         _stop_se_server(proc)
-
-
-def test_remote_storage_list_all_caches_by_revision(tmp_path: Path) -> None:
-    remote.token_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
-    remote.token_path(tmp_path).write_text("tok-123", encoding="utf-8")
-    client = remote.RemoteStorage(tmp_path, port=1, retry_s=0.1)
-
-    calls: list[tuple[str, dict]] = []
-    state = {"rev": "1:1:100"}
-
-    def fake_call(op: str, **args: object) -> object:
-        calls.append((op, args))
-        if op == "current_revision":
-            return state["rev"]
-        if op == "list_all":
-            return [
-                {
-                    "id": "MOD-001",
-                    "aspect": "modules",
-                    "element_type": "module",
-                    "title": "One",
-                    "status": "draft",
-                }
-            ]
-        if op == "write_element":
-            return {"element_id": "MOD-001", "merged": False, "kept_fields": []}
-        if op == "delete_element":
-            return None
-        raise AssertionError(f"unexpected op: {op}")
-
-    client._call = fake_call  # type: ignore[method-assign]
-
-    assert len(client.list_all()) == 1
-    assert len(client.list_all()) == 1
-    assert [c[0] for c in calls] == ["current_revision", "list_all", "current_revision"]
-
-    state["rev"] = "2:1:200"
-    assert len(client.list_all()) == 1
-    assert [c[0] for c in calls] == [
-        "current_revision",
-        "list_all",
-        "current_revision",
-        "current_revision",
-        "list_all",
-    ]
-
-    client.write_element(_module("MOD-001", "One"), intent="update")
-    assert len(client.list_all()) == 1
-    assert calls[-1][0] == "list_all"
-
-    client.delete_element("MOD-001")
-    assert len(client.list_all()) == 1
-    assert calls[-1][0] == "list_all"
 
 
 def test_server_port_prefers_live_mcp_http_record_over_registry_port(
@@ -1396,3 +1906,292 @@ def test_mcp_upstream_uses_remote_storage_against_se_server(
         assert fs.is_storage_owner(tmp_path)
     finally:
         _stop_se_server(proc)
+
+
+@verifies("COM-3018", "COM-3017")
+def test_worker_delivery_helpers_use_shared_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Worker delivery helpers resolve storage via shared_storage, not FilesystemStorage."""
+    import importlib
+    import inspect
+    import sys
+    from types import SimpleNamespace
+
+    from tests.architecture.storage_boundary import ROOT, violations_in_source
+
+    def _load_delivery_helper(filename: str, symbol: str):
+        for mod_path in sorted(ROOT.glob(f"plugins/*/src/*/delivery/{filename}")):
+            src_dir = str(mod_path.parents[2])
+            if src_dir not in sys.path:
+                sys.path.insert(0, src_dir)
+            pkg_name = mod_path.parents[1].name
+            mod = importlib.import_module(f"{pkg_name}.delivery.{mod_path.stem}")
+            return getattr(mod, symbol)
+        return None
+
+    check_protected = _load_delivery_helper(
+        "coder_write_guard.py", "_check_worktree_protected_rules"
+    )
+    file_blame = _load_delivery_helper(
+        "coder_acceptance.py", "file_baseline_blame_bug_source"
+    )
+    if check_protected is None and file_blame is None:
+        pytest.skip("delivery helper plugin not installed in this checkout")
+
+    def _forbid_direct_fs(*_args, **_kwargs):
+        raise AssertionError("direct FilesystemStorage construction is forbidden")
+
+    monkeypatch.setattr(fs, "FilesystemStorage", _forbid_direct_fs)
+
+    shared_calls: list[Path] = []
+    written_elements: list[Element] = []
+
+    class _FakeSharedStore:
+        def read_element(self, element_id: str) -> Element:
+            if element_id == "REQ-100":
+                return Element(
+                    id="REQ-100",
+                    aspect="requirements",
+                    element_type="requirement",
+                    title="Approved rule change",
+                    status=ElementStatus.REVIEWED,
+                )
+            raise KeyError(element_id)
+
+        def list_all(self):
+            return []
+
+        def allocate_id(self, prefix: str) -> str:
+            return f"{prefix}-9001"
+
+        def write_element(self, element: Element, **_kwargs):
+            written_elements.append(element)
+            return SimpleNamespace(element_id=element.id)
+
+    fake_store = _FakeSharedStore()
+
+    def _fake_shared_storage(project_path: Path | str, *, refresh: bool = True):
+        shared_calls.append(Path(project_path))
+        return fake_store
+
+    monkeypatch.setattr(fs, "shared_storage", _fake_shared_storage)
+
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    (project_dir / "methodology.yaml").write_text("name: sample\n", encoding="utf-8")
+
+    if check_protected is not None:
+        assert not violations_in_source(inspect.getsource(check_protected))
+        tree = tmp_path / "worktree"
+        protected_rel = "src/storage/filesystem.py"
+        protected_file = tree / protected_rel
+        protected_file.parent.mkdir(parents=True, exist_ok=True)
+        protected_file.write_text(
+            "def _make_path(self):\n    return 'after'\n",
+            encoding="utf-8",
+        )
+        workspace = SimpleNamespace(
+            project=project_dir,
+            run_id="run-shared-storage",
+            before={protected_rel: b"def _make_path(self):\n    return 'before'\n"},
+        )
+        result = check_protected(
+            workspace,
+            tree,
+            [protected_rel],
+            storage=None,
+            task_payload={"protected_rule_change": "REQ-100"},
+        )
+        assert result == ""
+        assert project_dir in shared_calls
+
+    if file_blame is not None:
+        assert not violations_in_source(inspect.getsource(file_blame))
+        shared_calls.clear()
+        bug_id, bug_rank = file_blame(
+            project_dir,
+            selector="tests/test_sample.py::test_preexisting",
+            suspected_file="src/sample.py",
+            traceback_tail="AssertionError: baseline failed",
+            plan_id="PLAN-1",
+            task_id="PLAN-1::T1",
+            blocked_source_id="SRC-100",
+            blocked_owner_rank=2,
+            storage=None,
+        )
+        assert bug_id == "SRC-BUG-9001"
+        assert bug_rank > 2
+        assert shared_calls == [project_dir]
+        assert len(written_elements) == 1
+        assert written_elements[0].id == "SRC-BUG-9001"
+
+
+@verifies("COM-3017")
+def test_remote_storage_no_unbounded_list_all_cache(tmp_path: Path) -> None:
+    remote.token_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    remote.token_path(tmp_path).write_text("tok-123", encoding="utf-8")
+    client = remote.RemoteStorage(tmp_path, port=1, retry_s=0.1)
+
+    assert not hasattr(client, "_list_all_cache")
+    assert not hasattr(client, "_list_all_lock")
+
+    calls: list[tuple[str, dict]] = []
+    server_items: list[dict[str, str]] = [
+        {
+            "id": "MOD-001",
+            "aspect": "modules",
+            "element_type": "module",
+            "title": "One",
+            "status": "draft",
+        }
+    ]
+
+    def fake_call(op: str, **args: object) -> object:
+        calls.append((op, dict(args)))
+        if op == "list_all":
+            offset = int(args.get("offset", 0))
+            limit = int(args.get("limit", 0))
+            sliced = server_items[offset:]
+            return sliced[:limit] if limit else sliced
+        if op == "write_element":
+            return {"element_id": "MOD-001", "merged": False, "kept_fields": []}
+        if op == "delete_element":
+            return None
+        raise AssertionError(f"unexpected op: {op}")
+
+    client._call = fake_call  # type: ignore[method-assign]
+
+    first = client.list_all()
+    assert [s.id for s in first] == ["MOD-001"]
+    assert not hasattr(client, "_list_all_cache")
+    assert not any(
+        isinstance(v, (list, tuple, dict)) and len(v) > 0
+        for v in client.__dict__.values()
+    )
+
+    # Repeated full list_all calls always query the server directly without caching.
+    server_items.append(
+        {
+            "id": "MOD-002",
+            "aspect": "modules",
+            "element_type": "module",
+            "title": "Two",
+            "status": "draft",
+        }
+    )
+    second = client.list_all()
+    assert [s.id for s in second] == ["MOD-001", "MOD-002"]
+    assert calls == [
+        ("list_all", {"offset": 0, "limit": 0}),
+        ("list_all", {"offset": 0, "limit": 0}),
+    ]
+
+    # Paginated calls, writes, and deletes also operate without client-side cache state.
+    page = client.list_all(offset=1, limit=1)
+    assert [s.id for s in page] == ["MOD-002"]
+    client.write_element(_module("MOD-001", "One"), intent="update")
+    client.delete_element("MOD-001")
+    assert not hasattr(client, "_list_all_cache")
+    assert [c[0] for c in calls] == [
+        "list_all",
+        "list_all",
+        "list_all",
+        "write_element",
+        "delete_element",
+    ]
+
+
+def test_mcp_headers_and_post_unix_include_project_key(monkeypatch) -> None:
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "spec_editor_system",
+                "arguments": {
+                    "command": "journal_head",
+                    "project_key": "proj-abc",
+                },
+            },
+        }
+    ).encode("utf-8")
+
+    headers = remote._mcp_headers(body)
+    assert headers["X-Project-Key"] == "proj-abc"
+    assert "X-Project-Key" not in remote._mcp_headers(b"{}")
+
+    captured: list[dict[str, str]] = []
+
+    class FakeResponse:
+        will_close = True
+        status = 200
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {"type": "text", "text": json.dumps({"status": "ok"})}
+                        ]
+                    },
+                }
+            ).encode("utf-8")
+
+    class FakeUnixConn:
+        def __init__(self, socket_path: str, timeout: float) -> None:
+            self.timeout = timeout
+            self.sock = None
+
+        def request(
+            self, method: str, path: str, body: bytes, req_headers: dict[str, str]
+        ) -> None:
+            captured.append(dict(req_headers))
+
+        def getresponse(self) -> FakeResponse:
+            return FakeResponse()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(remote, "_UnixHTTPConnection", FakeUnixConn)
+    reply = remote._post_unix("/tmp/fake.sock", body, timeout=1.0)
+    assert reply == {"status": "ok"}
+    assert captured[0]["X-Project-Key"] == "proj-abc"
+
+
+def test_post_system_command_injects_project_key_and_caches_unknown(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from src.config.project_runtime_paths import project_runtime_dir
+    from src.journal import store
+
+    runtime_dir = project_runtime_dir(tmp_path)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    (runtime_dir / "mcp-http.json").write_text(
+        json.dumps({"pid": 999999, "port": 18088}), encoding="utf-8"
+    )
+    monkeypatch.setattr(store, "_UNKNOWN_SYSTEM_COMMANDS", set())
+    monkeypatch.setattr(store, "_PROJECT_KEY_CACHE", {})
+    monkeypatch.setattr(store, "_project_key_for_root", lambda _root: "se-test-key")
+
+    seen_bodies: list[dict[str, object]] = []
+
+    def fake_post(port: int, body: bytes, timeout: float) -> dict[str, object]:
+        assert port == 18088
+        seen_bodies.append(json.loads(body))
+        return {"status": "error", "message": "Unknown command: journal_head"}
+
+    monkeypatch.setattr(remote, "_post", fake_post)
+
+    assert store._post_system_command(tmp_path, "journal_head", {}) is None
+    assert len(seen_bodies) == 1
+    args = seen_bodies[0]["params"]["arguments"]  # type: ignore[index]
+    assert args["project_key"] == "se-test-key"
+
+    # Second call hits _UNKNOWN_SYSTEM_COMMANDS and skips remote._post.
+    assert store._post_system_command(tmp_path, "journal_head", {}) is None
+    assert len(seen_bodies) == 1

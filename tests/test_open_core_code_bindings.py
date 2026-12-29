@@ -87,6 +87,34 @@ def test_held_index_in_sweep_loads_no_settings_and_stats_no_file(
     assert "REQ-9" in bindings.refresh_held_index(tmp_path)
 
 
+def test_request_path_defers_watched_change_to_next_read(tmp_path, monkeypatch) -> None:
+    """COM-2590: a read serves the held index untouched; the change notification re-parses only the changed file."""
+    from src.code_index import bindings
+
+    (tmp_path / "a.py").write_text('@implements("REQ-1")\ndef f(): ...\n')
+    (tmp_path / "b.py").write_text('@implements("REQ-2")\ndef g(): ...\n')
+    try:
+        first = held_index(tmp_path)
+        parsed: list[str] = []
+        real = bindings._file_bindings
+        monkeypatch.setattr(
+            bindings,
+            "_file_bindings",
+            lambda path, base: (parsed.append(path.name), real(path, base))[1],
+        )
+        (tmp_path / "b.py").write_text('@implements("REQ-3")\ndef hh(): ...\n')
+        # The request-path read hands back the index held when it began;
+        # the drained change waits for the next read or the notification.
+        assert bindings.held_index(tmp_path) is first
+        assert parsed == []
+        index = refresh_held_index(tmp_path)  # the change notification
+        assert [name for name in parsed if name in {"a.py", "b.py"}] == ["b.py"]
+        assert "REQ-3" in index and "REQ-2" not in index
+        assert index["REQ-1"] == first["REQ-1"]
+    finally:
+        bindings.stop_project_watcher(tmp_path)
+
+
 def test_held_index_multilang_bindings(tmp_path) -> None:
     files = {
         "a.ts": "// @implements COM-501\nexport function runTs() {}\n",

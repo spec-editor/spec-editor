@@ -210,6 +210,22 @@ def agy_available(binary: str = _DEFAULT_BINARY) -> tuple[bool, str]:
 # ── Rendering one role's access in agy's format ────────────────────────────
 
 
+_EFFORT_SUFFIX_ONLY_MODELS: frozenset[str] = frozenset({"gemini-4-carbon"})
+_EFFORT_SUFFIX_LEVELS: frozenset[str] = frozenset({"low", "medium", "high"})
+
+
+def normalize_agy_model_effort(model: str, effort: str) -> tuple[str, str]:
+    """Fold ``--effort`` into the model ID for agy models that reject ``--effort``."""
+    clean_model = (model or "").strip()
+    clean_effort = (effort or "").strip().lower()
+    if (
+        clean_model in _EFFORT_SUFFIX_ONLY_MODELS
+        and clean_effort in _EFFORT_SUFFIX_LEVELS
+    ):
+        return f"{clean_model}-{clean_effort}", ""
+    return clean_model, effort
+
+
 def render_mcp_config(access: McpAccess | None) -> dict[str, Any] | None:
     """The workspace ``.agents/mcp_config.json`` for ``access``; ``None``
     when the role gets no MCP server at all.
@@ -628,6 +644,9 @@ class AntigravityCliProvider(LLMProvider):
     ) -> list[str]:
         """The command line of one call (see the module docstring)."""
         self._applied_effort = self._effort or ""
+        cli_model, cli_effort = normalize_agy_model_effort(
+            self._model, self._applied_effort
+        )
         timeout_s = max(1, int(call_timeout.effective_timeout_s))
         return [
             self._binary,
@@ -636,8 +655,8 @@ class AntigravityCliProvider(LLMProvider):
             "--output-format",
             "stream-json",
             "--model",
-            self._model,
-            *(["--effort", self._applied_effort] if self._applied_effort else []),
+            cli_model,
+            *(["--effort", cli_effort] if cli_effort else []),
             "--print-timeout",
             f"{timeout_s}s",
             "--disable-slash-commands",

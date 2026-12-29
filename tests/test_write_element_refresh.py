@@ -98,12 +98,17 @@ def test_large_tree_one_file_changed_elsewhere_parses_only_that_file(
     )
 
     spy["events"].clear()
+    mine._last_walk = None
     mine._last_index_rebuilt_emit = None  # past the once-a-minute throttle (COM-1715)
+    mine.close_watcher()
     spy["parsed"] = 0
-    mine.write_element(_element(3001))
+    try:
+        mine.write_element(_element(3001))
 
-    assert spy["parsed"] == 1
-    events = _rebuilt(spy)
-    assert len(events) == 1
-    assert events[0]["files_parsed"] == 1
-    assert len(mine._index) == 3001
+        assert spy["parsed"] == 1
+        events = _rebuilt(spy)
+        assert len(events) == 1
+        assert events[0]["files_parsed"] == 1
+        assert len(mine._index) == 3001
+    finally:
+        mine.close_watcher()

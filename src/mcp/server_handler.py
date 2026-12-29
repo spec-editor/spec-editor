@@ -3,7 +3,9 @@
 import json
 import os
 import sys
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -130,6 +132,9 @@ class MCPHandler:
 
     """
 
+    _PROJECT_MISMATCH_COOLDOWN_S: float = 60.0
+    _PROJECT_MISMATCH_MAX_KEYS: int = 1024
+
     @implements("COM-1361", note="the one registered project this engine serves")
     def __init__(
         self,
@@ -155,6 +160,11 @@ class MCPHandler:
         self._client_name: str = ""
         # ── In-flight coalescing for concurrent identical read-only calls ──
         self._read_coalescer = _ReadCoalescer()
+        self._project_mismatch_lock = threading.Lock()
+        self._project_mismatch_cooldown_s: float = self._PROJECT_MISMATCH_COOLDOWN_S
+        self._project_mismatch_state: OrderedDict[
+            tuple[str, str], tuple[float, int]
+        ] = OrderedDict()
         from src.mcp.call_bursts import CallBursts
 
         self._call_bursts = CallBursts()
@@ -162,6 +172,21 @@ class MCPHandler:
             self._get_state(str(project_path.resolve()))
 
     # ── Single-project guard ──
+
+    @implements("REQ-524")
+    def throttle_project_mismatch_journal(
+        self,
+        call_key: str | None,
+        *,
+        element_id: str,
+        operation: str,
+    ) -> bool:
+        """Emit server/project_mismatch with per-(engine_key, call_key) cooldown throttling."""
+        from src.mcp.server_telemetry import emit_throttled_project_mismatch
+
+        return emit_throttled_project_mismatch(
+            self, call_key, element_id=element_id, operation=operation
+        )
 
     @implements("COM-1361.serve_single_project")
     def check_project_key(self, call_key: str | None) -> bool:
@@ -171,20 +196,11 @@ class MCPHandler:
             return True
         if not call_key and not self._registry_is_strict():
             return True
-        if self._project_path is not None:
-            from src.tracing import emit_op_event
-
-            emit_op_event(
-                "server/project_mismatch",
-                "info",
-                "server/project_mismatch",
-                {"engine_key": self._project_key, "call_key": call_key or ""},
-                project_path=self._project_path,
-                element_id="COM-1361",
-                operation="check_project_key",
-                delivery=True,
-                outcome="ok",
-            )
+        self.throttle_project_mismatch_journal(
+            call_key,
+            element_id="COM-1361",
+            operation="check_project_key",
+        )
         return False
 
     @implements("COM-1626.guard_write_project", "COM-2267")
@@ -214,20 +230,11 @@ class MCPHandler:
         )
         if key_ok and (not call_path or path_ok):
             return None
-        if self._project_path is not None:
-            from src.tracing import emit_op_event
-
-            emit_op_event(
-                "server/project_mismatch",
-                "info",
-                "server/project_mismatch",
-                {"engine_key": self._project_key or "", "call_key": call_key or ""},
-                project_path=self._project_path,
-                element_id="COM-1626",
-                operation="guard_write_project",
-                delivery=True,
-                outcome="ok",
-            )
+        self.throttle_project_mismatch_journal(
+            call_key,
+            element_id="COM-1626",
+            operation="guard_write_project",
+        )
         return {
             "status": "error",
             "error": "project/mismatch",
@@ -896,6 +903,7 @@ class MCPHandler:
         "COM-2743",
         "COM-1803",
         "COM-2967",
+        "COM-3020",
         "COM-3057",
         note="explicit --read-only enforcement for HTTP clients; schema-declared arguments only, refused by name; the atlas tools take no identity of their own;; every code tool of this run stays in the; one grading for the single and the batch; the write tools check the caller's path in their own; atlas_* tools share this one dispatch for MCP and HTTP.; model answers survive repeated calls;; the recording boundary logs this error.; write_recovered_status: whatever a skill; a write record stores link types unchecked;",
     )
@@ -1190,9 +1198,11 @@ class MCPHandler:
 
                         # runtime answers also depend on the journal's current state.
                         revision = None
-                        if tool_name in {
+                        if tool_name == "read_element":
+                            state["storage"].refresh_in_background()
+                            revision = state["storage"].held_revision()
+                        elif tool_name in {
                             "list_all_elements",
-                            "read_element",
                             "search_elements",
                             "tree",
                             "element_attributes",
@@ -1359,6 +1369,7 @@ class MCPHandler:
         return {"status": 200, "element": element.model_dump()}
 
     @implements("REQ-200", note="the browser's writes name this key (COM-1626).")
+    @implements("COM-3262")
     def _handle_get_project_info(self, arguments: dict) -> dict:
         """Get full methodology + stats for any project (stateless)."""
         # The engine's own project only; a project_path argument loads nothing
@@ -1372,7 +1383,10 @@ class MCPHandler:
                 f"Not a spec-editor project: {pp_str} — methodology.yaml not found"
             )
 
-        return self._content(build_project_info_payload(pp, self._project_key or ""))
+        storage = self._get_state(str(pp)).get("storage")
+        return self._content(
+            build_project_info_payload(pp, self._project_key or "", storage=storage)
+        )
 
     def _handle_analyze_image(self, arguments: dict) -> dict:
         """Analyze an image using local vision LLM."""

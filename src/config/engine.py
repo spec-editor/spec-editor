@@ -73,6 +73,20 @@ def resolve_project_path(candidate: Path) -> Path | None:
     return None
 
 
+def find_project_root(start: Path) -> Path | None:
+    """Walk upward from ``start`` to find the enclosing spec-editor project root."""
+    resolved_start = start.resolve()
+    for candidate in (resolved_start, *resolved_start.parents):
+        resolved = resolve_project_path(candidate)
+        if resolved is not None:
+            return resolved
+        if (candidate / "local.yaml").is_file() or (
+            candidate / "project.yaml"
+        ).is_file():
+            return candidate
+    return None
+
+
 @implements("CA-005")
 class MethodologyEngine:
     """Central entry point for methodology operations.

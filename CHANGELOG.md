@@ -2,6 +2,24 @@
 
 All notable changes to Spec Editor will be documented in this file.
 
+## [2.3.3] — 2026-12-29
+
+Reliability, memory-efficiency, autonomy, and CLI ergonomics release on the 2.3 line (where `spec-editor reengineer` remains part of the free version).
+
+### Added
+- **Memory-efficiency Option A**: Bounded caches, footprint reductions, and process memory guardrails across long-running storage, journal, and delivery loops.
+- **RSI priors & self-improvement upgrades**: Added phase-1 priors, LLM reflection/distillation behind learning triggers, auto-decision wiring on active delivery metrics, and executed-vs-skipped model KPI tracking.
+- **Conveyor autonomy & `duty-coordinator` upgrades**: Added autonomous canary-hold resolution, operator-on-duty telemetry and recovery checks, and clearer separation of internal fire control vs. external monitoring.
+- **CLI lifecycle ergonomics**: Added top-level `spec-editor start` / `spec-editor stop` / `--all` with upward project root discovery and automatic native receiver startup, plus `spec-editor account` enable/disable toggling.
+
+### Fixed
+- **Eliminated `_post_system_command` HTTP 403 `project_mismatch` storms**: Injected `X-Project-Key` headers in `src/storage/remote.py` (`_mcp_headers`) and passed `project_key` from `src/journal/store.py` (`_project_key_for_root`).
+- **Stale-PID detection in native receiver readiness**: `_native_receiver_ready()` in `src/mcp/control_contour.py` now checks `_alive(pid)` so dead descriptor PIDs are never reported ready.
+- **`agy` `gemini-4-carbon` effort normalization**: Added `normalize_agy_model_effort()` in `src/providers/antigravity_cli_provider.py` and `src/providers/antigravity_coding_client.py` to fold `--effort` into the model variant name.
+- **`FilesystemStorage` sibling watcher/walk cache invalidation**: Added `_invalidate_sibling_walks()` in `src/storage/filesystem.py` to prevent stale sibling caches across instances sharing the same `_aspects_path`.
+- **`delivery_board` uncommitted `delivery_state` fallback**: Added `_core_board_elements()` fallback in `src/mcp/journal_tools.py` without acquiring the writer lock.
+- **Board/UI & CI hardening**: Cleaned up `server_handler.py` modular split (`< 1,500` lines), `trace_till_debug.py` shared storage boundary, early project binding for `reengineer`, pure-Python CI guards, and UI/board cleanup fixes.
+
 ## [2.3.2] — 2026-12-27
 
 Feature & self-improvement release on the 2.3 line (where `spec-editor reengineer` remains part of the free version), adding capability-gated Tablet Web UI and Voice Input with Web Speech fallback, Feedback Widget end-to-end relay and Module Library integration, and Self-Improvement (RSI) & Trace-Till-Debug KPI closure upgrades.

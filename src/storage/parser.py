@@ -202,7 +202,7 @@ def write_md_file(
         f.write(frontmatter.dumps(post))
 
 
-@implements("COM-2902", "COM-2967")
+@implements("COM-2902", "COM-2967", "COM-3260")
 def element_to_frontmatter(element: Element, schema: ParseSchema | None = None) -> dict:
     """Convert an Element to a dict for YAML frontmatter.
 
@@ -245,6 +245,10 @@ def element_to_frontmatter(element: Element, schema: ParseSchema | None = None) 
             prov_data.pop("symbol", None)
         if not prov_data.get("symbols"):
             prov_data.pop("symbols", None)
+        if not prov_data.get("origin_project"):
+            prov_data.pop("origin_project", None)
+        if not prov_data.get("origin_event"):
+            prov_data.pop("origin_event", None)
         data["provenance"] = prov_data
 
     if element.derived_from:
@@ -331,7 +335,7 @@ def classify_frontmatter_keys(
     return attributes, relationships_raw
 
 
-@implements("COM-2348", "COM-2902", "COM-2967")
+@implements("COM-2348", "COM-2902", "COM-2967", "COM-3260")
 def frontmatter_to_element(
     fm: dict, content: str, schema: ParseSchema | None = None
 ) -> Element:
@@ -365,6 +369,13 @@ def frontmatter_to_element(
                 normalized["symbol"] = ""
             if "symbols" in normalized and normalized.get("symbols") is None:
                 normalized["symbols"] = []
+            if (
+                "origin_project" in normalized
+                and normalized.get("origin_project") is None
+            ):
+                normalized["origin_project"] = ""
+            if "origin_event" in normalized and normalized.get("origin_event") is None:
+                normalized["origin_event"] = ""
             provenance_raw = normalized
         provenance = Provenance(**provenance_raw)
     else:

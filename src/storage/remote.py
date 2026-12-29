@@ -200,6 +200,24 @@ def _reraise(error: dict[str, Any]) -> None:
 _POST_TLS = threading.local()
 
 
+def _mcp_headers(body: bytes) -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Connection": "keep-alive",
+    }
+    try:
+        parsed = json.loads(body)
+        project_key = ((parsed.get("params") or {}).get("arguments") or {}).get(
+            "project_key"
+        )
+        if isinstance(project_key, str) and project_key:
+            headers["X-Project-Key"] = project_key
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return headers
+
+
 def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
     pool: dict[int, http.client.HTTPConnection] | None = getattr(
         _POST_TLS, "conns", None
@@ -207,6 +225,7 @@ def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
     if pool is None:
         pool = {}
         _POST_TLS.conns = pool
+    headers = _mcp_headers(body)
 
     for attempt in range(2):
         conn = pool.get(port)
@@ -220,16 +239,7 @@ def _post(port: int, body: bytes, timeout: float) -> dict[str, Any]:
                 with contextlib.suppress(OSError):
                     conn.sock.settimeout(timeout)
         try:
-            conn.request(
-                "POST",
-                "/mcp",
-                body,
-                {
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                    "Connection": "keep-alive",
-                },
-            )
+            conn.request("POST", "/mcp", body, headers)
             response = conn.getresponse()
             raw = response.read().decode("utf-8")
             will_close = response.will_close
@@ -275,6 +285,7 @@ def _post_unix(socket_path: str, body: bytes, timeout: float) -> dict[str, Any]:
         pool = {}
         _POST_TLS.unix_conns = pool
 
+    headers = _mcp_headers(body)
     for attempt in range(2):
         conn = pool.get(socket_path)
         reused = conn is not None
@@ -287,16 +298,7 @@ def _post_unix(socket_path: str, body: bytes, timeout: float) -> dict[str, Any]:
                 with contextlib.suppress(OSError):
                     conn.sock.settimeout(timeout)
         try:
-            conn.request(
-                "POST",
-                "/mcp",
-                body,
-                {
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                    "Connection": "keep-alive",
-                },
-            )
+            conn.request("POST", "/mcp", body, headers)
             response = conn.getresponse()
             raw = response.read().decode("utf-8")
             will_close = response.will_close
@@ -359,14 +361,27 @@ class RemoteStorage(StorageAdapter):
         self._port = port
         self._retry_s = retry_s
         self._token = token_path(project_path).read_text(encoding="utf-8").strip()
-        self._list_all_lock = threading.Lock()
-        self._list_all_cache: tuple[str, list[ElementSummary]] | None = None
+        try:
+            from src.config.project_identity import load_project_identity
+
+            self._project_key = str(load_project_identity(self._project_path).key or "")
+        except Exception:
+            self._project_key = ""
 
     @property
     def project_path(self) -> Path:
         return self._project_path
 
     def _call(self, op: str, **args: Any) -> Any:
+        arguments: dict[str, Any] = {
+            "command": "storage_call",
+            "project_path": str(self._project_path),
+            "op": op,
+            "args": args,
+            "token": self._token,
+        }
+        if self._project_key:
+            arguments["project_key"] = self._project_key
         body = json.dumps(
             {
                 "jsonrpc": "2.0",
@@ -374,13 +389,7 @@ class RemoteStorage(StorageAdapter):
                 "method": "tools/call",
                 "params": {
                     "name": "spec_editor_system",
-                    "arguments": {
-                        "command": "storage_call",
-                        "project_path": str(self._project_path),
-                        "op": op,
-                        "args": args,
-                        "token": self._token,
-                    },
+                    "arguments": arguments,
                 },
             },
             default=str,
@@ -439,14 +448,10 @@ class RemoteStorage(StorageAdapter):
         if replace_provenance:
             kwargs["replace_provenance"] = replace_provenance
         value = self._call("write_element", **kwargs)
-        with self._list_all_lock:
-            self._list_all_cache = None
         return WriteResult.model_validate(value)
 
     def delete_element(self, element_id: str) -> None:
         self._call("delete_element", element_id=element_id)
-        with self._list_all_lock:
-            self._list_all_cache = None
 
     def allocate_id(self, prefix: str) -> str:
         return str(self._call("allocate_id", prefix=prefix))
@@ -462,18 +467,6 @@ class RemoteStorage(StorageAdapter):
         ]
 
     def list_all(self, offset: int = 0, limit: int = 0) -> list[ElementSummary]:
-        if offset == 0 and limit == 0:
-            rev = self.current_revision()
-            with self._list_all_lock:
-                if self._list_all_cache is not None and self._list_all_cache[0] == rev:
-                    return list(self._list_all_cache[1])
-            items = [
-                ElementSummary.model_validate(s)
-                for s in self._call("list_all", offset=0, limit=0)
-            ]
-            with self._list_all_lock:
-                self._list_all_cache = (rev, items)
-                return list(items)
         return [
             ElementSummary.model_validate(s)
             for s in self._call("list_all", offset=offset, limit=limit)

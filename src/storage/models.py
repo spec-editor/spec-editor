@@ -352,7 +352,7 @@ class RelationshipEntry(BaseModel):
         return coerce_iso_timestamp(value)
 
 
-@implements("COM-2902", "COM-2967")
+@implements("COM-2902", "COM-2967", "COM-3260")
 class Provenance(BaseModel):
     """Requirement provenance source."""
 
@@ -374,9 +374,24 @@ class Provenance(BaseModel):
         default_factory=list,
         description="Every stable symbol anchor the element is anchored to",
     )
+    origin_project: str = Field(
+        default="",
+        description="Originating project identifier for cross-project bridged import sources",
+    )
+    origin_event: str = Field(
+        default="",
+        description="Originating event identifier for cross-project bridged import sources",
+    )
     confidence: float = Field(
         default=1.0, ge=0.0, le=1.0, description="Confidence in the requirement (0..1)"
     )
+
+    @field_validator("origin_project", "origin_event", mode="before")
+    @classmethod
+    def _coerce_origin_fields(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
 
     @model_validator(mode="after")
     def _normalize_sources(self) -> "Provenance":
@@ -405,10 +420,12 @@ class Provenance(BaseModel):
             cleaned_symbol = seen_symbols[0]
         self.symbol = cleaned_symbol
         self.symbols = seen_symbols
+        self.origin_project = self.origin_project.strip()
+        self.origin_event = self.origin_event.strip()
         return self
 
 
-@implements("COM-2902", "COM-2967")
+@implements("COM-2902", "COM-2967", "COM-3260")
 def merge_provenance(
     existing: Provenance | None, incoming: Provenance | None
 ) -> Provenance | None:
@@ -432,6 +449,8 @@ def merge_provenance(
         sources=combined,
         symbol=primary_symbol,
         symbols=combined_symbols,
+        origin_project=existing.origin_project or incoming.origin_project,
+        origin_event=existing.origin_event or incoming.origin_event,
         confidence=max(existing.confidence, incoming.confidence),
     )
 

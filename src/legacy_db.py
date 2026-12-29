@@ -231,14 +231,17 @@ def copy_store(project, dest):
     from contextlib import closing
 
     project, dest = Path(project), Path(dest)
+    src_runtime = project_runtime_dir(project)
+    dest_runtime = project_runtime_dir(dest)
     for suffix in ("", "-wal", "-shm"):
+        (dest_runtime / f"op_events.db{suffix}").unlink(missing_ok=True)
         (dest / "runtime" / f"op_events.db{suffix}").unlink(missing_ok=True)
     is_migrated = migrated(project)
     if is_migrated:
-        relative = Path("runtime/tracestorage/events.sqlite")
+        relative = Path("tracestorage/events.sqlite")
     else:
-        relative = Path("runtime/events.db")
-    live, target = project / relative, dest / relative
+        relative = Path("events.db")
+    live, target = src_runtime / relative, dest_runtime / relative
     if live.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         for suffix in ("", "-wal", "-shm"):
@@ -261,16 +264,16 @@ def copy_store(project, dest):
         if not is_migrated and _has_op_objects(live):
             _strip_op_objects(target)
     if is_migrated:
-        for relative in (Path("runtime/tracestorage/blobs"),):
-            source = project / relative
+        for relative in (Path("tracestorage/blobs"),):
+            source = src_runtime / relative
             if source.is_dir():
-                dest_blobs = dest / relative
+                dest_blobs = dest_runtime / relative
                 dest_blobs.parent.mkdir(parents=True, exist_ok=True)
                 if not _cow_clone_dir(source, dest_blobs):
                     shutil.copytree(source, dest_blobs, dirs_exist_ok=True)
-        proj_cache = project / "runtime" / "projections_cache.db"
+        proj_cache = src_runtime / "projections_cache.db"
         if proj_cache.is_file():
-            dest_cache = dest / "runtime" / "projections_cache.db"
+            dest_cache = dest_runtime / "projections_cache.db"
             dest_cache.parent.mkdir(parents=True, exist_ok=True)
             for suffix in ("", "-wal", "-shm"):
                 Path(f"{dest_cache}{suffix}").unlink(missing_ok=True)

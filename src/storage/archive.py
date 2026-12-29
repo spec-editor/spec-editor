@@ -234,7 +234,10 @@ def _emit(project_path: Path, element: Element, action: str, path: Path) -> None
     )
 
 
-@implements("COM-120.archive_sources")
+# Manual CLI-only migration: a plain COM-120 marker, not an operation address,
+# so check_observable("COM-120") reports only the live operation
+# COM-120.count_archivable_sources (COM-120.operation_list).
+@implements("COM-120")
 def archive_sources(
     project_path: Path,
     days: int = DEFAULT_ARCHIVE_DAYS,
@@ -284,7 +287,8 @@ def archive_sources(
     return moved
 
 
-@implements("COM-120.unarchive")
+# Manual CLI-only restore: a plain COM-120 marker, not an operation address.
+@implements("COM-120")
 def unarchive(
     project_path: Path, element_id: str, schema=None, *, dry_run: bool = False
 ) -> Path:

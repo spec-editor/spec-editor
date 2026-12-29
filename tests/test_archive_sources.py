@@ -68,6 +68,24 @@ def test_find_and_read_legacy_archive_path(tmp_path):
     assert read_archived(tmp_path, "SRC-099").content.strip() == "body SRC-099"
 
 
+@verifies("COM-120")
+def test_unarchive_restores_directly_from_spec_editor_archive_dir(
+    tmp_path, monkeypatch
+):
+    """unarchive restores a source placed straight into .spec-editor/archive/sources."""
+    monkeypatch.setenv("SPEC_EDITOR_JOURNAL", "0")
+    p = _project(tmp_path, [])
+    archived = p / ARCHIVE_DIR / "2026-10" / "SRC-040.md"
+    archived.parent.mkdir(parents=True)
+    archived.write_text(_SRC.format(id="SRC-040", status="deprecated"))
+
+    dest = unarchive(p, "SRC-040")
+    assert dest == p / "aspects" / "sources" / "SRC-040.md"
+    assert dest.read_text() == _SRC.format(id="SRC-040", status="deprecated")
+    assert not archived.exists()
+    assert not any(archived.parent.iterdir())
+
+
 @verifies("COM-120.count_archivable_sources")
 def test_count_archivable_sources_matches_dry_run_and_caches(tmp_path, monkeypatch):
     monkeypatch.setenv("SPEC_EDITOR_JOURNAL", "0")
@@ -206,3 +224,30 @@ def test_archivable_sources_endpoint(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+@verifies("COM-120")
+def test_com_120_observable_only_live_operation(tmp_path, monkeypatch):
+    """COM-120's only decorated operation address is the live counter.
+
+    ``archive_sources`` and ``unarchive`` are manual CLI-only migrations and
+    carry plain COM-120 markers, so ``check_observable("COM-120")`` must
+    report exactly ``COM-120.count_archivable_sources``; the manual functions
+    keep working unchanged.
+    """
+    from src.tracing import check_observable
+
+    monkeypatch.setenv("SPEC_EDITOR_JOURNAL", "0")
+    p = _project(tmp_path, [("SRC-030", "deprecated"), ("SRC-031", "reviewed")])
+
+    info = check_observable("COM-120")
+    assert info["operations"] == ["COM-120.count_archivable_sources"]
+    assert info["verdict"] == "observable"
+
+    # The manual functions remain fully functional despite the plain marker.
+    future = datetime.now(UTC) + timedelta(days=8)
+    assert archive_sources(p, 7, now=future) == ["SRC-030"]
+    assert not (p / "aspects/sources/SRC-030.md").exists()
+    restored = unarchive(p, "SRC-030")
+    assert restored == p / "aspects" / "sources" / "SRC-030.md"
+    assert restored.read_text() == _SRC.format(id="SRC-030", status="deprecated")

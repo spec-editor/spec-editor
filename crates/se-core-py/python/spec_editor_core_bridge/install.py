@@ -24,7 +24,7 @@ def _install_core_locked(selected, *, confirm_live=False, build_receipt=None, ex
         if 'tracestorage' in selected:
             from .activation import require_drained_legacy_spill
             require_drained_legacy_spill(installation_project())
-    from .contracts import replace,flush_diagnostics,verify_declarations
+    from .contracts import verify_declarations
     pending = set(selected) - _INSTALLED
     verify_declarations(selected, extra_catalogs)
     if not pending:
@@ -126,8 +126,8 @@ def _apply(selected,pending,content_ready,storage_bindings,read_bindings):
         # Preflight happens before any modules are patched.
         aliases.update(tracestorage._install_bindings(storage_bindings))
     if pending & {'journal-reads','tracestorage'}:
-        from src.journal import reader, store
-        from . import journal, streams
+        from src.journal import reader
+        from . import journal
         if not _INSTALLED & {'journal-reads','tracestorage'}:
             journal._FILE_ITER, journal._FILE_SEQS = reader.JournalReader.iter_events, reader.JournalReader.events_by_seqs
             journal._FILE_TAIL, journal._FILE_LAST = reader.JournalReader.tail, reader.JournalReader.last_seq

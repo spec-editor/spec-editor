@@ -1304,28 +1304,71 @@ def build_list_projects_payload(adapter: Any, base_dir: Path | None) -> dict[str
     return {"projects": enriched, "count": len(enriched)}
 
 
-def build_project_info_payload(pp: Path, project_key: str) -> dict[str, Any]:
-    """Read methodology metadata and element status counts for ``get_project_info``."""
+_METHODOLOGY_YAML_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+_METHODOLOGY_YAML_CACHE_LOCK = threading.Lock()
+
+
+@implements("COM-3262")
+def _load_methodology_yaml_cached(methodology_path: Path) -> dict[str, Any]:
+    """Load and cache parsed methodology.yaml keyed by path, mtime_ns, and size."""
     import yaml
 
-    raw = yaml.safe_load((pp / "methodology.yaml").read_text()) or {}
+    resolved = methodology_path.resolve()
+    st = resolved.stat()
+    mtime_ns = st.st_mtime_ns
+    size = st.st_size
+    with _METHODOLOGY_YAML_CACHE_LOCK:
+        cached = _METHODOLOGY_YAML_CACHE.get(resolved)
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+            return cached[2]
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    raw = yaml.load(resolved.read_text(encoding="utf-8"), Loader=loader) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    with _METHODOLOGY_YAML_CACHE_LOCK:
+        _METHODOLOGY_YAML_CACHE[resolved] = (mtime_ns, size, raw)
+    return raw
+
+
+@implements("COM-3262")
+def build_project_info_payload(
+    pp: Path, project_key: str, storage: Any = None
+) -> dict[str, Any]:
+    """Read methodology metadata and element status counts for ``get_project_info``."""
+    raw = _load_methodology_yaml_cached(pp / "methodology.yaml")
     element_count = 0
     status_counts: dict[str, int] = {}
-    aspects_dir = pp / "aspects"
-    if aspects_dir.is_dir():
-        for md_file in aspects_dir.rglob("*.md"):
+    if storage is not None:
+        for elem in storage.list_all():
             element_count += 1
-            st = "draft"
-            try:
-                text = md_file.read_text()
-                if text.startswith("---"):
-                    end = text.find("---", 3)
-                    if end > 0:
-                        fm = yaml.safe_load(text[3:end]) or {}
-                        st = str(fm.get("status", "draft"))
-            except Exception:
-                pass
+            raw_status = getattr(elem, "status", None)
+            if raw_status is None:
+                st = "draft"
+            else:
+                st = str(
+                    raw_status.value if hasattr(raw_status, "value") else raw_status
+                )
             status_counts[st] = status_counts.get(st, 0) + 1
+    else:
+        import yaml
+
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        aspects_dir = pp / "aspects"
+        if aspects_dir.is_dir():
+            for md_file in aspects_dir.rglob("*.md"):
+                element_count += 1
+                st = "draft"
+                try:
+                    text = md_file.read_text()
+                    if text.startswith("---"):
+                        end = text.find("---", 3)
+                        if end > 0:
+                            fm = yaml.load(text[3:end], Loader=loader) or {}
+                            st = str(fm.get("status", "draft"))
+                except Exception:
+                    pass
+                status_counts[st] = status_counts.get(st, 0) + 1
     return {
         "project_path": str(pp),
         "project_key": project_key,

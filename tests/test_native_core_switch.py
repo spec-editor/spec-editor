@@ -820,3 +820,63 @@ def test_real_bridge_signatures(tmp_path, monkeypatch, variant):
         assert err_event.kind == "native-core/error"
         assert err_event.payload["exception"] == "TypeError"
         assert "unexpected keyword argument" in err_event.payload["error"]
+
+
+@verifies("COM-1623", "COM-1623.install_core_in_control_process")
+def test_com_1623_install_core_emits_live_observation_mark(tmp_path, monkeypatch):
+    """COM-1623.install_core_in_control_process is registered and emits one live observation mark before disarming."""
+    address = "COM-1623.install_core_in_control_process"
+    assert resolve_native_core.__emits_op_events__ is True
+    fp = tracing.current_code_fingerprint(address)
+    assert fp is not None and fp != ""
+    assert address in tracing._point_index
+
+    _fake_control(tmp_path, monkeypatch)
+    monkeypatch.setenv("SPEC_EDITOR_EVENT_ORIGIN", "live")
+    monkeypatch.setattr(tracing, "_process_project", tmp_path)
+    monkeypatch.setattr(tracing, "_armed_marks", None)
+
+    recorded: list[tuple[str, dict]] = []
+    real_emit = tracing.emit_op_event
+
+    def capture_emit(event, level, message, payload=None, **fields):
+        if event == "op/finished" and fields.get("address") == address:
+            recorded.append(
+                (
+                    event,
+                    {
+                        **fields,
+                        "level": level,
+                        "origin": tracing.stamp_event_origin(
+                            fields.get("operation", ""), {}
+                        ),
+                    },
+                )
+            )
+        return real_emit(event, level, message, payload, **fields)
+
+    monkeypatch.setattr(tracing, "emit_op_event", capture_emit)
+
+    ok_index = tracing._point_index[address] + tracing._OK
+    prev_armed = tracing._armed_state[ok_index]
+    tracing._armed_state[ok_index] = 1
+    try:
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset(
+            {"model"}
+        )
+        assert tracing.read_armed_state(ok_index) == 0
+        # Second call does not emit again because the live point is disarmed.
+        assert resolve_native_core(tmp_path, env={}, control=True) == frozenset(
+            {"model"}
+        )
+    finally:
+        tracing._armed_state[ok_index] = prev_armed
+
+    matching = [
+        fields
+        for _event, fields in recorded
+        if fields.get("operation") == "install_core_in_control_process"
+    ]
+    assert len(matching) == 1, recorded
+    assert matching[0]["outcome"] == "ok"
+    assert matching[0]["origin"] == "live"

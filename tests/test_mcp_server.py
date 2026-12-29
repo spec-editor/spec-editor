@@ -5024,3 +5024,296 @@ def test_hosted_publish_upload_verification_quotas_and_ttl_cleanup(
         assert cfg.store.get_expired_record(snap_id)["status"] == "expired"
     finally:
         reset_publish_cloud_state()
+
+
+@verifies("COM-3020")
+def test_read_element_uses_held_revision_without_aspects_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """MCPHandler._dispatch_tool serves read_element via held_revision and
+    refresh_in_background without blocking on a synchronous model_revision walk."""
+    import os
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.storage import filesystem as fs
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    monkeypatch.setenv("SPEC_EDITOR_FINGERPRINT_REUSE_MS", "0")
+    monkeypatch.setattr(fs, "_STORAGE_OWNER", set())
+    monkeypatch.setattr(fs, "_shared_storage_cache", {})
+
+    seed = _make_storage(tmp_path)
+    seed.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Initial Module",
+            content="Initial body",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    seed.write_element(
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Second Module",
+            content="Second body",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    if isinstance(seed, FilesystemStorage):
+        seed.close_watcher()
+
+    fs.mark_storage_owner(tmp_path)
+    handler = MCPHandler(project_path=tmp_path, writable=False)
+    storage = handler._get_state(str(tmp_path.resolve()))["storage"]
+    assert isinstance(storage, FilesystemStorage)
+
+    try:
+        warm = handler._dispatch_tool(
+            {"name": "read_element", "arguments": {"element_id": "MOD-001"}}
+        )
+        assert not warm.get("isError")
+        assert json.loads(warm["content"][0]["text"])["title"] == "Initial Module"
+
+        deadline = time.monotonic() + 5
+        while storage._background_refresh.locked() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        md_path_str = storage.get_element_path("MOD-001")
+        assert md_path_str is not None
+        md_path = tmp_path / "aspects" / md_path_str
+        prior_stat = md_path.stat()
+        updated_text = md_path.read_text(encoding="utf-8").replace(
+            "Initial Module", "Updated Module"
+        )
+        md_path.write_text(updated_text, encoding="utf-8")
+        os.utime(
+            md_path,
+            ns=(prior_stat.st_atime_ns, prior_stat.st_mtime_ns + 2_000_000_000),
+        )
+
+        def _forbid_model_revision() -> str:
+            raise AssertionError(
+                "read_element dispatch must not block on model_revision()"
+            )
+
+        monkeypatch.setattr(storage, "model_revision", _forbid_model_revision)
+
+        refresh_calls = 0
+        held_revision_calls = 0
+        real_refresh_in_background = storage.refresh_in_background
+        real_held_revision = storage.held_revision
+
+        def _counted_refresh_in_background() -> None:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            real_refresh_in_background()
+
+        def _counted_held_revision() -> str:
+            nonlocal held_revision_calls
+            held_revision_calls += 1
+            return real_held_revision()
+
+        monkeypatch.setattr(
+            storage, "refresh_in_background", _counted_refresh_in_background
+        )
+        monkeypatch.setattr(storage, "held_revision", _counted_held_revision)
+
+        walking = threading.Event()
+        release = threading.Event()
+        walk_tids: list[int] = []
+        request_tids: set[int] = set()
+        real_walk = FilesystemStorage._fingerprint_aspects
+
+        def _held_walk(self, *args, **kwargs):
+            walk_tids.append(threading.get_ident())
+            walking.set()
+            assert release.wait(30)
+            return real_walk(self, *args, **kwargs)
+
+        monkeypatch.setattr(FilesystemStorage, "_fingerprint_aspects", _held_walk)
+
+        def _call_read(element_id: str) -> dict:
+            request_tids.add(threading.get_ident())
+            res = handler._dispatch_tool(
+                {"name": "read_element", "arguments": {"element_id": element_id}}
+            )
+            assert not res.get("isError"), res
+            return json.loads(res["content"][0]["text"])
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                during_hold_1 = pool.submit(_call_read, "MOD-001").result(timeout=5)
+                assert walking.wait(10)
+                during_hold_2 = pool.submit(_call_read, "MOD-002").result(timeout=5)
+                assert not release.is_set()
+
+            assert during_hold_1["title"] == "Initial Module"
+            assert during_hold_2["title"] == "Second Module"
+            assert refresh_calls >= 2
+            assert held_revision_calls >= 2
+            assert not (request_tids & set(walk_tids))
+        finally:
+
+            def _tracking_walk(self, *args, **kwargs):
+                walk_tids.append(threading.get_ident())
+                return real_walk(self, *args, **kwargs)
+
+            monkeypatch.setattr(
+                FilesystemStorage, "_fingerprint_aspects", _tracking_walk
+            )
+            release.set()
+
+        latest_title = ""
+        deadline = time.monotonic() + 10
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            while latest_title != "Updated Module" and time.monotonic() < deadline:
+                latest_title = pool.submit(_call_read, "MOD-001").result(timeout=5)[
+                    "title"
+                ]
+                if latest_title != "Updated Module":
+                    time.sleep(0.02)
+
+        assert latest_title == "Updated Module"
+        assert not (request_tids & set(walk_tids))
+    finally:
+        storage.close_watcher()
+
+
+@verifies("COM-3262")
+def test_get_project_info_uses_storage_index_without_disk_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """get_project_info uses loaded storage list_all without walking aspects on disk
+    and caches parsed methodology.yaml by path, mtime, and size."""
+    import os
+
+    import yaml
+
+    from src.mcp import server_helpers
+    from src.storage import filesystem as fs
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, ElementStatus
+
+    monkeypatch.setattr(fs, "_STORAGE_OWNER", set())
+    monkeypatch.setattr(fs, "_shared_storage_cache", {})
+    monkeypatch.setattr(server_helpers, "_METHODOLOGY_YAML_CACHE", {})
+
+    seed = _make_storage(tmp_path)
+    seed.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Draft Module",
+            content="Body 1",
+            status=ElementStatus.DRAFT,
+        )
+    )
+    seed.write_element(
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Reviewed Module",
+            content="Body 2",
+            status=ElementStatus.REVIEWED,
+        )
+    )
+    seed.write_element(
+        Element(
+            id="MOD-003",
+            aspect="modules",
+            element_type="module",
+            title="Tested Module",
+            content="Body 3",
+            status=ElementStatus.TESTED,
+        )
+    )
+    if isinstance(seed, FilesystemStorage):
+        seed.close_watcher()
+
+    fs.mark_storage_owner(tmp_path)
+    handler = MCPHandler(
+        project_path=tmp_path, project_key="sample-proj", writable=False
+    )
+    storage = handler._get_state(str(tmp_path.resolve()))["storage"]
+    assert isinstance(storage, FilesystemStorage)
+
+    try:
+        real_rglob = Path.rglob
+
+        def _forbid_aspects_rglob(self: Path, pattern: str):
+            if self.name == "aspects" or "aspects" in self.parts:
+                raise AssertionError(
+                    f"get_project_info must not walk aspects on disk: {self}.rglob({pattern!r})"
+                )
+            return real_rglob(self, pattern)
+
+        monkeypatch.setattr(Path, "rglob", _forbid_aspects_rglob)
+
+        yaml_load_calls = 0
+        real_yaml_load = yaml.load
+
+        def _counting_yaml_load(*args, **kwargs):
+            nonlocal yaml_load_calls
+            yaml_load_calls += 1
+            return real_yaml_load(*args, **kwargs)
+
+        monkeypatch.setattr(yaml, "load", _counting_yaml_load)
+
+        res1 = handler._dispatch_tool({"name": "get_project_info", "arguments": {}})
+        assert not res1.get("isError"), res1
+        payload1 = json.loads(res1["content"][0]["text"])
+        assert payload1["element_count"] == 3
+        assert payload1["status_breakdown"] == {
+            "draft": 1,
+            "reviewed": 1,
+            "tested": 1,
+        }
+        assert payload1["methodology"] == "test"
+        assert payload1["methodology_version"] == "1.0"
+        assert payload1["project_key"] == "sample-proj"
+        assert yaml_load_calls == 1
+
+        # Second call with unchanged methodology.yaml hits cache without re-parsing
+        res2 = handler._dispatch_tool({"name": "get_project_info", "arguments": {}})
+        assert not res2.get("isError"), res2
+        payload2 = json.loads(res2["content"][0]["text"])
+        assert payload2 == payload1
+        assert yaml_load_calls == 1
+
+        # Updating methodology.yaml invalidates cache (mtime/size change)
+        mpath = tmp_path / "methodology.yaml"
+        prior_stat = mpath.stat()
+        mpath.write_text(
+            mpath.read_text(encoding="utf-8").replace(
+                "version: '1.0'", "version: '2.0'"
+            ),
+            encoding="utf-8",
+        )
+        os.utime(
+            mpath,
+            ns=(prior_stat.st_atime_ns, prior_stat.st_mtime_ns + 2_000_000_000),
+        )
+        res3 = handler._dispatch_tool({"name": "get_project_info", "arguments": {}})
+        assert not res3.get("isError"), res3
+        payload3 = json.loads(res3["content"][0]["text"])
+        assert payload3["methodology_version"] == "2.0"
+        assert payload3["element_count"] == 3
+        assert yaml_load_calls == 2
+
+        # Standalone fallback without storage returns identical payload shape from disk
+        monkeypatch.setattr(Path, "rglob", real_rglob)
+        standalone = server_helpers.build_project_info_payload(
+            tmp_path.resolve(), "sample-proj"
+        )
+        assert standalone == payload3
+    finally:
+        storage.close_watcher()

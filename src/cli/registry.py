@@ -49,6 +49,8 @@ COMMANDS: dict[str, CommandClass] = {
     "status": _public(G_PROJECT, "spec-editor status"),
     "validate": _public(G_PROJECT, "spec-editor validate"),
     "ui": _public(G_PROJECT, "spec-editor ui"),
+    "start": _public(G_PROJECT, "spec-editor start"),
+    "stop": _public(G_PROJECT, "spec-editor stop"),
     "account": _public(G_PROJECT, "spec-editor account status"),
     "update": _public(G_PROJECT, "spec-editor update"),
     "reengineer": _public(G_AGENTS, "spec-editor reengineer"),

@@ -1,5 +1,5 @@
 """Refine captured read seams without changing policy ownership or metadata."""
-import ast,importlib,inspect,json
+import ast,importlib,inspect
 from .install import _ALIASES,rewrite_imports
 
 def install(path,adapters,prefixes):

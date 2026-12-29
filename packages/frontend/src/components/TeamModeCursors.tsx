@@ -245,7 +245,7 @@ export function render_team_cursors_and_focus(props: TeamCursorsProps): JSX.Elem
   return (
     <div
       className="team-mode-cursors-layer"
-      data-spec-id="COM-3242"
+      data-component-id="COM-3242"
       data-testid="team-mode-cursors-layer"
       data-view={currentView}
       data-viewport-width={viewport.width}

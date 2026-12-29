@@ -204,7 +204,7 @@ def _find_symbol_in_file(file_path: Path, symbol_name: str) -> int | None:
     return None
 
 
-@implements("COM-2968", "COM-2968.resolve_code_location_anchor")
+@implements("COM-2968", "COM-2968.resolve_code_location_anchor", "COM-2565")
 def resolve_code_location_anchor(
     element: Element,
     project_path: Path,
@@ -222,6 +222,16 @@ def resolve_code_location_anchor(
     root = Path(project_path)
     resolved: list[dict[str, Any]] = []
     stale: list[dict[str, Any]] = []
+    prefix = f"{element.id}."
+    element_markers: list[tuple[str, Any]] | None = None
+
+    def _get_element_markers(index: dict[str, list[Any]]) -> list[tuple[str, Any]]:
+        items: list[tuple[str, Any]] = []
+        for key, bindings in index.items():
+            if key == element.id or key.startswith(prefix):
+                for b in bindings:
+                    items.append((key, b))
+        return items
 
     for raw_anchor in _provenance_symbol_anchors(element):
         rel_path, symbol_name = _parse_symbol_anchor(raw_anchor, element, root)
@@ -263,21 +273,29 @@ def resolve_code_location_anchor(
                     }
                 )
         else:
-            from src.agents.evidence.ignored_paths import is_ignored_dir_name
-            from src.code_index import symbol_search
-
-            symbol_search._load_parsers()
-            supported = set(symbol_search._cache_parsers.keys())
+            # Bare symbol anchor without a file path: search only files already
+            # associated with this element (declared code_locations and held
+            # markers) rather than walking the entire repository tree.
+            candidate_paths: list[str] = []
+            for entry in (element.attributes or {}).get(ATTRIBUTE) or ():
+                cand = _path(entry)
+                if cand and cand not in candidate_paths:
+                    candidate_paths.append(cand)
+            if marker_index is not None:
+                if element_markers is None:
+                    element_markers = _get_element_markers(marker_index)
+                for _key, binding in element_markers:
+                    cand = getattr(binding, "rel_path", "")
+                    if cand and cand not in candidate_paths:
+                        candidate_paths.append(cand)
             matches: list[tuple[str, int]] = []
-            for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not is_ignored_dir_name(d)]
-                for fn in filenames:
-                    if os.path.splitext(fn)[1] not in supported:
-                        continue
-                    fp = Path(dirpath) / fn
-                    line = _find_symbol_in_file(fp, symbol_name)
-                    if line is not None:
-                        matches.append((fp.relative_to(root).as_posix(), line))
+            for cand in candidate_paths:
+                fp = root / cand
+                if not fp.is_file():
+                    continue
+                line = _find_symbol_in_file(fp, symbol_name)
+                if line is not None:
+                    matches.append((cand, line))
             if len(matches) == 1:
                 found_path, found_line = matches[0]
                 resolved.append(
@@ -308,21 +326,19 @@ def resolve_code_location_anchor(
             from src.code_index.bindings import refresh_held_index
 
             marker_index = refresh_held_index(root)
-        prefix = f"{element.id}."
-        for key, bindings in marker_index.items():
-            if key != element.id and not key.startswith(prefix):
-                continue
-            for b in bindings:
-                resolved.append(
-                    {
-                        "anchor": f"@implements {key}",
-                        "kind": "marker",
-                        "path": b.rel_path,
-                        "symbol": b.symbol,
-                        "line": b.line,
-                        "location": f"{b.rel_path}:{b.line}",
-                    }
-                )
+        if element_markers is None:
+            element_markers = _get_element_markers(marker_index)
+        for key, b in element_markers:
+            resolved.append(
+                {
+                    "anchor": f"@implements {key}",
+                    "kind": "marker",
+                    "path": b.rel_path,
+                    "symbol": b.symbol,
+                    "line": b.line,
+                    "location": f"{b.rel_path}:{b.line}",
+                }
+            )
 
     return {
         "element_id": element.id,
@@ -476,6 +492,8 @@ def sync_code_locations(
                     sources=new_sources,
                     symbol=element.provenance.symbol,
                     symbols=list(element.provenance.symbols),
+                    origin_project=element.provenance.origin_project,
+                    origin_event=element.provenance.origin_event,
                     confidence=element.provenance.confidence,
                 )
 

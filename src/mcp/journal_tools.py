@@ -14,6 +14,7 @@ All three are pure reads: they never write to storage or to the journal.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
@@ -26,7 +27,6 @@ from typing import Any, cast
 
 from src.journal.models import JournalEvent
 from src.journal.native_streams import events as _native_journal_events
-from src.journal.native_streams import iter_events as _native_journal_iter
 from src.journal.native_streams import source_policy as _native_source_policy
 from src.journal.projections import (
     ProjectionGetError,
@@ -34,7 +34,7 @@ from src.journal.projections import (
     get_projection,
 )
 from src.journal.reader import JournalReader, _ts_lt, hot_window_since
-from src.journal.seq_cache import cached_by_seq
+from src.journal.seq_cache import cached_by_seq, cached_events
 from src.storage.models import ElementStatus
 from src.tracing import implements
 
@@ -46,6 +46,7 @@ _KIND_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*$")
 
 _DEFAULT_LIMIT = 200
 _MAX_LIMIT = 2000
+_ELEMENT_QUERY_MAX_CHUNK = 512
 
 _PROJECT_PATH_PROPERTY = {
     "type": "string",
@@ -70,39 +71,69 @@ def _query_by_elements(
     since_ts: str | None,
     until_ts: str | None,
     min_seq: int | None,
+    limit: int | None = None,
+    order: str = "desc",
 ) -> list[JournalEvent]:
     """Resolve an ``element``/``elements`` filter via the element->seq index.
 
     Looks up the matching ``seq`` numbers for ``target_elements`` in one
     call (COM-464's batch form) via the journal's own subject index,
-    then fetches just those events
-    (:meth:`JournalReader.events_by_seqs`) instead of scanning the whole
-    journal (COM-463) — one index lookup for the whole batch, never one
-    call per element. There is no full-scan fallback (REQ-010): an index
+    discards sequences below ``min_seq``, and fetches bounded sequence
+    chunks in the requested order (:meth:`JournalReader.events_by_seqs`)
+    instead of scanning the whole journal or materialising every event of
+    the requested elements (COM-463). Stops once ``limit + 1`` matching
+    rows have been collected so the caller can determine ``truncated``
+    without reading further chunks. Returns matching events in ascending
+    ``seq`` order. There is no full-scan fallback (REQ-010): an index
     failure propagates to the caller.
-
-
-
-
     """
     from src.journal.store import seqs_for_elements
 
     kinds_set = set(kinds) if kinds else None
 
     seqs = seqs_for_elements(project_dir, target_elements)
+    if min_seq is not None:
+        seqs = {seq for seq in seqs if seq >= min_seq}
+    if not seqs:
+        return []
 
-    events = reader.events_by_seqs(seqs)
-    return [
-        event
-        for event in events
-        if target_elements.intersection(event.elements)
-        and (kinds_set is None or event.kind in kinds_set)
-        and (run_id is None or event.run_id == run_id)
-        and (agent is None or event.agent == agent)
-        and (since_ts is None or event.ts >= since_ts)
-        and (until_ts is None or event.ts <= until_ts)
-        and (min_seq is None or event.seq >= min_seq)
-    ]
+    descending = order != "asc"
+    ordered_seqs = sorted(seqs, reverse=descending)
+    target_count = (max(0, limit) + 1) if limit is not None else None
+    chunk_size = (
+        min(max(target_count, 1), _ELEMENT_QUERY_MAX_CHUNK)
+        if target_count is not None
+        else _ELEMENT_QUERY_MAX_CHUNK
+    )
+
+    matched: list[JournalEvent] = []
+    offset = 0
+    total_seqs = len(ordered_seqs)
+    while offset < total_seqs:
+        chunk_seqs = ordered_seqs[offset : offset + chunk_size]
+        offset += len(chunk_seqs)
+        events = reader.events_by_seqs(chunk_seqs)
+        ordered_events = reversed(events) if descending else events
+        for event in ordered_events:
+            if (
+                target_elements.intersection(event.elements)
+                and (kinds_set is None or event.kind in kinds_set)
+                and (run_id is None or event.run_id == run_id)
+                and (agent is None or event.agent == agent)
+                and (since_ts is None or event.ts >= since_ts)
+                and (until_ts is None or event.ts <= until_ts)
+                and (min_seq is None or event.seq >= min_seq)
+            ):
+                matched.append(event)
+                if target_count is not None and len(matched) >= target_count:
+                    break
+        if target_count is not None and len(matched) >= target_count:
+            break
+        chunk_size = min(chunk_size * 2, _ELEMENT_QUERY_MAX_CHUNK)
+
+    if descending:
+        matched.reverse()
+    return matched
 
 
 @implements(
@@ -197,6 +228,8 @@ def journal_query(
             since_ts=since_ts,
             until_ts=until_ts,
             min_seq=min_seq,
+            limit=limit_n,
+            order=order,
         )
     else:
         # One extra row tells ``truncated``; the limit is applied in SQL.
@@ -4145,68 +4178,84 @@ _STAND_DEPLOY_FAILED_KINDS = (
 )
 
 
-@implements("REQ-045")
+@implements("REQ-045", "COM-3263")
 def _stand_state(project_path: str | Path) -> dict[str, str | None]:
     """Stand freshness for the board warning: the last successful deploy, the
     last closed plan and the first deploy failure after that deploy.
 
-
+    Folded from the shared hot-window event store
+    (:func:`~src.journal.seq_cache.cached_events`) and memoized per journal
+    seq (:func:`~src.journal.seq_cache.cached_by_seq`) rather than a fresh
+    journal scan (COM-3263).
     """
-    last_deploy: str | None = None
-    last_closure: str | None = None
-    broken_since: str | None = None
-    kinds = (
-        "delivery/green-stand-deployed",
-        "delivery/plan-closed",
-        *_STAND_DEPLOY_FAILED_KINDS,
-    )
-    for event in _native_journal_iter(JournalReader(project_path), kinds=kinds):
-        if event.kind == "delivery/green-stand-deployed":
-            last_deploy, broken_since = event.ts, None
-        elif event.kind == "delivery/plan-closed":
-            if (event.payload or {}).get("status") in (None, "done"):
-                last_closure = event.ts
-        elif broken_since is None:
-            broken_since = event.ts
-    return {
-        "last_deploy_at": last_deploy,
-        "last_closure_at": last_closure,
-        "deploy_broken_since": broken_since,
-    }
+
+    def _fold() -> dict[str, str | None]:
+        last_deploy: str | None = None
+        last_closure: str | None = None
+        broken_since: str | None = None
+        kinds = (
+            "delivery/green-stand-deployed",
+            "delivery/plan-closed",
+            *_STAND_DEPLOY_FAILED_KINDS,
+        )
+        for event in cached_events(project_path, kinds):
+            if event.kind == "delivery/green-stand-deployed":
+                last_deploy, broken_since = event.ts, None
+            elif event.kind == "delivery/plan-closed":
+                if (event.payload or {}).get("status") in (None, "done"):
+                    last_closure = event.ts
+            elif broken_since is None:
+                broken_since = event.ts
+        return {
+            "last_deploy_at": last_deploy,
+            "last_closure_at": last_closure,
+            "deploy_broken_since": broken_since,
+        }
+
+    return cached_by_seq(project_path, "delivery_board:stand_state", _fold)
 
 
-@implements("CON-073")
+@implements("CON-073", "COM-3263")
 def _deploy_failing(project_path: str | Path) -> dict[str, Any] | None:
     """The open deploy incident for the board's «deploy failing» row: its
     signature, when failures began and how many plans wait on the deploy;
     ``None`` once the incident is resolved.
 
-
+    Folded from the shared hot-window event store
+    (:func:`~src.journal.seq_cache.cached_events`) and memoized per journal
+    seq (:func:`~src.journal.seq_cache.cached_by_seq`) rather than a fresh
+    journal scan (COM-3263).
     """
-    open_incidents: dict[str, dict[str, Any]] = {}
-    resolved: set[str] = set()
-    kinds = (
-        "delivery/deploy-incident-opened",
-        "delivery/deploy-incident-repeat",
-        "delivery/deploy-incident-resolved",
-    )
-    for event in _native_journal_iter(JournalReader(project_path), kinds=kinds):
-        payload = event.payload or {}
-        incident_id = str(payload.get("incident_id") or payload.get("cause_key") or "")
-        if event.kind == "delivery/deploy-incident-resolved":
-            open_incidents.pop(incident_id, None)
-            resolved.add(incident_id)
-            continue
-        if incident_id in resolved:
-            continue  # a resolved incident is never the banner again
-        open_incidents.pop(incident_id, None)  # re-insert: newest last
-        open_incidents[incident_id] = {
-            "signature": payload.get("error"),
-            "since": payload.get("first_failed_at") or event.ts,
-            "plans_waiting": len(payload.get("plan_ids") or []),
-            "last_failed_at": payload.get("last_failed_at") or event.ts,
-        }
-    return next(reversed(open_incidents.values()), None)
+
+    def _fold() -> dict[str, Any] | None:
+        open_incidents: dict[str, dict[str, Any]] = {}
+        resolved: set[str] = set()
+        kinds = (
+            "delivery/deploy-incident-opened",
+            "delivery/deploy-incident-repeat",
+            "delivery/deploy-incident-resolved",
+        )
+        for event in cached_events(project_path, kinds):
+            payload = event.payload or {}
+            incident_id = str(
+                payload.get("incident_id") or payload.get("cause_key") or ""
+            )
+            if event.kind == "delivery/deploy-incident-resolved":
+                open_incidents.pop(incident_id, None)
+                resolved.add(incident_id)
+                continue
+            if incident_id in resolved:
+                continue  # a resolved incident is never the banner again
+            open_incidents.pop(incident_id, None)  # re-insert: newest last
+            open_incidents[incident_id] = {
+                "signature": payload.get("error"),
+                "since": payload.get("first_failed_at") or event.ts,
+                "plans_waiting": len(payload.get("plan_ids") or []),
+                "last_failed_at": payload.get("last_failed_at") or event.ts,
+            }
+        return next(reversed(open_incidents.values()), None)
+
+    return cached_by_seq(project_path, "delivery_board:deploy_failing", _fold)
 
 
 @implements("CON-073")
@@ -4833,6 +4882,7 @@ def compute_convergence_burndown(
     "COM-2923",
     "COM-3041",
     "COM-3063",
+    "COM-3263",
     note="the analysis team's lanes come from core data.; pushes a role pause holds, by element and plan.; the Manager lane lists live plans only.; a held push is the role's work, not the; nothing left to plan for this source.; only sources get an Analysis card.; the board carries the journalled sweep reason.; legacy elements leave the planned lanes.; parked elements leave every other lane.; every row carries the element title.; fix_rounds_per_plan narrows to the returned rows' plans.; tokens, equivalent cost and time per row and per; lane rows carry source_kind from source element metadata.",
 )
 def delivery_board(
@@ -4966,7 +5016,11 @@ def delivery_board(
         scope = milestone_scope if scope is None else (scope & milestone_scope)
         narrowed = True
 
-    projected = projection_get(project_path, key="delivery_state")
+    # Committed mode (COM-3263): the last committed snapshot straight from
+    # the projection store's WAL pages — no folding, no projection-cache
+    # key lock, so a concurrent writer holding the lock cannot stall the
+    # board past the screen-load budget (REQ-099).
+    projected = projection_get(project_path, key="delivery_state", committed=True)
     # Without the projection the board still lists the open questions (the
     # owner lane), so the Inbox stays reachable from it.
     unavailable = (
@@ -4977,7 +5031,10 @@ def delivery_board(
     state = (projected.get("state") or {}) if unavailable is None else {}
     elements: dict[str, dict[str, Any]] = state.get("elements") or {}
     plans: dict[str, dict[str, Any]] = state.get("plans") or {}
-    if unavailable and storage is not None:
+    if (
+        unavailable
+        or (not elements and not plans and not (projected.get("last_seq") or 0))
+    ) and storage is not None:
         core = _core_board_elements(project_path, storage, since)
         if core is not None:
             elements, unavailable = core, None
@@ -5015,6 +5072,7 @@ def delivery_board(
     question_by_element = {q.source: q for q in open_questions if q.source}
 
     summary_titles: dict[str, str] = {}
+    summary_statuses: dict[str, str] = {}
     summary_tags: dict[str, list[str]] = {}
     summary_releases: dict[str, str] = {}
     summary_sources: set[str] = set()
@@ -5031,6 +5089,10 @@ def delivery_board(
                 stitle = getattr(s, "title", None)
                 if stitle:
                     summary_titles[sid] = stitle
+                sstatus = getattr(s, "status", None)
+                sstatus_val = getattr(sstatus, "value", sstatus)
+                if sstatus_val:
+                    summary_statuses[sid] = str(sstatus_val)
                 stags = getattr(s, "tags", None)
                 if stags:
                     summary_tags[sid] = [str(t) for t in stags if t]
@@ -5073,6 +5135,7 @@ def delivery_board(
             summary_loaded = True
         except Exception:
             summary_titles = {}
+            summary_statuses = {}
             summary_tags = {}
             summary_releases = {}
             summary_sources = set()
@@ -5214,8 +5277,34 @@ def delivery_board(
             el.get("phase") == "released" and el.get("status") != "tested"
         ):
             continue
-        if el.get("status") in ("confirmed", "deprecated"):
+        if el.get("status") in ("confirmed", "deprecated", "deleted"):
             continue
+        if (
+            el.get("kind") == "source"
+            and el.get("status") == "tested"
+            and not el.get("plan_id")
+        ):
+            continue
+        if summary_loaded:
+            live_status = summary_statuses.get(element_id)
+            if live_status in ("confirmed", "deprecated", "deleted"):
+                continue
+            if (
+                el.get("kind") == "source"
+                and live_status == "tested"
+                and not el.get("plan_id")
+            ):
+                continue
+            if (
+                (summary_sources or summary_non_sources)
+                and element_id not in summary_sources
+                and element_id not in summary_non_sources
+                and not el.get("plan_id")
+                and element_id not in question_by_element
+                and element_id not in entry_by_element
+                and element_id not in held_by_element
+            ):
+                continue
         el_plan_id = el.get("plan_id")
         plan = plans.get(el_plan_id) if el_plan_id else None
         last_plan_event = (
@@ -5648,7 +5737,7 @@ def delivery_board(
     return {**result, "available": True}
 
 
-@implements("REQ-356.waiting_badge")
+@implements("REQ-356.waiting_badge", "COM-3263")
 def _add_waiting_badges(
     project_path: str | Path,
     lanes: list[dict[str, Any]],
@@ -5660,13 +5749,12 @@ def _add_waiting_badges(
     """Set ``waiting`` (reason, blocker) on every row that cannot move; a
     running row moves. The blockers belong to the delivery plugin: without it
     no row gets a badge.
-    """
-    from src.extensions.symbols import plugin_symbol
 
-    try:
-        badges_of = plugin_symbol("delivery.board_card_facts", "card_waiting_badges")
-    except ImportError:
-        return
+    The badge lookup is memoized per board via
+    :func:`~src.journal.seq_cache.cached_by_seq` with a reuse window
+    (COM-3263): identical card inputs at the same journal sequence hand back
+    the previous badge map instead of asking the plugin to rebuild it.
+    """
     cards: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for lane_out in lanes:
         for row in lane_out["rows"]:
@@ -5694,11 +5782,44 @@ def _add_waiting_badges(
             )
     if not cards:
         return
-    badges = badges_of(
+    badges = _waiting_badges(
         project_path, [card for _, card in cards.values()], now, storage=storage
     )
     for card_id, badge in badges.items():
         cards[card_id][0]["waiting"] = badge
+
+
+def _waiting_badges(
+    project_path: str | Path,
+    cards: list[dict[str, Any]],
+    now: datetime,
+    *,
+    storage: Any = None,
+) -> dict[str, Any]:
+    """The plugin's waiting-badge map for ``cards``, memoized per board input.
+
+    Keyed by a fingerprint of the card payloads, so a changed board (new
+    stalls, moved cards) misses while unchanged repeats hit
+    (:func:`~src.journal.seq_cache.cached_by_seq`, COM-3263).
+    """
+    from src.extensions.symbols import plugin_symbol
+
+    try:
+        badges_of = plugin_symbol("delivery.board_card_facts", "card_waiting_badges")
+    except ImportError:
+        return {}
+    digest = hashlib.sha256(
+        json.dumps(cards, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    return cast(
+        "dict[str, Any]",
+        cached_by_seq(
+            project_path,
+            f"delivery_board:waiting_badges:{digest}",
+            lambda: badges_of(project_path, cards, now, storage=storage),
+            min_age_s=_BOARD_SUBFOLD_REUSE_S,
+        ),
+    )
 
 
 @implements("COM-2888", "WID-084")
@@ -5873,14 +5994,41 @@ def _parallelism_kpi(project_path: str | Path) -> dict[str, Any] | None:
         return None
 
 
-@implements("COM-2923")
+#: Reuse window (seconds) for the board's memoized sub-folds (COM-3263):
+#: while the journal sequence stands still *and* the entry is younger than
+#: this, a repeat poll hands back the previous answer untouched.
+_BOARD_SUBFOLD_REUSE_S = 15.0
+
+
+@implements("COM-2923", "COM-3263")
 def _serialisation_points(
     project_path: str | Path,
     *,
     storage: Any = None,
     scope: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Multi-source elements acting as serialisation points and their queued plans, for the board."""
+    """Multi-source elements acting as serialisation points and their queued plans, for the board.
+
+    Memoized per board scope via :func:`~src.journal.seq_cache.cached_by_seq`
+    with a reuse window (COM-3263): repeated polls at the same journal
+    sequence hand back the previous report instead of rebuilding it.
+    """
+    scope_key = "*" if scope is None else ",".join(sorted(scope))
+    return cached_by_seq(
+        project_path,
+        f"delivery_board:serialisation_points:{scope_key}",
+        lambda: _serialisation_report(project_path, storage=storage, scope=scope),
+        min_age_s=_BOARD_SUBFOLD_REUSE_S,
+    )
+
+
+def _serialisation_report(
+    project_path: str | Path,
+    *,
+    storage: Any = None,
+    scope: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Rebuild the serialisation-point report from scratch (unmemoized half)."""
     try:
         from src.extensions.symbols import plugin_symbol
 

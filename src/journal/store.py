@@ -232,6 +232,22 @@ def query_unified_op_events(
 
 
 _UNKNOWN_SYSTEM_COMMANDS: set[tuple[str, Any, Any, Any, str]] = set()
+_PROJECT_KEY_CACHE: dict[str, str] = {}
+
+
+def _project_key_for_root(root: Path) -> str:
+    key_str = str(root.resolve())
+    cached = _PROJECT_KEY_CACHE.get(key_str)
+    if cached is not None:
+        return cached
+    try:
+        from src.config.project_identity import load_project_identity
+
+        project_key = str(load_project_identity(root).key or "")
+    except Exception:
+        project_key = ""
+    _PROJECT_KEY_CACHE[key_str] = project_key
+    return project_key
 
 
 @implements(
@@ -276,6 +292,10 @@ def _post_system_command(
     }
     if extra_arguments:
         arguments.update(extra_arguments)
+    if "project_key" not in arguments:
+        project_key = _project_key_for_root(root)
+        if project_key:
+            arguments["project_key"] = project_key
     body = json.dumps(
         {
             "jsonrpc": "2.0",

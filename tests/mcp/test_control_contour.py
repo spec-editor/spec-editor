@@ -489,3 +489,113 @@ def test_mcp_and_control_contour_use_resolved_dirs(monkeypatch, tmp_path):
         cc.engine_process_log_path(legacy)
         == legacy.resolve() / ".spec-editor" / "logs" / "engine-process.log"
     )
+
+
+@verifies("COM-3115", "COM-3115.launch_se_server_control_contour")
+def test_ensure_control_contour_ensures_native_receiver_for_migrated_project(
+    monkeypatch, tmp_path
+):
+    native_receiver = pytest.importorskip("spec_editor_core_bridge.receiver")
+
+    monkeypatch.setenv("SPEC_EDITOR_LOOP_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("SPEC_EDITOR_CONTROL_CONTOUR_BACKEND", raising=False)
+    monkeypatch.setattr(cc, "_port_answers", lambda port: False)
+
+    proj = tmp_path / "migrated"
+    proj.mkdir()
+    resolved = str(proj.resolve())
+
+    def _write_desc(mode: str, state: str, *, pid: int = 77_001) -> None:
+        desc = native_receiver.descriptor_path(proj)
+        desc.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, object] = {
+            "version": 1,
+            "project": resolved,
+            "pid": pid,
+            "state": state,
+            "mode": mode,
+        }
+        if mode == "receiver":
+            payload["address"] = "127.0.0.1:42001"
+            payload["token"] = "c" * 64
+        desc.write_text(json.dumps(payload), encoding="utf-8")
+        desc.chmod(0o600)
+
+    # Migrated project with stopped receiver descriptor.
+    _write_desc("stopped", "stopped")
+
+    fake_bin = tmp_path / "bin" / "se-server"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("SPEC_EDITOR_SE_SERVER_BIN", str(fake_bin))
+
+    live: set[int] = set()
+    monkeypatch.setattr(cc, "_alive", lambda pid: pid in live)
+    spawned: list[tuple[list[str], dict]] = []
+
+    class _FakeProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(argv, **kw):
+        pid = 96_000 + len(spawned) + 1
+        live.add(pid)
+        spawned.append((list(argv), dict(kw)))
+        if argv and argv[0] == str(fake_bin):
+            _write_desc("receiver", "ready", pid=pid)
+        return _FakeProc(pid)
+
+    monkeypatch.setattr(cc.subprocess, "Popen", fake_popen)
+
+    # 1. Starts Python control contour + se-server --upstream for migrated project.
+    assert cc.ensure_control_contour(proj, port=41_090) == "started"
+    assert len(spawned) == 2
+    assert spawned[0][0][:4] == [sys.executable, "-m", "src.main", "mcp"]
+    se_argv, se_kw = spawned[1]
+    assert se_argv == [
+        str(fake_bin),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--project",
+        resolved,
+        "--upstream",
+        "http://127.0.0.1:41090",
+    ]
+    assert se_kw["env"]["SE_SERVER_UPSTREAM_URL"] == "http://127.0.0.1:41090"
+    assert native_receiver.receiver_status(proj)["mode"] == "receiver"
+
+    # 2. Already-running contour with stopped receiver still recovers via ensure_receiver
+    #    when se-server binary is absent.
+    _write_desc("stopped", "stopped")
+    monkeypatch.setattr(
+        cc,
+        "se_server_binary",
+        lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError("absent")),
+    )
+    ensure_calls: list[str] = []
+
+    def fake_ensure_receiver(p):
+        ensure_calls.append(str(Path(p).resolve()))
+        _write_desc("receiver", "ready", pid=96_999)
+
+    monkeypatch.setattr(native_receiver, "ensure_receiver", fake_ensure_receiver)
+    assert (
+        cc.ensure_control_contour(proj, port=41_090, is_running=lambda: True)
+        == "running"
+    )
+    assert ensure_calls == [resolved]
+    assert native_receiver.receiver_status(proj)["mode"] == "receiver"
+
+    # 3. port_busy never spawns or calls ensure_receiver.
+    _write_desc("stopped", "stopped")
+    monkeypatch.setattr(cc, "supervisor_pid", lambda _p: None)
+    monkeypatch.setattr(cc, "_port_answers", lambda _port: True)
+    monkeypatch.setattr(cc, "served_project", lambda _port: None)
+    assert cc.ensure_control_contour(proj, port=41_090) == "port_busy"
+    assert ensure_calls == [resolved]
+    assert len(spawned) == 2

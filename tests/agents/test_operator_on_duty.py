@@ -1,0 +1,810 @@
+"""Unit tests for operator-on-duty fire-control action classes and policies."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.agents import (
+    duty_runtime,
+    duty_service,
+    question_routing_policy,
+)
+from src.agents import (
+    operator_on_duty as duty,
+)
+from src.agents.questions import Question, QuestionList
+from src.journal.reader import JournalReader
+from src.journal.writer import JournalWriter
+from src.tracing import verifies
+
+FIRE_CONTROL_CLASSES = (
+    "canary_hold",
+    "composed_agent_exhausted",
+    "plan_liveness_recovery",
+)
+
+
+@verifies("COM-3266")
+def test_fire_control_action_classes_registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert set(FIRE_CONTROL_CLASSES) <= duty_runtime.ACTION_CLASSES
+
+    assert duty_runtime.remedy_is_bounded(
+        "canary_hold",
+        {"status": "open", "audience": "team", "decision": "retry"},
+    )
+    assert duty_runtime.remedy_is_bounded(
+        "canary_hold",
+        {"status": "open", "audience": "team", "decision": "refine"},
+    )
+    assert not duty_runtime.remedy_is_bounded(
+        "canary_hold",
+        {"status": "open", "audience": "team", "decision": "close"},
+    )
+    assert not duty_runtime.remedy_is_bounded(
+        "canary_hold",
+        {"status": "open", "audience": "owner", "decision": "retry"},
+    )
+
+    assert duty_runtime.remedy_is_bounded(
+        "composed_agent_exhausted",
+        {"status": "open", "audience": "team", "decision": "refine"},
+    )
+    assert not duty_runtime.remedy_is_bounded(
+        "composed_agent_exhausted",
+        {"status": "open", "audience": "team", "decision": "close"},
+    )
+    assert not duty_runtime.remedy_is_bounded(
+        "composed_agent_exhausted",
+        {"status": "open", "audience": "owner", "decision": "refine"},
+    )
+
+    for decision in ("retry", "replan", "keep"):
+        assert duty_runtime.remedy_is_bounded(
+            "plan_liveness_recovery",
+            {"status": "open", "audience": "team", "decision": decision},
+        )
+    assert not duty_runtime.remedy_is_bounded(
+        "plan_liveness_recovery",
+        {"status": "open", "audience": "team", "decision": "close"},
+    )
+    assert not duty_runtime.remedy_is_bounded(
+        "plan_liveness_recovery",
+        {"status": "answered", "audience": "team", "decision": "retry"},
+    )
+
+    validated = question_routing_policy._validate_legacy_apply_classes(
+        {
+            "apply_classes": {
+                "canary_hold": True,
+                "composed_agent_exhausted": False,
+                "plan_liveness_recovery": True,
+            }
+        }
+    )
+    assert validated == {
+        "canary_hold": True,
+        "composed_agent_exhausted": False,
+        "plan_liveness_recovery": True,
+    }
+
+    with pytest.raises(ValueError, match="duty.apply_classes"):
+        question_routing_policy._validate_legacy_apply_classes(
+            {"apply_classes": {"canary_hold": "yes"}}
+        )
+
+    proj = tmp_path / "duty_fire_control"
+    proj.mkdir()
+    (proj / "project.yaml").write_text("key: sample-duty-test\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    (proj / "local.yaml").write_text(
+        "duty:\n"
+        "  apply_classes:\n"
+        "    canary_hold: true\n"
+        "    composed_agent_exhausted: false\n"
+        "    plan_liveness_recovery: true\n",
+        encoding="utf-8",
+    )
+    enabled = duty_service._enabled_classes(proj)
+    assert enabled["canary_hold"] is True
+    assert enabled["composed_agent_exhausted"] is False
+    assert enabled["plan_liveness_recovery"] is True
+
+
+def _reply(cls: str, decision: str, reason: str = "fire-control policy") -> str:
+    return json.dumps(
+        {
+            "class": cls,
+            "decision": decision,
+            "risk": "low",
+            "reason": reason,
+        }
+    )
+
+
+@verifies("COM-3267")
+def test_canary_hold_and_composed_agent_exhausted_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for cls in ("canary_hold", "composed_agent_exhausted"):
+        assert cls in duty.OTHER_SUBTYPE_CLASSES
+        assert cls in duty.ACTIONABLE_QUESTION_CLASSES
+        assert cls in duty.FIXED_CLASSES
+
+    canary_sample = Question(
+        id="Q-CANARY-SAMPLE",
+        question=(
+            "[team:delivery] Canary task PLAN-SAMPLE-1::T1 failed on the coder path "
+            "(gate: refused as no_edits, build rev-100). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+    )
+    assert duty.reclassify_other_subtype(canary_sample) == "canary_hold"
+    assert duty.classify_escalation(canary_sample) == "canary_hold"
+
+    composed_sample = Question(
+        id="Q-COMP-SAMPLE",
+        question=(
+            "[team:delivery][COM-10] Task PLAN-SAMPLE-2::T1 failed: composed agent "
+            "developer-1 also failed: out of attempts"
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+    )
+    assert duty.reclassify_other_subtype(composed_sample) == "composed_agent_exhausted"
+    assert duty.classify_escalation(composed_sample) == "composed_agent_exhausted"
+
+    # Default-on when duty.answer_mode is true (no duty.apply_classes configured).
+    proj = tmp_path / "default_on_canary_composed"
+    proj.mkdir()
+    (proj / "project.yaml").write_text(
+        "key: sample-canary-composed\n", encoding="utf-8"
+    )
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    ql = QuestionList(proj)
+
+    def _ask_canary(
+        plan_id: str,
+        task_id: str,
+        *,
+        elem_id: str = "COM-10",
+        audience: str = "team",
+    ) -> Question:
+        return ql.ask(
+            "delivery-coordinator",
+            (
+                f"[team:delivery] Canary task {plan_id}::{task_id} failed on the coder path "
+                "(gate: test_failure, build rev-1). Queued coder tasks stay held."
+            ),
+            options=["retry", "refine", "close"],
+            audience=audience,
+            category="technical",
+            context={
+                "element_id": elem_id,
+                "plan_id": plan_id,
+                "task_id": f"{plan_id}::{task_id}",
+            },
+        )
+
+    def _ask_composed(
+        plan_id: str,
+        *,
+        elem_id: str = "COM-20",
+        audience: str = "team",
+    ) -> Question:
+        return ql.ask(
+            "delivery-coordinator",
+            (
+                f"[team:delivery][{elem_id}] Task {plan_id}::T1 failed: "
+                "composed agent developer-1 also failed: verification error"
+            ),
+            options=["retry", "refine", "close"],
+            audience=audience,
+            category="technical",
+            context={
+                "element_id": elem_id,
+                "element_ids": [elem_id],
+                "plan_id": plan_id,
+            },
+        )
+
+    # 1. canary_hold: first failure for (PLAN-A, T1) auto-answers "retry".
+    q_c1 = _ask_canary("PLAN-A", "T1", elem_id="COM-10")
+    res_c1 = duty.propose_from_duty_agent(
+        ql,
+        q_c1.id,
+        lambda _q: (_reply("canary_hold", "retry"), 0.0),
+        mode="answer",
+    )
+    assert res_c1 is not None and res_c1["answer"] == "retry"
+    assert any(x.id == q_c1.id and x.answer == "retry" for x in ql.list_answered())
+
+    # 2. canary_hold: second failure for the SAME (PLAN-A, T1) transitions to "refine"
+    # even when the agent decision suggests "retry".
+    q_c2 = _ask_canary("PLAN-A", "T1", elem_id="COM-10")
+    res_c2 = duty.propose_from_duty_agent(
+        ql,
+        q_c2.id,
+        lambda _q: (_reply("canary_hold", "retry"), 0.0),
+        mode="answer",
+    )
+    assert res_c2 is not None and res_c2["answer"] == "refine"
+    assert any(x.id == q_c2.id and x.answer == "refine" for x in ql.list_answered())
+
+    # 3. canary_hold: different task (PLAN-A, T2) starts fresh with "retry".
+    q_c_other_task = _ask_canary("PLAN-A", "T2", elem_id="COM-11")
+    res_c_other = duty.propose_from_duty_agent(
+        ql,
+        q_c_other_task.id,
+        lambda _q: (_reply("canary_hold", "refine"), 0.0),
+        mode="answer",
+    )
+    assert res_c_other is not None and res_c_other["answer"] == "retry"
+    assert any(
+        x.id == q_c_other_task.id and x.answer == "retry" for x in ql.list_answered()
+    )
+
+    # 4. composed_agent_exhausted: first occurrence for PLAN-B auto-answers "refine".
+    q_m1 = _ask_composed("PLAN-B", elem_id="COM-20")
+    res_m1 = duty.propose_from_duty_agent(
+        ql,
+        q_m1.id,
+        lambda _q: (_reply("composed_agent_exhausted", "refine"), 0.0),
+        mode="answer",
+    )
+    assert res_m1 is not None and res_m1["answer"] == "refine"
+    assert any(x.id == q_m1.id and x.answer == "refine" for x in ql.list_answered())
+
+    # 5. composed_agent_exhausted: repeat occurrence for PLAN-B escalates (stays open).
+    q_m2 = _ask_composed("PLAN-B", elem_id="COM-20")
+    res_m2 = duty.propose_from_duty_agent(
+        ql,
+        q_m2.id,
+        lambda _q: (_reply("composed_agent_exhausted", "refine"), 0.0),
+        mode="answer",
+    )
+    assert res_m2 is not None and res_m2.get("escalated") is True
+    assert any(x.id == q_m2.id for x in ql.list_open())
+    assert all(x.id != q_m2.id for x in ql.list_answered())
+
+    # 6. Never-automatic guards: "close" and audience="owner" never auto-answer.
+    q_canary_close = _ask_canary("PLAN-CLOSE-1", "T1", elem_id="COM-30")
+    duty.propose_from_duty_agent(
+        ql,
+        q_canary_close.id,
+        lambda _q: (_reply("canary_hold", "close"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_canary_close.id for x in ql.list_open())
+
+    q_composed_close = _ask_composed("PLAN-CLOSE-2", elem_id="COM-31")
+    duty.propose_from_duty_agent(
+        ql,
+        q_composed_close.id,
+        lambda _q: (_reply("composed_agent_exhausted", "close"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_composed_close.id for x in ql.list_open())
+
+    q_owner = _ask_canary("PLAN-OWNER-1", "T1", elem_id="COM-32")
+    ql._store.update(q_owner.id, audience="owner")
+    q_owner = next(x for x in ql.list_open() if x.id == q_owner.id)
+    assert q_owner.audience == "owner"
+    assert duty.guard_auto_answer(q_owner, confidence=0.9, decision="retry") == "owner"
+    duty.propose_from_duty_agent(
+        ql,
+        q_owner.id,
+        lambda _q: (_reply("canary_hold", "retry"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_owner.id for x in ql.list_open())
+
+    # 7. Verify duty/action journal entries contain before, after, and question_id.
+    actions = [
+        e.payload
+        for e in JournalReader(proj).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") in ("canary_hold", "composed_agent_exhausted")
+    ]
+    assert len(actions) == 4
+    by_qid = {a["question_id"]: a for a in actions}
+    assert by_qid[q_c1.id]["before"] == {"status": "open"}
+    assert by_qid[q_c1.id]["after"] == {"status": "answered", "answer": "retry"}
+    assert by_qid[q_c2.id]["after"] == {"status": "answered", "answer": "refine"}
+    assert by_qid[q_c_other_task.id]["after"] == {
+        "status": "answered",
+        "answer": "retry",
+    }
+    assert by_qid[q_m1.id]["before"] == {"status": "open"}
+    assert by_qid[q_m1.id]["after"] == {"status": "answered", "answer": "refine"}
+
+    # 8. Explicit duty.apply_classes false disables default-on auto-answering.
+    proj_off = tmp_path / "disabled_canary_composed"
+    proj_off.mkdir()
+    (proj_off / "project.yaml").write_text("key: sample-off\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj_off)
+    (proj_off / "local.yaml").write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  apply_classes:\n"
+        "    canary_hold: false\n"
+        "    composed_agent_exhausted: false\n",
+        encoding="utf-8",
+    )
+    ql_off = QuestionList(proj_off)
+    q_off = ql_off.ask(
+        "delivery-coordinator",
+        "[team:delivery] Canary task PLAN-OFF-1::T1 failed on the coder path (gate: err, build b1).",
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"plan_id": "PLAN-OFF-1", "task_id": "T1"},
+    )
+    duty.propose_from_duty_agent(
+        ql_off,
+        q_off.id,
+        lambda _q: (_reply("canary_hold", "retry"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_off.id for x in ql_off.list_open())
+
+
+@verifies("COM-3268")
+def test_plan_liveness_recovery_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "plan_liveness_recovery" in duty.OTHER_SUBTYPE_CLASSES
+    assert "plan_liveness_recovery" in duty.ACTIONABLE_QUESTION_CLASSES
+    assert "plan_liveness_recovery" in duty.FIXED_CLASSES
+
+    sample = Question(
+        id="Q-LIVE-SAMPLE",
+        question=(
+            "[team] plan PLAN-LIVE-1 in state implementing has no task and no open question; "
+            "last event task/done, expected step verify. What should happen to it?"
+        ),
+        options=["retry", "replan", "keep"],
+        audience="team",
+        category="technical",
+    )
+    assert duty.reclassify_other_subtype(sample) == "plan_liveness_recovery"
+    assert duty.classify_escalation(sample) == "plan_liveness_recovery"
+
+    owner_copy = Question(
+        id="Q-LIVE-OWNER-COPY",
+        question=(
+            "[owner] plan PLAN-LIVE-1 in state implementing has no task and no open question; "
+            "last event task/done, expected step verify. What should happen to it?"
+        ),
+        options=["retry", "replan", "keep"],
+        audience="owner",
+        category="product",
+    )
+    assert duty.reclassify_other_subtype(owner_copy) is None
+
+    proj = tmp_path / "liveness_policy"
+    proj.mkdir()
+    (proj / "project.yaml").write_text("key: sample-liveness\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    (proj / "local.yaml").write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  action_limit_per_element: 2\n"
+        "  action_ceiling_per_hour: 10\n",
+        encoding="utf-8",
+    )
+    ql = QuestionList(proj)
+    writer = JournalWriter(proj)
+
+    def _ask_liveness(
+        plan_id: str,
+        *,
+        state: str = "implementing",
+        elem_id: str | None = None,
+        audience: str = "team",
+        options: list[str] | None = None,
+    ) -> Question:
+        ctx: dict[str, object] = {"plan_id": plan_id}
+        if elem_id:
+            ctx["element_id"] = elem_id
+        return ql.ask(
+            "engine",
+            (
+                f"[team] plan {plan_id} in state {state} has no task and no open question; "
+                "last event task/done, expected step verify. What should happen to it?"
+            ),
+            options=options or ["retry", "replan", "keep"],
+            audience=audience,
+            category="technical",
+            source="next_action_liveness",
+            context=ctx,
+        )
+
+    # 1. Terminal plan -> auto-answers "keep".
+    writer.append(
+        "plan/terminal",
+        {"plan_id": "PLAN-TERM-1", "terminal": True, "reason": "done"},
+    )
+    q_term = _ask_liveness("PLAN-TERM-1", elem_id="COM-101")
+    res_term = duty.propose_from_duty_agent(
+        ql,
+        q_term.id,
+        lambda _q: (_reply("plan_liveness_recovery", "retry"), 0.0),
+        mode="answer",
+    )
+    assert res_term is not None and res_term["answer"] == "keep"
+    assert any(x.id == q_term.id and x.answer == "keep" for x in ql.list_answered())
+
+    # 2. Superseded plan -> auto-answers "keep".
+    writer.append(
+        "plan/superseded",
+        {"plan_id": "PLAN-SUP-1", "superseded_by": "PLAN-SUP-2"},
+    )
+    q_sup = _ask_liveness("PLAN-SUP-1", elem_id="COM-102")
+    res_sup = duty.propose_from_duty_agent(
+        ql,
+        q_sup.id,
+        lambda _q: (_reply("plan_liveness_recovery", "replan"), 0.0),
+        mode="answer",
+    )
+    assert res_sup is not None and res_sup["answer"] == "keep"
+    assert any(x.id == q_sup.id and x.answer == "keep" for x in ql.list_answered())
+
+    # 3. Plan with an in-flight / queued task -> auto-answers "keep" (even if agent proposed "replan").
+    writer.append(
+        "task/queued",
+        {"plan_id": "PLAN-QUEUED-1", "task_id": "PLAN-QUEUED-1::T1"},
+    )
+    q_live = _ask_liveness("PLAN-QUEUED-1", elem_id="COM-103")
+    res_live = duty.propose_from_duty_agent(
+        ql,
+        q_live.id,
+        lambda _q: (_reply("plan_liveness_recovery", "replan"), 0.0),
+        mode="answer",
+    )
+    assert res_live is not None and res_live["answer"] == "keep"
+    assert any(x.id == q_live.id and x.answer == "keep" for x in ql.list_answered())
+
+    # 4. Stranded active plan: "retry" once per plan_id, then "replan" on repeat,
+    # bounded by per-element duty ceiling (action_limit_per_element=2).
+    q_s1 = _ask_liveness("PLAN-STRANDED-1", elem_id="COM-104")
+    res_s1 = duty.propose_from_duty_agent(
+        ql,
+        q_s1.id,
+        lambda _q: (_reply("plan_liveness_recovery", "retry"), 0.0),
+        mode="answer",
+    )
+    assert res_s1 is not None and res_s1["answer"] == "retry"
+    assert any(x.id == q_s1.id and x.answer == "retry" for x in ql.list_answered())
+
+    q_s2 = _ask_liveness("PLAN-STRANDED-1", elem_id="COM-104")
+    res_s2 = duty.propose_from_duty_agent(
+        ql,
+        q_s2.id,
+        lambda _q: (_reply("plan_liveness_recovery", "retry"), 0.0),
+        mode="answer",
+    )
+    assert res_s2 is not None and res_s2["answer"] == "replan"
+    assert any(x.id == q_s2.id and x.answer == "replan" for x in ql.list_answered())
+
+    # Third recovery on COM-104 hits per-element ceiling (2) and stays open.
+    q_s3_cap = _ask_liveness("PLAN-STRANDED-1", elem_id="COM-104")
+    duty.propose_from_duty_agent(
+        ql,
+        q_s3_cap.id,
+        lambda _q: (_reply("plan_liveness_recovery", "replan"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_s3_cap.id for x in ql.list_open())
+    assert all(x.id != q_s3_cap.id for x in ql.list_answered())
+
+    # 5. Never-automatic guards preserved for "close" and audience="owner".
+    q_close = _ask_liveness(
+        "PLAN-GUARD-CLOSE",
+        elem_id="COM-105",
+        options=["retry", "replan", "keep", "close"],
+    )
+    duty.propose_from_duty_agent(
+        ql,
+        q_close.id,
+        lambda _q: (_reply("plan_liveness_recovery", "close"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_close.id for x in ql.list_open())
+
+    q_owner = _ask_liveness(
+        "PLAN-GUARD-OWNER",
+        elem_id="COM-106",
+    )
+    ql._store.update(q_owner.id, audience="owner")
+    q_owner = next(x for x in ql.list_open() if x.id == q_owner.id)
+    assert q_owner.audience == "owner"
+    assert duty.guard_auto_answer(q_owner, confidence=0.9, decision="keep") == "owner"
+    duty.propose_from_duty_agent(
+        ql,
+        q_owner.id,
+        lambda _q: (_reply("plan_liveness_recovery", "keep"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_owner.id for x in ql.list_open())
+
+    # 6. Verify duty/action events carry before, after, and question_id.
+    actions = [
+        e.payload
+        for e in JournalReader(proj).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == "plan_liveness_recovery"
+    ]
+    assert len(actions) == 5
+    by_qid = {a["question_id"]: a for a in actions}
+    for q_keep in (q_term, q_sup, q_live):
+        assert by_qid[q_keep.id]["before"] == {"status": "open"}
+        assert by_qid[q_keep.id]["after"] == {"status": "answered", "answer": "keep"}
+    assert by_qid[q_s1.id]["after"] == {"status": "answered", "answer": "retry"}
+    assert by_qid[q_s2.id]["after"] == {"status": "answered", "answer": "replan"}
+
+    # 7. Explicit duty.apply_classes.plan_liveness_recovery: false disables default-on auto-answer.
+    proj_off = tmp_path / "liveness_off"
+    proj_off.mkdir()
+    (proj_off / "project.yaml").write_text(
+        "key: sample-liveness-off\n", encoding="utf-8"
+    )
+    monkeypatch.setattr("src.tracing._process_project", proj_off)
+    (proj_off / "local.yaml").write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  apply_classes:\n"
+        "    plan_liveness_recovery: false\n",
+        encoding="utf-8",
+    )
+    ql_off = QuestionList(proj_off)
+    q_off = ql_off.ask(
+        "engine",
+        "[team] plan PLAN-OFF-2 in state implementing has no task and no open question.",
+        options=["retry", "replan", "keep"],
+        audience="team",
+        category="technical",
+        context={"plan_id": "PLAN-OFF-2"},
+    )
+    duty.propose_from_duty_agent(
+        ql_off,
+        q_off.id,
+        lambda _q: (_reply("plan_liveness_recovery", "retry"), 0.0),
+        mode="answer",
+    )
+    assert any(x.id == q_off.id for x in ql_off.list_open())
+
+
+@verifies("COM-2164")
+def test_reevaluate_open_questions_on_policy_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = tmp_path / "policy_reeval"
+    proj.mkdir()
+    (proj / "project.yaml").write_text("key: sample-policy-reeval\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+
+    local_yaml = proj / "local.yaml"
+    local_yaml.write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  action_ceiling_per_hour: 1\n"
+        "  action_limit_per_element: 1\n"
+        "  apply_classes:\n"
+        "    canary_hold: false\n",
+        encoding="utf-8",
+    )
+
+    fp_off = duty.duty_policy_fingerprint(proj)
+    assert fp_off == duty.duty_policy_fingerprint(proj)
+
+    ql = QuestionList(proj)
+    q_canary = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-POL-1::T1 failed on the coder path "
+            "(gate: test_failure, build rev-1). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        source="kpi:canary",
+        context={
+            "kind": "kpi_breach",
+            "cause": "cause-1",
+            "element_id": "COM-201",
+            "plan_id": "PLAN-POL-1",
+            "task_id": "PLAN-POL-1::T1",
+        },
+    )
+    q_canary_2 = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-POL-2::T1 failed on the coder path "
+            "(gate: test_failure, build rev-2). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        source="kpi:canary2",
+        context={
+            "kind": "kpi_breach",
+            "cause": "cause-1",
+            "element_id": "COM-202",
+            "plan_id": "PLAN-POL-2",
+            "task_id": "PLAN-POL-2::T1",
+        },
+    )
+    q_owner_only = ql.ask(
+        "delivery-coordinator",
+        "[team:delivery] Confirmed element COM-203 changed; should delivery replan?",
+        options=["replan", "close"],
+        audience="team",
+        category="technical",
+        context={
+            "element_id": "COM-203",
+            "proposal": {
+                "question_id": "placeholder",
+                "class": "confirmed_element_change",
+                "answer": "replan",
+                "policy_fingerprint": fp_off,
+            },
+            "unappliable_reported": True,
+            "unappliable_class": "confirmed_element_change",
+            "unappliable_reason": "owner-only-class",
+            "unappliable_policy_fingerprint": fp_off,
+        },
+    )
+    q_never = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-POL-NEVER::T1 failed on the coder path "
+            "(gate: test_failure, build rev-3). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={
+            "element_id": "COM-204",
+            "plan_id": "PLAN-POL-NEVER",
+            "task_id": "PLAN-POL-NEVER::T1",
+            "proposal": {
+                "question_id": "placeholder",
+                "class": "canary_hold",
+                "answer": "close",
+                "policy_fingerprint": fp_off,
+            },
+            "unappliable_reported": True,
+            "unappliable_class": "canary_hold",
+            "unappliable_reason": "never-automatic",
+            "unappliable_policy_fingerprint": fp_off,
+        },
+    )
+    q_answered = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-POL-DONE::T1 failed on the coder path "
+            "(gate: test_failure, build rev-4). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={
+            "element_id": "COM-205",
+            "plan_id": "PLAN-POL-DONE",
+            "task_id": "PLAN-POL-DONE::T1",
+        },
+    )
+    ql.answer(q_answered.id, "retry")
+
+    calls: list[str] = []
+
+    def _agent(q: Question) -> tuple[str | None, float]:
+        calls.append(q.id)
+        return (_reply("canary_hold", "retry"), 0.0)
+
+    # 1. First pass: canary_hold is disabled, so both open canary questions stay open
+    #    with recorded policy_fingerprint and unappliable_* flags.
+    duty.run_duty_proposals(ql, agent=_agent)
+    assert calls.count(q_canary.id) == 1
+    assert calls.count(q_canary_2.id) == 1
+    cur = next(x for x in ql.list_open() if x.id == q_canary.id)
+    assert cur.context["proposal"]["policy_fingerprint"] == fp_off
+    assert cur.context["unappliable_reported"] is True
+    assert cur.context["unappliable_class"] == "canary_hold"
+    assert cur.context["unappliable_reason"] == "class-off"
+    assert cur.context["unappliable_policy_fingerprint"] == fp_off
+    assert cur.context["unappliable_subject"]
+
+    # 2. Repeat open-breach with unchanged cause preserves proposal & unappliable_* flags;
+    #    second pass with unchanged cause and policy makes NO new agent call.
+    ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-POL-1::T1 failed on the coder path "
+            "(gate: test_failure, build rev-1, 2026-12-28T10:00:00Z). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        source="kpi:canary",
+        context={
+            "kind": "kpi_breach",
+            "cause": "cause-1",
+            "element_id": "COM-201",
+            "plan_id": "PLAN-POL-1",
+            "task_id": "PLAN-POL-1::T1",
+        },
+    )
+    after_repeat = next(x for x in ql.list_open() if x.id == q_canary.id)
+    assert after_repeat.context["proposal"]["policy_fingerprint"] == fp_off
+    assert after_repeat.context["unappliable_reported"] is True
+    assert after_repeat.context["unappliable_class"] == "canary_hold"
+    assert after_repeat.context["unappliable_reason"] == "class-off"
+    assert after_repeat.context["unappliable_policy_fingerprint"] == fp_off
+    assert (
+        after_repeat.context["unappliable_subject"]
+        == cur.context["unappliable_subject"]
+    )
+
+    duty.run_duty_proposals(ql, agent=_agent)
+    assert calls.count(q_canary.id) == 1
+    assert calls.count(q_canary_2.id) == 1
+
+    # 3. Cause change re-evaluates q_canary and drops the previous pending decision.
+    ql._store.update(q_canary.id, context={**after_repeat.context, "cause": "cause-2"})
+    duty.run_duty_proposals(ql, agent=_agent)
+    assert calls.count(q_canary.id) == 2
+    assert calls.count(q_canary_2.id) == 1
+    cause_events = [
+        e.payload
+        for e in JournalReader(proj).iter_events(kinds=["duty/reevaluate"])
+        if (e.payload or {}).get("question_id") == q_canary.id
+    ]
+    assert any(
+        e.get("old_cause") == "cause-1" and e.get("cause") == "cause-2"
+        for e in cause_events
+    )
+
+    # 4. Enable canary_hold in local.yaml -> fingerprint changes.
+    local_yaml.write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  action_ceiling_per_hour: 1\n"
+        "  action_limit_per_element: 1\n"
+        "  apply_classes:\n"
+        "    canary_hold: true\n",
+        encoding="utf-8",
+    )
+    fp_on = duty.duty_policy_fingerprint(proj)
+    assert fp_on != fp_off
+
+    # Guards: answered, owner-only, and _NEVER_DECISIONS are never re-evaluated.
+    q_ans_obj = next(x for x in ql.list_answered() if x.id == q_answered.id)
+    assert duty.reevaluate_duty_on_policy_change(ql, q_ans_obj, fp_on) is False
+    q_owner_obj = next(x for x in ql.list_open() if x.id == q_owner_only.id)
+    assert duty.reevaluate_duty_on_policy_change(ql, q_owner_obj, fp_on) is False
+    q_never_obj = next(x for x in ql.list_open() if x.id == q_never.id)
+    assert duty.reevaluate_duty_on_policy_change(ql, q_never_obj, fp_on) is False
+
+    # Re-evaluation pass auto-answers the first canary_hold question, while
+    # action_ceiling_per_hour=1 keeps the second one open.
+    duty.run_duty_proposals(ql, agent=_agent)
+    assert calls.count(q_canary.id) == 3
+    assert calls.count(q_canary_2.id) == 2
+    assert calls.count(q_owner_only.id) == 0
+    assert calls.count(q_never.id) == 0
+    assert any(x.id == q_canary.id and x.answer == "retry" for x in ql.list_answered())
+    assert any(x.id == q_canary_2.id for x in ql.list_open())
+    assert any(x.id == q_owner_only.id for x in ql.list_open())
+    assert any(x.id == q_never.id for x in ql.list_open())
+
+    policy_events = [
+        e.payload
+        for e in JournalReader(proj).iter_events(kinds=["duty/reevaluate"])
+        if (e.payload or {}).get("reason") == "policy_change"
+    ]
+    assert {e["question_id"] for e in policy_events} == {q_canary.id, q_canary_2.id}

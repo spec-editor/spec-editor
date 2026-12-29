@@ -59,7 +59,7 @@ describe("archive sources notice", () => {
     expect(fetchMock).toHaveBeenCalledWith("http://x/api/model/archivable-sources");
     expect(host.textContent).toContain("3 deprecated sources older than 7 days");
     expect(host.textContent).toContain("spec-editor source archive");
-    expect(host.querySelector('[data-spec-id="COM-3229"]')).not.toBeNull();
+    expect(host.querySelector('[data-component-id="COM-3229"]')).not.toBeNull();
 
     const dismiss = host.querySelector('button[aria-label="Dismiss archive sources notice"]') as HTMLButtonElement | null;
     expect(dismiss).not.toBeNull();

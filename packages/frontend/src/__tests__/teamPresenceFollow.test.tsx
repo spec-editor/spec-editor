@@ -30,10 +30,18 @@ let root: Root | undefined;
 
 const originalPluginsStatus = pluginsState.status;
 
+function resetPublishedWindowFlags() {
+  const win = window as unknown as Record<string, unknown>;
+  delete win.__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__;
+  delete win.__SPEC_EDITOR_UNAUTHORIZED_VIEW__;
+  delete win.__SPEC_EDITOR_AUTHORIZED_USER__;
+}
+
 beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   pluginsState.status = "ready";
+  resetPublishedWindowFlags();
   reset_team_host_session();
 });
 
@@ -41,6 +49,7 @@ afterEach(() => {
   act(() => root?.unmount());
   container.remove();
   root = undefined;
+  resetPublishedWindowFlags();
   reset_team_host_session();
   setAtlasEditMode(false);
   pluginsState.status = originalPluginsStatus;
@@ -49,6 +58,7 @@ afterEach(() => {
 
 describe("team_presence_follow (COM-3243)", () => {
   it("syncs participant presence per published link and falls back to read-only static viewing on disconnect, reconnect, or viewer cap", () => {
+    (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ = "snap-live-1";
     const participants: TeamParticipantPresence[] = [
       {
         sessionId: "viewer-1",
@@ -147,6 +157,7 @@ describe("team_presence_follow (COM-3243)", () => {
   });
 
   it("renders avatar bar, follows a clicked participant, and falls back gracefully on websocket drop", async () => {
+    (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ = "snap-abc";
     let emit: ((event: TeamTransportEvent) => void) | null = null;
     const participants: TeamParticipantPresence[] = [
       {
@@ -193,7 +204,7 @@ describe("team_presence_follow (COM-3243)", () => {
       );
     });
 
-    const bar = container.querySelector('[data-spec-id="COM-3243"]');
+    const bar = container.querySelector('[data-component-id="COM-3243"]');
     expect(bar).not.toBeNull();
     expect(bar?.getAttribute("data-mode")).toBe("live");
     expect(container.querySelector('[data-testid="team-viewer-count"]')?.textContent).toBe("2 viewing");
@@ -228,6 +239,9 @@ describe("team_presence_follow (COM-3243)", () => {
   });
 
   it("wires TeamPresenceBar, follow mode, manual-navigation detach, and read-only fallback into Atlas host chrome", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ = "snap-host-1";
+    win.__SPEC_EDITOR_AUTHORIZED_USER__ = true;
     let emit: ((event: TeamTransportEvent) => void) | null = null;
     const sentCursors: Array<{ snapshotId: string; cursor: { x: number; y: number } }> = [];
     const participants: TeamParticipantPresence[] = [
@@ -313,7 +327,7 @@ describe("team_presence_follow (COM-3243)", () => {
       });
 
       // Presence bar is portalled into Atlas host chrome toolbar and live cursors render over view-atlas
-      const bar = toolbarHost.querySelector('[data-spec-id="COM-3243"]');
+      const bar = toolbarHost.querySelector('[data-component-id="COM-3243"]');
       expect(bar).not.toBeNull();
       expect(bar?.getAttribute("data-mode")).toBe("live");
       expect(toolbarHost.querySelector('[data-testid="team-viewer-count"]')?.textContent).toBe("3 viewing");
@@ -321,7 +335,7 @@ describe("team_presence_follow (COM-3243)", () => {
       const hostRoot = container.querySelector('[data-testid="view-atlas"]') as HTMLElement | null;
       expect(hostRoot).not.toBeNull();
       expect(hostRoot?.getAttribute("data-team-mode")).toBe("live");
-      expect(container.querySelector('[data-spec-id="COM-3242"]')).not.toBeNull();
+      expect(container.querySelector('[data-component-id="COM-3242"]')).not.toBeNull();
       // peer-2 is on "atlas" -> live cursor rendered; peer-1 is on "trace" -> cross-view focus indicator rendered
       expect(container.querySelector('[data-testid="team-cursor-peer-2"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="team-focus-peer-1"]')).not.toBeNull();
@@ -377,13 +391,14 @@ describe("team_presence_follow (COM-3243)", () => {
       expect(toolbarHost.querySelector('[data-testid="team-fallback-notice"]')?.getAttribute("data-fallback-reason")).toBe("room_full");
       expect(get_team_host_session().followState.locked).toBe(false);
       expect(innerProps.editingEnabled).toBe(false);
-      expect(container.querySelector('[data-spec-id="COM-3242"]')).toBeNull();
+      expect(container.querySelector('[data-component-id="COM-3242"]')).toBeNull();
     } finally {
       toolbarHost.remove();
     }
   });
 
   it("connects create_team_websocket_transport over WebSocket and falls back on room_full or close", () => {
+    (window as unknown as Record<string, unknown>).__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ = "snap-ws-1";
     const listeners = new Map<string, Set<(event: unknown) => void>>();
     const sentPayloads: string[] = [];
     const fakeSocket: WebSocketLike = {
@@ -461,5 +476,148 @@ describe("team_presence_follow (COM-3243)", () => {
     });
 
     unsub();
+  });
+
+  it("local_host_offline_team_presence: keeps local host workspace Atlas editing enabled and hides static read-only badge when presence websocket is offline", async () => {
+    // Local host workspace: no hosted published-viewer window globals set.
+    const localDisconnected = sync_presence_and_fallback("snap-local-1", {
+      status: "disconnected",
+      participants: [],
+    });
+    expect(localDisconnected.mode).toBe("offline");
+    expect(localDisconnected.readOnlyFallback).toBe(false);
+    expect(localDisconnected.fallbackReason).toBeNull();
+
+    const localReconnecting = sync_presence_and_fallback("snap-local-1", {
+      status: "reconnecting",
+      participants: [],
+    });
+    expect(localReconnecting.mode).toBe("offline");
+    expect(localReconnecting.readOnlyFallback).toBe(false);
+    expect(localReconnecting.fallbackReason).toBeNull();
+
+    let emit: ((event: TeamTransportEvent) => void) | null = null;
+    const offlineTransport: TeamSocketTransport = {
+      status: "disconnected",
+      participants: [],
+      subscribe: (_snapshotId, listener) => {
+        emit = listener;
+        return () => {
+          emit = null;
+        };
+      },
+    };
+
+    setAtlasEditMode(true);
+    configure_team_host_session({
+      snapshotId: "snap-local-1",
+      transport: offlineTransport,
+      localSessionId: "local-author",
+    });
+
+    let innerProps: Record<string, unknown> = {};
+    const Inner = (props: Record<string, unknown>) => {
+      innerProps = props;
+      return <div data-testid="mock-atlas-canvas">Canvas</div>;
+    };
+    const Wrapped = withHostChrome(Inner as never);
+    const toolbarHost = document.createElement("div");
+    document.body.appendChild(toolbarHost);
+
+    try {
+      await act(async () => {
+        root = createRoot(container);
+        root.render(
+          <Wrapped
+            viewMode="atlas"
+            selectedId={null}
+            onSelect={vi.fn()}
+            setViewMode={vi.fn()}
+            window="24h"
+            toolbarHost={toolbarHost}
+          />,
+        );
+      });
+
+      const bar = toolbarHost.querySelector('[data-component-id="COM-3243"]');
+      expect(bar).not.toBeNull();
+      expect(bar?.getAttribute("data-mode")).toBe("offline");
+      expect(toolbarHost.querySelector('[data-testid="team-fallback-notice"]')).toBeNull();
+      expect(toolbarHost.textContent).not.toContain("Offline · read-only static view");
+
+      const hostRoot = container.querySelector('[data-testid="view-atlas"]') as HTMLElement | null;
+      expect(hostRoot).not.toBeNull();
+      expect(hostRoot?.getAttribute("data-team-mode")).toBe("offline");
+      expect(innerProps.editingEnabled).toBe(true);
+
+      // Toggling the Atlas Edit switch continues to work in local host workspace while offline
+      const editSwitch = toolbarHost.querySelector('[role="switch"]') as HTMLButtonElement | null;
+      expect(editSwitch).not.toBeNull();
+      await act(async () => {
+        editSwitch!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(innerProps.editingEnabled).toBe(false);
+      await act(async () => {
+        editSwitch!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(innerProps.editingEnabled).toBe(true);
+
+      // Reconnect events in local host workspace also never trigger static read-only fallback
+      await act(async () => {
+        emit?.({ type: "reconnect", status: "reconnecting" });
+      });
+      expect(toolbarHost.querySelector('[data-testid="team-fallback-notice"]')).toBeNull();
+      expect(innerProps.editingEnabled).toBe(true);
+
+      // Hosted published-link viewer still falls back to read-only static viewing and shows the badge
+      act(() => root?.unmount());
+      root = undefined;
+      toolbarHost.innerHTML = "";
+      container.innerHTML = "";
+      reset_team_host_session();
+
+      const win = window as unknown as Record<string, unknown>;
+      win.__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__ = "snap-hosted-1";
+      win.__SPEC_EDITOR_AUTHORIZED_USER__ = true;
+
+      const hostedDisconnected = sync_presence_and_fallback("snap-hosted-1", {
+        status: "disconnected",
+        participants: [],
+      });
+      expect(hostedDisconnected.mode).toBe("static_read_only");
+      expect(hostedDisconnected.readOnlyFallback).toBe(true);
+      expect(hostedDisconnected.fallbackReason).toBe("disconnected");
+
+      setAtlasEditMode(true);
+      configure_team_host_session({
+        snapshotId: "snap-hosted-1",
+        transport: { status: "disconnected", participants: [] },
+        localSessionId: "hosted-viewer",
+      });
+
+      await act(async () => {
+        root = createRoot(container);
+        root.render(
+          <Wrapped
+            viewMode="atlas"
+            selectedId={null}
+            onSelect={vi.fn()}
+            setViewMode={vi.fn()}
+            window="24h"
+            toolbarHost={toolbarHost}
+          />,
+        );
+      });
+
+      const hostedBar = toolbarHost.querySelector('[data-component-id="COM-3243"]');
+      expect(hostedBar?.getAttribute("data-mode")).toBe("static_read_only");
+      const fallbackBadge = toolbarHost.querySelector('[data-testid="team-fallback-notice"]');
+      expect(fallbackBadge).not.toBeNull();
+      expect(fallbackBadge?.textContent).toBe("Offline · read-only static view");
+      expect(container.querySelector('[data-testid="view-atlas"]')?.getAttribute("data-team-mode")).toBe("static_read_only");
+      expect(innerProps.editingEnabled).toBe(false);
+    } finally {
+      toolbarHost.remove();
+    }
   });
 });

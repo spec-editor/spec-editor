@@ -195,7 +195,7 @@ describe("team_mode_cursors (COM-3242)", () => {
       );
     });
 
-    const layer = container.querySelector('[data-spec-id="COM-3242"]');
+    const layer = container.querySelector('[data-component-id="COM-3242"]');
     expect(layer).not.toBeNull();
 
     // Local participant is excluded

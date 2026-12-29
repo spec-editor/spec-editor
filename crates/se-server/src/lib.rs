@@ -2857,6 +2857,8 @@ fn execute_get_project_info(project: &ProjectState, guard: &ModelIndex) -> Value
 }
 
 /// Native `journal_query` fast-path backed by `tracestorage`, matching `src/mcp/journal_tools.py`.
+///
+/// @implements COM-3071
 fn execute_native_journal_query(
     project: &ProjectState,
     args: &Map<String, Value>,
@@ -2993,15 +2995,31 @@ fn execute_native_journal_query(
                 "truncated": false,
             }));
         }
-        let mut collected: Vec<Value> = Vec::new();
+        let target_count = limit_n + 1;
+        if order == "desc" {
+            seqs.reverse();
+        }
+        let mut collected: Vec<Value> = Vec::with_capacity(target_count.min(seqs.len()));
         let mut seen_seqs: HashSet<i64> = HashSet::new();
-        for chunk in seqs.chunks(500) {
+        let mut cursor = 0usize;
+        let mut chunk_size = target_count.min(500);
+        while cursor < seqs.len() && collected.len() < target_count {
+            let end = (cursor + chunk_size).min(seqs.len());
+            let chunk = &seqs[cursor..end];
+            cursor = end;
+            chunk_size = chunk_size.saturating_mul(4).clamp(64, 500);
+
             let mut q = build_base_query();
             q.insert("seqs".to_owned(), json!(chunk));
-            let rows = match project.journal_query(&Value::Object(q)) {
+            q.insert("sequence_order".to_owned(), Value::Bool(true));
+            let mut rows = match project.journal_query(&Value::Object(q)) {
                 Ok(r) => r,
                 Err(e) => return Some(json!({"error": e})),
             };
+            rows.sort_by_key(|ev| ev.get("seq").and_then(Value::as_i64).unwrap_or(0));
+            if order == "desc" {
+                rows.reverse();
+            }
             for ev in rows {
                 let touches = ev
                     .get("elements")
@@ -3014,6 +3032,9 @@ fn execute_native_journal_query(
                 let seq = ev.get("seq").and_then(Value::as_i64).unwrap_or(0);
                 if touches && seen_seqs.insert(seq) {
                     collected.push(ev);
+                    if collected.len() >= target_count {
+                        break;
+                    }
                 }
             }
         }
@@ -5377,6 +5398,271 @@ mod tests {
 
         se_task.abort();
         up_task.abort();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn native_journal_query_element_filter_bounded() {
+        let root = temp_project("native-journal-query-bounded");
+        let server = Arc::new(ServerState::new(Some(root.clone())));
+        let project = server.project(&root).unwrap();
+
+        // Seed 1,200 events touching COM-10 (alternating loop/heartbeat and agent/task)
+        // plus 600 agent/task events on COM-OTHER so >3 sequence chunks exist.
+        let mut batch = Vec::with_capacity(1800);
+        for idx in 1..=1200 {
+            let kind = if idx % 2 == 0 {
+                "agent/task"
+            } else {
+                "loop/heartbeat"
+            };
+            batch.push(Append {
+                owner: None,
+                event: json!({
+                    "ts": format!("2026-12-20T00:{:02}:{:02}.{:03}Z", (idx / 60) % 60, idx % 60, idx % 1000),
+                    "kind": kind,
+                    "elements": ["COM-10"],
+                    "payload": {"task_id": format!("T-{idx}"), "status": "done"},
+                }),
+                request_id: None,
+            });
+        }
+        for idx in 1..=600 {
+            batch.push(Append {
+                owner: None,
+                event: json!({
+                    "ts": format!("2026-12-20T02:{:02}:{:02}.{:03}Z", (idx / 60) % 60, idx % 60, idx % 1000),
+                    "kind": "agent/task",
+                    "elements": ["COM-OTHER"],
+                    "payload": {"task_id": format!("OTHER-{idx}"), "status": "done"},
+                }),
+                request_id: None,
+            });
+        }
+        for chunk in batch.chunks(256) {
+            project.journal_writer.append_batch(chunk.to_vec()).unwrap();
+        }
+
+        let se_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let se_addr = se_listener.local_addr().unwrap();
+        let se_state = server.clone();
+        let se_task = tokio::spawn(async move {
+            let _ = axum::serve(se_listener, build_router(se_state)).await;
+        });
+
+        let client: HttpProxyClient = Client::builder(TokioExecutor::new()).build_http();
+        let rpc_post = |body_val: Value| {
+            let cli = client.clone();
+            async move {
+                let req = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{se_addr}/mcp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body_val.to_string()))
+                    .unwrap();
+                let r = cli.request(req).await.unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let b = r.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&b).unwrap()
+            }
+        };
+
+        let db_path =
+            tracestorage::storage::resolve_native_runtime_dir(&root).join("tracestorage/events.sqlite");
+        assert!(db_path.is_file());
+
+        // 1. Prove journal_ids_subset does NOT force INDEXED BY event_kind_seq when explicit
+        //    sequences are supplied: drop event_kind_seq temporarily; unfiltered kind query
+        //    fails without event_kind_seq, whereas element-filtered kind query succeeds via
+        //    the sequence index.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("DROP INDEX event_kind_seq;").unwrap();
+        }
+
+        let no_seqs_kind = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {"kinds": ["agent/task"], "limit": 3, "order": "desc"}
+            }
+        }))
+        .await;
+        assert_eq!(no_seqs_kind["result"]["isError"], true);
+        assert!(
+            no_seqs_kind["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("event_kind_seq")
+        );
+
+        let with_seqs_kind = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {
+                    "element": "COM-10",
+                    "kinds": ["agent/task"],
+                    "limit": 3,
+                    "order": "desc"
+                }
+            }
+        }))
+        .await;
+        assert_eq!(with_seqs_kind["result"]["isError"], false);
+        let desc_val: Value = serde_json::from_str(
+            with_seqs_kind["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(desc_val["count"], 3);
+        assert_eq!(desc_val["truncated"], true);
+        assert_eq!(desc_val["last_seq"], 1800);
+        let desc_seqs: Vec<i64> = desc_val["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(desc_seqs, vec![1200, 1198, 1196]);
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS event_kind_seq ON events(kind,stream,seq);")
+                .unwrap();
+        }
+
+        // 2. Prove bounded subject_sequences chunk traversal stops once limit + 1 matching
+        //    events are collected in the requested order instead of fetching every chunk:
+        //    remove the payload row for seq=2 (oldest matching agent/task on COM-10) and
+        //    verify descending limit=3 never touches older chunks, while ascending without
+        //    min_seq reaches seq=2, and ascending with min_seq=200 (even with seq=1200's
+        //    payload removed in the newest chunk) stops after collecting limit + 1 oldest
+        //    rows >= 200 without fetching newer chunks.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TEMP TABLE saved_payload AS
+                 SELECT p.* FROM payloads p JOIN events e ON e.id = p.event WHERE e.stream = 0 AND e.seq = 2;",
+            )
+            .unwrap();
+            let saved: (i64, i64, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>) = conn
+                .query_row(
+                    "SELECT event, family, inline, blob, extra FROM saved_payload",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            conn.execute("DELETE FROM payloads WHERE event = ?1", [saved.0])
+                .unwrap();
+
+            // Descending limit=3 stops after newest chunk (seqs 1200..1194) and never decodes seq=2.
+            let bounded_desc = rpc_post(json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "journal_query",
+                    "arguments": {
+                        "element": "COM-10",
+                        "kinds": ["agent/task"],
+                        "limit": 3,
+                        "order": "desc"
+                    }
+                }
+            }))
+            .await;
+            assert_eq!(bounded_desc["result"]["isError"], false);
+            let bounded_desc_val: Value = serde_json::from_str(
+                bounded_desc["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let got_desc: Vec<i64> = bounded_desc_val["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["seq"].as_i64().unwrap())
+                .collect();
+            assert_eq!(got_desc, vec![1200, 1198, 1196]);
+            assert_eq!(bounded_desc_val["truncated"], true);
+
+            // Ascending from seq=1 DOES attempt to decode seq=2 (proving the sentinel fires if reached).
+            let reaches_seq2 = rpc_post(json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "journal_query",
+                    "arguments": {
+                        "element": "COM-10",
+                        "kinds": ["agent/task"],
+                        "limit": 3,
+                        "order": "asc"
+                    }
+                }
+            }))
+            .await;
+            assert_eq!(reaches_seq2["result"]["isError"], true);
+
+            // Restore seq=2 payload, remove seq=1200 payload in newest chunk, and verify
+            // ascending limit=3 with min_seq=200 stops after oldest chunk >= 200 without
+            // ever fetching the newest chunk containing seq=1200.
+            conn.execute(
+                "INSERT INTO payloads (event, family, inline, blob, extra) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![saved.0, saved.1, saved.2, saved.3, saved.4],
+            )
+            .unwrap();
+            let newest_event_id: i64 = conn
+                .query_row(
+                    "SELECT id FROM events WHERE stream = 0 AND seq = 1200",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            conn.execute("DELETE FROM payloads WHERE event = ?1", [newest_event_id])
+                .unwrap();
+        }
+
+        let bounded_asc = rpc_post(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "journal_query",
+                "arguments": {
+                    "element": "COM-10",
+                    "kinds": ["agent/task"],
+                    "min_seq": 200,
+                    "limit": 3,
+                    "order": "asc"
+                }
+            }
+        }))
+        .await;
+        assert_eq!(bounded_asc["result"]["isError"], false);
+        let bounded_asc_val: Value = serde_json::from_str(
+            bounded_asc["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let got_asc: Vec<i64> = bounded_asc_val["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(got_asc, vec![200, 202, 204]);
+        assert_eq!(bounded_asc_val["truncated"], true);
+
+        se_task.abort();
         let _ = fs::remove_dir_all(&root);
     }
 

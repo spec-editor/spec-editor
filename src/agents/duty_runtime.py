@@ -32,6 +32,7 @@ implements_module(
     "COM-3036",
     "COM-3037",
     "COM-3167",
+    "COM-3266",
 )
 
 
@@ -87,6 +88,9 @@ ACTION_CLASSES = (
             "failed_plan_no_remedy",
             "promotion_remedy",
             "idle_plan_resumed",
+            "canary_hold",
+            "composed_agent_exhausted",
+            "plan_liveness_recovery",
         }
     )
     | STALL_REMEDY_CLASSES
@@ -338,7 +342,7 @@ def plan_is_dead(state: dict[str, Any]) -> bool:
     )
 
 
-@implements("COM-2353", "COM-2882", "COM-3030")
+@implements("COM-2353", "COM-2882", "COM-3030", "COM-3266")
 def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
     """
 
@@ -468,6 +472,24 @@ def remedy_is_bounded(cls: str, state: dict[str, Any]) -> bool:
             state.get("status") == "open"
             and state.get("audience") == "team"
             and state.get("decision") in {"apply remedy", "hand to operator"}
+        )
+    if cls == "canary_hold":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"retry", "refine"}
+        )
+    if cls == "composed_agent_exhausted":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") == "refine"
+        )
+    if cls == "plan_liveness_recovery":
+        return (
+            state.get("status") == "open"
+            and state.get("audience") == "team"
+            and state.get("decision") in {"retry", "replan", "keep"}
         )
     if cls == "replan-superseded-element":
         return (

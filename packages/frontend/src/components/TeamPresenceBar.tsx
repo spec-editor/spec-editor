@@ -8,6 +8,7 @@ import type {
   TeammateFocus,
   WorldRect,
 } from "@/components/TeamModeCursors";
+import { isUnauthorizedView } from "@/shell/unauthorizedView";
 
 export type TeamConnectionStatus =
   | "connected"
@@ -47,6 +48,7 @@ export interface TeamTransportEvent {
 
 export interface TeamSocketTransport {
   status: TeamConnectionStatus;
+  hostedViewer?: boolean;
   participants?: readonly TeamParticipantPresence[];
   viewerCap?: number;
   latencyMs?: number | null;
@@ -83,6 +85,7 @@ export interface TeamWebSocketOptions {
   createSocket?: (url: string) => WebSocketLike;
   viewerCap?: number;
   autoReconnect?: boolean;
+  hostedViewer?: boolean;
 }
 
 export interface TeamHostSessionConfig {
@@ -94,11 +97,12 @@ export interface TeamHostSessionConfig {
   camera: AtlasCamera;
   inspectorOpen: boolean | null;
   shellRendersBar: boolean;
+  hostedViewer?: boolean;
 }
 
 export interface TeamPresenceState {
   snapshotId: string;
-  mode: "live" | "static_read_only";
+  mode: "live" | "offline" | "static_read_only";
   readOnlyFallback: boolean;
   fallbackReason: TeamFallbackReason | null;
   status: TeamConnectionStatus;
@@ -125,6 +129,7 @@ export interface FollowState {
 export interface TeamPresenceBarProps {
   snapshotId: string;
   transport: TeamSocketTransport;
+  hostedViewer?: boolean;
   localSessionId?: string | null;
   followState?: FollowState;
   onFollowChange?: (next: FollowState) => void;
@@ -188,11 +193,29 @@ export function create_initial_follow_state(): FollowState {
 }
 
 // @implements COM-3243
+export function is_hosted_published_viewer(): boolean {
+  if (typeof window === "undefined") return false;
+  const win = window as unknown as Record<string, unknown>;
+  const publishedId = win.__SPEC_EDITOR_PUBLISHED_SNAPSHOT_ID__;
+  if (typeof publishedId === "string" && publishedId.trim().length > 0) {
+    return true;
+  }
+  if (win.__SPEC_EDITOR_UNAUTHORIZED_VIEW__ === true) {
+    return true;
+  }
+  return isUnauthorizedView();
+}
+
+// @implements COM-3243
 export function sync_presence_and_fallback(
   snapshotId: string,
   transport: TeamSocketTransport,
 ): TeamPresenceState {
   const normalizedId = snapshotId.trim();
+  const hostedViewer =
+    typeof transport.hostedViewer === "boolean"
+      ? transport.hostedViewer
+      : is_hosted_published_viewer();
   const viewerCap =
     typeof transport.viewerCap === "number" &&
     Number.isFinite(transport.viewerCap) &&
@@ -207,9 +230,9 @@ export function sync_presence_and_fallback(
   if (!normalizedId) {
     return {
       snapshotId: "",
-      mode: "static_read_only",
-      readOnlyFallback: true,
-      fallbackReason: "invalid_snapshot",
+      mode: hostedViewer ? "static_read_only" : "offline",
+      readOnlyFallback: hostedViewer,
+      fallbackReason: hostedViewer ? "invalid_snapshot" : null,
       status: "disconnected",
       participants: [],
       viewerCount: 0,
@@ -224,9 +247,9 @@ export function sync_presence_and_fallback(
   if (transport.status === "room_full" || viewerCount > viewerCap) {
     return {
       snapshotId: normalizedId,
-      mode: "static_read_only",
-      readOnlyFallback: true,
-      fallbackReason: "room_full",
+      mode: hostedViewer ? "static_read_only" : "offline",
+      readOnlyFallback: hostedViewer,
+      fallbackReason: hostedViewer ? "room_full" : null,
       status: "room_full",
       participants: participants.slice(0, viewerCap),
       viewerCount,
@@ -238,9 +261,9 @@ export function sync_presence_and_fallback(
   if (transport.status === "reconnecting") {
     return {
       snapshotId: normalizedId,
-      mode: "static_read_only",
-      readOnlyFallback: true,
-      fallbackReason: "reconnecting",
+      mode: hostedViewer ? "static_read_only" : "offline",
+      readOnlyFallback: hostedViewer,
+      fallbackReason: hostedViewer ? "reconnecting" : null,
       status: "reconnecting",
       participants,
       viewerCount,
@@ -252,9 +275,9 @@ export function sync_presence_and_fallback(
   if (transport.status === "disconnected" || transport.status === "connecting") {
     return {
       snapshotId: normalizedId,
-      mode: "static_read_only",
-      readOnlyFallback: true,
-      fallbackReason: "disconnected",
+      mode: hostedViewer ? "static_read_only" : "offline",
+      readOnlyFallback: hostedViewer,
+      fallbackReason: hostedViewer ? "disconnected" : null,
       status: transport.status,
       participants,
       viewerCount,
@@ -400,6 +423,7 @@ export function create_team_websocket_transport(
 
   const transport: TeamSocketTransport = {
     status: "connecting",
+    ...(typeof options.hostedViewer === "boolean" ? { hostedViewer: options.hostedViewer } : {}),
     participants: [],
     viewerCap: options.viewerCap ?? DEFAULT_TEAM_VIEWER_CAP,
     latencyMs: null,
@@ -620,6 +644,7 @@ function createDefaultHostSession(): TeamHostSessionConfig {
     camera: { ...DEFAULT_CAMERA },
     inspectorOpen: null,
     shellRendersBar: false,
+    hostedViewer: undefined,
   };
 }
 
@@ -681,6 +706,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
   const {
     snapshotId,
     transport,
+    hostedViewer: hostedViewerProp,
     localSessionId = null,
     followState: controlledFollow,
     onFollowChange,
@@ -689,8 +715,20 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
     className,
   } = props;
 
+  const effectiveHostedViewer =
+    typeof hostedViewerProp === "boolean"
+      ? hostedViewerProp
+      : typeof transport.hostedViewer === "boolean"
+        ? transport.hostedViewer
+        : is_hosted_published_viewer();
+
+  const withViewerScope = (source: TeamSocketTransport): TeamSocketTransport =>
+    source.hostedViewer === effectiveHostedViewer
+      ? source
+      : { ...source, hostedViewer: effectiveHostedViewer };
+
   const [presence, setPresence] = useState<TeamPresenceState>(() =>
-    sync_presence_and_fallback(snapshotId, transport),
+    sync_presence_and_fallback(snapshotId, withViewerScope(transport)),
   );
   const [internalFollow, setInternalFollow] = useState<FollowState>(create_initial_follow_state);
   const follow = controlledFollow ?? internalFollow;
@@ -708,11 +746,11 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
   };
 
   useEffect(() => {
-    const initial = sync_presence_and_fallback(snapshotId, transport);
+    const initial = sync_presence_and_fallback(snapshotId, withViewerScope(transport));
     updatePresence(initial);
     if (!transport.subscribe || !snapshotId.trim()) return undefined;
 
-    let currentTransport: TeamSocketTransport = { ...transport };
+    let currentTransport: TeamSocketTransport = withViewerScope({ ...transport });
     return transport.subscribe(snapshotId, (event) => {
       const nextStatus: TeamConnectionStatus =
         event.type === "room_full"
@@ -724,6 +762,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
               : (event.status ?? currentTransport.status);
       currentTransport = {
         ...currentTransport,
+        hostedViewer: effectiveHostedViewer,
         status: nextStatus,
         participants: event.participants ?? currentTransport.participants,
         viewerCap: event.viewerCap ?? currentTransport.viewerCap,
@@ -732,11 +771,11 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
       };
       updatePresence(sync_presence_and_fallback(snapshotId, currentTransport));
     });
-  }, [snapshotId, transport]);
+  }, [snapshotId, transport, effectiveHostedViewer]);
 
   useEffect(() => {
     if (!follow.locked || !follow.followingParticipantId) return;
-    if (presence.readOnlyFallback) {
+    if (presence.readOnlyFallback || presence.mode !== "live") {
       updateFollow(toggle_follow_participant(follow, null, presence.fallbackReason ?? "disconnected"));
       return;
     }
@@ -757,8 +796,10 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
     ? presence.participants.find((p) => p.sessionId === follow.followingParticipantId) ?? null
     : null;
 
+  const followDisabled = presence.readOnlyFallback || presence.mode !== "live";
+
   const handleAvatarClick = (participant: TeamParticipantPresence) => {
-    if (presence.readOnlyFallback) return;
+    if (followDisabled) return;
     const toggled = toggle_follow_participant(follow, participant.sessionId);
     const synced = toggled.locked ? apply_follow_viewport(toggled, participant) : toggled;
     updateFollow(synced);
@@ -774,7 +815,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
   return (
     <div
       className={className ? `team-presence-bar ${className}` : "team-presence-bar"}
-      data-spec-id="COM-3243"
+      data-component-id="COM-3243"
       data-testid="team-presence-bar"
       data-mode={presence.mode}
       data-snapshot-id={presence.snapshotId}
@@ -823,7 +864,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
                     ? `Following ${participant.displayName} — click to stop`
                     : `Follow ${participant.displayName}`
               }
-              disabled={presence.readOnlyFallback || isLocal}
+              disabled={followDisabled || isLocal}
               onClick={() => handleAvatarClick(participant)}
               style={{
                 width: "24px",
@@ -834,7 +875,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
                 color: "var(--on-accent)",
                 fontSize: "10px",
                 fontWeight: 700,
-                cursor: presence.readOnlyFallback || isLocal ? "default" : "pointer",
+                cursor: followDisabled || isLocal ? "default" : "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -882,7 +923,7 @@ export function TeamPresenceBar(props: TeamPresenceBarProps): JSX.Element {
         </span>
       )}
 
-      {presence.readOnlyFallback && (
+      {effectiveHostedViewer && presence.readOnlyFallback && (
         <span
           className="team-fallback-notice"
           role="status"

@@ -349,6 +349,25 @@ class TestJournalQuery:
         # The index is now fully built (nothing new to index): a second
         # element-filtered query must resolve purely from the index, with no
         # further pass over the whole journal.
+        import src.journal.store as journal_store
+
+        seq_calls: list[set[str]] = []
+        original_seqs_for_elements = journal_store.seqs_for_elements
+
+        def _spy_seqs_for_elements(proj, elements):
+            seq_calls.append(set(elements))
+            return original_seqs_for_elements(proj, elements)
+
+        monkeypatch.setattr(journal_store, "seqs_for_elements", _spy_seqs_for_elements)
+        fetched_seq_counts: list[int] = []
+
+        def _spy_events_by_seqs_count(self, seqs):
+            calls.append("events_by_seqs")
+            fetched_seq_counts.append(len(list(seqs)))
+            return original_events_by_seqs(self, seqs)
+
+        monkeypatch.setattr(JournalReader, "events_by_seqs", _spy_events_by_seqs_count)
+
         calls.clear()
         data = _call(
             handler,
@@ -362,10 +381,35 @@ class TestJournalQuery:
             "SRC-BUG-100",
             "SRC-BUG-104",
         }
-        # events_by_seqs (the index lookup) is used; any iter_events call left
-        # is only EpisodicProvider.index_new's own bounded min_seq tail read
-        # for newly-appended events, never a query-time full scan.
+        assert seq_calls == [{"SRC-BUG-100", "SRC-BUG-104"}]
         assert "events_by_seqs" in calls
+        assert "iter_events" not in calls
+
+        # Appending unrelated noise events must not cause full-journal scans
+        # or fetch unrelated sequences when filtering with a small limit.
+        for idx in range(25):
+            writer.append(
+                "element/changed", {"idx": idx}, run_id="R2", elements=[f"OTHER-{idx}"]
+            )
+        calls.clear()
+        seq_calls.clear()
+        fetched_seq_counts.clear()
+        data = _call(
+            handler,
+            "journal_query",
+            {
+                "project_path": str(tmp_path),
+                "element": "SRC-BUG-100",
+                "limit": 1,
+                "order": "desc",
+            },
+        )
+        assert data["count"] == 1
+        assert data["events"][0]["elements"] == ["SRC-BUG-100"]
+        assert seq_calls == [{"SRC-BUG-100"}]
+        assert "events_by_seqs" in calls
+        assert "iter_events" not in calls
+        assert sum(fetched_seq_counts) == 1
 
 
 # ======================================================================
@@ -5968,3 +6012,443 @@ def test_incoming_signal_triage_and_relation_hint(tmp_path: Path) -> None:
     assert after_by_id["SRC-203"]["state"] == "declined"
     assert after_by_id["SRC-203"]["decline_reason"] == "Duplicate staging alert"
     assert after_by_id["SRC-204"]["state"] == "new"
+
+
+@verifies(
+    "COM-3263",
+    note="stand state, deploy failing, parked elements, serialisation points and waiting badges use cached_events and cached_by_seq instead of uncached journal scans.",
+)
+def test_delivery_board_uses_cached_events_not_journal_scan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Board sub-folds read through ``cached_events`` and memoize via
+    ``cached_by_seq``: cold calls consult the shared hot-window store and
+    repeat calls at the same journal sequence read zero journal events."""
+    from datetime import UTC, datetime
+
+    from src.extensions import symbols as ext_symbols
+    from src.journal import seq_cache
+    from src.mcp import journal_tools
+    from tests.needs_plugin import plugin_or_skip
+
+    parked_elements = plugin_or_skip("delivery.element_parking", "parked_elements")
+
+    seq_cache.invalidate(tmp_path)
+    try:
+        writer = JournalWriter(tmp_path)
+        writer.append(
+            "element/parked",
+            payload={"element_id": "EL-1", "by": "human", "reason": "hold"},
+        )
+        writer.append(
+            "element/parked",
+            payload={"element_id": "EL-2", "by": "human", "reason": "gate"},
+        )
+        writer.append("element/unparked", payload={"element_id": "EL-1"})
+        writer.append("delivery/green-stand-deployed", payload={"rev": "abc123"})
+        writer.append("delivery/plan-closed", payload={"status": "done"})
+        writer.append(
+            "delivery/deploy-incident-opened",
+            payload={"incident_id": "INC-1", "error": "boom", "plan_ids": ["P-1"]},
+        )
+
+        kinds_seen: list[tuple[str, ...]] = []
+        real_cached_events = seq_cache.cached_events
+
+        def spy_cached(project_path, kinds, **kw):
+            kinds_seen.append(tuple(kinds))
+            return real_cached_events(project_path, kinds, **kw)
+
+        monkeypatch.setattr(seq_cache, "cached_events", spy_cached)
+        monkeypatch.setattr(journal_tools, "cached_events", spy_cached)
+        reads = _spy_journal_reads(monkeypatch)
+
+        # 1. parked_elements: cold call uses cached_events, repeats hit cached_by_seq.
+        first_parked = parked_elements(tmp_path)
+        assert set(first_parked) == {"EL-2"}
+        assert first_parked["EL-2"]["reason"] == "gate"
+        assert kinds_seen == [("element/parked", "element/unparked")]
+        assert reads, "the cold fold went through the event store's read"
+
+        reads.clear()
+        kinds_seen.clear()
+        for _ in range(3):
+            assert parked_elements(tmp_path) == first_parked
+        assert reads == []
+        assert kinds_seen == []
+
+        # 2. _stand_state: cold call uses cached_events, repeats hit cached_by_seq.
+        first_stand = journal_tools._stand_state(tmp_path)
+        assert first_stand["last_deploy_at"] is not None
+        assert first_stand["last_closure_at"] is not None
+        assert first_stand["deploy_broken_since"] is not None
+        assert len(kinds_seen) == 1
+        assert "delivery/green-stand-deployed" in kinds_seen[0]
+
+        reads.clear()
+        kinds_seen.clear()
+        for _ in range(3):
+            assert journal_tools._stand_state(tmp_path) == first_stand
+        assert reads == []
+        assert kinds_seen == []
+
+        # 3. _deploy_failing: cold call uses cached_events, repeats hit cached_by_seq.
+        first_failing = journal_tools._deploy_failing(tmp_path)
+        assert first_failing is not None
+        assert first_failing["signature"] == "boom"
+        assert first_failing["plans_waiting"] == 1
+        assert len(kinds_seen) == 1
+        assert "delivery/deploy-incident-opened" in kinds_seen[0]
+
+        reads.clear()
+        kinds_seen.clear()
+        for _ in range(3):
+            assert journal_tools._deploy_failing(tmp_path) == first_failing
+        assert reads == []
+        assert kinds_seen == []
+
+        # 4. _serialisation_points: memoized via cached_by_seq across repeats.
+        serial_calls = 0
+
+        def fake_serial_report(_project_path, *, storage=None, scope=None):
+            nonlocal serial_calls
+            serial_calls += 1
+            return [{"element": "EL-2", "queued_plans": ["P-1"]}]
+
+        monkeypatch.setattr(journal_tools, "_serialisation_report", fake_serial_report)
+        first_serial = journal_tools._serialisation_points(tmp_path)
+        assert first_serial == [{"element": "EL-2", "queued_plans": ["P-1"]}]
+        for _ in range(3):
+            assert journal_tools._serialisation_points(tmp_path) == first_serial
+        assert serial_calls == 1
+
+        # 5. _add_waiting_badges: memoized via cached_by_seq across repeats.
+        badge_calls = 0
+
+        def fake_card_badges(_project_path, cards, _now, *, storage=None):
+            nonlocal badge_calls
+            badge_calls += 1
+            return {c["id"]: {"reason": "slot", "blocker": None} for c in cards}
+
+        real_plugin_symbol = ext_symbols.plugin_symbol
+
+        def fake_plugin_symbol(module, name):
+            if module == "delivery.board_card_facts" and name == "card_waiting_badges":
+                return fake_card_badges
+            return real_plugin_symbol(module, name)
+
+        monkeypatch.setattr(ext_symbols, "plugin_symbol", fake_plugin_symbol)
+        now = datetime.now(UTC)
+        for _ in range(3):
+            lanes = [
+                {
+                    "lane": "coding",
+                    "rows": [
+                        {
+                            "element": "EL-2",
+                            "plan": "P-1",
+                            "where_now": {"state": "waiting", "position": 1},
+                        }
+                    ],
+                }
+            ]
+            journal_tools._add_waiting_badges(tmp_path, lanes, {}, now)
+            assert lanes[0]["rows"][0]["waiting"] == {
+                "reason": "slot",
+                "blocker": None,
+            }
+        assert badge_calls == 1
+    finally:
+        seq_cache.invalidate(tmp_path)
+
+
+@verifies(
+    "COM-3263",
+    note="delivery_board reads committed delivery_state without waiting on a held writer lock and stays within the REQ-099 2 s budget.",
+)
+def test_delivery_board_no_writer_lock_wait(tmp_path: Path, monkeypatch) -> None:
+    """With a writer holding the delivery_state projection key lock, writer
+    gate, and an open SQLite write transaction, ``delivery_board`` reads the
+    last committed snapshot without waiting and answers within 2 s."""
+    import copy
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime
+
+    from src.journal import projections, seq_cache, store
+    from src.journal.models import JournalEvent
+    from src.journal.projections import Projection, cache
+    from src.mcp import journal_tools
+
+    now = datetime.now(UTC).isoformat()
+
+    class _DeliveryStateProjection(Projection):
+        key = "delivery_state"
+
+        def initial(self) -> dict:
+            return {"elements": {}, "plans": {}, "last_seq": 0}
+
+        def apply(self, state: dict, event: JournalEvent) -> dict:
+            state["last_seq"] = event.seq
+            return state
+
+    registered = dict(projections.get_merged_projections())
+    proj = registered.get("delivery_state") or _DeliveryStateProjection()
+    registered["delivery_state"] = proj
+    monkeypatch.setattr(projections, "get_merged_projections", lambda: registered)
+    monkeypatch.setattr(journal_tools, "get_merged_projections", lambda: registered)
+
+    committed_state = dict(proj.initial())
+    committed_state.update(
+        {
+            "elements": {
+                "REQ-COMMITTED": {
+                    "phase": "in_progress",
+                    "kind": "requirement",
+                    "status": "draft",
+                    "plan_id": "P-1",
+                    "escalation": "none",
+                    "question_id": None,
+                    "blocked_reason": None,
+                    "last_event_ts": now,
+                    "gates": {},
+                }
+            },
+            "plans": {
+                "P-1": {
+                    "status": "in_progress",
+                    "last_event_ts": now,
+                    "deploy": None,
+                }
+            },
+            "last_seq": 1,
+        }
+    )
+
+    seq_cache.invalidate(tmp_path)
+    cache.ProjectionCache(tmp_path)._save(proj, committed_state, 1)
+    conn = store.connect(tmp_path)
+    try:
+        ev = JournalEvent(seq=1, ts=now, kind="plan/applied", payload={})
+        conn.execute(
+            "INSERT OR REPLACE INTO journal_events VALUES (1, ?, ?)",
+            (now, ev.model_dump_json()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    dirty_state = copy.deepcopy(committed_state)
+    dirty_state["elements"]["REQ-UNCOMMITTED"] = dict(
+        committed_state["elements"]["REQ-COMMITTED"]
+    )
+    live_key = (str(tmp_path.resolve()), "delivery_state")
+    monkeypatch.setitem(cache._LIVE, live_key, (dirty_state, 2))
+
+    locked = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        try:
+            with (
+                cache._projection_writer(tmp_path),
+                cache._key_lock(live_key),
+            ):
+                locked.set()
+                # Simulate concurrent journal writes while the projection
+                # writer holds both the writer gate and the delivery_state
+                # key lock.
+                jw = JournalWriter(tmp_path)
+                for i in range(5):
+                    if release.is_set():
+                        break
+                    jw.append("plan/heartbeat", payload={"tick": i})
+                    release.wait(timeout=0.05)
+                release.wait(timeout=10)
+        except BaseException as exc:
+            errors.append(exc)
+            locked.set()
+
+    worker = threading.Thread(target=writer)
+    worker.start()
+    try:
+        assert locked.wait(2), "writer did not acquire locks"
+        assert not errors
+
+        def read_board():
+            started = time.monotonic()
+            board = journal_tools.delivery_board(tmp_path, window="24h")
+            return board, time.monotonic() - started
+
+        with ThreadPoolExecutor(1) as readers:
+            board, elapsed = readers.submit(read_board).result(timeout=2)
+
+        assert elapsed < 2.0, (
+            f"delivery_board exceeded REQ-099 2 s budget: {elapsed:.3f}s"
+        )
+        assert worker.is_alive(), (
+            "delivery_board must finish while the writer still holds its lock"
+        )
+        assert board["available"] is True
+        returned_elements = {
+            row["element"] for lane in board["lanes"] for row in lane["rows"]
+        }
+        assert "REQ-COMMITTED" in returned_elements
+        assert "REQ-UNCOMMITTED" not in returned_elements
+    finally:
+        release.set()
+        worker.join(timeout=5)
+        seq_cache.invalidate(tmp_path)
+
+
+@verifies("COM-463")
+def test_journal_query_element_filter_bounded_by_limit_and_order(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Element-filtered journal_query bounds events_by_seqs chunks by limit, order, and min_seq."""
+    _make_storage(tmp_path)
+    writer = JournalWriter(tmp_path)
+
+    element_seqs: list[int] = []
+    rare_seqs: list[int] = []
+    for idx in range(25):
+        kind = "task/done" if idx in (2, 10, 18, 22) else "element/changed"
+        event = writer.append(
+            kind,
+            {"index": idx},
+            run_id="R1",
+            agent="tester" if kind == "task/done" else "coding",
+            elements=["SRC-BUG-463"],
+        )
+        element_seqs.append(event.seq)
+        if kind == "task/done":
+            rare_seqs.append(event.seq)
+        if idx % 5 == 0:
+            writer.append(
+                "element/changed",
+                {"other": idx},
+                run_id="R1",
+                agent="coding",
+                elements=["OTHER-001"],
+            )
+
+    handler = MCPHandler(project_path=tmp_path, writable=False)
+
+    from src.journal.reader import JournalReader
+
+    fetched_chunks: list[list[int]] = []
+    iter_calls: list[tuple] = []
+    original_events_by_seqs = JournalReader.events_by_seqs
+    original_iter_events = JournalReader.iter_events
+
+    def _spy_events_by_seqs(self, seqs):
+        chunk = list(seqs)
+        fetched_chunks.append(chunk)
+        return original_events_by_seqs(self, chunk)
+
+    def _spy_iter_events(self, *args, **kwargs):
+        iter_calls.append((args, kwargs))
+        return original_iter_events(self, *args, **kwargs)
+
+    monkeypatch.setattr(JournalReader, "events_by_seqs", _spy_events_by_seqs)
+    monkeypatch.setattr(JournalReader, "iter_events", _spy_iter_events)
+
+    # 1. Descending order (default) with limit=3: fetches only limit+1 newest seqs.
+    data_desc = _call(
+        handler,
+        "journal_query",
+        {
+            "project_path": str(tmp_path),
+            "element": "SRC-BUG-463",
+            "limit": 3,
+            "order": "desc",
+        },
+    )
+    assert data_desc["count"] == 3
+    assert data_desc["truncated"] is True
+    assert [e["seq"] for e in data_desc["events"]] == list(reversed(element_seqs[-3:]))
+    assert fetched_chunks == [list(reversed(element_seqs[-4:]))]
+    assert iter_calls == []
+
+    # 2. Ascending order with min_seq and limit=3: discards seqs < min_seq first,
+    #    then fetches only limit+1 oldest remaining seqs.
+    fetched_chunks.clear()
+    min_seq = element_seqs[10]
+    data_asc = _call(
+        handler,
+        "journal_query",
+        {
+            "project_path": str(tmp_path),
+            "element": "SRC-BUG-463",
+            "min_seq": min_seq,
+            "limit": 3,
+            "order": "asc",
+        },
+    )
+    assert data_asc["count"] == 3
+    assert data_asc["truncated"] is True
+    assert [e["seq"] for e in data_asc["events"]] == element_seqs[10:13]
+    assert fetched_chunks == [element_seqs[10:14]]
+    assert all(seq >= min_seq for chunk in fetched_chunks for seq in chunk)
+    assert iter_calls == []
+
+    # 3. Secondary kind filter: expands chunks newest-first and stops once
+    #    limit+1 matches are found without reading all element events.
+    fetched_chunks.clear()
+    data_filtered = _call(
+        handler,
+        "journal_query",
+        {
+            "project_path": str(tmp_path),
+            "element": "SRC-BUG-463",
+            "kinds": ["task/done"],
+            "limit": 2,
+            "order": "desc",
+        },
+    )
+    assert data_filtered["count"] == 2
+    assert data_filtered["truncated"] is True
+    assert [e["seq"] for e in data_filtered["events"]] == list(reversed(rare_seqs[-2:]))
+    total_fetched = sum(len(chunk) for chunk in fetched_chunks)
+    assert len(fetched_chunks) >= 2
+    assert total_fetched < len(element_seqs)
+    assert element_seqs[0] not in {seq for chunk in fetched_chunks for seq in chunk}
+
+    # 4. Non-truncated boundary near tail with min_seq.
+    fetched_chunks.clear()
+    tail_min_seq = element_seqs[-2]
+    data_tail = _call(
+        handler,
+        "journal_query",
+        {
+            "project_path": str(tmp_path),
+            "element": "SRC-BUG-463",
+            "min_seq": tail_min_seq,
+            "limit": 5,
+            "order": "desc",
+        },
+    )
+    assert data_tail["count"] == 2
+    assert data_tail["truncated"] is False
+    assert [e["seq"] for e in data_tail["events"]] == list(reversed(element_seqs[-2:]))
+    assert fetched_chunks == [list(reversed(element_seqs[-2:]))]
+
+    # 5. min_seq past all element seqs skips events_by_seqs entirely.
+    fetched_chunks.clear()
+    data_empty = _call(
+        handler,
+        "journal_query",
+        {
+            "project_path": str(tmp_path),
+            "element": "SRC-BUG-463",
+            "min_seq": element_seqs[-1] + 10,
+            "limit": 3,
+            "order": "asc",
+        },
+    )
+    assert data_empty["count"] == 0
+    assert data_empty["truncated"] is False
+    assert data_empty["events"] == []
+    assert fetched_chunks == []

@@ -1779,6 +1779,9 @@ def test_unified_apply_classes_and_actionable_split(tmp_path, monkeypatch):
             "failed_plan_no_remedy",
             "promotion_remedy",
             "idle_plan_resumed",
+            "canary_hold",
+            "composed_agent_exhausted",
+            "plan_liveness_recovery",
         }
     )
     expected_owner_only = frozenset({"confirmed_element_change"})
@@ -1806,7 +1809,10 @@ def test_unified_apply_classes_and_actionable_split(tmp_path, monkeypatch):
         "    acceptance_failure: true\n"
         "    failed_plan_no_remedy: true\n"
         "    promotion_remedy: true\n"
-        "    idle_plan_resumed: true\n",
+        "    idle_plan_resumed: true\n"
+        "    canary_hold: true\n"
+        "    composed_agent_exhausted: true\n"
+        "    plan_liveness_recovery: true\n",
         encoding="utf-8",
     )
     enabled_cfg = duty_service._enabled_classes(proj)

@@ -711,7 +711,7 @@ def test_first_run_step_journal_events(
         and any(
             d.is_dir()
             and not d.name.startswith(".")
-            and d.name not in {"atlas", "bonus", "publish_cloud"}
+            and d.name not in {"atlas", "bonus", "contribution_runner", "publish_cloud"}
             for d in plugins_root.iterdir()
         )
         and bool(get_plugins())

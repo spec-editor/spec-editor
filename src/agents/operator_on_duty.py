@@ -81,6 +81,8 @@ implements_module(
     "COM-3134",
     "COM-3135",
     "COM-3136",
+    "COM-3267",
+    "COM-3268",
     "REQ-204",
 )
 
@@ -127,6 +129,9 @@ OTHER_SUBTYPE_CLASSES: tuple[str, ...] = (
     "failed_plan_no_remedy",
     "promotion_remedy",
     "idle_plan_resumed",
+    "canary_hold",
+    "composed_agent_exhausted",
+    "plan_liveness_recovery",
 )
 #: Subtypes of ``OTHER_SUBTYPE_CLASSES`` that may be auto-answered by duty.
 ACTIONABLE_QUESTION_CLASSES: frozenset[str] = frozenset(
@@ -137,6 +142,9 @@ ACTIONABLE_QUESTION_CLASSES: frozenset[str] = frozenset(
         "failed_plan_no_remedy",
         "promotion_remedy",
         "idle_plan_resumed",
+        "canary_hold",
+        "composed_agent_exhausted",
+        "plan_liveness_recovery",
     }
 )
 #: Subtypes of ``OTHER_SUBTYPE_CLASSES`` that require owner authority and are never auto-answered (COM-3031).
@@ -172,6 +180,35 @@ FAILED_PLAN_NO_REMEDY_AUTO_ANSWERS = frozenset({"replan", "acknowledge"})
 FAILED_PLAN_NO_REMEDY_MAX_REPLANS_PER_PLAN = 1
 PROMOTION_REMEDY_CLASS = "promotion_remedy"
 PROMOTION_REMEDY_AUTO_ANSWERS = frozenset({"apply remedy", "hand to operator"})
+CANARY_HOLD_CLASS = "canary_hold"
+CANARY_HOLD_AUTO_ANSWERS = frozenset({"retry", "refine"})
+CANARY_HOLD_MAX_ACTIONS_PER_TASK = 2
+COMPOSED_AGENT_EXHAUSTED_CLASS = "composed_agent_exhausted"
+COMPOSED_AGENT_EXHAUSTED_AUTO_ANSWERS = frozenset({"refine"})
+COMPOSED_AGENT_EXHAUSTED_MAX_REFINES_PER_PLAN = 1
+PLAN_LIVENESS_RECOVERY_CLASS = "plan_liveness_recovery"
+PLAN_LIVENESS_RECOVERY_AUTO_ANSWERS = frozenset({"retry", "replan", "keep"})
+_FIRE_CONTROL_CLASSES = frozenset(
+    {
+        CANARY_HOLD_CLASS,
+        COMPOSED_AGENT_EXHAUSTED_CLASS,
+        PLAN_LIVENESS_RECOVERY_CLASS,
+    }
+)
+_PLAN_LIVENESS_RE = re.compile(
+    r"^\[team(?::[^\]]+)?\](?:\[[^\]]+\])*\s+plan\s+plan-[a-z0-9-]+\s+in\s+state\s+\S+.*\bhas no task and no open question\b"
+)
+_TERMINAL_OR_SUPERSEDED_PLAN_STATES = frozenset(
+    {
+        "done",
+        "closed",
+        "terminal",
+        "completed",
+        "cancelled",
+        "superseded",
+        "deprecated",
+    }
+)
 DETERMINISTIC_PROMOTION_REASONS = frozenset(
     {
         "server_release_check_failed",
@@ -243,7 +280,7 @@ def fixed_class(name: Any) -> str:
     return name if isinstance(name, str) and name in FIXED_CLASSES else "other"
 
 
-@implements("COM-1571", "COM-3032")
+@implements("COM-1571", "COM-3032", "COM-3267", "COM-3268")
 def reclassify_other_subtype(question: Question) -> str | None:
     """Subtype in :data:`OTHER_SUBTYPE_CLASSES` for a question outside ``3a..3g``, else ``None``."""
     low = (question.question or "").lower()
@@ -262,6 +299,24 @@ def reclassify_other_subtype(question: Question) -> str | None:
         bool(opts) and opts[0].startswith("apply (the new statement holds)")
     ):
         return "confirmed_element_change"
+    if (
+        "[team:delivery]" in low
+        and "canary task" in low
+        and "failed on the coder path" in low
+        and ("retry" in opts or "refine" in opts)
+    ):
+        return CANARY_HOLD_CLASS
+    if (
+        "[team:delivery]" in low
+        and "composed agent" in low
+        and "also failed" in low
+        and "refine" in opts
+    ):
+        return COMPOSED_AGENT_EXHAUSTED_CLASS
+    if _PLAN_LIVENESS_RE.search(low) and {"retry", "replan", "keep"}.issubset(
+        set(opts)
+    ):
+        return PLAN_LIVENESS_RECOVERY_CLASS
     if "acceptance keeps failing" in low:
         return "acceptance_failure"
     if "reconciliation posted no task or plan as a remedy" in low or (
@@ -287,7 +342,7 @@ def classify_escalation(question: Question) -> str | None:
     Class 3a-3g or distinct ``other`` subtype of an escalation question, or None when no class fits.
     """
     subtype = reclassify_other_subtype(question)
-    if subtype == "acknowledge_notice":
+    if subtype == "acknowledge_notice" or subtype in _FIRE_CONTROL_CLASSES:
         return subtype
     text = (question.question or "").lower()
     ctx_kind = (question.context or {}).get("kind")
@@ -971,6 +1026,8 @@ def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
     "COM-3034",
     "COM-3036",
     "COM-3037",
+    "COM-3267",
+    "COM-3268",
     "REQ-333",
     note="a low-risk retry for a lost task is applied at once, class switch or not.",
 )
@@ -1026,6 +1083,21 @@ def propose_from_duty_agent(
         if decision and not evidence_ok(fixed_class(decision["class"]), evidence):
             error = "evidence missing for the class"
         if decision and not error:
+            candidate_cls = fixed_class(decision["class"])
+            if candidate_cls == "other":
+                inferred_cls = reclassify_other_subtype(q)
+                if inferred_cls in _FIRE_CONTROL_CLASSES:
+                    candidate_cls = inferred_cls
+            if (
+                candidate_cls == PLAN_LIVENESS_RECOVERY_CLASS
+                and str(decision["decision"]).strip().lower()
+                in PLAN_LIVENESS_RECOVERY_AUTO_ANSWERS
+                and "keep" in (q.options or [])
+                and _plan_should_keep_liveness(
+                    ql._store.project_path, q, _question_plan_id(q)
+                )
+            ):
+                decision = {**decision, "decision": "keep"}
             live_plan_error = guard_live_plan_replan(
                 ql._store.project_path,
                 _question_plan_id(q),
@@ -1054,6 +1126,13 @@ def propose_from_duty_agent(
         return None
     assert decision is not None  # error is unset only for a parsed decision
     cls = fixed_class(decision["class"])
+    if cls == "other":
+        inferred_subtype = reclassify_other_subtype(q)
+        if inferred_subtype in _FIRE_CONTROL_CLASSES:
+            cls = inferred_subtype
+    from pathlib import Path
+
+    policy_fp = duty_policy_fingerprint(Path(ql._store.project_path))
     proposal = {
         "question_id": q.id,
         "class": cls,
@@ -1063,6 +1142,7 @@ def propose_from_duty_agent(
         "evidence": evidence or [],
         "cost_usd": cost,
         "cause": (q.context or {}).get("cause"),
+        "policy_fingerprint": policy_fp,
     }
     _emit_duty(ql, "duty/decision", proposal)
     ql._store.update(
@@ -1086,6 +1166,10 @@ def propose_from_duty_agent(
         return apply_failed_plan_no_remedy_policy(ql, q, proposal)
     if cls == PROMOTION_REMEDY_CLASS and mode == "answer":
         return apply_promotion_remedy_policy(ql, q, proposal)
+    if cls in (CANARY_HOLD_CLASS, COMPOSED_AGENT_EXHAUSTED_CLASS) and mode == "answer":
+        return apply_canary_and_composed_agent_policy(ql, q, proposal)
+    if cls == PLAN_LIVENESS_RECOVERY_CLASS and mode == "answer":
+        return apply_plan_liveness_recovery_policy(ql, q, proposal)
     enabled = class_enabled_map(ql).get(cls) is True or (
         is_lost_task_question(q)
         and proposal["risk"] == "low"
@@ -1811,6 +1895,577 @@ def apply_promotion_remedy_policy(
     return proposal
 
 
+def _question_plan_task_pair(q: Question) -> tuple[str | None, str | None]:
+    """Extract normalized ``(plan_id, task_id)`` from context or question text."""
+    ctx = q.context or {}
+    raw_canary = ctx.get("canary_refused")
+    canary_ctx: dict[str, Any] = raw_canary if isinstance(raw_canary, dict) else {}
+    plan_id = _question_plan_id(q)
+    if not plan_id:
+        raw_canary_plan = canary_ctx.get("plan_id")
+        if isinstance(raw_canary_plan, str) and raw_canary_plan.strip():
+            plan_id = raw_canary_plan.strip()
+
+    raw_task: str | None = None
+    for candidate in (ctx.get("task_id"), canary_ctx.get("task_id")):
+        if isinstance(candidate, str) and candidate.strip():
+            raw_task = candidate.strip()
+            break
+    if not raw_task:
+        ref_plan, ref_task = task_ref(q.question or "")
+        if not plan_id and ref_plan:
+            plan_id = ref_plan
+        if ref_task:
+            raw_task = ref_task
+    if not raw_task:
+        match = re.search(
+            r"\bcanary task\s+([A-Za-z0-9_:-]+)", q.question or "", re.IGNORECASE
+        )
+        if match:
+            token = match.group(1).rstrip(".,;:")
+            if "::" in token:
+                left, right = token.split("::", 1)
+                if not plan_id and left.startswith("PLAN-"):
+                    plan_id = left
+                raw_task = right or None
+            elif not token.startswith("PLAN-"):
+                raw_task = token
+
+    if raw_task and "::" in raw_task:
+        left, right = raw_task.split("::", 1)
+        if not plan_id and left:
+            plan_id = left
+        if plan_id and left == plan_id and right:
+            raw_task = right
+    return plan_id, raw_task
+
+
+def _fire_control_element_id(q: Question, plan_id: str | None) -> str:
+    """Resolve the per-element duty limit subject, falling back to ``plan_id`` before ``q.id``."""
+    ctx = q.context or {}
+    elem = ctx.get("element_id")
+    if isinstance(elem, str) and elem.strip():
+        return elem.strip()
+    elems = ctx.get("element_ids")
+    if isinstance(elems, (list, tuple)):
+        for item in elems:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    match = re.match(r"^\[team:[^\]]+\]\[([^\]]+)\]", q.question or "")
+    if match:
+        for item in match.group(1).split(","):
+            if item.strip():
+                return item.strip()
+    if plan_id:
+        return plan_id
+    return _proposal_subject(q)
+
+
+def _answered_or_consumed_questions(ql: QuestionList) -> list[Question]:
+    return [
+        Question(**row)
+        for row in ql._store.list_all()
+        if row.get("status") in {"answered", "consumed"}
+    ]
+
+
+@implements("COM-3267")
+def apply_canary_and_composed_agent_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded default-on fire-control policies for ``canary_hold`` and ``composed_agent_exhausted``.
+
+    - ``canary_hold``: auto-answers ``"retry"`` on the first failure for a ``(plan_id, task_id)``
+      pair and ``"refine"`` on the second failure; never ``"close"``.
+    - ``composed_agent_exhausted``: auto-answers ``"refine"`` at most once per ``plan_id``,
+      escalating on repeat; never ``"close"``.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    cls = str(proposal.get("class") or "").strip()
+    if cls not in (CANARY_HOLD_CLASS, COMPOSED_AGENT_EXHAUSTED_CLASS):
+        inferred = reclassify_other_subtype(q)
+        if inferred not in (CANARY_HOLD_CLASS, COMPOSED_AGENT_EXHAUSTED_CLASS):
+            return proposal
+        cls = inferred
+
+    raw_answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(ql, q.id, cls, blocked, proposal.get("answer"))
+        return proposal
+
+    project = Path(ql._store.project_path)
+    if not duty_answer_mode(project):
+        return proposal
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    if apply_classes.get(cls) is False:
+        report_unappliable_proposal(ql, q.id, cls, "class-off", proposal.get("answer"))
+        return proposal
+
+    plan_id, task_id = _question_plan_task_pair(q)
+    target_element = _fire_control_element_id(q, plan_id)
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == cls
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == cls
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    options = list(q.options or [])
+    if cls == CANARY_HOLD_CLASS:
+        if raw_answer not in CANARY_HOLD_AUTO_ANSWERS:
+            return proposal
+        pair_key = (plan_id or "", task_id or "")
+        prior_journal = (
+            sum(
+                1
+                for e in JournalReader(project).iter_events(kinds=["duty/action"])
+                if (e.payload or {}).get("class") == CANARY_HOLD_CLASS
+                and (
+                    str((e.payload or {}).get("plan_id") or ""),
+                    str((e.payload or {}).get("task_id") or ""),
+                )
+                == pair_key
+            )
+            if any(pair_key)
+            else 0
+        )
+        prior_answered = (
+            sum(
+                1
+                for aq in _answered_or_consumed_questions(ql)
+                if ((aq.context or {}).get("proposal") or {}).get("actor") == ACTOR
+                and ((aq.context or {}).get("proposal") or {}).get("class")
+                == CANARY_HOLD_CLASS
+                and tuple(x or "" for x in _question_plan_task_pair(aq)) == pair_key
+            )
+            if any(pair_key)
+            else 0
+        )
+        prior_count = max(prior_journal, prior_answered)
+        if prior_count >= CANARY_HOLD_MAX_ACTIONS_PER_TASK:
+            escalated = {**proposal, "class": cls, "escalated": True}
+            fresh_q = next((x for x in ql.list_open() if x.id == q.id), q)
+            ql._store.update(
+                q.id,
+                context={
+                    **(fresh_q.context or {}),
+                    "proposal": {**escalated, "actor": ACTOR},
+                },
+            )
+            report_unappliable_proposal(
+                ql, q.id, cls, "canary-limit-reached", proposal.get("answer")
+            )
+            _emit_duty(
+                ql,
+                "duty/escalated",
+                {
+                    "question_id": q.id,
+                    "class": cls,
+                    "plan_id": plan_id,
+                    "task_id": task_id,
+                    "reason": "canary-limit-reached",
+                },
+            )
+            return escalated
+        if prior_count == 0:
+            effective_answer = "retry" if "retry" in options else "refine"
+        else:
+            effective_answer = "refine"
+        if (
+            effective_answer not in CANARY_HOLD_AUTO_ANSWERS
+            or effective_answer not in options
+        ):
+            return proposal
+    else:
+        if raw_answer not in {"refine", "retry"} or "refine" not in options:
+            return proposal
+        prior_journal_refines = (
+            sum(
+                1
+                for e in JournalReader(project).iter_events(kinds=["duty/action"])
+                if (e.payload or {}).get("class") == COMPOSED_AGENT_EXHAUSTED_CLASS
+                and (e.payload or {}).get("plan_id") == plan_id
+                and str(((e.payload or {}).get("after") or {}).get("answer") or "")
+                .strip()
+                .lower()
+                == "refine"
+            )
+            if plan_id
+            else 0
+        )
+        prior_answered_refines = (
+            sum(
+                1
+                for aq in _answered_or_consumed_questions(ql)
+                if ((aq.context or {}).get("proposal") or {}).get("actor") == ACTOR
+                and ((aq.context or {}).get("proposal") or {}).get("class")
+                == COMPOSED_AGENT_EXHAUSTED_CLASS
+                and _question_plan_id(aq) == plan_id
+                and str(aq.answer or "").strip().lower() == "refine"
+            )
+            if plan_id
+            else 0
+        )
+        if (
+            plan_id
+            and max(prior_journal_refines, prior_answered_refines)
+            >= COMPOSED_AGENT_EXHAUSTED_MAX_REFINES_PER_PLAN
+        ):
+            escalated = {**proposal, "class": cls, "escalated": True}
+            fresh_q = next((x for x in ql.list_open() if x.id == q.id), q)
+            ql._store.update(
+                q.id,
+                context={
+                    **(fresh_q.context or {}),
+                    "proposal": {**escalated, "actor": ACTOR},
+                },
+            )
+            report_unappliable_proposal(
+                ql, q.id, cls, "refine-limit-reached", proposal.get("answer")
+            )
+            _emit_duty(
+                ql,
+                "duty/escalated",
+                {
+                    "question_id": q.id,
+                    "class": cls,
+                    "plan_id": plan_id,
+                    "reason": "refine-limit-reached",
+                },
+            )
+            return escalated
+        effective_answer = "refine"
+
+    applied_proposal = {
+        **proposal,
+        "class": cls,
+        "answer": effective_answer,
+        "cost_usd": proposal.get("cost_usd", 0.0),
+        "reason": proposal.get("reason", ""),
+    }
+    fresh_q = next((x for x in ql.list_open() if x.id == q.id), q)
+    ql._store.update(
+        q.id,
+        context={
+            **(fresh_q.context or {}),
+            "proposal": {**applied_proposal, "actor": ACTOR},
+            "note": f"{ACTOR} proposes {effective_answer!r} ({cls}): {applied_proposal['reason']}",
+        },
+    )
+    if answer_as_operator(ql, q.id, applied_proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": cls,
+            "subject": q.id,
+            "element_id": target_element,
+            "plan_id": plan_id,
+            "task_id": task_id,
+            "question_id": q.id,
+            "reason": applied_proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": effective_answer},
+        },
+        project_path=str(project),
+        element_id="COM-3267",
+        operation="apply_canary_and_composed_agent_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return applied_proposal
+
+
+def _plan_should_keep_liveness(
+    project_path: Any, q: Question, plan_id: str | None
+) -> bool:
+    """Return True when ``plan_id`` is terminal, superseded, or has an in-flight or queued task."""
+    ctx = q.context or {}
+    if ctx.get("terminal") is True or ctx.get("superseded") is True:
+        return True
+    if ctx.get("superseded_by"):
+        return True
+    if ctx.get("in_flight") is True or ctx.get("has_live_task") is True:
+        return True
+    queued = ctx.get("queued")
+    if queued is True or (
+        isinstance(queued, int) and not isinstance(queued, bool) and queued > 0
+    ):
+        return True
+    if ctx.get("in_flight_tasks") or ctx.get("queued_tasks"):
+        return True
+    for key in ("plan_status", "state", "status"):
+        val = str(ctx.get(key) or "").strip().lower()
+        if val in _TERMINAL_OR_SUPERSEDED_PLAN_STATES:
+            return True
+
+    state_match = re.search(
+        r"\bin\s+state\s+([A-Za-z0-9_-]+)", q.question or "", re.IGNORECASE
+    )
+    if (
+        state_match
+        and state_match.group(1).strip().lower() in _TERMINAL_OR_SUPERSEDED_PLAN_STATES
+    ):
+        return True
+
+    if not plan_id or not project_path:
+        return False
+    if guard_live_plan_replan(project_path, plan_id, decision="replan") is not None:
+        return True
+
+    from src.journal.reader import JournalReader
+
+    terminal_state = False
+    superseded_state = False
+    for event in JournalReader(project_path).iter_events(
+        kinds=(
+            "plan/terminal",
+            "plan/superseded",
+            "plan/closed",
+            "delivery/plan-closed",
+            "plan/applied",
+            "plan/transition-recorded",
+        )
+    ):
+        payload = event.payload or {}
+        ev_plan = str(payload.get("plan_id") or "")
+        if event.kind == "plan/terminal" and ev_plan == plan_id:
+            terminal_state = bool(payload.get("terminal", True))
+        elif (
+            event.kind in ("plan/closed", "delivery/plan-closed") and ev_plan == plan_id
+        ):
+            terminal_state = True
+        elif event.kind == "plan/superseded" and (
+            ev_plan == plan_id
+            or str(payload.get("superseded_plan_id") or "") == plan_id
+        ):
+            superseded_state = True
+        elif event.kind == "plan/applied":
+            superseded_list = (
+                payload.get("superseded_plans") or payload.get("supersedes") or ()
+            )
+            if (
+                isinstance(superseded_list, (list, tuple))
+                and plan_id in superseded_list
+            ):
+                superseded_state = True
+            if ev_plan == plan_id:
+                if payload.get("terminal") is True:
+                    terminal_state = True
+                if payload.get("superseded_by"):
+                    superseded_state = True
+        elif event.kind == "plan/transition-recorded" and ev_plan == plan_id:
+            to_state = (
+                str(payload.get("to_state") or payload.get("to") or "").strip().lower()
+            )
+            if to_state:
+                terminal_state = to_state in _TERMINAL_OR_SUPERSEDED_PLAN_STATES
+    return terminal_state or superseded_state
+
+
+@implements("COM-3268")
+def apply_plan_liveness_recovery_policy(
+    ql: QuestionList, q: Question, proposal: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply bounded default-on fire-control policy for ``plan_liveness_recovery``.
+
+    Auto-answers ``"keep"`` when the plan is terminal, superseded, or has an in-flight
+    or queued task; otherwise auto-answers ``"retry"`` once per ``plan_id`` and
+    ``"replan"`` on repeat within the per-element duty ceiling.
+    """
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path
+    from uuid import uuid4
+
+    import yaml
+
+    from src.agents import duty_service
+    from src.journal.reader import JournalReader
+    from src.tracing import emit_op_event
+
+    raw_answer = str(proposal.get("answer") or "").strip().lower()
+    blocked = guard_auto_answer(
+        q, confidence=DUTY_CONFIDENCE, decision=proposal.get("answer")
+    )
+    if blocked:
+        if blocked == "never-automatic":
+            report_unappliable_proposal(
+                ql,
+                q.id,
+                PLAN_LIVENESS_RECOVERY_CLASS,
+                blocked,
+                proposal.get("answer"),
+            )
+        return proposal
+    if raw_answer not in PLAN_LIVENESS_RECOVERY_AUTO_ANSWERS:
+        return proposal
+
+    project = Path(ql._store.project_path)
+    if not duty_answer_mode(project):
+        return proposal
+    try:
+        apply_classes = duty_service._enabled_classes(project)
+        ceiling = duty_service._action_ceiling(project)
+        element_limit = duty_service._action_limit_per_element(project)
+    except (ValueError, yaml.YAMLError):
+        return proposal
+
+    if apply_classes.get(PLAN_LIVENESS_RECOVERY_CLASS) is False:
+        report_unappliable_proposal(
+            ql,
+            q.id,
+            PLAN_LIVENESS_RECOVERY_CLASS,
+            "class-off",
+            proposal.get("answer"),
+        )
+        return proposal
+
+    plan_id = _question_plan_id(q)
+    target_element = _fire_control_element_id(q, plan_id)
+    since = (
+        (datetime.now(UTC) - timedelta(hours=1))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+    applied_hour = sum(
+        1
+        for e in JournalReader(project).iter_events(
+            kinds=["duty/action"], since_ts=since
+        )
+        if (e.payload or {}).get("class") == PLAN_LIVENESS_RECOVERY_CLASS
+    )
+    if applied_hour >= ceiling:
+        return proposal
+    applied_element = sum(
+        1
+        for e in JournalReader(project).iter_events(kinds=["duty/action"])
+        if (e.payload or {}).get("class") == PLAN_LIVENESS_RECOVERY_CLASS
+        and ((e.payload or {}).get("element_id") or (e.payload or {}).get("subject"))
+        == target_element
+    )
+    if applied_element >= element_limit:
+        return proposal
+
+    if _plan_should_keep_liveness(project, q, plan_id):
+        effective_answer = "keep"
+    else:
+        prior_journal_recoveries = (
+            sum(
+                1
+                for e in JournalReader(project).iter_events(kinds=["duty/action"])
+                if (e.payload or {}).get("class") == PLAN_LIVENESS_RECOVERY_CLASS
+                and (e.payload or {}).get("plan_id") == plan_id
+                and str(((e.payload or {}).get("after") or {}).get("answer") or "")
+                .strip()
+                .lower()
+                in {"retry", "replan"}
+            )
+            if plan_id
+            else 0
+        )
+        prior_answered_recoveries = (
+            sum(
+                1
+                for aq in _answered_or_consumed_questions(ql)
+                if ((aq.context or {}).get("proposal") or {}).get("actor") == ACTOR
+                and ((aq.context or {}).get("proposal") or {}).get("class")
+                == PLAN_LIVENESS_RECOVERY_CLASS
+                and _question_plan_id(aq) == plan_id
+                and str(aq.answer or "").strip().lower() in {"retry", "replan"}
+            )
+            if plan_id
+            else 0
+        )
+        effective_answer = (
+            "retry"
+            if max(prior_journal_recoveries, prior_answered_recoveries) == 0
+            else "replan"
+        )
+
+    if effective_answer not in (q.options or []):
+        return proposal
+
+    applied_proposal = {
+        **proposal,
+        "class": PLAN_LIVENESS_RECOVERY_CLASS,
+        "answer": effective_answer,
+        "cost_usd": proposal.get("cost_usd", 0.0),
+        "reason": proposal.get("reason", ""),
+    }
+    fresh_q = next((x for x in ql.list_open() if x.id == q.id), q)
+    ql._store.update(
+        q.id,
+        context={
+            **(fresh_q.context or {}),
+            "proposal": {**applied_proposal, "actor": ACTOR},
+            "note": f"{ACTOR} proposes {effective_answer!r} ({PLAN_LIVENESS_RECOVERY_CLASS}): {applied_proposal['reason']}",
+        },
+    )
+    if answer_as_operator(ql, q.id, applied_proposal) is None:
+        return proposal
+    emit_op_event(
+        "duty/action",
+        "info",
+        "duty/action",
+        {
+            "action_id": uuid4().hex,
+            "class": PLAN_LIVENESS_RECOVERY_CLASS,
+            "subject": q.id,
+            "element_id": target_element,
+            "plan_id": plan_id,
+            "question_id": q.id,
+            "reason": applied_proposal["reason"],
+            "before": {"status": "open"},
+            "after": {"status": "answered", "answer": effective_answer},
+        },
+        project_path=str(project),
+        element_id="COM-3268",
+        operation="apply_plan_liveness_recovery_policy",
+        delivery=True,
+        outcome="ok",
+    )
+    return applied_proposal
+
+
 def _proposal_subject(q: Question, subject: str | None = None) -> str:
     if subject:
         return subject
@@ -1854,6 +2509,9 @@ def report_unappliable_proposal(
                 and row_ctx.get("unappliable_subject") == subj
             ):
                 return False
+    from pathlib import Path
+
+    policy_fp = duty_policy_fingerprint(Path(ql._store.project_path))
     ql._store.update(
         q.id,
         context={
@@ -1861,6 +2519,8 @@ def report_unappliable_proposal(
             "unappliable_reported": True,
             "unappliable_class": cls,
             "unappliable_subject": subj,
+            "unappliable_reason": reason,
+            "unappliable_policy_fingerprint": policy_fp,
         },
     )
     from src.agents.duty_runtime import ACTION_CLASSES
@@ -2115,6 +2775,116 @@ def _hand_over_round_limit(ql: QuestionList, q: Question, rounds: int | None) ->
 
 
 @implements("COM-2164")
+def duty_policy_fingerprint(project_path: Any) -> str:
+    """Deterministic SHA-256 fingerprint of duty.apply_classes and ACTIONABLE_QUESTION_CLASSES."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from src.agents import duty_service
+
+    try:
+        enabled = duty_service._enabled_classes(Path(project_path))
+    except (ValueError, yaml.YAMLError):
+        enabled = {}
+    payload = {
+        "apply_classes": sorted((str(k), bool(v)) for k, v in enabled.items()),
+        "actionable_classes": sorted(ACTIONABLE_QUESTION_CLASSES),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+_POLICY_REEVAL_CLEAR_KEYS = (
+    "proposal",
+    "note",
+    "unappliable_reported",
+    "unappliable_class",
+    "unappliable_subject",
+    "unappliable_reason",
+    "unappliable_policy_fingerprint",
+)
+
+
+@implements("COM-2164")
+def reevaluate_duty_on_policy_change(
+    ql: QuestionList, q: Question, policy_fingerprint: str
+) -> bool:
+    """Clear stale proposal and unappliable flags when the duty policy fingerprint changes.
+
+    Only open, non-owner-only, non-never-automatic questions with a recorded fingerprint
+    that differs from ``policy_fingerprint`` are re-evaluated. Returns True when cleared.
+    """
+    if q.status != "open":
+        return False
+    if getattr(q, "audience", "team") == "owner":
+        return False
+    context = q.context or {}
+    routing = context.get("routing")
+    if isinstance(routing, dict) and routing.get("never_auto") is True:
+        return False
+    if enforce_tier3_human_invariant(q) is not None:
+        return False
+    proposal = context.get("proposal") or {}
+    proposal_cls = str(proposal.get("class") or "").strip() if proposal else ""
+    proposal_answer = (
+        str(proposal.get("answer") or "").strip().lower() if proposal else ""
+    )
+    unappliable_cls = str(context.get("unappliable_class") or "").strip()
+    unappliable_reason = str(context.get("unappliable_reason") or "").strip()
+    if (
+        proposal_cls in OWNER_ONLY_CLASSES
+        or unappliable_cls in OWNER_ONLY_CLASSES
+        or reclassify_other_subtype(q) in OWNER_ONLY_CLASSES
+    ):
+        return False
+    if unappliable_reason == "never-automatic" or proposal_answer in _NEVER_DECISIONS:
+        return False
+    if guard_auto_answer(
+        q,
+        confidence=DUTY_CONFIDENCE,
+        decision=proposal.get("answer") if proposal else None,
+    ) in ("owner", "owner-only-class", "never-automatic"):
+        return False
+    proposal_fp = proposal.get("policy_fingerprint") if proposal else None
+    unappliable_fp = context.get("unappliable_policy_fingerprint")
+    fp_changed = (proposal_fp is not None and proposal_fp != policy_fingerprint) or (
+        unappliable_fp is not None and unappliable_fp != policy_fingerprint
+    )
+    if not fp_changed:
+        return False
+    eligible = (
+        unappliable_reason == "class-off"
+        or proposal_cls == "other"
+        or unappliable_cls == "other"
+        or proposal_cls in ACTIONABLE_QUESTION_CLASSES
+        or reclassify_other_subtype(q) in ACTIONABLE_QUESTION_CLASSES
+    )
+    if not eligible:
+        return False
+    old_fp = proposal_fp if proposal_fp is not None else unappliable_fp
+    _emit_duty(
+        ql,
+        "duty/reevaluate",
+        {
+            "question_id": q.id,
+            "reason": "policy_change",
+            "old_policy_fingerprint": old_fp,
+            "policy_fingerprint": policy_fingerprint,
+        },
+    )
+    ql._store.update(
+        q.id,
+        context={
+            k: v for k, v in context.items() if k not in _POLICY_REEVAL_CLEAR_KEYS
+        },
+    )
+    return True
+
+
+@implements("COM-2164")
 def reevaluate_duty_on_cause_change(ql: QuestionList, q: Question) -> bool:
     """Drop the pending decision of ``q`` when the cause of its open deploy
     incident differs from the cause the decision was made on, so the next
@@ -2182,6 +2952,7 @@ def run_duty_proposals(
     out: list[dict[str, Any]] = []
     project_path = Path(ql._store.project_path)
     policy = resolve_routing_policy(project_path, ql)
+    policy_fp = duty_policy_fingerprint(project_path)
     answer_mode = enable_tier2_answer_mode(project_path)
     for q in ql.list_open():
         approved_intake = classify_escalation(q) == "3f" and source_owner_approved(
@@ -2310,8 +3081,13 @@ def run_duty_proposals(
         defer_until = float((q.context or {}).get("duty_defer_until") or 0.0)
         if defer_until > time.time():
             continue
-        if (q.context or {}).get("proposal"):
-            if not reevaluate_duty_on_cause_change(ql, q):
+        if (q.context or {}).get("proposal") or (q.context or {}).get(
+            "unappliable_reported"
+        ):
+            reevaluated = reevaluate_duty_on_cause_change(ql, q)
+            if not reevaluated:
+                reevaluated = reevaluate_duty_on_policy_change(ql, q, policy_fp)
+            if not reevaluated:
                 continue
             q = next((x for x in ql.list_open() if x.id == q.id), q)
         at_limit = False
@@ -2443,6 +3219,23 @@ def duty_prompt(
                 "file, line, and error) so the conveyor enqueues a hotfix task; duty never edits "
                 "code directly. Leave ambiguous or environmental failures as 'hand to operator'; "
                 "decisions are strictly constrained to ['apply remedy', 'hand to operator']."
+            )
+        if suggested == CANARY_HOLD_CLASS:
+            head.append(
+                "Canary hold policy: decide 'retry' on the first canary failure for a "
+                "(plan_id, task_id) pair and 'refine' on a second failure; 'close' is never "
+                "applied automatically."
+            )
+        if suggested == COMPOSED_AGENT_EXHAUSTED_CLASS:
+            head.append(
+                "Composed agent exhausted policy: decide 'refine' (bounded to at most one "
+                "automatic refine per plan_id); 'close' is never applied automatically."
+            )
+        if suggested == PLAN_LIVENESS_RECOVERY_CLASS:
+            head.append(
+                "Plan liveness recovery policy: decide 'keep' when the plan is terminal, "
+                "superseded, or has an in-flight or queued task; otherwise decide 'retry' "
+                "first and 'replan' on repeat within the per-element ceiling."
             )
     if ctx.get("element_id"):
         head.append(f"Element: {ctx['element_id']}")

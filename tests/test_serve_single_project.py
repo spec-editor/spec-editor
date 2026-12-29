@@ -126,7 +126,7 @@ def test_guard_write_project_refuses_keyless_and_foreign(
         assert a.guard_write_project(tool, "AAA", pa) is None
         assert a.guard_write_project(tool, "AAA", None) is None
     assert a.guard_write_project("read_element", None, None) is None
-    assert len(events) == 8
+    assert len(events) == 3
 
 
 @verifies("COM-1626.guard_write_project", note="B's identity on A's engine is refused.")
@@ -269,3 +269,70 @@ def test_pathless_entry_keeps_keyless_allowed(engines, tmp_path, monkeypatch):
     refusal = a.guard_write_project("write_element", None, None)
     assert refusal["error"] == "project/mismatch"
     assert _guard_write_identity(storage, None, None)["error"] == "project/mismatch"
+
+
+@verifies("REQ-524")
+def test_project_mismatch_journal_flood_throttled(engines, tmp_path, monkeypatch):
+    """Repeated mismatches are refused every time while journal writes are coalesced per key pair."""
+    import src.mcp.server_handler as server_handler
+
+    a, _b, events = engines
+    monkeypatch.setattr(MCPHandler, "_registry_is_strict", staticmethod(lambda: True))
+    now = [100.0]
+    monkeypatch.setattr(server_handler.time, "monotonic", lambda: now[0])
+    pb = str(tmp_path / "B")
+
+    # First mismatch for (AAA, BBB) emits immediately.
+    assert a.check_project_key("BBB") is False
+    assert len(events) == 1
+    first_payload = dict(events[0][1])
+    assert first_payload.pop("build_revision")
+    assert first_payload == {"engine_key": "AAA", "call_key": "BBB"}
+
+    # Repeated mismatches within cooldown (both check_project_key and guard_write_project)
+    # are still refused immediately, but suppressed from the journal.
+    for _ in range(5):
+        now[0] += 1.0
+        assert a.check_project_key("BBB") is False
+        refusal = a.guard_write_project("write_element", "BBB", pb)
+        assert refusal is not None
+        assert refusal["error"] == "project/mismatch"
+    assert len(events) == 1
+
+    # A different key pair (AAA, "") is throttled independently and emits immediately.
+    assert a.check_project_key(None) is False
+    assert len(events) == 2
+    keyless_payload = dict(events[1][1])
+    assert keyless_payload.pop("build_revision")
+    assert keyless_payload == {"engine_key": "AAA", "call_key": ""}
+
+    # Repeated strict-mode keyless calls are also refused and suppressed within cooldown.
+    refusal = a.guard_write_project("write_element", None, None)
+    assert refusal is not None
+    assert refusal["error"] == "project/mismatch"
+    assert len(events) == 2
+
+    # Once the cooldown window elapses, the next emission reports the suppressed count.
+    now[0] += a._project_mismatch_cooldown_s
+    assert a.check_project_key("BBB") is False
+    assert len(events) == 3
+    resumed_payload = dict(events[2][1])
+    assert resumed_payload.pop("build_revision")
+    assert resumed_payload == {"engine_key": "AAA", "call_key": "BBB", "suppressed": 10}
+
+    # Keyless pair also reports its suppressed count after its cooldown elapses.
+    refusal = a.guard_write_project("write_element", None, None)
+    assert refusal is not None
+    assert refusal["error"] == "project/mismatch"
+    assert len(events) == 4
+    keyless_resumed = dict(events[3][1])
+    assert keyless_resumed.pop("build_revision")
+    assert keyless_resumed == {"engine_key": "AAA", "call_key": "", "suppressed": 1}
+
+    # A further emission after another quiet cooldown has no suppressed count.
+    now[0] += a._project_mismatch_cooldown_s + 1.0
+    assert a.check_project_key("BBB") is False
+    assert len(events) == 5
+    quiet_payload = dict(events[4][1])
+    assert quiet_payload.pop("build_revision")
+    assert quiet_payload == {"engine_key": "AAA", "call_key": "BBB"}

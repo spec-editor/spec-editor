@@ -2305,6 +2305,119 @@ class TestFilesystemStorageEdgeCases:
         assert loaded.provenance.source == "doc.txt"
         assert loaded.provenance.confidence == 0.85
 
+    @verifies("COM-3260")
+    def test_roundtrip_and_merge_origin_provenance(self, tmp_path: Path) -> None:
+        from src.storage.models import Provenance, merge_provenance
+        from src.storage.parser import parse_md_text
+
+        store = FilesystemStorage(tmp_path)
+        store.write_element(
+            Element(
+                id="SRC-001",
+                aspect="sources",
+                element_type="source",
+                title="Bridged Release Import",
+                status=ElementStatus.DRAFT,
+                provenance=Provenance(
+                    source="sample-prod:REL-2.3.0",
+                    origin_project="sample-prod",
+                    origin_event="REL-2.3.0",
+                    confidence=0.9,
+                ),
+                attributes={"author_kind": "import"},
+                content="Imported release event",
+            )
+        )
+
+        md_path = tmp_path / "aspects" / "sources" / "SRC-001.md"
+        raw_md = md_path.read_text(encoding="utf-8")
+        assert "origin_project: sample-prod" in raw_md
+        assert "origin_event: REL-2.3.0" in raw_md
+
+        reloaded_store = FilesystemStorage(tmp_path)
+        loaded = reloaded_store.read_element("SRC-001")
+        assert loaded.provenance is not None
+        assert loaded.provenance.origin_project == "sample-prod"
+        assert loaded.provenance.origin_event == "REL-2.3.0"
+        assert loaded.provenance.source == "sample-prod:REL-2.3.0"
+
+        # Empty origin fields stay absent from serialized frontmatter and YAML nulls normalize to "".
+        store.write_element(
+            Element(
+                id="MOD-010",
+                aspect="modules",
+                element_type="module",
+                title="Plain Provenance",
+                status=ElementStatus.DRAFT,
+                provenance=Provenance(source="doc.txt"),
+            )
+        )
+        plain_md = (tmp_path / "aspects" / "modules" / "MOD-010.md").read_text(
+            encoding="utf-8"
+        )
+        assert "origin_project" not in plain_md
+        assert "origin_event" not in plain_md
+
+        parsed_null = parse_md_text(
+            "---\n"
+            "aspect: sources\n"
+            "element_type: source\n"
+            "id: SRC-002\n"
+            "title: Null Origin\n"
+            "status: draft\n"
+            "provenance:\n"
+            "  source: sample:evt\n"
+            "  origin_project: null\n"
+            "  origin_event: null\n"
+            "---\n"
+            "Body\n"
+        )
+        assert parsed_null.provenance is not None
+        assert parsed_null.provenance.origin_project == ""
+        assert parsed_null.provenance.origin_event == ""
+
+        # merge_provenance preserves origin_project and origin_event from existing or incoming.
+        merged_from_existing = merge_provenance(
+            loaded.provenance,
+            Provenance(source="notes/extra.md", confidence=0.95),
+        )
+        assert merged_from_existing is not None
+        assert merged_from_existing.origin_project == "sample-prod"
+        assert merged_from_existing.origin_event == "REL-2.3.0"
+        assert merged_from_existing.confidence == 0.95
+
+        merged_from_incoming = merge_provenance(
+            Provenance(source="notes/base.md", confidence=0.7),
+            Provenance(
+                source="sample-ops:CVE-2026-0001",
+                origin_project="sample-ops",
+                origin_event="CVE-2026-0001",
+                confidence=1.0,
+            ),
+        )
+        assert merged_from_incoming is not None
+        assert merged_from_incoming.origin_project == "sample-ops"
+        assert merged_from_incoming.origin_event == "CVE-2026-0001"
+
+        # Update write on storage preserves existing origin provenance when incoming omits it.
+        reloaded_store.write_element(
+            Element(
+                id="SRC-001",
+                aspect="sources",
+                element_type="source",
+                title="Bridged Release Import",
+                status=ElementStatus.DRAFT,
+                provenance=Provenance(source="notes/followup.md", confidence=1.0),
+                content="Updated imported release event",
+            ),
+            intent="update",
+        )
+        updated = FilesystemStorage(tmp_path).read_element("SRC-001")
+        assert updated.provenance is not None
+        assert updated.provenance.origin_project == "sample-prod"
+        assert updated.provenance.origin_event == "REL-2.3.0"
+        assert "notes/followup.md" in updated.provenance.sources
+
     def test_roundtrip_derived_from_covered_by(self, tmp_path: Path) -> None:
         store = FilesystemStorage(tmp_path)
         store.write_element(
@@ -3782,27 +3895,45 @@ def _numbered_mod(i: int) -> Element:
     )
 
 
+@verifies("COM-1136")
 def test_refresh_incremental_outside_lock(
     bound_project, tmp_path: Path, monkeypatch
 ) -> None:
-    """COM-1136: an external file is parsed once, outside the lock."""
+    """COM-1136: on a 3 000-element tree, one externally changed file is parsed
+    once outside the lock, journals index_rebuilt, and retries outside the lock
+    when the fingerprint changes before lock acquisition."""
     from contextlib import contextmanager
 
     import src.storage.filesystem as fs
 
+    modules_dir = tmp_path / "aspects" / "modules"
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 3001):
+        (modules_dir / f"MOD-{i:04d}.md").write_text(
+            f"---\nid: MOD-{i:04d}\naspect: modules\nelement_type: module\n"
+            f"title: Module {i}\nstatus: draft\n---\nBody {i}\n",
+            encoding="utf-8",
+        )
+
     store = FilesystemStorage(tmp_path)
-    for i in range(1, 4):
-        store.write_element(_numbered_mod(i))
-    store._rebuild_index()
-    (tmp_path / "aspects" / "modules" / "MOD-0100.md").write_text(
-        "---\nid: MOD-0100\naspect: modules\nelement_type: module\n"
-        "title: External\nstatus: draft\n---\nBody\n",
+    assert len(store._index) == 3000
+
+    changed_file = modules_dir / "MOD-1500.md"
+    changed_file.write_text(
+        "---\nid: MOD-1500\naspect: modules\nelement_type: module\n"
+        "title: External 1500\nstatus: draft\n---\nUpdated body 1500\n",
         encoding="utf-8",
     )
-    parsed: list[bool] = []
+    st = changed_file.stat()
+    os.utime(changed_file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+
+    parsed_under_lock: list[bool] = []
+    parsed_paths: list[Path] = []
+    rebuilt_events: list[dict] = []
     holding = {"lock": False}
     real_parse = fs._fast_parse_file_with_base
     real_lock = store._interprocess_lock
+    real_emit = fs._emit_event
 
     @contextmanager
     def tracked_lock():
@@ -3813,15 +3944,71 @@ def test_refresh_incremental_outside_lock(
             finally:
                 holding["lock"] = False
 
-    def spy(arg, schema=None):
-        parsed.append(holding["lock"])
+    def spy_parse(arg, schema=None):
+        if Path(arg[1]).resolve() == store._aspects_path.resolve():
+            parsed_under_lock.append(holding["lock"])
+            parsed_paths.append(Path(arg[0]))
         return real_parse(arg, schema=schema)
 
+    def spy_emit(kind, payload=None, **fields):
+        if kind == "index_rebuilt" and payload is not None:
+            rebuilt_events.append(dict(payload))
+        return real_emit(kind, payload, **fields)
+
     monkeypatch.setattr(store, "_interprocess_lock", tracked_lock)
-    monkeypatch.setattr(fs, "_fast_parse_file_with_base", spy)
-    store.write_element(_numbered_mod(4))
-    assert parsed and not any(parsed)
-    assert store.exists("MOD-0100")
+    monkeypatch.setattr(fs, "_fast_parse_file_with_base", spy_parse)
+    monkeypatch.setattr(fs, "_emit_event", spy_emit)
+
+    store._last_walk = None
+    store._last_index_rebuilt_emit = None
+    store.close_watcher()
+
+    store.write_element(_numbered_mod(3001))
+    assert parsed_paths == [changed_file]
+    assert parsed_under_lock == [False]
+    assert store.read_element("MOD-1500").title == "External 1500"
+    assert len(rebuilt_events) == 1
+    assert rebuilt_events[0]["files_parsed"] == 1
+    assert isinstance(rebuilt_events[0]["duration_ms"], (int, float))
+    assert rebuilt_events[0]["entry"]
+
+    # Simulate another process changing a file right after refresh_if_changed()
+    # finishes and before _interprocess_lock() is acquired: the write must
+    # release the lock, parse the changed file outside the lock, and retry.
+    parsed_paths.clear()
+    parsed_under_lock.clear()
+    rebuilt_events.clear()
+    store._last_index_rebuilt_emit = None
+    lock_entries = 0
+    raced_file = modules_dir / "MOD-1501.md"
+
+    @contextmanager
+    def racing_lock():
+        nonlocal lock_entries
+        lock_entries += 1
+        if lock_entries == 1:
+            raced_file.write_text(
+                "---\nid: MOD-1501\naspect: modules\nelement_type: module\n"
+                "title: Raced 1501\nstatus: draft\n---\nRaced body\n",
+                encoding="utf-8",
+            )
+            rst = raced_file.stat()
+            os.utime(raced_file, ns=(rst.st_atime_ns, rst.st_mtime_ns + 4_000_000))
+            store.close_watcher()
+        with real_lock():
+            holding["lock"] = True
+            try:
+                yield
+            finally:
+                holding["lock"] = False
+
+    monkeypatch.setattr(store, "_interprocess_lock", racing_lock)
+    store.write_element(_numbered_mod(3002))
+    assert lock_entries == 2
+    assert parsed_paths == [raced_file]
+    assert parsed_under_lock == [False]
+    assert store.read_element("MOD-1501").title == "Raced 1501"
+    assert store.exists("MOD-3002")
 
 
 def _concurrent_writes(
@@ -5489,3 +5676,271 @@ def test_engine_read_path_1000_reads_concurrent_writes_no_walk(
         assert fingerprint_scandir_calls == []
     finally:
         store.close_watcher()
+
+
+@verifies("COM-1136")
+def test_stale_index(
+    bound_project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write on a stale index refreshes incrementally outside the lock,
+    journals index_rebuilt, retries if the fingerprint changes before the lock,
+    and skips parsing/journaling when the aspects tree is unchanged."""
+    from contextlib import contextmanager
+
+    from src.storage import filesystem as fs_mod
+
+    events: list[tuple[str, dict]] = []
+    parsed_under_lock: list[bool] = []
+    holding = {"lock": False}
+    real_emit = fs_mod._emit_event
+    real_parse = fs_mod._fast_parse_file_with_base
+
+    def spy_emit(kind, payload=None, **fields):
+        if kind == "index_rebuilt":
+            events.append((kind, dict(payload or {})))
+        return real_emit(kind, payload, **fields)
+
+    def spy_parse(arg, schema=None):
+        parsed_under_lock.append(holding["lock"])
+        return real_parse(arg, schema=schema)
+
+    stale = FilesystemStorage(tmp_path)
+    mod1_path = tmp_path / "aspects" / "modules" / "MOD-001.md"
+    mod1_path.parent.mkdir(parents=True, exist_ok=True)
+    mod1_path.write_text(
+        "---\nid: MOD-001\naspect: modules\nelement_type: module\n"
+        "title: Created Elsewhere\nstatus: draft\n---\nExternal body\n",
+        encoding="utf-8",
+    )
+    assert "MOD-001" not in stale._index
+
+    real_lock = stale._interprocess_lock
+
+    @contextmanager
+    def tracked_lock():
+        with real_lock():
+            holding["lock"] = True
+            try:
+                yield
+            finally:
+                holding["lock"] = False
+
+    monkeypatch.setattr(stale, "_interprocess_lock", tracked_lock)
+    monkeypatch.setattr(fs_mod, "_emit_event", spy_emit)
+    monkeypatch.setattr(fs_mod, "_fast_parse_file_with_base", spy_parse)
+
+    stale._last_walk = None
+    stale._last_index_rebuilt_emit = None
+    stale.close_watcher()
+
+    updated = _com519_el("MOD-001", "Updated On Stale Index")
+    updated.status = ElementStatus.REVIEWED
+    stale.write_element(updated, intent="update", actor="agent:tester")
+
+    assert stale.read_element("MOD-001").title == "Updated On Stale Index"
+    assert stale.read_element("MOD-001").status == ElementStatus.REVIEWED
+    assert len(events) == 1
+    assert events[0][1]["files_parsed"] == 1
+    assert "duration_ms" in events[0][1] and "entry" in events[0][1]
+    assert parsed_under_lock == [False]
+
+    # Unchanged tree: no files parsed and no index_rebuilt event emitted.
+    events.clear()
+    parsed_under_lock.clear()
+    stale._last_index_rebuilt_emit = None
+    updated.title = "Second Update Without External Changes"
+    stale.write_element(updated, intent="update", actor="agent:tester")
+    assert events == []
+    assert parsed_under_lock == []
+    assert (
+        stale.read_element("MOD-001").title == "Second Update Without External Changes"
+    )
+    stale.close_watcher()
+
+
+@verifies("COM-1136")
+def test_slim_model_index_no_duplicate_parse_or_content_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_rebuild_index, refresh_if_changed, and _cache_element retain no full
+    element content in _search_cache and no duplicate parsed payloads in
+    _PARSE_CACHE across rebuilds or discarded instances, while search matches
+    ID, title, and content on demand accurately."""
+    import gc
+    import importlib.util
+    import sys
+
+    from src.storage import filesystem as fs_mod
+
+    proj = tmp_path / "main"
+    store = FilesystemStorage(proj)
+    store.write_element(
+        Element(
+            id="MOD-001",
+            aspect="modules",
+            element_type="module",
+            title="Alpha Storage Index",
+            status=ElementStatus.DRAFT,
+            content="UNIQUE_ALPHA_BODY_MARKER with details.",
+        ),
+        intent="create",
+    )
+    store.write_element(
+        Element(
+            id="MOD-002",
+            aspect="modules",
+            element_type="module",
+            title="Beta Worker Bridge",
+            status=ElementStatus.DRAFT,
+            content="UNIQUE_BETA_BODY_MARKER for on-demand scan.",
+        ),
+        intent="create",
+    )
+
+    cache_key = str(store._aspects_path.resolve())
+
+    def assert_slim_caches(s: FilesystemStorage) -> None:
+        assert dict(s._search_cache) == {}
+        assert len(s._search_cache) == 0
+        for entry in fs_mod._PARSE_CACHE.values():
+            assert len(entry) == 0
+            assert list(entry.values()) == []
+            assert list(entry.items()) == []
+
+    # Slim after _cache_element writes
+    assert_slim_caches(store)
+    store._search_cache["MOD-001"] = "eager content should not stick"
+    assert_slim_caches(store)
+
+    # Slim after full _rebuild_index
+    store._rebuild_index()
+    assert_slim_caches(store)
+
+    # Second live instance reuses parsed summaries without re-parsing unchanged
+    # files and still leaves zero duplicate payloads in _PARSE_CACHE.
+    second = FilesystemStorage(proj)
+    assert second._files_parsed == 0
+    assert_slim_caches(second)
+    second.close_watcher()
+    del second
+    gc.collect()
+
+    # Slim after external edit + refresh_if_changed()
+    ext_path = proj / "aspects" / "modules" / "MOD-003.md"
+    ext_path.write_text(
+        "---\nid: MOD-003\naspect: modules\nelement_type: module\n"
+        "title: Gamma External Element\nstatus: draft\n---\n"
+        "UNIQUE_GAMMA_BODY_MARKER added on disk.\n",
+        encoding="utf-8",
+    )
+    st = ext_path.stat()
+    os.utime(ext_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+    store.close_watcher()
+    store._last_walk = None
+    assert store.refresh_if_changed() is True
+    assert store._files_parsed == 1
+    assert_slim_caches(store)
+
+    # Search preserves case-insensitive ID, title, and on-demand content matching:
+    content_reads: list[Path] = []
+    real_read_content = fs_mod._read_element_content
+
+    def spy_read_content(md_file: Path) -> str:
+        content_reads.append(md_file)
+        return real_read_content(md_file)
+
+    monkeypatch.setattr(fs_mod, "_read_element_content", spy_read_content)
+
+    # ID match (MOD-001 matched via _summary_cache without reading MOD-001.md)
+    id_hits = store.search("mod-001")
+    assert [s.id for s in id_hits] == ["MOD-001"]
+    assert all(p.name != "MOD-001.md" for p in content_reads)
+
+    # Title match (MOD-002 matched via _summary_cache without reading MOD-002.md)
+    content_reads.clear()
+    title_hits = store.search("worker bridge")
+    assert [s.id for s in title_hits] == ["MOD-002"]
+    assert all(p.name != "MOD-002.md" for p in content_reads)
+
+    # Content match (scanned on demand from disk, case-insensitive)
+    content_reads.clear()
+    body_hits = store.search("unique_gamma_body_marker")
+    assert [s.id for s in body_hits] == ["MOD-003"]
+    assert any(p.name == "MOD-003.md" for p in content_reads)
+
+    # Frontmatter keys do not falsely match when absent from ID, title, and body
+    assert store.search("element_type") == []
+    assert store.search("") == []
+
+    # Pagination and updates/deletes stay accurate
+    all_mod = store.search("mod-00", offset=1, limit=1)
+    assert len(all_mod) == 1
+    mod2 = store.read_element("MOD-002")
+    mod2.content = "REPLACED_DELTA_CONTENT_TOKEN"
+    store.write_element(mod2, intent="update")
+    assert store.search("unique_beta_body_marker") == []
+    assert [s.id for s in store.search("replaced_delta_content_token")] == ["MOD-002"]
+    store.delete_element("MOD-003")
+    assert store.search("unique_gamma_body_marker") == []
+    assert_slim_caches(store)
+
+    # Discarded storage instances retain nothing in _PARSE_CACHE
+    ephemeral_dir = tmp_path / "ephemeral"
+    ephemeral = FilesystemStorage(ephemeral_dir)
+    ephemeral.write_element(
+        Element(
+            id="MOD-900",
+            aspect="modules",
+            element_type="module",
+            title="Ephemeral",
+            status=ElementStatus.DRAFT,
+            content="Ephemeral content",
+        ),
+        intent="create",
+    )
+    ephemeral._rebuild_index()
+    ephemeral_key = str(ephemeral._aspects_path.resolve())
+    assert ephemeral_key in fs_mod._PARSE_CACHE
+    ephemeral.close_watcher()
+    del ephemeral
+    gc.collect()
+    assert ephemeral_key not in fs_mod._PARSE_CACHE
+
+    # Core bridge StoreView('search') parity when native core is available
+    if importlib.util.find_spec("spec_editor_core") is not None:
+        bridge_dir = (
+            Path(__file__).resolve().parents[1]
+            / "crates/se-core-py/python/spec_editor_core_bridge"
+        )
+        pkg_name = "_bridge_slim_search_test"
+        spec = importlib.util.spec_from_file_location(
+            pkg_name,
+            bridge_dir / "__init__.py",
+            submodule_search_locations=[str(bridge_dir)],
+        )
+        assert spec is not None and spec.loader is not None
+        pkg = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = pkg
+        try:
+            spec.loader.exec_module(pkg)
+            bridge_model = importlib.import_module(f"{pkg_name}.model")
+            bridge_model._rebuild_index(store)
+            assert isinstance(store._search_cache, bridge_model.StoreView)
+            assert len(store._search_cache) == 0
+            assert dict(store._search_cache) == {}
+            assert [s.id for s in store.search("unique_alpha_body_marker")] == [
+                "MOD-001"
+            ]
+        finally:
+            bridge_model.close_watcher(proj)
+            for name in [
+                k
+                for k in list(sys.modules)
+                if k == pkg_name or k.startswith(f"{pkg_name}.")
+            ]:
+                sys.modules.pop(name, None)
+
+    store.close_watcher()
+    del store
+    gc.collect()
+    assert cache_key not in fs_mod._PARSE_CACHE

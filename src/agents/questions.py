@@ -419,7 +419,15 @@ class QuestionList:
                     kept = (
                         {
                             k: existing.context[k]
-                            for k in ("proposal", "note", "unappliable_reported")
+                            for k in (
+                                "proposal",
+                                "note",
+                                "unappliable_reported",
+                                "unappliable_class",
+                                "unappliable_subject",
+                                "unappliable_reason",
+                                "unappliable_policy_fingerprint",
+                            )
                             if k in existing.context
                         }
                         if (context or {}).get("cause") == existing.context.get("cause")

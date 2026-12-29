@@ -261,13 +261,27 @@ def _install_skills(
 @implements("COM-2881")
 def _spawn(project: Path, args: list[str]) -> int:
     env = {**os.environ, "SPEC_EDITOR_PROJECT": str(project)}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "src.main", *args],
-        env=env,
-        cwd=str(project),
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-    )
+    name = args[0] if args else "service"
+    log_path = project / "logs" / f"{name}.log"
+    log_fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("a", encoding="utf-8")
+    except OSError:
+        log_fh = None
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "src.main", *args],
+            env=env,
+            cwd=str(project),
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh if log_fh is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+    finally:
+        if log_fh is not None:
+            log_fh.close()
     wait = getattr(proc, "wait", None)
     if callable(wait):
         threading.Thread(target=wait, daemon=True).start()
@@ -304,6 +318,81 @@ def _recorded_ports(project: Path) -> dict[str, int] | None:
     return None
 
 
+@implements("COM-2129")
+def _native_receiver_dry_run_state(project: Path, procs: dict[str, int]) -> str | None:
+    """Return dry-run status for a migrated project's native receiver, or None if inactive."""
+    try:
+        from spec_editor_core_bridge import receiver as native_receiver
+    except ImportError:
+        return None
+    resolved = str(project.resolve())
+    if not native_receiver.enabled(resolved):
+        return None
+    from src.mcp.control_contour import _native_receiver_ready
+
+    if _native_receiver_ready(native_receiver, resolved):
+        pid = procs.get("receiver")
+        if _alive(pid):
+            return f"running (pid {pid})"
+        try:
+            status = native_receiver.receiver_status(resolved)
+        except Exception:
+            status = {}
+        status_pid = status.get("pid") if isinstance(status, dict) else None
+        if isinstance(status_pid, int):
+            return f"running (pid {status_pid})"
+        return "running"
+    return "would start"
+
+
+@implements("COM-2129")
+def _ensure_start_native_receiver(project: Path, procs: dict[str, int]) -> str | None:
+    """Ensure the native receiver is running for a migrated project and record its PID."""
+    try:
+        from spec_editor_core_bridge import receiver as native_receiver
+    except ImportError:
+        return None
+    resolved = str(project.resolve())
+    if not native_receiver.enabled(resolved):
+        return None
+    from src.mcp.control_contour import _native_receiver_ready, ensure_native_receiver
+
+    recorded_pid = procs.get("receiver")
+    if _native_receiver_ready(native_receiver, resolved):
+        if _alive(recorded_pid):
+            return f"running (pid {recorded_pid})"
+        try:
+            status = native_receiver.receiver_status(resolved)
+        except Exception:
+            status = {}
+        status_pid = status.get("pid") if isinstance(status, dict) else None
+        if isinstance(status_pid, int):
+            return f"running (pid {status_pid})"
+        return "running"
+
+    result = ensure_native_receiver(resolved)
+    status_kind = result.get("status")
+    if status_kind in ("unavailable", "inactive"):
+        return None
+    if status_kind == "already_ready":
+        if _alive(recorded_pid):
+            return f"running (pid {recorded_pid})"
+        return "running"
+    pid = result.get("pid")
+    if result.get("backend") == "ensure_receiver" or not isinstance(pid, int):
+        try:
+            status = native_receiver.receiver_status(resolved)
+            status_pid = status.get("pid") if isinstance(status, dict) else None
+            if isinstance(status_pid, int):
+                pid = status_pid
+        except Exception:
+            pass
+    if isinstance(pid, int):
+        _record_process(project, "receiver", pid)
+        return f"started (pid {pid})"
+    return "started"
+
+
 @implements("COM-600", "COM-2129")
 def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     """Register agent clients, install workflow skills, start services and print addresses."""
@@ -319,14 +408,15 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     procs = _processes(project)
     services: dict[str, str] = {}
     if dry_run:
-        kinds = ["mcp", "ui"]
-        if _licensed():
-            kinds.append("loop")
+        kinds = ["ui", "loop"] if _licensed() else ["mcp", "ui"]
         for kind in kinds:
             if _alive(procs.get(kind)):
                 services[kind] = f"running (pid {procs[kind]})"
             else:
                 services[kind] = "would start"
+        receiver_state = _native_receiver_dry_run_state(project, procs)
+        if receiver_state is not None:
+            services["receiver"] = receiver_state
         ports = _recorded_ports(project)
         report["addresses"] = (
             {
@@ -342,6 +432,7 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
     else:
         commands = _service_commands(project)
         if _licensed():
+            commands.pop("mcp", None)
             commands["loop"] = ["agents", "start", "-p", str(project)]
         for kind, args in commands.items():
             if _alive(procs.get(kind)):
@@ -350,6 +441,9 @@ def start_services(project: Path, dry_run: bool) -> dict[str, Any]:
                 pid = _spawn(project, args)
                 _record_process(project, kind, pid)
                 services[kind] = f"started (pid {pid})"
+        receiver_state = _ensure_start_native_receiver(project, procs)
+        if receiver_state is not None:
+            services["receiver"] = receiver_state
         report["addresses"] = _addresses(project)
     report["services"] = services
     for name, status in report["clients"].items():
@@ -546,6 +640,7 @@ def stop_services(project: Path, cut: bool, dry_run: bool) -> None:
     from src.cli.commands_agents import _call
 
     procs = _processes(project)
+    receiver_pid = procs.pop("receiver", None)
     if _licensed():
         result = _call("worker_stop", str(project), cut=cut, dry_run=dry_run)
         click.echo(f"loop: {result.get('status', 'ok')}")
@@ -555,6 +650,8 @@ def stop_services(project: Path, cut: bool, dry_run: bool) -> None:
     found = _discover(project)
     targets = {(kind, int(pid)) for kind, pid in procs.items() if _alive(pid)}
     targets |= {(kind, proc.pid) for kind, proc, _ in found}
+    if receiver_pid is not None and _alive(receiver_pid):
+        targets.add(("receiver", int(receiver_pid)))
     if not dry_run:
         # A supervisor goes first, so it cannot bring a stopped server up again.
         _terminate([proc for _, proc, supervisor in found if supervisor])
@@ -571,6 +668,15 @@ def stop_services(project: Path, cut: bool, dry_run: bool) -> None:
         late = _discover(project)
         targets |= {(kind, proc.pid) for kind, proc, _ in late}
         _terminate([proc for _, proc, _ in late])
+        if receiver_pid is not None:
+            if _alive(receiver_pid) and int(receiver_pid) != os.getpid():
+                import psutil
+
+                try:
+                    _terminate([psutil.Process(int(receiver_pid))])
+                except psutil.NoSuchProcess:
+                    pass
+            _record_process(project, "receiver", None)
     removed = remove_workflow_skills(project, dry_run)
     for name, status in removed["skills"].items():
         click.echo(f"skill {name}: {status}")

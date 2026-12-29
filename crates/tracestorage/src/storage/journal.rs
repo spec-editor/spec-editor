@@ -312,6 +312,7 @@ impl Store {
         }
         Ok(ids)
     }
+    /// @implements COM-3071
     #[allow(clippy::too_many_arguments)]
     fn journal_ids_subset(
         &self,
@@ -506,11 +507,15 @@ impl Store {
             // generic cardinality estimate can otherwise choose the sequence
             // index and re-sort the entire remaining archive on every page.
             " INDEXED BY event_partition_time"
-        } else if !keyset_page && q.kinds.as_ref().is_some_and(|k| k.len() <= 8) {
+        } else if !keyset_page
+            && q.seqs.is_none()
+            && q.kinds.as_ref().is_some_and(|k| k.len() <= 8)
+        {
             // Re-analysis after importing additional dictionary kinds can make
             // the generic planner scan all journal sequences for a rare kind.
             // Bound the first selection by kind before applying its time and
-            // subject predicates. Subsequent streaming pages keep their seek.
+            // subject predicates. Explicit sequence batches seek via the
+            // sequence index instead of scanning all rows of the requested kinds.
             " INDEXED BY event_kind_seq"
         } else if part == 2 && keyset_page {
             // Advance in sequence order instead of repeatedly sorting the

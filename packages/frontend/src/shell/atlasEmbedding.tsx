@@ -37,6 +37,7 @@ import {
   apply_follow_viewport,
   configure_team_host_session,
   get_team_host_session,
+  is_hosted_published_viewer,
   subscribe_team_host_session,
   sync_presence_and_fallback,
   to_cursor_participants,
@@ -139,8 +140,21 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     const [teamSession, setTeamSession] = useState(get_team_host_session);
     useEffect(() => subscribe_team_host_session(() => setTeamSession(get_team_host_session())), []);
     const activeSnapshotId = teamSession.snapshotId?.trim() ?? "";
+    const hostedTeamViewer =
+      typeof teamSession.hostedViewer === "boolean"
+        ? teamSession.hostedViewer
+        : typeof teamSession.transport.hostedViewer === "boolean"
+          ? teamSession.transport.hostedViewer
+          : is_hosted_published_viewer();
+    const scopedTeamTransport = useMemo(
+      () =>
+        teamSession.transport.hostedViewer === hostedTeamViewer
+          ? teamSession.transport
+          : { ...teamSession.transport, hostedViewer: hostedTeamViewer },
+      [teamSession.transport, hostedTeamViewer],
+    );
     const [localTeamPresence, setLocalTeamPresence] = useState<TeamPresenceState | null>(() =>
-      activeSnapshotId ? sync_presence_and_fallback(activeSnapshotId, teamSession.transport) : null,
+      activeSnapshotId ? sync_presence_and_fallback(activeSnapshotId, scopedTeamTransport) : null,
     );
     useEffect(() => {
       if (!activeSnapshotId) {
@@ -148,13 +162,13 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
         return;
       }
       if (!teamSession.shellRendersBar) {
-        setLocalTeamPresence(sync_presence_and_fallback(activeSnapshotId, teamSession.transport));
+        setLocalTeamPresence(sync_presence_and_fallback(activeSnapshotId, scopedTeamTransport));
       }
-    }, [activeSnapshotId, teamSession.transport, teamSession.shellRendersBar]);
+    }, [activeSnapshotId, scopedTeamTransport, teamSession.shellRendersBar]);
     const teamPresence: TeamPresenceState | null = !activeSnapshotId
       ? null
       : teamSession.shellRendersBar
-        ? (teamSession.presence ?? sync_presence_and_fallback(activeSnapshotId, teamSession.transport))
+        ? (teamSession.presence ?? sync_presence_and_fallback(activeSnapshotId, scopedTeamTransport))
         : localTeamPresence;
 
     const detachHostFollow = useCallback((reason: string) => {
@@ -194,7 +208,7 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
       if (!activeSnapshotId || !teamPresence) return;
       const follow = teamSession.followState;
       if (!follow.locked || !follow.followingParticipantId) return;
-      if (teamPresence.readOnlyFallback) {
+      if (teamPresence.readOnlyFallback || teamPresence.mode !== "live") {
         configure_team_host_session({
           followState: toggle_follow_participant(follow, null, teamPresence.fallbackReason ?? "disconnected"),
         });
@@ -443,11 +457,14 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
     // The shell's callback ref updates this when its toolbar mounts or changes.
     const toolbarHost = props.toolbarHost ?? null;
     const unauthorizedView = isUnauthorizedView();
-    const readOnlyTeamFallback = Boolean(activeSnapshotId && teamPresence?.readOnlyFallback);
+    const readOnlyTeamFallback = Boolean(
+      hostedTeamViewer && activeSnapshotId && teamPresence?.readOnlyFallback,
+    );
     const effectiveEditingEnabled = unauthorizedView || readOnlyTeamFallback ? false : editOn;
     const handleHostFollowChange = useCallback((next: FollowState) => {
       configure_team_host_session({ followState: next });
     }, []);
+    const fallbackTeamMode = hostedTeamViewer ? "static_read_only" : "offline";
     // Atlas consumes top-level chrome and toolbarContainer options.
     // @implements CON-207 — the question moves from the shell toolbar row to the Atlas breadcrumb row.
     const extra = {
@@ -464,7 +481,7 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
             teamCamera: teamSession.camera,
             teamFollowLocked: teamSession.followState.locked,
             teamInspectorOpen: teamSession.inspectorOpen,
-            teamMode: teamPresence?.mode ?? "static_read_only",
+            teamMode: teamPresence?.mode ?? fallbackTeamMode,
             onCameraChange: handleCameraChange,
             onInspectorOpenChange: handleInspectorOpenChange,
           }
@@ -475,7 +492,8 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
       activeSnapshotId && !teamSession.shellRendersBar ? (
         <TeamPresenceBar
           snapshotId={activeSnapshotId}
-          transport={teamSession.transport}
+          transport={scopedTeamTransport}
+          hostedViewer={hostedTeamViewer}
           localSessionId={teamSession.localSessionId}
           followState={teamSession.followState}
           onFollowChange={handleHostFollowChange}
@@ -492,7 +510,7 @@ export function withHostChrome(Inner: ComponentType<ViewComponentProps>): Compon
         onWheelCapture={activeSnapshotId ? handleHostWheelCapture : undefined}
         onKeyDownCapture={activeSnapshotId ? handleHostKeyDownCapture : undefined}
         data-testid={`view-${tileId}`}
-        data-team-mode={activeSnapshotId ? (teamPresence?.mode ?? "static_read_only") : undefined}
+        data-team-mode={activeSnapshotId ? (teamPresence?.mode ?? fallbackTeamMode) : undefined}
         data-follow-participant={
           activeSnapshotId && teamSession.followState.locked
             ? (teamSession.followState.followingParticipantId ?? undefined)

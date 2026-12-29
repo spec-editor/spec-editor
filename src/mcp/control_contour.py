@@ -512,6 +512,163 @@ def launch_se_server_control_contour(
     return proc
 
 
+def _native_receiver_ready(native_receiver: Any, project: str) -> bool:
+    """True when ``project``'s native receiver reports ready/receiver status."""
+    try:
+        status = native_receiver.receiver_status(project)
+    except Exception:
+        return False
+    if not isinstance(status, dict) or status.get("mode") not in ("receiver", "ready"):
+        return False
+    pid = status.get("pid")
+    try:
+        desc_path = native_receiver.descriptor_path(project)
+        if desc_path.is_file():
+            raw = json.loads(desc_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if "state" in raw and raw.get("state") != "ready":
+                    return False
+                if pid is None:
+                    pid = raw.get("pid")
+    except Exception:
+        pass
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        if not _alive(pid):
+            return False
+    return True
+
+
+def _wait_for_native_receiver_ready(
+    native_receiver: Any,
+    project: str,
+    *,
+    timeout: float = 5.0,
+    poll_interval: float = 0.05,
+    proc: Any = None,
+) -> bool:
+    """Wait briefly until ``project``'s native receiver reaches ready status."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if _native_receiver_ready(native_receiver, project):
+            return True
+        if proc is not None:
+            poll = getattr(proc, "poll", None)
+            if callable(poll) and poll() is not None:
+                return _native_receiver_ready(native_receiver, project)
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_interval)
+
+
+@implements("COM-3115", "COM-3115.launch_se_server_control_contour")
+def ensure_native_receiver(
+    project: str | Path,
+    *,
+    upstream_port: int | None = None,
+    host: str = "127.0.0.1",
+    binary: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    wait_timeout: float = 5.0,
+    poll_interval: float = 0.05,
+) -> dict[str, Any]:
+    """Ensure the native receiver is running for a migrated project.
+
+    When ``spec_editor_core_bridge.receiver.enabled(project)`` is true and
+    ``receiver_status(project)["mode"]`` is neither ``"ready"`` nor
+    ``"receiver"``, prefers launching ``se-server`` with ``--upstream``
+    pointing at the project's Python MCP control contour, or calls
+    ``spec_editor_core_bridge.receiver.ensure_receiver(project)`` when the
+    ``se-server`` binary is absent, then waits briefly for ready status.
+    """
+    resolved = str(Path(project).resolve())
+    try:
+        from spec_editor_core_bridge import receiver as native_receiver
+    except ImportError:
+        return {"status": "unavailable"}
+
+    if not native_receiver.enabled(resolved):
+        return {"status": "inactive"}
+
+    if _native_receiver_ready(native_receiver, resolved):
+        return {"status": "already_ready", "mode": "receiver"}
+
+    resolved_upstream_port = (
+        control_port(resolved) if upstream_port is None else upstream_port
+    )
+    upstream_url = f"http://{host}:{resolved_upstream_port}"
+
+    try:
+        bin_path = se_server_binary(binary, env=env)
+    except FileNotFoundError:
+        native_receiver.ensure_receiver(resolved)
+        ready = _wait_for_native_receiver_ready(
+            native_receiver,
+            resolved,
+            timeout=wait_timeout,
+            poll_interval=poll_interval,
+        )
+        return {
+            "status": "started",
+            "backend": "ensure_receiver",
+            "pid": os.getpid(),
+            "ready": ready,
+        }
+
+    log_path = project_logs_dir(Path(resolved)) / "native-receiver.log"
+    log_fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("a", encoding="utf-8")
+    except OSError:
+        log_fh = None
+
+    launch_env = dict(os.environ if env is None else env)
+    launch_env["SPEC_EDITOR_PROJECT"] = resolved
+    launch_env["SPEC_EDITOR_PROJECT_PATH"] = resolved
+    launch_env["SE_SERVER_UPSTREAM_URL"] = upstream_url
+    launch_env.setdefault("SPEC_EDITOR_NO_LIVE_UI", "1")
+    argv = [
+        str(bin_path),
+        "--host",
+        host,
+        "--port",
+        "0",
+        "--project",
+        resolved,
+        "--upstream",
+        upstream_url,
+    ]
+    try:
+        proc = subprocess.Popen(  # noqa: S603 — our own argv
+            argv,
+            start_new_session=True,
+            env=launch_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh if log_fh is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_fh is not None else subprocess.DEVNULL,
+        )
+    finally:
+        if log_fh is not None:
+            log_fh.close()
+    wait = getattr(proc, "wait", None)
+    if callable(wait):
+        threading.Thread(target=wait, daemon=True).start()
+    ready = _wait_for_native_receiver_ready(
+        native_receiver,
+        resolved,
+        timeout=wait_timeout,
+        poll_interval=poll_interval,
+        proc=proc,
+    )
+    return {
+        "status": "started",
+        "backend": "se-server",
+        "pid": proc.pid,
+        "upstream": upstream_url,
+        "ready": ready,
+    }
+
+
 @implements(
     "COM-773.agents_start_full_system",
     "COM-3110",
@@ -543,11 +700,16 @@ def ensure_control_contour(
     port = control_port(project) if port is None else port
     engine_adoption = adopt_engine_process(project)
     if is_running is not None and is_running():
+        ensure_native_receiver(project, upstream_port=port)
         return "running"
     if supervisor_pid(project) is not None:
+        ensure_native_receiver(project, upstream_port=port)
         return "running" if _port_answers(port) else "starting"
     if _port_answers(port):
-        return "running" if served_project(port) == project else "port_busy"
+        if served_project(port) == project:
+            ensure_native_receiver(project, upstream_port=port)
+            return "running"
+        return "port_busy"
     record = supervisor_file(project)
     had_record = record.exists()
     env = {
@@ -607,6 +769,7 @@ def ensure_control_contour(
         ),
         encoding="utf-8",
     )
+    ensure_native_receiver(project, upstream_port=port, env=env)
     return "restarted" if had_record else "started"
 
 

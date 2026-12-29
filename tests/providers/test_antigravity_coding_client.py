@@ -345,3 +345,15 @@ def test_adapter_build_coding_client_returns_antigravity_client(tmp_path: Path) 
     assert isinstance(client, AntigravityCodingClient)
     assert client.account_id == "gemini-main"
     assert os.fspath(client.workspace_path) == os.fspath(tmp_path.resolve())
+
+
+def test_build_command_folds_effort_for_gemini_4_carbon(tmp_path: Path) -> None:
+    client = AntigravityCodingClient(tmp_path, binary="agy", workspace_path=tmp_path)
+
+    carbon_cmd = client._build_command("gemini-4-carbon", "high", "", {})
+    assert carbon_cmd[carbon_cmd.index("--model") + 1] == "gemini-4-carbon-high"
+    assert "--effort" not in carbon_cmd
+
+    neon_cmd = client._build_command("gemini-4-neon", "medium", "", {})
+    assert neon_cmd[neon_cmd.index("--model") + 1] == "gemini-4-neon"
+    assert neon_cmd[neon_cmd.index("--effort") + 1] == "medium"

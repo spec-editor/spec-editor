@@ -7,12 +7,13 @@ import fcntl
 import functools
 import hashlib
 import inspect
+import itertools
 import os
 import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -97,9 +98,216 @@ _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _event_bus_cache: dict[str, "EventBus"] = {}
 
 
-#: aspects dir -> {md file: (mtime_ns, size, schema token, parse result)} --
-#: see FilesystemStorage._rebuild_index (incremental rebuild).
-_PARSE_CACHE: dict[str, dict[Path, tuple[int, int, str, Any]]] = {}
+_BUILD_SEQ = itertools.count(1)
+
+
+@implements("COM-1136")
+class _SlimSearchDict(dict):
+    """Empty dict facade that never retains eager full-content search strings."""
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        return None
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+        return default
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+@implements("COM-1136")
+class _TreeParseView(dict):
+    """Zero-payload view over live FilesystemStorage instances of one aspects tree.
+
+    Synthesizes parse hits from live storage instances whose file stamp and
+    schema token match without retaining duplicate summary or search payloads.
+    """
+
+    def __init__(self, cache_key: str) -> None:
+        super().__init__()
+        self._cache_key = cache_key
+        self._by_path: dict[int, tuple[int, dict[Path, str]]] = {}
+
+    def _live_storages(self) -> list["FilesystemStorage"]:
+        found = [
+            s
+            for s in tuple(_storage_instances)
+            if getattr(s, "_native_model", None) is None
+            and str(s._aspects_path.resolve()) == self._cache_key
+        ]
+        found.sort(
+            key=lambda s: (
+                getattr(s, "_schema_tok", None) == _schema_token(s._schema),
+                getattr(s, "_build_seq", 0),
+            ),
+            reverse=True,
+        )
+        return found
+
+    def __bool__(self) -> bool:
+        return bool(self._live_storages())
+
+    def _id_for_rel_path(
+        self, storage: "FilesystemStorage", rel_path: Path
+    ) -> str | None:
+        key = id(storage)
+        version = storage._summary_version
+        cached = self._by_path.get(key)
+        if cached is None or cached[0] != version:
+            mapping = {p: eid for eid, p in storage._index.items()}
+            self._by_path[key] = (version, mapping)
+        else:
+            mapping = cached[1]
+        return mapping.get(rel_path)
+
+    def get(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+        path = Path(key)
+        cache_root = Path(self._cache_key)
+        for s in self._live_storages():
+            try:
+                rel_path = path.relative_to(s._aspects_path)
+            except ValueError:
+                try:
+                    rel_path = path.resolve().relative_to(cache_root)
+                except ValueError:
+                    continue
+            spath = str(s._aspects_path / rel_path)
+            if spath in getattr(s, "_unparsed_paths", ()):
+                continue
+            stamp = s._stamps.get(spath)
+            if stamp is None:
+                continue
+            eid = self._id_for_rel_path(s, rel_path)
+            if eid is None or eid in s._duplicate_paths:
+                continue
+            summary = s._summary_cache.get(eid)
+            if summary is None:
+                continue
+            tok = getattr(s, "_schema_tok", None)
+            if tok is None:
+                tok = _schema_token(s._schema)
+            return (
+                stamp[0],
+                stamp[1],
+                tok,
+                (eid, rel_path, summary.aspect, summary.title, summary, ""),
+            )
+        return default
+
+    def __getitem__(self, key: Any) -> Any:
+        val = self.get(key)
+        if val is None:
+            raise KeyError(key)
+        return val
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        return None
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        return args[0] if args else None
+
+
+@implements("COM-1136")
+class _LiveParseCache(dict):
+    """Slim process-wide parse-cache registry retaining zero duplicate payloads."""
+
+    def get(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+        stored = super().get(key)
+        if stored is None:
+            return default
+        view = _TreeParseView(str(key))
+        if not view:
+            super().pop(key, None)
+            return default
+        return view
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+        cache_key = str(key)
+        if cache_key not in self:
+            super().__setitem__(cache_key, _TreeParseView(cache_key))
+        return _TreeParseView(cache_key)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        cache_key = str(key)
+        super().__setitem__(cache_key, _TreeParseView(cache_key))
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        for k, v in dict(*args, **kwargs).items():
+            self[k] = v
+
+
+def _evict_parse_cache_if_unused(cache_key: str) -> None:
+    try:
+        live_keys = {
+            str(s._aspects_path.resolve())
+            for s in tuple(_storage_instances)
+            if getattr(s, "_native_model", None) is None
+        }
+        if cache_key not in live_keys:
+            _PARSE_CACHE.pop(cache_key, None)
+        for k in [k for k in list(_PARSE_CACHE.keys()) if k not in live_keys]:
+            _PARSE_CACHE.pop(k, None)
+    except Exception:
+        pass
+
+
+def get_bound_native_model(storage: Any) -> Any:
+    """Return the native model bound to ``storage`` for its current schema, if any."""
+    native = getattr(storage, "_native_model", None)
+    if native is not None and getattr(storage, "_native_schema", None) is getattr(
+        storage, "_schema", None
+    ):
+        return native
+    return None
+
+
+@implements("COM-1999.select_single_element_store", "COM-1136")
+def bind_native_model_store(
+    storage: Any, native: Any, views: Mapping[str, Any]
+) -> None:
+    """Bind ``native`` and its ``StoreView`` mappings onto ``storage`` and drop Python parse caches."""
+    storage._native_model = native
+    storage._native_schema = storage._schema
+    for attr, view in views.items():
+        setattr(storage, attr, view)
+    _PARSE_CACHE.pop(str(storage._aspects_path.resolve()), None)
+    storage.__dict__.pop("_sweep_read_cache", None)
+    storage.__dict__.pop("read_element", None)
+
+
+def list_watchable_storage_roots(storage: Any) -> list[str]:
+    """Return resolved directory roots to watch for external model edits on ``storage``."""
+    root = storage._aspects_path
+    if not root.is_dir():
+        return []
+    return [str(root.resolve())]
+
+
+def resolve_active_element_file(storage: Any, element_id: str) -> Path:
+    """Resolve ``element_id`` to its active element file path through ``storage``."""
+    if is_non_element_id(element_id):
+        raise NonElementIdError(element_id)
+    return storage._resolve_path(element_id)
+
+
+@implements("COM-1136")
+def _read_element_content(md_file: Path) -> str:
+    """Read only the Markdown body content of an element file on demand."""
+    try:
+        text = md_file.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        return (parts[2] or "").strip() if len(parts) >= 3 else ""
+    if text.startswith("+++"):
+        parts = text.split("+++", 2)
+        return (parts[2] or "").strip() if len(parts) >= 3 else ""
+    return text.strip()
+
+
+#: aspects dir -> slim zero-payload _TreeParseView (COM-1136, COM-631).
+_PARSE_CACHE: dict[str, Any] = _LiveParseCache()
 
 
 @functools.lru_cache(maxsize=1)
@@ -828,8 +1036,12 @@ class FilesystemStorage(StorageAdapter):
         self._summary_cache: dict[str, ElementSummary] = {}
         # Monotonic counter bumped on every in-process summary cache mutation.
         self._summary_version: int = 0
-        # Cache: element id -> full searchable text (id + title + content)
-        self._search_cache: dict[str, str] = {}
+        # Paths mutated in-memory via _cache_element since the last file parse.
+        self._unparsed_paths: set[str] = set()
+        self._build_seq: int = 0
+        self._schema_tok: str = "none"
+        # Slim search cache facade (retains no eager full-content strings, COM-1136).
+        self._search_cache = {}
         # Cache: aspect -> {lowercase_title: element_id} for O(1) dedup lookup
         self._title_cache: dict[str, dict[str, str]] = {}
         # Cache: aspect -> set of element_ids for O(1) aspect queries
@@ -901,6 +1113,39 @@ class FilesystemStorage(StorageAdapter):
         self._write_reason = threading.local()
         self._rebuild_index()
         _storage_instances.add(self)
+        weakref.finalize(
+            self,
+            _evict_parse_cache_if_unused,
+            str(self._aspects_path.resolve()),
+        )
+
+    @property
+    def _search_cache(self) -> Any:
+        cache = self.__dict__.get("_search_cache")
+        if cache is None:
+            cache = _SlimSearchDict()
+            self.__dict__["_search_cache"] = cache
+        return cache
+
+    @_search_cache.setter
+    def _search_cache(self, value: Any) -> None:
+        if isinstance(value, dict):
+            self.__dict__["_search_cache"] = _SlimSearchDict()
+            unparsed = self.__dict__.get("_unparsed_paths")
+            index = self.__dict__.get("_index")
+            if unparsed is not None and isinstance(index, dict):
+                if not index or len(value) >= len(index):
+                    unparsed.clear()
+                else:
+                    for eid in value:
+                        rel = index.get(eid)
+                        if rel is not None:
+                            unparsed.discard(str(self._aspects_path / rel))
+            if "_schema" in self.__dict__:
+                self._schema_tok = _schema_token(self._schema)
+                self._build_seq = next(_BUILD_SEQ)
+        else:
+            self.__dict__["_search_cache"] = value
 
     def reload_schema(self) -> None:
         """(Re)load the parse schema from ``<project>/methodology.yaml``.
@@ -912,6 +1157,7 @@ class FilesystemStorage(StorageAdapter):
         methodology_path = self._project_path / "methodology.yaml"
         if not methodology_path.is_file():
             self._schema = _kernel_attribute_schema()
+            self._schema_tok = _schema_token(self._schema)
             return
         try:
             from src.config.methodology import (
@@ -923,6 +1169,7 @@ class FilesystemStorage(StorageAdapter):
         except Exception as exc:
             logger.debug("schema_load_failed", error=str(exc))
             self._schema = None
+        self._schema_tok = _schema_token(self._schema)
 
     @contextlib.contextmanager
     @implements("COM-446", "COM-447", "COM-1296")
@@ -1350,31 +1597,36 @@ class FilesystemStorage(StorageAdapter):
         # (logged as index_rebuilt) — COM-1136.
 
         if not getattr(self._batch, "active", False):
-            # Parse outside the lock (the cold or large refresh); under it a
-            # cheap fingerprint re-check, and when other writers got in
-            # between, only their few files are re-read there — retrying
-            # outside the lock would let 4 writers keep invalidating each
-            # other's refresh and stall for seconds (COM-1296). The re-check
-            # is skipped when no other instance held the lock since this one.
-            self.refresh_if_changed()
-            with self._interprocess_lock():
-                if (
-                    not self._lock_unchanged
-                    and not is_storage_owner(self._project_path)
-                    and self._fingerprint_aspects() != self._last_fingerprint
-                ):
-                    self.refresh_if_changed()
-                return self._write_element_tracked(
-                    element,
-                    strict_refs,
-                    dedupe_by_title,
-                    id_prefix,
-                    intent,
-                    actor,
-                    run_id,
-                    refuse_shrink,
-                    replace_provenance,
-                )
+            # Always parse changed files outside the inter-process lock; under
+            # the lock only check the aspects fingerprint, releasing the lock
+            # and retrying outside it when the tree changed in between (COM-1136).
+            while True:
+                self.refresh_if_changed()
+                with self._interprocess_lock():
+                    if (
+                        not is_storage_owner(self._project_path)
+                        and (
+                            not self._lock_unchanged
+                            or self._watcher_stamps is not None
+                            or "_fingerprint_aspects" in self.__dict__
+                            or "_interprocess_lock" in self.__dict__
+                        )
+                        and self._fingerprint_aspects() != self._last_fingerprint
+                    ):
+                        with self._walk_cv:
+                            self._last_walk = None
+                        continue
+                    return self._write_element_tracked(
+                        element,
+                        strict_refs,
+                        dedupe_by_title,
+                        id_prefix,
+                        intent,
+                        actor,
+                        run_id,
+                        refuse_shrink,
+                        replace_provenance,
+                    )
         return self._write_element_tracked(
             element,
             strict_refs,
@@ -2424,7 +2676,7 @@ class FilesystemStorage(StorageAdapter):
 
         return result
 
-    @implements("REQ-003")
+    @implements("REQ-003", "COM-1136")
     def search(
         self, query: str, offset: int = 0, limit: int = 0
     ) -> list[ElementSummary]:
@@ -2434,11 +2686,23 @@ class FilesystemStorage(StorageAdapter):
 
         query_lower = query.lower()
         result: list[ElementSummary] = []
+        index = self._index
 
-        for element_id, searchable_text in self._search_cache.items():
-            if query_lower in searchable_text:
-                summary = self._summary_cache.get(element_id)
-                if summary is not None:
+        for element_id, summary in list(self._summary_cache.items()):
+            id_title = f"{element_id} {summary.title or ''}".lower()
+            if query_lower in id_title:
+                result.append(summary)
+                continue
+            rel_path = index.get(element_id)
+            if rel_path is None:
+                continue
+            content = _read_element_content(self._aspects_path / rel_path)
+            if content:
+                content_lower = content.lower()
+                if (
+                    query_lower in content_lower
+                    or query_lower in f"{id_title} {content_lower}"
+                ):
                     result.append(summary)
 
         if offset:
@@ -2737,38 +3001,58 @@ class FilesystemStorage(StorageAdapter):
         if getattr(self, "_native_model", None) is None:
             self._index.pop(element_id, None)
 
-    @implements("COM-1999.select_single_element_store")
+    def _invalidate_sibling_walks(self) -> None:
+        """Clear cached walk fingerprints on sibling instances of the same aspects tree."""
+        try:
+            my_root = str(self._aspects_path.resolve())
+        except OSError:
+            return
+        for other in tuple(_storage_instances):
+            if other is self:
+                continue
+            try:
+                if str(other._aspects_path.resolve()) != my_root:
+                    continue
+            except OSError:
+                continue
+            with other._walk_cv:
+                other._last_walk = None
+                other._watcher_stamps = None
+
+    @implements("COM-1999.select_single_element_store", "COM-1136")
     def _cache_element(self, element: Element, path: Path) -> None:
         """Publish a committed write to the selected element store."""
         if getattr(self, "_native_model", None) is not None:
             self.apply_changed_files([path])
+            self._invalidate_sibling_walks()
             return
         self._index[element.id] = path.relative_to(self._aspects_path)
         self._summary_cache[element.id] = element_to_summary(element)
         self._aspect_index.setdefault(element.aspect, set()).add(element.id)
         self._retype(element.id)
-        self._search_cache[element.id] = " ".join(
-            [element.id or "", element.title or "", element.content or ""]
-        ).lower()
+        self._unparsed_paths.add(str(path))
         self._update_title_cache(element.id, element.aspect, element.title)
         self._summary_version += 1
+        self._invalidate_sibling_walks()
 
     def _uncache_element(
         self, element_id: str, path: Path, element: Element | None
     ) -> None:
         if getattr(self, "_native_model", None) is not None:
             self.apply_changed_files([path])
+            self._invalidate_sibling_walks()
             return
         self._index.pop(element_id, None)
         self._summary_cache.pop(element_id, None)
         self._retype(element_id)
-        self._search_cache.pop(element_id, None)
+        self._unparsed_paths.discard(str(path))
         if element:
             self._remove_title_cache(element.id, element.aspect, element.title)
             aspect_set = self._aspect_index.get(element.aspect)
             if aspect_set:
                 aspect_set.discard(element_id)
         self._summary_version += 1
+        self._invalidate_sibling_walks()
 
     @implements("COM-521")
     def _find_by_title(
@@ -3677,6 +3961,29 @@ class FilesystemStorage(StorageAdapter):
                 directory = directory.parent
             except OSError:
                 break
+
+
+def has_model(project_path: Path | str) -> bool:
+    """Whether ``project_path`` holds a model at all (its ``aspects/`` tree).
+
+    A caller that reaches the model only optionally asks here first instead
+    of testing the directory itself (COM-2122).
+    """
+    return (Path(project_path) / "aspects").is_dir()
+
+
+def temp_element_files(project_path: Path | str) -> set[Path]:
+    """Unfinished write-element temp files (``spec-*.md``) under the model.
+
+    Every element write goes through
+    :func:`src.storage.atomic_write.atomic_write`, which stages the bytes in
+    a ``spec-*.md`` file beside the target and renames it into place; a
+    process killed mid-write leaves one behind. The aspects layout is the
+    storage layer's own business, so callers outside it ask here rather than
+    building the path themselves (COM-2122).
+    """
+    root = Path(project_path) / "aspects"
+    return set(root.rglob("spec-*.md")) if root.is_dir() else set()
 
 
 def rebase_model_history(storage, *, caused_by=None):

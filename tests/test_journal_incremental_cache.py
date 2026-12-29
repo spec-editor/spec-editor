@@ -444,3 +444,48 @@ def test_iter_events_bounded_memory(tmp_path: Path, monkeypatch) -> None:
     assert max(sizes) <= 7 and len(sizes) >= 6
     tail = [e.seq for e in reader.iter_events(min_seq=31)]
     assert tail == everything[30:]
+
+
+def test_seq_cache_bounds_high_volume_and_evicts_lru(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import src.journal.seq_cache as sc
+
+    monkeypatch.setattr(sc, "HIGH_VOLUME_KIND_CAP", 5)
+    monkeypatch.setattr(sc, "MAX_EVENTS_PER_KIND", 6)
+    monkeypatch.setattr(sc, "MAX_TOTAL_EVENTS", 8)
+    sc.invalidate(tmp_path)
+
+    now = datetime.now(UTC)
+    for i in range(12):
+        store.append_event(
+            tmp_path,
+            JournalEvent(seq=1, ts=_ts(now), kind="mcp/tool_called", payload={"i": i}),
+        )
+    for i in range(6):
+        store.append_event(
+            tmp_path,
+            JournalEvent(seq=1, ts=_ts(now), kind="kind/a", payload={"i": i}),
+        )
+        store.append_event(
+            tmp_path,
+            JournalEvent(seq=1, ts=_ts(now), kind="kind/b", payload={"i": i}),
+        )
+
+    # JournalReader.iter_events bypasses seq_cache for high-volume kinds
+    streamed = list(JournalReader(tmp_path).iter_events(kinds=["mcp/tool_called"]))
+    assert len(streamed) == 12
+    assert sc.cache_stats(tmp_path)["events"] == 0
+
+    # Direct cached_events enforces HIGH_VOLUME_KIND_CAP (5)
+    capped = sc.cached_events(tmp_path, ("mcp/tool_called",))
+    assert len(capped) == 5
+    assert [e.payload["i"] for e in capped] == [7, 8, 9, 10, 11]
+
+    # Loading kind/a (6) + kind/b (6) exceeds MAX_TOTAL_EVENTS (8) and evicts LRU kinds
+    a_evs = sc.cached_events(tmp_path, ("kind/a",))
+    assert len(a_evs) == 6
+    b_evs = sc.cached_events(tmp_path, ("kind/b",))
+    assert len(b_evs) == 6
+    assert sc.cache_stats(tmp_path)["events"] <= 8
+    sc.invalidate(tmp_path)

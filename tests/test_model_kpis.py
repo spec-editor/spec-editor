@@ -137,7 +137,7 @@ def test_iter_kpi_events_reads_unified_journal_when_enabled(
     ]
 
 
-@verifies("COM-3157")
+@verifies("COM-3157", "COM-3271")
 def test_collect_model_kpis_aggregates_runs_verdicts_tokens_and_costs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -220,6 +220,9 @@ def test_collect_model_kpis_aggregates_runs_verdicts_tokens_and_costs(
     assert row["provider"] == "provider-a"
     assert row["model"] == "model-a"
     assert row["runs"] == 1
+    assert row["executed_runs"] == 1
+    assert row["skipped_runs"] == 0
+    assert row["provider_failures"] == 0
     assert row["coder_ok"] == 1
     assert row["coder_ok_pct"] == 100.0
     assert row["verified_tasks"] == 1
@@ -1178,3 +1181,378 @@ def test_hygiene_kpis_filters_abstract_storage_via_element_changed_journal(
     assert metrics["recent_sources"] == 1
     assert metrics["micro_sources"] == 1
     assert metrics["micro_source_ratio"] == 100.0
+
+
+@verifies("COM-3270")
+def test_skipped_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-executed lifecycle terminations land in skipped_runs and are excluded
+    from the coder_ok_pct denominator."""
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+
+    def ts(minutes_ago: int) -> str:
+        return (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def lifecycle(run_id: str, minutes_ago: int, **kwargs) -> list[tuple[str, dict]]:
+        base = kwargs.pop("base_payload", {})
+        events: list[tuple[str, dict]] = [
+            (
+                ts(minutes_ago),
+                {
+                    "kind": "run/start",
+                    "agent": "coding",
+                    "run_id": run_id,
+                    "payload": {
+                        "task_id": f"sample-task-{run_id}",
+                        "attempt": 1,
+                        "provider": "provider-a",
+                        "model": "model-a",
+                        **base,
+                    },
+                },
+            )
+        ]
+        if kwargs.pop("with_call", False):
+            events.append(
+                (
+                    ts(minutes_ago - 1),
+                    {
+                        "kind": "llm/call-finished",
+                        "agent": "coding",
+                        "run_id": run_id,
+                        "payload": {
+                            "role": "coding",
+                            "provider": "provider-a",
+                            "model": "model-a",
+                            "attempt": 1,
+                            "prompt_tokens": 100,
+                            "cache_read_tokens": 0,
+                            "completion_tokens": 50,
+                        },
+                    },
+                )
+            )
+        events.append(
+            (
+                ts(max(minutes_ago - 2, 0)),
+                {
+                    "kind": "run/end",
+                    "agent": "coding",
+                    "run_id": run_id,
+                    "payload": {
+                        "task_id": f"sample-task-{run_id}",
+                        "attempt": 1,
+                        **kwargs.pop("end_payload", {}),
+                    },
+                },
+            )
+        )
+        return events
+
+    sample_events: list[tuple[str, dict]] = []
+    # Executed and successful.
+    sample_events += lifecycle(
+        "run-ok", 30, with_call=True, end_payload={"status": "ok"}
+    )
+    # Non-executed lifecycle terminations.
+    sample_events += lifecycle("run-deferred", 25, end_payload={"status": "deferred"})
+    sample_events += lifecycle("run-cancelled", 20, end_payload={"status": "cancelled"})
+    sample_events += lifecycle(
+        "run-superseded", 15, end_payload={"status": "superseded"}
+    )
+    # Failed before completion with a plan-superseded error and no model output.
+    sample_events += lifecycle(
+        "run-plan-super",
+        10,
+        end_payload={"status": "failed", "error": "plan-superseded before completion"},
+    )
+    # Same shape but reported via the reason field.
+    sample_events += lifecycle(
+        "run-plan-closed",
+        8,
+        end_payload={"status": "failed", "reason": "plan-already-closed"},
+    )
+    # Genuine executed failure: no skip marker, still in the denominator.
+    sample_events += lifecycle(
+        "run-real-fail",
+        6,
+        end_payload={"status": "failed", "error": "crashed mid-edit"},
+    )
+    # Marker present but the model did produce output: not skipped.
+    sample_events += lifecycle(
+        "run-marked-with-output",
+        4,
+        with_call=True,
+        end_payload={
+            "status": "failed",
+            "error": "plan-superseded after partial output",
+        },
+    )
+
+    monkeypatch.setattr(
+        model_kpis, "_iter_kpi_events", lambda _p, _lookback: sample_events
+    )
+
+    rows = model_kpis.collect_model_kpis(tmp_path, since_hours=1.0)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["provider"] == "provider-a"
+    assert row["model"] == "model-a"
+    assert row["runs"] == 8
+    assert row["skipped_runs"] == 5
+    assert row["coder_ok"] == 1
+    # The three genuine outcomes (one ok, two executed failures) remain in the
+    # denominator: 1 / (8 - 5) ~= 33.3%.
+    assert row["coder_ok_pct"] == 33.3
+
+
+@verifies("COM-3270")
+def test_skipped_runs_all_skipped_returns_zero_ok_pct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+    end_ts = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    sample_events = [
+        (
+            end_ts,
+            {
+                "kind": "run/end",
+                "agent": "coding",
+                "run_id": "run-only-deferred",
+                "payload": {
+                    "task_id": "sample-task-deferred",
+                    "attempt": 1,
+                    "provider": "provider-a",
+                    "model": "model-a",
+                    "status": "deferred",
+                },
+            },
+        ),
+    ]
+    monkeypatch.setattr(
+        model_kpis, "_iter_kpi_events", lambda _p, _lookback: sample_events
+    )
+
+    rows = model_kpis.collect_model_kpis(tmp_path, since_hours=1.0)
+
+    assert len(rows) == 1
+    assert rows[0]["runs"] == 1
+    assert rows[0]["skipped_runs"] == 1
+    assert rows[0]["coder_ok"] == 0
+    assert rows[0]["coder_ok_pct"] == 0.0
+
+
+@verifies("COM-3271")
+def test_collect_model_kpis_separates_executed_skipped_and_provider_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify executed_runs, skipped_runs, provider_failures, coder_ok_pct over
+    executed runs, backward-compatible keys, and skip/prov_err table columns."""
+    from src.journal.kpis import _ModelStats
+
+    st = _ModelStats(provider="provider-a", model="model-a")
+    assert st.skipped_runs == 0
+    assert st.provider_failures == 0
+
+    model_kpis = _load_model_kpis()
+    now = datetime.now(UTC)
+
+    def ts(minutes_ago: int) -> str:
+        return (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def lifecycle(
+        run_id: str,
+        minutes_ago: int,
+        *,
+        end_payload: dict,
+        with_call: bool = False,
+    ) -> list[tuple[str, dict]]:
+        evs: list[tuple[str, dict]] = [
+            (
+                ts(minutes_ago),
+                {
+                    "kind": "run/start",
+                    "agent": "coding",
+                    "run_id": run_id,
+                    "payload": {
+                        "task_id": f"sample-task-{run_id}",
+                        "attempt": 1,
+                        "provider": "provider-a",
+                        "model": "model-a",
+                    },
+                },
+            )
+        ]
+        if with_call:
+            evs.append(
+                (
+                    ts(minutes_ago - 1),
+                    {
+                        "kind": "llm/call-finished",
+                        "agent": "coding",
+                        "run_id": run_id,
+                        "payload": {
+                            "role": "coding",
+                            "provider": "provider-a",
+                            "model": "model-a",
+                            "attempt": 1,
+                            "prompt_tokens": 200,
+                            "cache_read_tokens": 50,
+                            "completion_tokens": 100,
+                            "cost_usd": 0.20,
+                            "duration_ms": 3000,
+                        },
+                    },
+                )
+            )
+        evs.append(
+            (
+                ts(max(minutes_ago - 2, 0)),
+                {
+                    "kind": "run/end",
+                    "agent": "coding",
+                    "run_id": run_id,
+                    "payload": {
+                        "task_id": f"sample-task-{run_id}",
+                        "attempt": 1,
+                        **end_payload,
+                    },
+                },
+            )
+        )
+        return evs
+
+    sample_events: list[tuple[str, dict]] = []
+    # 2 executed ok runs.
+    sample_events += lifecycle(
+        "run-ok-1", 50, with_call=True, end_payload={"status": "ok"}
+    )
+    sample_events += lifecycle(
+        "run-ok-2", 45, with_call=True, end_payload={"status": "ok"}
+    )
+    sample_events.append(
+        (
+            ts(43),
+            {
+                "kind": "task/verify",
+                "agent": "verify",
+                "run_id": "run-ok-1",
+                "payload": {
+                    "task_id": "sample-task-run-ok-1",
+                    "attempt": 1,
+                    "verdict": "pass",
+                },
+            },
+        )
+    )
+    # 4 skipped runs (deferred, cancelled, superseded, pre-completion plan-already-closed).
+    sample_events += lifecycle("run-deferred", 40, end_payload={"status": "deferred"})
+    sample_events += lifecycle("run-cancelled", 35, end_payload={"status": "cancelled"})
+    sample_events += lifecycle(
+        "run-superseded", 30, end_payload={"status": "superseded"}
+    )
+    sample_events += lifecycle(
+        "run-plan-closed",
+        25,
+        end_payload={"status": "failed", "reason": "plan-already-closed"},
+    )
+    # 2 provider_failure runs (count in executed_runs and provider_failures).
+    sample_events += lifecycle(
+        "run-prov-1",
+        20,
+        end_payload={"status": "provider_failure", "error": "upstream 529"},
+    )
+    sample_events += lifecycle(
+        "run-prov-2",
+        15,
+        end_payload={"status": "provider_failure", "error": "rate limited"},
+    )
+    # 1 genuine executed failure.
+    sample_events += lifecycle(
+        "run-fail", 10, end_payload={"status": "failed", "error": "bad patch"}
+    )
+
+    monkeypatch.setattr(
+        model_kpis, "_iter_kpi_events", lambda _p, _lookback: sample_events
+    )
+    _patch_learning_reader(monkeypatch, [])
+
+    rows = model_kpis.collect_model_kpis(tmp_path, since_hours=1.0)
+    assert len(rows) == 1
+    row = rows[0]
+
+    # Backward-compatible keys preserved alongside new COM-3271 keys.
+    assert row["provider"] == "provider-a"
+    assert row["model"] == "model-a"
+    assert row["runs"] == 9
+    assert row["skipped_runs"] == 4
+    assert row["executed_runs"] == 5
+    assert row["executed_runs"] == row["runs"] - row["skipped_runs"]
+    assert row["provider_failures"] == 2
+    assert row["coder_ok"] == 2
+    # 2 ok out of 5 executed runs (2 ok + 2 provider_failure + 1 failed) = 40.0%.
+    assert row["coder_ok_pct"] == 40.0
+    assert row["verified_tasks"] == 1
+    assert row["verified_passed"] == 1
+    assert row["task_success_pct"] == 100.0
+    assert row["total_tokens"] == 600
+    assert row["metered_cost_usd"] == 0.4
+    assert row["effective_cost_usd"] == 0.4
+    assert row["cost_per_ok_run_usd"] == 0.2
+
+    # Direct _format_table check including a legacy dict lacking new keys.
+    legacy_row = {
+        "provider": "provider-b",
+        "model": "model-b",
+        "runs": 2,
+        "coder_ok": 2,
+        "coder_ok_pct": 100.0,
+        "verified_passed": 0,
+        "verified_tasks": 0,
+        "task_success_pct": None,
+        "total_tokens": 100,
+        "avg_tokens_per_run": 50,
+        "metered_cost_usd": 0.0,
+        "effective_cost_usd": 0.0,
+        "cost_per_ok_run_usd": None,
+        "p50_duration_s": 1.0,
+        "p90_duration_s": 2.0,
+    }
+    table = model_kpis._format_table([row, legacy_row])
+    lines = table.splitlines()
+    headers = [cell.strip() for cell in lines[0].split("|")]
+    assert "skip" in headers
+    assert "prov_err" in headers
+    first_cells = [cell.strip() for cell in lines[2].split("|")]
+    second_cells = [cell.strip() for cell in lines[3].split("|")]
+    assert first_cells[headers.index("runs")] == "9"
+    assert first_cells[headers.index("skip")] == "4"
+    assert first_cells[headers.index("ok")] == "2"
+    assert first_cells[headers.index("ok%")] == "40.0%"
+    assert first_cells[headers.index("prov_err")] == "2"
+    assert second_cells[headers.index("skip")] == "0"
+    assert second_cells[headers.index("prov_err")] == "0"
+    assert all(len(line) == len(lines[0]) for line in lines)
+
+    # CLI Markdown and JSON output via main().
+    rc = model_kpis.main(["--project-path", str(tmp_path), "--since-hours", "1"])
+    md_out = capsys.readouterr().out
+    assert rc == 0
+    assert "prov_err" in md_out
+    assert "skip" in md_out
+
+    rc = model_kpis.main(
+        ["--project-path", str(tmp_path), "--since-hours", "1", "--json"]
+    )
+    raw_json = capsys.readouterr().out
+    json_payload = json.loads(raw_json[raw_json.index("{") :])
+    assert rc == 0
+    assert json_payload["models"][0]["runs"] == 9
+    assert json_payload["models"][0]["executed_runs"] == 5
+    assert json_payload["models"][0]["skipped_runs"] == 4
+    assert json_payload["models"][0]["provider_failures"] == 2
+    assert json_payload["models"][0]["coder_ok_pct"] == 40.0

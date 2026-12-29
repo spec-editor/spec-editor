@@ -287,3 +287,230 @@ def test_implements_unwraps_wrapper_for_product_tree_check(tmp_path, monkeypatch
 
     user_warnings = [w for w in caught if issubclass(w.category, UserWarning)]
     assert user_warnings == [], [str(w.message) for w in user_warnings]
+
+
+@verifies(
+    "COM-2565",
+    note="read_element avoids full-tree walks on bare symbol anchors and full-project scans.",
+)
+def test_read_element_no_full_tree_walk_on_symbol_anchor(tmp_path, monkeypatch):
+    import asyncio
+    import os
+
+    from src.agents.tools import read_element
+    from src.code_index import bindings
+    from src.mcp.operation_list import code_operation_addresses
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element, Provenance
+
+    monkeypatch.setattr(bindings, "_REFRESH_MIN_S", float("inf"))
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "target.py").write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.run')\n"
+        "def run(x: int) -> str:\n"
+        "    return str(x)\n"
+    )
+    (tmp_path / "src" / "other.py").write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-1000.other_op')\n"
+        "def other_op() -> None:\n"
+        "    pass\n\n"
+        "def missing_bare_symbol() -> None:\n"
+        "    pass\n"
+    )
+
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="COM-9998",
+            aspect="modules",
+            element_type="component",
+            title="Dependency",
+        )
+    )
+    storage.write_element(
+        Element(
+            id="COM-9997",
+            aspect="modules",
+            element_type="component",
+            title="Target",
+            provenance=Provenance(symbol="missing_bare_symbol"),
+            relationships={"depends_on": [{"role": "dep", "target": "COM-9998"}]},
+        )
+    )
+
+    # Warm the held index before measuring the read_element request path.
+    bindings.held_index(tmp_path)
+
+    held_calls = 0
+    original_held_index = bindings.held_index
+
+    def spy_held_index(project_path):
+        nonlocal held_calls
+        held_calls += 1
+        return original_held_index(project_path)
+
+    def forbid_walk(*args, **kwargs):
+        raise AssertionError("os.walk must not run on read_element")
+
+    def forbid_list_all(*args, **kwargs):
+        raise AssertionError("storage.list_all must not run on read_element")
+
+    monkeypatch.setattr(bindings, "held_index", spy_held_index)
+    monkeypatch.setattr(os, "walk", forbid_walk)
+    monkeypatch.setattr(storage, "list_all", forbid_list_all)
+
+    result = asyncio.run(read_element(storage, "COM-9997"))
+
+    assert held_calls == 1
+    assert result["attributes"]["operations"] == [
+        {
+            "name": "run",
+            "inputs": ["x"],
+            "outputs": ["str"],
+            "origin": "code",
+        }
+    ]
+    assert result["code_location_anchors"]["is_stale"] is True
+    assert result["code_location_anchors"]["stale"] == [
+        {
+            "anchor": "missing_bare_symbol",
+            "kind": "symbol",
+            "path": "",
+            "symbol": "missing_bare_symbol",
+            "reason": "symbol_not_found",
+        }
+    ]
+    assert any(
+        entry["kind"] == "marker" and entry["anchor"] == "@implements COM-9997.run"
+        for entry in result["code_location_anchors"]["resolved"]
+    )
+    assert result["has_suspect_relationships"] is False
+    assert len(result["relationships"]["depends_on"]) == 1
+    assert result["relationships"]["depends_on"][0]["target"] == "COM-9998"
+
+    scoped = code_operation_addresses(tmp_path, element_id="COM-9997")
+    assert scoped == {"COM-9997.run": {"inputs": ["x"], "outputs": ["str"]}}
+
+
+@verifies(
+    "COM-2590",
+    note="held_index returns the existing held index and schedules _background_refresh on watcher overflow.",
+)
+def test_held_index_overflow_does_not_walk_synchronously(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from src.agents.tools import read_element
+    from src.code_index import bindings
+    from src.storage.filesystem import FilesystemStorage
+    from src.storage.models import Element
+
+    monkeypatch.setattr(bindings, "_REFRESH_MIN_S", float("inf"))
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    module = src_dir / "runtime.py"
+    module.write_text(
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.run')\n"
+        "def run():\n    pass\n",
+        encoding="utf-8",
+    )
+
+    storage = FilesystemStorage(tmp_path)
+    storage.write_element(
+        Element(
+            id="COM-9997",
+            aspect="modules",
+            element_type="component",
+            title="Runtime",
+        )
+    )
+
+    key = str(tmp_path.resolve())
+    initial = bindings.held_index(tmp_path)
+    assert "COM-9997.run" in initial
+    bindings.stop_project_watcher(tmp_path)
+
+    class _OverflowWatcher:
+        def __init__(self) -> None:
+            self.drains = 0
+
+        def is_active(self) -> bool:
+            return True
+
+        def drain(self) -> dict:
+            self.drains += 1
+            if self.drains == 1:
+                return {"overflow": True, "changed": [], "deleted": []}
+            return {"overflow": False, "changed": [], "deleted": []}
+
+    watcher = _OverflowWatcher()
+    monkeypatch.setitem(
+        bindings._WATCHERS,
+        key,
+        (watcher, [(src_dir.resolve(), tmp_path.resolve())], {".py"}),
+    )
+
+    _touch_with(
+        module,
+        "from src.tracing import implements\n\n\n"
+        "@implements('COM-9997.after_overflow')\n"
+        "def after_overflow():\n    pass\n",
+    )
+
+    caller_tid = threading.get_ident()
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+    bg_done = threading.Event()
+    bg_refresh_keys: list[str] = []
+    bg_calls: list[tuple[str, int]] = []
+
+    orig_bg_refresh = bindings._background_refresh
+    orig_refresh = bindings.refresh_held_index
+
+    def spy_bg_refresh(proj_key: str) -> None:
+        bg_refresh_keys.append(proj_key)
+        orig_bg_refresh(proj_key)
+
+    def spy_refresh(project_path):
+        tid = threading.get_ident()
+        if tid == caller_tid:
+            raise AssertionError(
+                "refresh_held_index must not run synchronously on watcher overflow"
+            )
+        bg_calls.append((str(project_path), tid))
+        bg_started.set()
+        assert bg_release.wait(timeout=5.0), "background refresh was not released"
+        try:
+            return orig_refresh(project_path)
+        finally:
+            bg_done.set()
+
+    monkeypatch.setattr(bindings, "_background_refresh", spy_bg_refresh)
+    monkeypatch.setattr(bindings, "refresh_held_index", spy_refresh)
+
+    try:
+        result = asyncio.run(read_element(storage, "COM-9997"))
+        operations = result["attributes"]["operations"]
+        assert [(op["name"], op["origin"]) for op in operations] == [("run", "code")]
+        assert watcher.drains == 1
+
+        assert bg_started.wait(timeout=5.0), "_background_refresh was not scheduled"
+        assert bg_refresh_keys == [key]
+        assert len(bg_calls) == 1
+        assert bg_calls[0][1] != caller_tid
+
+        bg_release.set()
+        assert bg_done.wait(timeout=5.0), "background refresh did not finish"
+
+        refreshed = bindings.held_index(tmp_path)
+        assert "COM-9997.after_overflow" in refreshed
+        assert "COM-9997.run" not in refreshed
+    finally:
+        bg_release.set()
+        bindings._HELD.pop(key, None)
+        bindings._REFRESHED_AT.pop(key, None)
+        for stale in [k for k in list(bindings._HELD_FILES) if k[0] == key]:
+            bindings._HELD_FILES.pop(stale, None)

@@ -38,6 +38,7 @@ from src.providers.antigravity_cli_provider import (
     _STDERR_TAIL_CHARS,
     _trace_entry,
     classify_agy_error,
+    normalize_agy_model_effort,
     render_mcp_config,
 )
 from src.providers.coding_limits import (
@@ -395,6 +396,7 @@ class AntigravityCodingClient:
             "--settings",
             json.dumps(settings, separators=(",", ":")),
         ]
+        model, effort = normalize_agy_model_effort(model, effort)
         if model:
             cmd.extend(["--model", model])
         if effort:

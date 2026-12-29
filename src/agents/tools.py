@@ -210,29 +210,48 @@ def _check_auth(storage: Any, resource: str, action: str) -> bool:
 # ======================================================================
 
 
-def _element_operation_list(storage: StorageAdapter, element: Any) -> list[dict]:
+def _storage_project_root(storage: StorageAdapter) -> Path | None:
+    aspects = getattr(storage, "_aspects_path", None)
+    root = Path(aspects).parent if aspects else getattr(storage, "_project_path", None)
+    if not root:
+        return None
+    root_path = Path(root)
+    return root_path if root_path.is_dir() else None
+
+
+def _element_operation_list(
+    storage: StorageAdapter,
+    element: Any,
+    *,
+    marker_index: dict[str, list[Any]] | None = None,
+) -> list[dict]:
     """COM-2565: the element's operations, each once, with its origin."""
     from src.mcp.operation_list import build_operation_list, code_operation_addresses
 
-    aspects = getattr(storage, "_aspects_path", None)
-    root = Path(aspects).parent if aspects else getattr(storage, "_project_path", None)
-    return build_operation_list(element, code_operation_addresses(root))
+    root = _storage_project_root(storage)
+    addresses = (
+        code_operation_addresses(root, element_id=element.id, marker_index=marker_index)
+        if root is not None or marker_index is not None
+        else None
+    )
+    return build_operation_list(element, addresses)
 
 
 def _element_code_location_anchors(
-    storage: StorageAdapter, element: Any
+    storage: StorageAdapter,
+    element: Any,
+    *,
+    marker_index: dict[str, list[Any]] | None = None,
 ) -> dict[str, Any] | None:
     """COM-2968: resolve symbol and @implements code-location anchors."""
     from src.code_index.bindings import held_index
     from src.storage.code_locations import resolve_code_location_anchor
 
-    aspects = getattr(storage, "_aspects_path", None)
-    root = Path(aspects).parent if aspects else getattr(storage, "_project_path", None)
-    if not root or not Path(root).is_dir():
+    root = _storage_project_root(storage)
+    if root is None:
         return None
-    resolution = resolve_code_location_anchor(
-        element, Path(root), marker_index=held_index(root)
-    )
+    index = marker_index if marker_index is not None else held_index(root)
+    resolution = resolve_code_location_anchor(element, root, marker_index=index)
     if not resolution["resolved"] and not resolution["stale"]:
         return None
     return resolution
@@ -260,10 +279,20 @@ async def read_element(
     try:
         element = storage.read_element(element_id)
         result = element.model_dump()
-        operations = _element_operation_list(storage, element)
+        root = _storage_project_root(storage)
+        marker_index: dict[str, list[Any]] | None = None
+        if root is not None:
+            from src.code_index.bindings import held_index
+
+            marker_index = held_index(root)
+        operations = _element_operation_list(
+            storage, element, marker_index=marker_index
+        )
         if operations:
             result["attributes"] = {**result["attributes"], "operations": operations}
-        anchors = _element_code_location_anchors(storage, element)
+        anchors = _element_code_location_anchors(
+            storage, element, marker_index=marker_index
+        )
         if anchors is not None:
             result["code_location_anchors"] = anchors
 
@@ -275,7 +304,18 @@ async def read_element(
         # explicit, journaled migration, not an implicit side effect here).
 
         if element.relationships:
-            version_map = build_version_map(storage)
+            endpoint_ids = {
+                element.id,
+                *(
+                    entry.target
+                    for entries in element.relationships.values()
+                    for entry in entries
+                ),
+            }
+            version_map = {
+                eid: summary.content_hash
+                for eid, summary in storage.get_summaries(endpoint_ids).items()
+            }
             result["relationships"] = annotate_relationships(
                 element, version_map=version_map
             )

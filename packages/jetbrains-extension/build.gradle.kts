@@ -6,7 +6,7 @@ plugins {
 
 group = "com.speceditor"
 // @implements COM-613
-version = "2.3.2"
+version = "2.3.3"
 
 repositories {
     mavenCentral()

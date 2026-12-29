@@ -65,19 +65,32 @@ def operation_names(element: Element, code_addresses: Iterable[str] | None) -> s
 
 
 @implements("COM-2565", "COM-1055")
-def code_operation_addresses(project_root: Any) -> dict[str, dict[str, Any]] | None:
+def code_operation_addresses(
+    project_root: Any,
+    *,
+    element_id: str | None = None,
+    marker_index: Mapping[str, list[Any]] | None = None,
+) -> dict[str, dict[str, Any]] | None:
     """Every ``<ID>.<operation>`` address bound by ``@implements`` in the project's code.
 
     Read from the held marker index (COM-1055): only files whose mtime or size
     changed are parsed again; no time-based cache. None when the root is unknown.
+    When ``element_id`` is given, only addresses for that element are returned.
     """
-    if not project_root or not Path(project_root).is_dir():
-        return None
-    from src.code_index.bindings import held_index  # noqa: PLC0415
+    if marker_index is None:
+        if not project_root or not Path(project_root).is_dir():
+            return None
+        from src.code_index.bindings import held_index  # noqa: PLC0415
 
+        marker_index = held_index(project_root)
+
+    prefix = f"{element_id}." if element_id else None
     result: dict[str, dict[str, Any]] = {}
-    for address, rows in held_index(project_root).items():
-        if "." not in address:
+    for address, rows in marker_index.items():
+        if prefix is not None:
+            if not address.startswith(prefix):
+                continue
+        elif "." not in address:
             continue
         signature: dict[str, Any] = {}
         for row in rows:

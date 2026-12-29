@@ -296,7 +296,7 @@ export function PublishAction(props: PublishActionProps = {}) {
   };
 
   return (
-    <span className="publish-action" data-spec-id="COM-3232" data-testid="publish-action">
+    <span className="publish-action" data-component-id="COM-3232" data-testid="publish-action">
       <button
         type="button"
         className={

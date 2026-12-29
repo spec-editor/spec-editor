@@ -102,6 +102,21 @@ BOUNDS = {
         "audience": "team",
         "decision": "replan",
     },
+    "canary_hold": {
+        "status": "open",
+        "audience": "team",
+        "decision": "retry",
+    },
+    "composed_agent_exhausted": {
+        "status": "open",
+        "audience": "team",
+        "decision": "refine",
+    },
+    "plan_liveness_recovery": {
+        "status": "open",
+        "audience": "team",
+        "decision": "retry",
+    },
     "replan-superseded-element": {
         "element_id": "COM-101",
         "superseded_plan": True,

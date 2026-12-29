@@ -32,20 +32,21 @@ from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
 from aiohttp import web
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from src.tracing import implements_module
+from src.tracing import implements, implements_module
 
-implements_module("COM-803", "COM-118", "REQ-021")
+implements_module("COM-803", "COM-118", "REQ-021", "ENT-011")
 
 _logger = logging.getLogger("publish_cloud.stats_mcp")
 
 PROTOCOL_VERSION = 1
-STATS_SCHEMA_VERSION = 2
+STATS_SCHEMA_VERSION = 3
 TESTER_SUMMARY_RECORD_TYPE = "tester_summary"
 TESTER_SUMMARY_SCHEMA_VERSION = 1
 
@@ -130,6 +131,43 @@ def _last_first_run_step(steps: Mapping[str, datetime]) -> str | None:
 # ── Closed-schema wire models (mirror ENT-011 & TesterSummary) ──────
 
 
+class ContextTokensBucket(StrEnum):
+    """Closed-enum prompt token volume bucket (ENT-011, schema v3)."""
+
+    LT_16K = "lt_16k"
+    B16K_64K = "16k_64k"
+    B64K_128K = "64k_128k"
+    GE_128K = "ge_128k"
+    UNKNOWN = "unknown"
+
+
+class CodingMode(StrEnum):
+    """Closed-enum session coding mode (ENT-011, schema v3)."""
+
+    SHARED_SESSION = "shared_session"
+    FRESH_SESSION = "fresh_session"
+    UNKNOWN = "unknown"
+
+
+class RsiCohort(StrEnum):
+    """Closed-enum RSI experiment cohort (ENT-011, schema v3)."""
+
+    TREATMENT = "treatment"
+    HOLDOUT = "holdout"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+class SkillSource(StrEnum):
+    """Closed-enum skill source (ENT-011, schema v3)."""
+
+    CATALOG = "catalog"
+    EXTERNAL_SEARCH = "external_search"
+    GENERATED = "generated"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
 class Arm(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -150,6 +188,7 @@ class Arm(BaseModel):
         return None if value is None else _token(value)
 
 
+@implements("ENT-011")
 class StatsAggregate(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -164,9 +203,20 @@ class StatsAggregate(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cache_tokens: int = 0
+    context_tokens_bucket: ContextTokensBucket = ContextTokensBucket.UNKNOWN
+    coding_mode: CodingMode = CodingMode.UNKNOWN
+    rsi_cohort: RsiCohort = RsiCohort.UNKNOWN
+    skill_source: SkillSource = SkillSource.UNKNOWN
     attribution: str
     verification_strength: float
     source_id: str
+
+    @field_validator("schema_version")
+    @classmethod
+    def _validate_schema_version(cls, value: int) -> int:
+        if isinstance(value, bool) or int(value) < 1:
+            raise ValueError("schema_version must be >= 1")
+        return int(value)
 
     @field_validator("record_id", "attribution", "source_id")
     @classmethod

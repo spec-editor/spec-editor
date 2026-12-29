@@ -1011,7 +1011,7 @@ class ProjectionCache:
         write_started = time.perf_counter()
         if not (
             not rebuild
-            and projection.key in LARGE_PROJECTION_KEYS
+            and self._cache_path(projection.key) in LARGE_PROJECTION_KEYS
             and isinstance(content_seq, int)
             and state.get("seq") == content_seq
             and self._save_meta(projection.key, state, new_last_seq)
@@ -1463,7 +1463,11 @@ class ProjectionCache:
             return _UNREADABLE
 
     @_projection_writer()
-    @implements("COM-2690", note="serialize changed entries against saved row values.")
+    @implements(
+        "COM-2690",
+        "COM-1045",
+        note="serialize changed entries against saved row values; key large-table saves on target slot.",
+    )
     def _save(
         self, projection: Projection, state: dict[str, Any], last_seq: int
     ) -> None:
@@ -1479,10 +1483,11 @@ class ProjectionCache:
         # computed before the lock); any other meta means another writer saved since, and
         # every row is replaced as before.
         key = projection.key
+        slot = self._cache_path(key)
         # COM-2690 (E1): when this process holds the values it last saved, the changed rows
         # are found by comparing values and only those are serialized; an unchanged
         # projection costs no serialization. Without them every row is serialized once.
-        large = key in LARGE_PROJECTION_KEYS
+        large = slot in LARGE_PROJECTION_KEYS
         prepared: list[tuple[str, str, str, str]] | None = None
         snap_key = self._snapshot_key(key)
         delta = None
@@ -1642,6 +1647,7 @@ class ProjectionCache:
     def _snapshot_key(self, key: str) -> tuple[str, str]:
         return (os.path.realpath(str(self._project_path)), key)
 
+    @implements("COM-1045")
     def _save_locked(
         self,
         conn: sqlite3.Connection,
@@ -1650,7 +1656,7 @@ class ProjectionCache:
         last_seq: int,
     ) -> None:
         slot = self._cache_path(projection.key)
-        if projection.key in LARGE_PROJECTION_KEYS:
+        if slot in LARGE_PROJECTION_KEYS:
             self._save_rows(conn, projection.key, state, last_seq)
             return
         # Re-read even if _load saw our own version: the other build may have

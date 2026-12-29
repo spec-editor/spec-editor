@@ -39,7 +39,7 @@ from src.agents.questions import Question, QuestionList
 from src.config.layered_settings import load_settings
 from src.tracing import emit_op_event, implements, implements_module
 
-implements_module("COM-3137", "COM-3138", "COM-3139", "COM-3141")
+implements_module("COM-3137", "COM-3138", "COM-3139", "COM-3141", "COM-3266")
 
 __all__ = [
     "QUESTION_ESCALATED_KIND",
@@ -104,6 +104,7 @@ def _read_duty_classes_json(project_path: Path) -> dict[str, bool]:
     }
 
 
+@implements("COM-3266")
 def _validate_legacy_apply_classes(raw_duty: Any) -> dict[str, bool]:
     """Validate legacy ``duty.apply_classes`` mapping from ``local.yaml``."""
     if raw_duty is None:

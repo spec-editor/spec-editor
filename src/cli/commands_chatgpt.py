@@ -2,7 +2,7 @@
 
 import contextlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -654,3 +654,229 @@ def setup_account_command(
             }
         )
     )
+
+
+_INDEFINITE_DISABLE_UNTIL = "2099-12-31T00:00:00+00:00"
+
+
+def _match_model_records(
+    models: list[dict[str, Any]], target: str
+) -> list[dict[str, Any]]:
+    """Match ``target`` against ``llm.models[]`` by account_id, then provider or model."""
+    needle = target.strip()
+    if not needle:
+        return []
+    needle_low = needle.lower()
+    by_id = [
+        rec
+        for rec in models
+        if str(rec.get("account_id") or rec.get("id") or "").strip().lower()
+        == needle_low
+    ]
+    if by_id:
+        return by_id
+    by_provider = [
+        rec
+        for rec in models
+        if str(rec.get("provider") or "").strip().lower() == needle_low
+    ]
+    if by_provider:
+        return by_provider
+    by_model = []
+    for rec in models:
+        raw_model = str(rec.get("model") or "").strip().lower()
+        short_model = raw_model.rsplit("/", 1)[-1] if "/" in raw_model else raw_model
+        if raw_model == needle_low or short_model == needle_low:
+            by_model.append(rec)
+    return by_model
+
+
+def _write_local_yaml_atomic(project_path: str | Path, data: dict[str, Any]) -> Path:
+    """Write ``<project>/local.yaml`` atomically so concurrent workers never read partial YAML."""
+    import yaml
+
+    from src.storage.atomic_write import atomic_write_text
+
+    path = Path(project_path).resolve() / "local.yaml"
+    atomic_write_text(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    return path
+
+
+def _parse_disable_until(until: str | None, hours: float | None) -> str:
+    if until and hours is not None:
+        raise click.UsageError("Pass either --until or --hours, not both.")
+    if hours is not None:
+        if hours <= 0:
+            raise click.UsageError("--hours must be greater than 0.")
+        return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+    if until:
+        try:
+            parsed = datetime.fromisoformat(until.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise click.UsageError(
+                f"Invalid ISO-8601 timestamp for --until: {until}"
+            ) from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat()
+    return _INDEFINITE_DISABLE_UNTIL
+
+
+@account_group.command("list")
+@installation_path_option
+@json_output_option
+@implements("COM-600", "COM-2271")
+def list_accounts_command(path: str = ".") -> None:
+    """List configured provider accounts and their enabled/disabled state."""
+    from src.config.layered_settings import read_project_settings
+
+    root = Path(path).resolve()
+    settings = read_project_settings(root)
+    raw_llm = settings.get("llm")
+    llm = raw_llm if isinstance(raw_llm, dict) else {}
+    default_provider = str(llm.get("provider") or "").strip()
+    raw_models = llm.get("models")
+    models = (
+        [m for m in raw_models if isinstance(m, dict)]
+        if isinstance(raw_models, list)
+        else []
+    )
+    rows: list[dict[str, Any]] = []
+    for rec in models:
+        aid = str(rec.get("account_id") or rec.get("id") or "default").strip()
+        prov = str(rec.get("provider") or default_provider or "unknown").strip()
+        model = str(rec.get("model") or "-").strip()
+        enabled = _record_enabled(rec)
+        disabled_until = str(rec.get("disabled_until") or "").strip() or None
+        rows.append(
+            {
+                "account_id": aid,
+                "provider": prov,
+                "model": model,
+                "enabled": enabled,
+                "disabled_until": disabled_until if not enabled else None,
+                "allowed_roles": rec.get("allowed_roles"),
+            }
+        )
+    if not rows:
+        click.echo("No accounts configured in local.yaml.")
+        return
+    for row in rows:
+        status = (
+            "enabled" if row["enabled"] else f"disabled (until {row['disabled_until']})"
+        )
+        roles_note = (
+            f" roles={','.join(row['allowed_roles'])}"
+            if isinstance(row.get("allowed_roles"), list) and row["allowed_roles"]
+            else ""
+        )
+        click.echo(
+            f"{row['account_id']}: provider={row['provider']} model={row['model']} "
+            f"status={status}{roles_note}"
+        )
+
+
+@account_group.command("disable")
+@click.argument("target")
+@click.option(
+    "--until",
+    default=None,
+    help="ISO-8601 UTC timestamp until which the account stays disabled (default: indefinite).",
+)
+@click.option(
+    "--hours",
+    type=float,
+    default=None,
+    help="Disable the account for this many hours from now.",
+)
+@installation_path_option
+@dry_run_option
+@json_output_option
+@implements("COM-600", "COM-2271")
+def disable_account_command(
+    target: str,
+    until: str | None = None,
+    hours: float | None = None,
+    path: str = ".",
+    dry_run: bool = False,
+) -> None:
+    """Disable a configured provider account (by account_id, provider, or model)."""
+    from src.config.layered_settings import read_project_settings
+
+    until_iso = _parse_disable_until(until, hours)
+    root = Path(path).resolve()
+    settings = read_project_settings(root)
+    raw_llm = settings.get("llm")
+    llm = raw_llm if isinstance(raw_llm, dict) else {}
+    raw_models = llm.get("models")
+    models = (
+        [m for m in raw_models if isinstance(m, dict)]
+        if isinstance(raw_models, list)
+        else []
+    )
+    matched = _match_model_records(models, target)
+    if not matched:
+        available = [
+            str(m.get("account_id") or m.get("id") or m.get("provider") or "?")
+            for m in models
+        ]
+        avail_str = ", ".join(available) if available else "none"
+        raise click.ClickException(
+            f"No account matching {target!r} in local.yaml (available: {avail_str})."
+        )
+    ids = [str(m.get("account_id") or m.get("id") or target).strip() for m in matched]
+    if dry_run:
+        click.echo(f"Dry run: would disable {', '.join(ids)} until {until_iso}.")
+        return
+    for rec in matched:
+        rec["disabled_until"] = until_iso
+    _write_local_yaml_atomic(root, settings)
+    for aid in ids:
+        _clear_account_cooldowns(root, aid)
+    click.echo(f"Disabled {', '.join(ids)} until {until_iso}.")
+
+
+@account_group.command("enable")
+@click.argument("target")
+@installation_path_option
+@dry_run_option
+@json_output_option
+@implements("COM-600", "COM-2271")
+def enable_account_command(
+    target: str,
+    path: str = ".",
+    dry_run: bool = False,
+) -> None:
+    """Re-enable a disabled provider account (by account_id, provider, or model)."""
+    from src.config.layered_settings import read_project_settings
+
+    root = Path(path).resolve()
+    settings = read_project_settings(root)
+    raw_llm = settings.get("llm")
+    llm = raw_llm if isinstance(raw_llm, dict) else {}
+    raw_models = llm.get("models")
+    models = (
+        [m for m in raw_models if isinstance(m, dict)]
+        if isinstance(raw_models, list)
+        else []
+    )
+    matched = _match_model_records(models, target)
+    if not matched:
+        available = [
+            str(m.get("account_id") or m.get("id") or m.get("provider") or "?")
+            for m in models
+        ]
+        avail_str = ", ".join(available) if available else "none"
+        raise click.ClickException(
+            f"No account matching {target!r} in local.yaml (available: {avail_str})."
+        )
+    ids = [str(m.get("account_id") or m.get("id") or target).strip() for m in matched]
+    if dry_run:
+        click.echo(f"Dry run: would enable {', '.join(ids)}.")
+        return
+    for rec in matched:
+        rec.pop("disabled_until", None)
+    _write_local_yaml_atomic(root, settings)
+    cleared = sum(_clear_account_cooldowns(root, aid) for aid in ids)
+    suffix = f" (cleared {cleared} runtime cooldown(s))" if cleared else ""
+    click.echo(f"Enabled {', '.join(ids)}{suffix}.")

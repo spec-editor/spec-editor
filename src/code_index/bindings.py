@@ -126,6 +126,11 @@ def _files(project_path: str | Path) -> list[tuple[Path, Path]]:
 #: project key -> the index frozen for the duration of one sweep
 _SWEEP: dict[str, dict[str, list[Binding]]] = {}
 
+#: project key -> (changed, deleted) paths drained from the watcher but not
+#: yet applied; a read serves the held index untouched and the next read
+#: applies them, so the request path never re-parses mid-call (COM-2590)
+_PENDING: dict[str, tuple[list[str], list[str]]] = {}
+
 
 @implements("COM-2590")
 @contextmanager
@@ -196,6 +201,7 @@ def stop_project_watcher(project_path: str | Path) -> None:
     key = str(Path(project_path).resolve())
     with _REFRESH_LOCK:
         entry = _WATCHERS.pop(key, None)
+        _PENDING.pop(key, None)
     if entry is not None:
         try:
             entry[0].close()
@@ -278,6 +284,23 @@ def _apply_watched_changes(
     return index
 
 
+def _watched_change_is_real(key: str, raw: str) -> bool:
+    """False when a reported file's stat still matches the indexed one.
+
+    Notify backends (FSEvents especially) can replay events emitted around
+    watcher startup; a file whose ``(mtime_ns, size)`` equals the indexed
+    signature has not changed since the index was built, so the event carries
+    no work. Costs a stat only on a call the watcher already flagged.
+    """
+    spath = str(Path(raw).resolve())
+    try:
+        st = Path(spath).stat()
+    except OSError:
+        return True  # gone or unreadable: the apply drops or re-checks it
+    cached = _HELD_FILES.get((key, spath))
+    return cached is None or cached[0] != (st.st_mtime_ns, st.st_size)
+
+
 def _background_refresh(key: str) -> None:
     try:
         refresh_held_index(key)
@@ -286,13 +309,24 @@ def _background_refresh(key: str) -> None:
             _REFRESHING.discard(key)
 
 
+def _schedule_background_refresh(key: str) -> None:
+    with _REFRESH_LOCK:
+        start = key not in _REFRESHING
+        _REFRESHING.add(key)
+    if start:
+        threading.Thread(target=_background_refresh, args=(key,), daemon=True).start()
+
+
 @implements("COM-2590", "COM-3101")
 def held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     """Element id -> bindings served from the held index, on every path.
 
-    No settings load and no file walk on the caller's path: the index is built
-    on the first call, then updated from the native notify watcher (COM-3101)
-    or by ``refresh_held_index`` without walking the directory tree.
+    No settings load and no code-file stat on the caller's path: the index is
+    built on the first call, then kept current from the native notify watcher
+    (COM-3101) or by ``refresh_held_index``, the change notification. Drained
+    watcher events are only *recorded* on a read; the following read applies
+    them, so a read never re-parses a file mid-call and always hands back the
+    index object held when the call began.
     """
     key = str(Path(project_path).resolve())
     if key in _SWEEP:
@@ -303,22 +337,28 @@ def held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     watcher_entry = _WATCHERS.get(key)
     if watcher_entry is not None and watcher_entry[0].is_active():
         watcher, root_bases, types = watcher_entry
+        with _REFRESH_LOCK:
+            pending = _PENDING.pop(key, None)
+        if pending is not None:
+            changed, deleted = pending
+            return _apply_watched_changes(key, changed, deleted, root_bases, types)
         events = watcher.drain()
         if events.get("overflow"):
-            return refresh_held_index(project_path)
-        changed = events.get("changed") or []
+            _schedule_background_refresh(key)
+            return held[1]
+        changed = [
+            raw
+            for raw in (events.get("changed") or [])
+            if _watched_change_is_real(key, raw)
+        ]
         deleted = events.get("deleted") or []
         if changed or deleted:
-            return _apply_watched_changes(key, changed, deleted, root_bases, types)
+            with _REFRESH_LOCK:
+                prev_changed, prev_deleted = _PENDING.get(key, ([], []))
+                _PENDING[key] = (prev_changed + changed, prev_deleted + deleted)
         return held[1]
     if time.monotonic() - _REFRESHED_AT.get(key, 0.0) >= _REFRESH_MIN_S:
-        with _REFRESH_LOCK:
-            start = key not in _REFRESHING
-            _REFRESHING.add(key)
-        if start:
-            threading.Thread(
-                target=_background_refresh, args=(key,), daemon=True
-            ).start()
+        _schedule_background_refresh(key)
     return held[1]
 
 
@@ -327,6 +367,8 @@ def refresh_held_index(project_path: str | Path) -> dict[str, list[Binding]]:
     """Re-walk the project; only files whose mtime or size changed are parsed again."""
     key = str(Path(project_path).resolve())
     _REFRESHED_AT[key] = time.monotonic()
+    with _REFRESH_LOCK:
+        _PENDING.pop(key, None)
     watch_project_changes_native(project_path)
     files = _files(project_path)
     sigs = []

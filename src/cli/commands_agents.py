@@ -442,10 +442,21 @@ _all_option = click.option(
 )
 
 
+def _resolve_target_path(path: str) -> Path:
+    """Resolve ``path``; when omitted (``"."``), walk upward to the enclosing project root."""
+    if path == ".":
+        from src.config.engine import find_project_root
+
+        found = find_project_root(Path.cwd())
+        if found is not None:
+            return found
+    return Path(path).resolve()
+
+
 def _paths(path: str, all_projects: bool) -> list[str]:
     """Project paths an action covers: ``-p``, or every registered project (``--all``)."""
     if not all_projects:
-        return [path]
+        return [str(_resolve_target_path(path))]
     from src.config.project_registry import scope_records
 
     return [r["path"] for r in scope_records(path, True).values() if r.get("path")]
@@ -582,16 +593,18 @@ def agents_status(
     ``--installation`` shows the installation dispatcher instead; with ``--all``
     it prints every registry project's engine, loop, journal and health figures.
     """
+    resolved = _resolve_target_path(path)
+    resolved_str = str(resolved)
     if installation:
         from src.cli.commands_dispatcher import show_dispatcher, show_project_figures
 
         if all_projects:
-            show_project_figures(Path(path).resolve(), as_json)
+            show_project_figures(resolved, as_json)
             return
-        show_dispatcher(Path(path).resolve())
+        show_dispatcher(resolved)
         return
     if _open_core_mode():
-        result = _open_core_roles(path, None)
+        result = _open_core_roles(resolved_str, None)
         if as_json:
             _finish(result, True)
         else:
@@ -611,7 +624,7 @@ def agents_status(
                 f"[red]{res.get('message', 'error')}[/red]"
             )
         return
-    result = _call("agents_status_read", path)
+    result = _call("agents_status_read", resolved_str)
     if as_json or result.get("status") == "error":
         _finish(result, as_json)
         return
@@ -831,11 +844,11 @@ def agents_start(
     if installation:
         from src.cli.commands_dispatcher import run_dispatcher
 
-        return run_dispatcher(Path(path).resolve(), unit, dry_run=dry_run)
+        return run_dispatcher(_resolve_target_path(path), unit, dry_run=dry_run)
     if services:
         from src.cli.commands_updown import start_services
 
-        return start_services(Path(path).resolve(), dry_run)
+        return start_services(_resolve_target_path(path), dry_run)
     if _open_core_mode():
         if dry_run:
             return _dry_run_open_core_start(path, all_projects, role)
@@ -853,11 +866,12 @@ def agents_start(
         return None
     from src.tracing import bind_from_args_or_env
 
-    bind_from_args_or_env(path, os.environ)  # before the first traced call
+    project = _resolve_target_path(path)
+    proj_str = str(project)
+    bind_from_args_or_env(proj_str, os.environ)  # before the first traced call
     # COM-2568: report the readiness of every role; roles that fail get no start.
     from src.providers.role_readiness import read_readiness, roles_not_ready
 
-    project = Path(path).resolve()
     for name, rec in sorted(read_readiness(project).items()):
         if role is None or name == role:
             console.print(
@@ -869,7 +883,7 @@ def agents_start(
     if role:
         if role in blocked:
             return None
-        _finish(_call("worker_start", path, role=role))
+        _finish(_call("worker_start", proj_str, role=role))
         return None
     control_backend = None if (backend and backend.lower() == "se-loop") else backend
     loop_backend = None if (backend and backend.lower() == "se-server") else backend
@@ -884,13 +898,13 @@ def agents_start(
         if unblocked:
             _ensure_mcp_ready(project, backend=control_backend)
         for name in unblocked:
-            _finish(_call("worker_start", path, role=name))
+            _finish(_call("worker_start", proj_str, role=name))
         return None
     control = _ensure_mcp_ready(project, backend=control_backend)
     worker_res = (
-        _call("worker_start", path)
+        _call("worker_start", proj_str)
         if loop_backend is None
-        else _call("worker_start", path, backend=loop_backend)
+        else _call("worker_start", proj_str, backend=loop_backend)
     )
     _finish({**worker_res, "control_contour": control})
     return None
@@ -2647,7 +2661,7 @@ def agents_stop(
     if installation:
         from src.cli.commands_dispatcher import stop_dispatcher
 
-        stop_dispatcher(Path(path).resolve(), reason)
+        stop_dispatcher(_resolve_target_path(path), reason)
         return
     if services:
         from src.cli.commands_updown import stop_services
@@ -2846,3 +2860,96 @@ def agents_slots_set(
         _finish({"status": "dry-run", "would_set": slots, "path": project}, as_json)
         return
     _finish(_call("worker_set_slots", project, slots=slots, persist=persist), as_json)
+
+
+@cli.command(name="start")
+@click.option(
+    "--no-ui",
+    is_flag=True,
+    help="Start delivery contours only (without web UI or client registration)",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would start without starting any process or writing files",
+)
+@_path_option
+@_all_option
+@click.option(
+    "--backend",
+    type=click.Choice(["python", "se-server", "se-loop", "rust"], case_sensitive=False),
+    default=None,
+    help="Contour backend (python, se-server, se-loop, or rust; overrides local.yaml)",
+)
+@json_output_option
+def cli_start(
+    no_ui: bool,
+    dry_run: bool,
+    path: str,
+    all_projects: bool,
+    backend: str | None = None,
+) -> dict[str, Any] | None:
+    """Start the project's full stack (MCP, web UI, delivery engine, and workers)."""
+    targets = _paths(path, all_projects)
+    if not dry_run and not _open_core_mode():
+        for proj in targets:
+            require_usable_model_pool(proj)
+    if no_ui:
+        results: list[dict[str, Any]] = []
+        for proj in targets:
+            res = agents_start.callback(  # type: ignore[misc]
+                None, False, False, None, dry_run, proj, False, backend=backend
+            )
+            if isinstance(res, dict):
+                results.append(res)
+        if not results:
+            return None
+        return (
+            results[0]
+            if len(results) == 1
+            else {"dry_run": dry_run, "projects": results}
+        )
+    from src.cli.commands_updown import start_services
+
+    reports = [start_services(Path(proj).resolve(), dry_run) for proj in targets]
+    if not reports:
+        return None
+    return (
+        reports[0] if len(reports) == 1 else {"dry_run": dry_run, "projects": reports}
+    )
+
+
+@cli.command(name="stop")
+@click.option(
+    "--cut", is_flag=True, help="Interrupt runs; their tasks return to the queue"
+)
+@click.option("--force", is_flag=True, help="SIGKILL instead of SIGTERM")
+@click.option(
+    "--no-ui",
+    is_flag=True,
+    help="Stop delivery contours only (leave web UI and MCP server running)",
+)
+@click.option("--dry-run", is_flag=True, help="Show what would be stopped")
+@click.option("--reason", default="operator", help="Recorded for a full stop")
+@_path_option
+@_all_option
+@json_output_option
+def cli_stop(
+    cut: bool,
+    force: bool,
+    no_ui: bool,
+    dry_run: bool,
+    reason: str,
+    path: str,
+    all_projects: bool,
+) -> None:
+    """Stop the project's full stack (workers, delivery engine, MCP, and web UI)."""
+    if no_ui:
+        agents_stop.callback(  # type: ignore[misc]
+            None, cut, force, dry_run, reason, False, False, path, all_projects
+        )
+        return
+    from src.cli.commands_updown import stop_services
+
+    for proj in _paths(path, all_projects):
+        stop_services(Path(proj).resolve(), cut, dry_run)

@@ -12,11 +12,12 @@ from typing import Any
 from aiohttp.test_utils import TestClient, TestServer
 
 from plugins.publish_cloud.server import create_app
-from plugins.publish_cloud.stats_mcp import StatsMcpConfig
+from plugins.publish_cloud.stats_mcp import STATS_SCHEMA_VERSION, StatsMcpConfig
 from plugins.publish_cloud.storage import (
     configure_publish_cloud,
     reset_publish_cloud_state,
 )
+from src.tracing import verifies
 
 
 def _rpc(tool: str, arguments: dict[str, Any], rpc_id: int = 1) -> dict[str, Any]:
@@ -456,4 +457,115 @@ def test_stats_mcp_roundtrip_with_cycle_client(tmp_path: Path) -> None:
     finally:
         stop_box["loop"].call_soon_threadsafe(stop_box["event"].set)
         thread.join(timeout=5.0)
+        reset_publish_cloud_state()
+
+
+@verifies("ENT-011", "COM-803")
+def test_stats_mcp_schema_v3_context_buckets_rsi_cohort_and_v2_compat(
+    tmp_path: Path,
+) -> None:
+    """Hosted stats_mcp validates schema v3 closed enums, rejects invalid values, and accepts v1/v2."""
+    import asyncio
+
+    assert STATS_SCHEMA_VERSION == 3
+    configure_publish_cloud(
+        storage_dir=tmp_path / "snapshots",
+        base_url="http://127.0.0.1:8090",
+        repo_verifier=lambda _url: True,
+    )
+    priors_dir = tmp_path / "priors"
+    client_token = "tok-v3-secret"
+    stats_cfg = StatsMcpConfig(
+        storage_dir=priors_dir,
+        client_tokens=frozenset({client_token}),
+        include_anonymous=True,
+    )
+
+    async def _run() -> None:
+        app = create_app(stats_config=stats_cfg)
+        async with TestClient(TestServer(app)) as client:
+            v3_valid = {
+                **_task_record("v3-valid-1", outcome="success", cost=2.0),
+                "schema_version": 3,
+                "prompt_tokens": 32000,
+                "completion_tokens": 1500,
+                "cache_tokens": 12000,
+                "context_tokens_bucket": "16k_64k",
+                "coding_mode": "fresh_session",
+                "rsi_cohort": "holdout",
+                "skill_source": "generated",
+            }
+            v2_compat = _task_record("v2-compat-1", outcome="fail", cost=4.0)
+            v1_compat = {
+                k: v
+                for k, v in _task_record("v1-compat-1", outcome="success", cost=1.0).items()
+                if k not in {"prompt_tokens", "completion_tokens", "cache_tokens"}
+            }
+            v1_compat["schema_version"] = 1
+
+            bad_bucket = {**v3_valid, "record_id": "bad-bucket", "context_tokens_bucket": "bad bucket"}
+            bad_mode = {**v3_valid, "record_id": "bad-mode", "coding_mode": "manual"}
+            bad_cohort = {**v3_valid, "record_id": "bad-cohort", "rsi_cohort": "invalid"}
+            bad_source = {**v3_valid, "record_id": "bad-source", "skill_source": "local_file"}
+            bad_extra = {**v3_valid, "record_id": "bad-extra", "free_text": "leaked"}
+
+            resp = await client.post(
+                "/api/v1/stats/mcp",
+                headers={"Authorization": f"Bearer {client_token}"},
+                json=_rpc(
+                    "stats_push",
+                    {
+                        "protocol_version": 1,
+                        "schema_version": 3,
+                        "source_id": "src1",
+                        "records": [
+                            v3_valid,
+                            v2_compat,
+                            v1_compat,
+                            bad_bucket,
+                            bad_mode,
+                            bad_cohort,
+                            bad_source,
+                            bad_extra,
+                        ],
+                    },
+                ),
+            )
+            assert resp.status == 200
+            accepted = (await resp.json())["result"]["structuredContent"]["accepted_record_ids"]
+            assert accepted == ["v3-valid-1", "v2-compat-1", "v1-compat-1"]
+
+            with sqlite3.connect(str(priors_dir / "authed.sqlite")) as conn:
+                rows = dict(
+                    conn.execute(
+                        "SELECT record_id, payload_json FROM task_records"
+                    ).fetchall()
+                )
+            assert set(rows) == {"v3-valid-1", "v2-compat-1", "v1-compat-1"}
+            stored_v3 = json.loads(rows["v3-valid-1"])
+            assert stored_v3["schema_version"] == 3
+            assert stored_v3["context_tokens_bucket"] == "16k_64k"
+            assert stored_v3["coding_mode"] == "fresh_session"
+            assert stored_v3["rsi_cohort"] == "holdout"
+            assert stored_v3["skill_source"] == "generated"
+
+            stored_v2 = json.loads(rows["v2-compat-1"])
+            assert stored_v2["schema_version"] == 2
+            assert stored_v2["context_tokens_bucket"] == "unknown"
+            assert stored_v2["coding_mode"] == "unknown"
+            assert stored_v2["rsi_cohort"] == "unknown"
+            assert stored_v2["skill_source"] == "unknown"
+
+            pull_resp = await client.post(
+                "/api/v1/stats/mcp",
+                json=_rpc("priors_pull", {"protocol_version": 1, "current_version": None}),
+            )
+            assert pull_resp.status == 200
+            priors = (await pull_resp.json())["result"]["structuredContent"]["priors"]
+            assert len(priors) == 1
+            assert abs(priors[0]["success_rate"] - (2.0 / 3.0)) < 1e-6
+
+    try:
+        asyncio.run(_run())
+    finally:
         reset_publish_cloud_state()

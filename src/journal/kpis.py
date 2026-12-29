@@ -174,6 +174,8 @@ class _ModelStats:
     provider: str
     model: str
     runs: int = 0
+    skipped_runs: int = 0
+    provider_failures: int = 0
     coder_ok: int = 0
     verified_tasks: int = 0
     verified_passed: int = 0
@@ -183,6 +185,26 @@ class _ModelStats:
     metered_cost_usd: float = 0.0
     effective_cost_usd: float = 0.0
     durations_s: list[float] = field(default_factory=list)
+
+
+_MODEL_KPI_SKIPPED_STATUSES = frozenset({"deferred", "cancelled", "superseded"})
+_MODEL_KPI_PRE_COMPLETION_MARKERS = ("plan-superseded", "plan-already-closed")
+
+
+def _is_non_executed_run(status: str, error_text: str, had_model_output: bool) -> bool:
+    """True when a coding lifecycle termination never reached the model.
+
+    Deferred, cancelled, and superseded completions are always non-executed. A
+    failed completion is non-executed only when it carries a plan-superseded or
+    plan-already-closed error/reason and produced no model output.
+    """
+    normalized = status.strip().lower()
+    if normalized in _MODEL_KPI_SKIPPED_STATUSES:
+        return True
+    if had_model_output or normalized not in {"failed", "error"}:
+        return False
+    lowered = error_text.lower()
+    return any(marker in lowered for marker in _MODEL_KPI_PRE_COMPLETION_MARKERS)
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -261,6 +283,7 @@ def _iter_kpi_events(project_path: Path, lookback_iso: str) -> list[tuple[str, d
     return parsed
 
 
+@implements("COM-3270", "COM-3271")
 def collect_model_kpis(
     project_path: Path,
     *,
@@ -378,6 +401,8 @@ def collect_model_kpis(
                     "provider": provider,
                     "model": model,
                     "status": str(payload.get("status") or ""),
+                    "error": str(payload.get("error") or ""),
+                    "reason": str(payload.get("reason") or ""),
                     "call": end_call_info,
                     "duration_s": duration_s,
                 }
@@ -398,7 +423,16 @@ def collect_model_kpis(
             st = _ModelStats(provider=stat_key[0], model=stat_key[1])
             stats_map[stat_key] = st
         st.runs += 1
-        if item["status"] == "ok":
+        non_executed = _is_non_executed_run(
+            str(item["status"]),
+            f"{item['error']} {item['reason']}".strip(),
+            item["call"] is not None,
+        )
+        if non_executed:
+            st.skipped_runs += 1
+        elif str(item["status"]).strip().lower() == "provider_failure":
+            st.provider_failures += 1
+        elif item["status"] == "ok":
             st.coder_ok += 1
         if item["duration_s"] is not None:
             st.durations_s.append(float(item["duration_s"]))
@@ -432,14 +466,18 @@ def collect_model_kpis(
         fresh_prompt = max(st.prompt_tokens - st.cache_read_tokens, 0)
         total_tokens = st.prompt_tokens + st.completion_tokens
         sorted_dur = sorted(st.durations_s)
+        executed_runs = st.runs - st.skipped_runs
         out.append(
             {
                 "provider": st.provider,
                 "model": st.model,
                 "runs": st.runs,
+                "executed_runs": executed_runs,
+                "skipped_runs": st.skipped_runs,
+                "provider_failures": st.provider_failures,
                 "coder_ok": st.coder_ok,
-                "coder_ok_pct": round(100.0 * st.coder_ok / st.runs, 1)
-                if st.runs
+                "coder_ok_pct": round(100.0 * st.coder_ok / executed_runs, 1)
+                if executed_runs
                 else 0.0,
                 "verified_tasks": st.verified_tasks,
                 "verified_passed": st.verified_passed,
@@ -503,6 +541,7 @@ def _format_aligned_table(
     return "\n".join(lines)
 
 
+@implements("COM-3271")
 def _format_table(rows: list[dict]) -> str:
     if not rows:
         return "No coding runs found in the requested window."
@@ -510,8 +549,10 @@ def _format_table(rows: list[dict]) -> str:
         "provider",
         "model",
         "runs",
+        "skip",
         "ok",
         "ok%",
+        "prov_err",
         "ver_ok/tot",
         "ver%",
         "total_tok",
@@ -542,8 +583,10 @@ def _format_table(rows: list[dict]) -> str:
                 r["provider"],
                 r["model"],
                 str(r["runs"]),
+                str(r.get("skipped_runs", 0)),
                 str(r["coder_ok"]),
                 f"{r['coder_ok_pct']}%",
+                str(r.get("provider_failures", 0)),
                 ver_str,
                 ver_pct,
                 f"{r['total_tokens']:,}",

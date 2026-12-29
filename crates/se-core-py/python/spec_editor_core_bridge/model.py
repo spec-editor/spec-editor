@@ -33,6 +33,7 @@ def check_status_parity():
     @implements COM-2469
     """
     import tempfile
+
     from src.storage.models import ElementStatus
     from src.storage.parser import parse_md_file
     errors = []
@@ -57,9 +58,10 @@ def classify_frontmatter_keys(fm, schema=None):
     return spec_editor_core.classify_frontmatter_keys(fm, schema_json(schema))
 
 def _index(storage):
-    if (getattr(storage, '_native_model', None) is not None
-            and getattr(storage, '_native_schema', None) is storage._schema):
-        return storage._native_model
+    from src.storage import filesystem
+    bound = filesystem.get_bound_native_model(storage)
+    if bound is not None:
+        return bound
     key = str(storage._project_path.resolve())
     schema = schema_json(storage._schema)
     with _LOCK:
@@ -107,6 +109,8 @@ class StoreView(Mapping):
         self.native, self.kind = native, kind
 
     def __getitem__(self, key):
+        if self.kind == 'search':
+            raise KeyError(key)
         return self._convert(self.native.store_get(self.kind, key))
 
     def _convert(self, value):
@@ -121,15 +125,21 @@ class StoreView(Mapping):
         return value
 
     def __iter__(self):
+        if self.kind == 'search':
+            return iter(())
         return iter(self.native.store_keys(self.kind))
 
     def __len__(self):
-        if self.kind in ('paths', 'summaries', 'search'):
+        if self.kind == 'search':
+            return 0
+        if self.kind in ('paths', 'summaries'):
             return self.native.store_len()
         return len(self.native.store_keys(self.kind))
 
     def values(self):
-        if self.kind in ('paths', 'summaries', 'search'):
+        if self.kind == 'search':
+            return iter(())
+        if self.kind in ('paths', 'summaries'):
             return (self._convert(value) for value in self.native.store_values(self.kind))
         return super().values()
 
@@ -138,22 +148,24 @@ def select_single_element_store(storage):
     """@implements COM-1999.select_single_element_store"""
     from src.storage import filesystem
     native = _index(storage)
-    storage._native_model = native
-    storage._native_schema = storage._schema
-    for attr, kind in (('_index', 'paths'), ('_summary_cache', 'summaries'),
-                       ('_search_cache', 'search'), ('_title_cache', 'titles'),
-                       ('_aspect_index', 'aspects'), ('_duplicate_paths', 'duplicates')):
-        setattr(storage, attr, StoreView(native, kind))
-    filesystem._PARSE_CACHE.pop(str(storage._aspects_path.resolve()), None)
-    # A storage may have been read by the loop before it claimed installation.
-    storage.__dict__.pop('_sweep_read_cache', None)
-    storage.__dict__.pop('read_element', None)
+    views = {
+        attr: StoreView(native, kind)
+        for attr, kind in (
+            ('_index', 'paths'),
+            ('_summary_cache', 'summaries'),
+            ('_search_cache', 'search'),
+            ('_title_cache', 'titles'),
+            ('_aspect_index', 'aspects'),
+            ('_duplicate_paths', 'duplicates'),
+        )
+    }
+    filesystem.bind_native_model_store(storage, native, views)
 
 
 def _publish(storage, delta):
+    from src.storage import filesystem
     native = _index(storage)
-    if (getattr(storage, '_native_model', None) is not native
-            or getattr(storage, '_native_schema', None) is not storage._schema):
+    if filesystem.get_bound_native_model(storage) is not native:
         select_single_element_store(storage)
     if 'stamps' not in delta:
         delta = {**native.refresh(include_records=False),
@@ -187,18 +199,19 @@ def _rebuild_index(self) -> None:
         _publish(self, delta)
 
 def _ensure_watcher(storage):
+    from src.storage import filesystem
     key = str(storage._project_path.resolve())
     with _LOCK:
         entry = _WATCHERS.get(key)
         if entry is not None and entry[0].is_active():
             return entry
         factory = getattr(spec_editor_core, 'watch_project_changes_native', None)
-        aspects = storage._aspects_path
-        if factory is None or not aspects.is_dir():
+        roots = filesystem.list_watchable_storage_roots(storage) if factory is not None else []
+        if not roots:
             return None
         try:
-            resolved = str(aspects.resolve())
-            watcher = factory([resolved])
+            resolved = roots[0]
+            watcher = factory(roots)
         except Exception:
             return None
         entry = [watcher, None, resolved, set()]
@@ -328,10 +341,13 @@ def apply_changed_files(self, paths: list[Path], fingerprint=None) -> int:
         return delta['parsed']
 
 def read_element(self, element_id: str):
-    from src.storage.filesystem import _default_needs_vision
+    from src.storage.filesystem import (
+        _default_needs_vision,
+        resolve_active_element_file,
+    )
     from src.storage.parser import frontmatter_to_element
     try:
-        path = self._resolve_path(element_id)
+        path = resolve_active_element_file(self, element_id)
     except KeyError:
         from src.storage.archive import read_archived
         return _default_needs_vision(read_archived(self._project_path, element_id, schema=self._schema))

@@ -1641,7 +1641,6 @@ def enforce_code_index_cutover_window(
     "COM-2000",
     "COM-3102",
     note="each native parse worker keeps its parsed",
-    silent=True,
 )
 def resolve_native_core(
     project: str | Path, env: Any = None, *, control: bool | None = False

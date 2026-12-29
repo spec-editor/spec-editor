@@ -226,3 +226,58 @@ def render_mcp_prompt(params: dict[str, Any]) -> dict[str, Any]:
         template,
     )
     return {"messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+
+def emit_throttled_project_mismatch(
+    handler: Any,
+    call_key: str | None,
+    *,
+    element_id: str,
+    operation: str,
+) -> bool:
+    """Emit ``server/project_mismatch`` with per-(engine_key, call_key) cooldown throttling."""
+    import time
+
+    if handler._project_path is None:
+        return False
+    engine_key = handler._project_key or ""
+    normalized_call_key = call_key or ""
+    pair = (engine_key, normalized_call_key)
+    now = time.monotonic()
+    with handler._project_mismatch_lock:
+        entry = handler._project_mismatch_state.get(pair)
+        if entry is not None:
+            last_emitted, suppressed = entry
+            if now - last_emitted < handler._project_mismatch_cooldown_s:
+                handler._project_mismatch_state[pair] = (last_emitted, suppressed + 1)
+                handler._project_mismatch_state.move_to_end(pair)
+                return False
+            suppressed_to_report = suppressed
+        else:
+            suppressed_to_report = 0
+        handler._project_mismatch_state[pair] = (now, 0)
+        handler._project_mismatch_state.move_to_end(pair)
+        while len(handler._project_mismatch_state) > handler._PROJECT_MISMATCH_MAX_KEYS:
+            handler._project_mismatch_state.popitem(last=False)
+
+    payload: dict[str, Any] = {
+        "engine_key": engine_key,
+        "call_key": normalized_call_key,
+    }
+    if suppressed_to_report > 0:
+        payload["suppressed"] = suppressed_to_report
+
+    from src.tracing import emit_op_event
+
+    emit_op_event(
+        "server/project_mismatch",
+        "info",
+        "server/project_mismatch",
+        payload,
+        project_path=handler._project_path,
+        element_id=element_id,
+        operation=operation,
+        delivery=True,
+        outcome="ok",
+    )
+    return True

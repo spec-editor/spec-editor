@@ -44,7 +44,7 @@ export function ArchiveSourcesNotice(): JSX.Element | null {
     <div
       role="status"
       className="archive-sources-notice"
-      data-spec-id="COM-3229"
+      data-component-id="COM-3229"
       data-testid="archive-sources-notice"
       style={{
         display: "flex",

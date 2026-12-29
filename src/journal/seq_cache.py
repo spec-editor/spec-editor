@@ -44,6 +44,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -242,6 +243,36 @@ def invalidate(project_path: str | Path | None = None, key: str | None = None) -
             pass
 
 
+#: High-volume operational telemetry kinds that must never accumulate unbounded
+#: multi-day histories in process-local RAM. ``JournalReader.iter_events``
+#: streams them paged instead of routing through :func:`cached_events`, and
+#: direct ``cached_events`` callers retain at most ``HIGH_VOLUME_KIND_CAP``
+#: newest events per kind.
+UNCACHED_HIGH_VOLUME_KINDS: frozenset[str] = frozenset(
+    {
+        "mcp/tool_called",
+        "server/project_mismatch",
+        "agent/heartbeat",
+        "run/heartbeat",
+        "kpi/value",
+        "op/finished",
+        "worker/permit-acquired",
+    }
+)
+
+#: Per-kind and total event caps in ``_EventStore`` so process-local RSS stays
+#: bounded regardless of journal write volume.
+MAX_EVENTS_PER_KIND = max(
+    500, int(os.environ.get("SPEC_EDITOR_SEQ_CACHE_MAX_PER_KIND", "10000"))
+)
+HIGH_VOLUME_KIND_CAP = max(
+    200, int(os.environ.get("SPEC_EDITOR_SEQ_CACHE_HIGH_VOL_CAP", "2000"))
+)
+MAX_TOTAL_EVENTS = max(
+    2000, int(os.environ.get("SPEC_EDITOR_SEQ_CACHE_MAX_TOTAL", "40000"))
+)
+
+
 class _EventStore:
     """One project's decoded hot-window events, indexed by kind.
 
@@ -253,6 +284,7 @@ class _EventStore:
         self.by_kind: dict[str, list] = {}  # kind -> events in seq order
         self.read_seq: dict[str, int] = {}  # kind -> last journal seq read for it
         self.folded: dict[str, dict[str, int]] = {}  # kind -> {count, last_seq}
+        self.lru: OrderedDict[str, None] = OrderedDict()  # least -> most recent
         self.cutoff = ""  # hot-window start the lists were last trimmed to
         self.cold_lock = threading.Lock()  # one hot-window read per kind at a time
 
@@ -287,6 +319,46 @@ def _trim(store: _EventStore, cutoff: str) -> None:
     store.cutoff = cutoff
 
 
+def _kind_cap(kind: str) -> int:
+    return (
+        HIGH_VOLUME_KIND_CAP
+        if kind in UNCACHED_HIGH_VOLUME_KINDS
+        else MAX_EVENTS_PER_KIND
+    )
+
+
+def _enforce_caps(store: _EventStore, protected: set[str]) -> None:
+    """Enforce per-kind and total event caps under ``_LOCK``.
+
+    Drops oldest events past ``_kind_cap(kind)`` (folding them into
+    ``store.folded``) and evicts least-recently-used non-protected kinds if the
+    store still exceeds ``MAX_TOTAL_EVENTS``.
+    """
+    for kind in protected:
+        store.lru[kind] = None
+        store.lru.move_to_end(kind)
+    for kind, held in list(store.by_kind.items()):
+        cap = _kind_cap(kind)
+        if len(held) > cap:
+            excess = len(held) - cap
+            for ev in held[:excess]:
+                _fold(store, kind, ev)
+            del held[:excess]
+    total = sum(len(held) for held in store.by_kind.values())
+    if total <= MAX_TOTAL_EVENTS:
+        return
+    for kind in list(store.lru.keys()):
+        if total <= MAX_TOTAL_EVENTS:
+            break
+        if kind in protected:
+            continue
+        held = store.by_kind.pop(kind, [])
+        store.read_seq.pop(kind, None)
+        store.lru.pop(kind, None)
+        if held:
+            total -= len(held)
+
+
 def _sync_store(
     project_path: str | Path, wanted: tuple[str, ...]
 ) -> tuple[_EventStore, dict[int, Any]]:
@@ -295,12 +367,26 @@ def _sync_store(
     last_seq = _last_seq(project_path, resolved)
     cutoff = hot_window_since()
     unstored: dict[int, Any] = {}
+    wanted_set = set(wanted)
 
     def read(seen: int, since_ts: str | None, group: list[str]) -> None:
-        fresh = sorted(
-            reader.iter_events(kinds=group, min_seq=seen + 1, since_ts=since_ts),
-            key=lambda e: e.seq,
-        )
+        if seen == 0 and len(group) == 1 and group[0] in UNCACHED_HIGH_VOLUME_KINDS:
+            from src.journal.reader import read_events
+
+            fresh = sorted(
+                read_events(
+                    project_path,
+                    kinds=group,
+                    since_ts=since_ts,
+                    tail=HIGH_VOLUME_KIND_CAP,
+                ),
+                key=lambda e: e.seq,
+            )
+        else:
+            fresh = sorted(
+                reader.iter_events(kinds=group, min_seq=seen + 1, since_ts=since_ts),
+                key=lambda e: e.seq,
+            )
         with _LOCK:
             for event in fresh:
                 if event.seq > last_seq:
@@ -313,6 +399,7 @@ def _sync_store(
                     store.by_kind.setdefault(event.kind, []).append(event)
             for kind in group:
                 store.read_seq[kind] = max(store.read_seq.get(kind, 0), last_seq)
+            _enforce_caps(store, wanted_set)
 
     with _LOCK:
         store = _STORES.setdefault(resolved, _EventStore())
@@ -335,7 +422,13 @@ def _sync_store(
                         store.read_seq[kind] = 0
                     cold = []
             if cold:
-                read(0, hot_window_since(project_path=project_path), cold)
+                high_vol = [k for k in cold if k in UNCACHED_HIGH_VOLUME_KINDS]
+                normal = [k for k in cold if k not in UNCACHED_HIGH_VOLUME_KINDS]
+                since_hot = hot_window_since(project_path=project_path)
+                if normal:
+                    read(0, since_hot, normal)
+                for k in high_vol:
+                    read(0, since_hot, [k])
     with _LOCK:
         # the other kinds: one tail read per seq they stopped at
         behind: dict[int, list[str]] = {}
@@ -343,6 +436,8 @@ def _sync_store(
             seen = store.read_seq.get(kind, 0)
             if seen < last_seq:
                 behind.setdefault(seen, []).append(kind)
+        if not behind:
+            _enforce_caps(store, wanted_set)
     for seen, group in behind.items():
         read(seen, None, group)
     return store, unstored

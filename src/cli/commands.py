@@ -204,7 +204,7 @@ def _named_project(
         if not isinstance(command, click.Group):
             break
         commands, ctx = command.commands, sub
-    return Path(named or ".").resolve() if takes_project else None
+    return Path(named).resolve() if (takes_project and named is not None) else None
 
 
 @implements("COM-637", "COM-638", "COM-639")
@@ -479,7 +479,7 @@ def cli(ctx, no_menu):
 
     from rich.console import Console
 
-    from src.config.engine import resolve_project_path
+    from src.config.engine import find_project_root, resolve_project_path
 
     suppress_cli_debug_logs()
 
@@ -510,14 +510,7 @@ def cli(ctx, no_menu):
     )
 
     cwd = Path.cwd()
-    project = None
-    # Auto-detect: check current dir, then parent, then grandparent
-    # Also check spec-editor subfolder at each level
-    for candidate in [cwd, cwd.parent, cwd.parent.parent]:
-        resolved = resolve_project_path(candidate)
-        if resolved is not None or (candidate / "local.yaml").exists():
-            project = resolved if resolved is not None else candidate
-            break
+    project = find_project_root(cwd)
 
     if "explicit_project" in ctx.meta:
         project = ctx.meta["explicit_project"]
@@ -543,7 +536,10 @@ def cli(ctx, no_menu):
         and target_to_bind is not None
         and (
             ctx.invoked_subcommand not in {"init", "reengineer"}
-            or _is_initialized_project(target_to_bind)
+            or (
+                ctx.invoked_subcommand == "init"
+                and _is_initialized_project(target_to_bind)
+            )
         )
     ):
         bound = bind_from_args_or_env(bind_to, os.environ)

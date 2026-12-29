@@ -110,6 +110,9 @@ aspects:
           - name: signature
             type: string
             title: Dedup signature of (module, level, normalized message)
+          - name: fault_signature
+            type: string
+            title: Deterministic normalized signature of a recurring systemic fault
           - name: owner_approved
             type: boolean
             title: The owner ordered this work (set by human provenance at creation)

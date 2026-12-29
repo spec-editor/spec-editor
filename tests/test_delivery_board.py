@@ -97,7 +97,11 @@ def board_state(monkeypatch):
     monkeypatch.setattr(
         journal_tools,
         "projection_get",
-        lambda project_path, *, key: {"key": key, "state": state, "last_seq": 42},
+        lambda project_path, *, key, committed=False: {
+            "key": key,
+            "state": state,
+            "last_seq": 42,
+        },
     )
     monkeypatch.setattr(
         journal_tools,
@@ -205,7 +209,10 @@ def test_delivery_board_lanes_unavailable_without_projection(tmp_path, monkeypat
     monkeypatch.setattr(
         journal_tools,
         "projection_get",
-        lambda project_path, *, key: {"error": "Unknown projection key", "key": key},
+        lambda project_path, *, key, committed=False: {
+            "error": "Unknown projection key",
+            "key": key,
+        },
     )
     result = delivery_board(tmp_path, window="24h")
     assert result["available"] is False
@@ -458,7 +465,7 @@ async def test_delivery_board_blocked_read_does_not_block_inbox(
     entered = threading.Event()
     release = threading.Event()
 
-    def blocked_projection(project_path, *, key):
+    def blocked_projection(project_path, *, key, committed=False):
         assert key == "delivery_state"
         entered.set()
         assert release.wait(timeout=5), "inbox did not release the board read"
@@ -1185,3 +1192,99 @@ def test_delivery_board_exposes_convergence_burndown(tmp_path, board_state):
     assert burndown["elements"]["today"]["closed"] == 1
     assert burndown["elements"]["today"]["convergence"] == -1
     assert burndown["elements"]["open_scope"] == 1
+
+
+def test_delivery_board_skips_deleted_deprecated_and_tested_sources_keeps_drafts(
+    tmp_path, board_state
+):
+    from types import SimpleNamespace
+
+    from src.storage.models import ElementStatus
+
+    board_state["elements"]["SRC-DEL"] = {
+        "kind": "source",
+        "status": None,
+        "phase": "incoming",
+        "plan_id": None,
+        "escalation": "none",
+        "blocked_reason": None,
+        "last_event_ts": _ts(5),
+        "gates": {},
+    }
+    board_state["elements"]["SRC-DEP"] = {
+        "kind": "source",
+        "status": "draft",
+        "phase": "incoming",
+        "plan_id": None,
+        "escalation": "none",
+        "blocked_reason": None,
+        "last_event_ts": _ts(5),
+        "gates": {},
+    }
+    board_state["elements"]["SRC-TESTED"] = {
+        "kind": "source",
+        "status": "tested",
+        "phase": "confirmed",
+        "plan_id": None,
+        "escalation": "none",
+        "blocked_reason": None,
+        "last_event_ts": _ts(5),
+        "gates": {},
+    }
+    board_state["elements"]["SRC-DRAFT"] = {
+        "kind": "source",
+        "status": "draft",
+        "phase": "incoming",
+        "plan_id": None,
+        "escalation": "none",
+        "blocked_reason": None,
+        "last_event_ts": _ts(5),
+        "gates": {},
+    }
+
+    items = {
+        "SRC-DEP": SimpleNamespace(
+            id="SRC-DEP",
+            title="Deprecated on disk",
+            element_type="source",
+            aspect="sources",
+            status=ElementStatus.DEPRECATED,
+            attributes={},
+            tags=[],
+        ),
+        "SRC-TESTED": SimpleNamespace(
+            id="SRC-TESTED",
+            title="Already tested",
+            element_type="source",
+            aspect="sources",
+            status=ElementStatus.TESTED,
+            attributes={},
+            tags=[],
+        ),
+        "SRC-DRAFT": SimpleNamespace(
+            id="SRC-DRAFT",
+            title="Unapproved backlog draft",
+            element_type="source",
+            aspect="sources",
+            status=ElementStatus.DRAFT,
+            attributes={},
+            tags=[],
+        ),
+    }
+
+    class _FakeStorage:
+        def list_all(self):
+            return list(items.values())
+
+        def list_aspect(self, _aspect):
+            return []
+
+        def read_element(self, eid):
+            return items[eid]
+
+    rows = _rows(delivery_board(tmp_path, window="24h", storage=_FakeStorage()))
+    assert "SRC-DEL" not in rows
+    assert "SRC-DEP" not in rows
+    assert "SRC-TESTED" not in rows
+    assert "SRC-DRAFT" in rows
+    assert rows["SRC-DRAFT"][0] == "analysis"

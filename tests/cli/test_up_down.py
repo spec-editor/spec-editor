@@ -534,3 +534,252 @@ def test_workflow_skills_down_removes_only_installed(env, monkeypatch):
     assert foreign_skill.read_text(encoding="utf-8") == "foreign skill\n"
     assert foreign_claude_file.read_text(encoding="utf-8") == "keep me\n"
     assert foreign_claude_link.is_symlink()
+
+
+@verifies("COM-2129")
+def test_start_services_native_receiver_e2e(env, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    native_receiver = pytest.importorskip("spec_editor_core_bridge.receiver")
+
+    from src.mcp import control_contour as cc
+
+    proj, _spawned, store = env
+    resolved = str(proj.resolve())
+    monkeypatch.setenv("SPEC_EDITOR_CONTROL_PORT", "41088")
+
+    def _write_descriptor(payload):
+        desc = native_receiver.descriptor_path(proj)
+        desc.parent.mkdir(parents=True, exist_ok=True)
+        desc.write_text(json.dumps(payload), encoding="utf-8")
+        desc.chmod(0o600)
+        return desc
+
+    _write_descriptor(
+        {
+            "version": 1,
+            "project": resolved,
+            "pid": 42_000,
+            "state": "stopped",
+            "mode": "stopped",
+        }
+    )
+    assert native_receiver.enabled(proj) is True
+    assert native_receiver.receiver_status(proj)["mode"] == "stopped"
+
+    fake_bin = tmp_path / "bin" / "se-server"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("SPEC_EDITOR_SE_SERVER_BIN", str(fake_bin))
+
+    launches = []
+    live_pids = {os.getpid()}
+    real_alive = ud._alive
+    monkeypatch.setattr(ud, "_alive", lambda pid: (pid in live_pids) or real_alive(pid))
+    monkeypatch.setattr(cc, "_alive", lambda pid: (pid in live_pids) or real_alive(pid))
+
+    class _FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    def fake_popen(argv, **kw):
+        pid = 96_000 + len(launches) + 1
+        live_pids.add(pid)
+        launches.append(list(argv))
+        _write_descriptor(
+            {
+                "version": 1,
+                "project": resolved,
+                "pid": pid,
+                "state": "ready",
+                "mode": "receiver",
+                "address": "127.0.0.1:41121",
+                "token": "a" * 64,
+            }
+        )
+        return _FakeProc(pid)
+
+    monkeypatch.setattr(cc.subprocess, "Popen", fake_popen)
+
+    # 1. --dry-run reports "receiver: would start" without side effects.
+    r_dry = invoke("agents", "start", "--services", "-p", str(proj), "--dry-run")
+    assert r_dry.exit_code == 0, r_dry.output
+    assert "receiver: would start" in r_dry.output
+    assert launches == []
+    assert store == {}
+    assert native_receiver.receiver_status(proj)["mode"] == "stopped"
+
+    # 2. Real start launches se-server --upstream, waits for ready, records PID.
+    r_start = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r_start.exit_code == 0, r_start.output
+    assert len(launches) == 1
+    se_argv = launches[0]
+    assert se_argv[0] == str(fake_bin)
+    assert (
+        "--project" in se_argv and se_argv[se_argv.index("--project") + 1] == resolved
+    )
+    assert (
+        "--upstream" in se_argv
+        and se_argv[se_argv.index("--upstream") + 1] == "http://127.0.0.1:41088"
+    )
+    assert native_receiver.receiver_status(proj)["mode"] == "receiver"
+    se_pid = store[str(proj)]["receiver"]
+    assert se_pid == 96_001
+    assert f"receiver: started (pid {se_pid})" in r_start.output
+
+    # 3. Repeat start is idempotent and spawns no duplicate.
+    r_repeat = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r_repeat.exit_code == 0, r_repeat.output
+    assert len(launches) == 1
+    assert f"receiver: running (pid {se_pid})" in r_repeat.output
+
+    # 4. Fallback to ensure_receiver when se-server binary is absent.
+    _write_descriptor(
+        {
+            "version": 1,
+            "project": resolved,
+            "pid": 42_000,
+            "state": "stopped",
+            "mode": "stopped",
+        }
+    )
+    monkeypatch.setattr(
+        cc,
+        "se_server_binary",
+        lambda *_a, **_kw: (_ for _ in ()).throw(FileNotFoundError("no se-server")),
+    )
+    fallback_calls = []
+
+    def fake_ensure_receiver(p):
+        fallback_calls.append(str(Path(p).resolve()))
+        live_pids.add(96_999)
+        _write_descriptor(
+            {
+                "version": 1,
+                "project": resolved,
+                "pid": 96_999,
+                "state": "ready",
+                "mode": "receiver",
+                "address": "127.0.0.1:41122",
+                "token": "b" * 64,
+            }
+        )
+
+    monkeypatch.setattr(native_receiver, "ensure_receiver", fake_ensure_receiver)
+
+    r_fallback = invoke("agents", "start", "--services", "-p", str(proj))
+    assert r_fallback.exit_code == 0, r_fallback.output
+    assert fallback_calls == [resolved]
+    assert native_receiver.receiver_status(proj)["mode"] == "receiver"
+    assert store[str(proj)]["receiver"] == 96_999
+    assert "receiver: started (pid 96999)" in r_fallback.output
+
+
+@verifies("COM-2130")
+def test_stop_services_native_receiver_e2e(standin, tmp_path, monkeypatch):
+    import src.cli.commands_agents as ag
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SPEC_EDITOR_HOME", str(home / ".spec-editor"))
+
+    proj, other = _projects_pair(tmp_path)
+    for folder in (proj, other):
+        (folder / "project.yaml").write_text(
+            f"key: {folder.name}\nid: {folder.name}\n", encoding="utf-8"
+        )
+
+    ui_proc = standin("-m", "src.main", "ui", "-p", str(proj))
+    mcp_proc = standin("-m", "src.main", "mcp", "-p", str(proj))
+    receiver_proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush=True); time.sleep(120)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    other_receiver = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush=True); time.sleep(120)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert receiver_proc.stdout.readline().strip() == b"ready"
+        assert other_receiver.stdout.readline().strip() == b"ready"
+
+        ud._record_process(proj, "ui", ui_proc.pid)
+        ud._record_process(proj, "mcp", mcp_proc.pid)
+        ud._record_process(proj, "receiver", receiver_proc.pid)
+        ud._record_process(other, "receiver", other_receiver.pid)
+
+        events = []
+
+        def fake_loop_stop(command, path, **kwargs):
+            events.append(
+                (
+                    "loop_stop",
+                    kwargs.get("dry_run"),
+                    ui_proc.poll() is None,
+                    mcp_proc.poll() is None,
+                    receiver_proc.poll() is None,
+                )
+            )
+            return {"status": "ok"}
+
+        monkeypatch.setattr(ud, "_licensed", lambda: True)
+        monkeypatch.setattr(ag, "_call", fake_loop_stop)
+
+        real_terminate = ud._terminate
+
+        def tracked_terminate(processes):
+            pids = [p.pid for p in processes]
+            if receiver_proc.pid in pids:
+                events.append(
+                    (
+                        "receiver_stop",
+                        ui_proc.poll() is not None,
+                        mcp_proc.poll() is not None,
+                    )
+                )
+            return real_terminate(processes)
+
+        monkeypatch.setattr(ud, "_terminate", tracked_terminate)
+
+        # 1. --dry-run lists receiver without signalling or clearing registry.
+        r_dry = invoke("agents", "stop", "--services", "-p", str(proj), "--dry-run")
+        assert r_dry.exit_code == 0, r_dry.output
+        assert f"receiver: would stop (pid {receiver_proc.pid})" in r_dry.output
+        assert receiver_proc.poll() is None
+        assert ud._processes(proj).get("receiver") == receiver_proc.pid
+
+        # 2. Real stop shuts down loop, then UI/MCP, then tracked receiver, and clears registry.
+        r_stop = invoke("agents", "stop", "--services", "-p", str(proj))
+        assert r_stop.exit_code == 0, r_stop.output
+        assert f"receiver: stopped (pid {receiver_proc.pid})" in r_stop.output
+        ui_proc.wait(timeout=10)
+        mcp_proc.wait(timeout=10)
+        receiver_proc.wait(timeout=10)
+
+        assert ("loop_stop", False, True, True, True) in events
+        assert ("receiver_stop", True, True) in events
+        assert events.index(("loop_stop", False, True, True, True)) < events.index(
+            ("receiver_stop", True, True)
+        )
+        assert ud._processes(proj) == {}
+        assert ud._processes(other) == {"receiver": other_receiver.pid}
+        assert other_receiver.poll() is None
+    finally:
+        for proc in (receiver_proc, other_receiver):
+            proc.kill()
+            proc.wait()
+            if proc.stdout is not None:
+                proc.stdout.close()
