@@ -6343,13 +6343,17 @@ def test_journal_query_element_filter_bounded_by_limit_and_order(
     original_events_by_seqs = JournalReader.events_by_seqs
     original_iter_events = JournalReader.iter_events
 
+    target_root = tmp_path.resolve()
+
     def _spy_events_by_seqs(self, seqs):
         chunk = list(seqs)
-        fetched_chunks.append(chunk)
+        if Path(self._project_path).resolve() == target_root:
+            fetched_chunks.append(chunk)
         return original_events_by_seqs(self, chunk)
 
     def _spy_iter_events(self, *args, **kwargs):
-        iter_calls.append((args, kwargs))
+        if Path(self._project_path).resolve() == target_root:
+            iter_calls.append((args, kwargs))
         return original_iter_events(self, *args, **kwargs)
 
     monkeypatch.setattr(JournalReader, "events_by_seqs", _spy_events_by_seqs)

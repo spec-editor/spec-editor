@@ -5467,8 +5467,8 @@ mod tests {
             }
         };
 
-        let db_path =
-            tracestorage::storage::resolve_native_runtime_dir(&root).join("tracestorage/events.sqlite");
+        let db_path = tracestorage::storage::resolve_native_runtime_dir(&root)
+            .join("tracestorage/events.sqlite");
         assert!(db_path.is_file());
 
         // 1. Prove journal_ids_subset does NOT force INDEXED BY event_kind_seq when explicit
@@ -5533,8 +5533,10 @@ mod tests {
 
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
-            conn.execute_batch("CREATE INDEX IF NOT EXISTS event_kind_seq ON events(kind,stream,seq);")
-                .unwrap();
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS event_kind_seq ON events(kind,stream,seq);",
+            )
+            .unwrap();
         }
 
         // 2. Prove bounded subject_sequences chunk traversal stops once limit + 1 matching

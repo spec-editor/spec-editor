@@ -285,6 +285,7 @@ class _EventStore:
         self.read_seq: dict[str, int] = {}  # kind -> last journal seq read for it
         self.folded: dict[str, dict[str, int]] = {}  # kind -> {count, last_seq}
         self.lru: OrderedDict[str, None] = OrderedDict()  # least -> most recent
+        self.capped_kinds: set[str] = set()  # kinds truncated by per-kind cap
         self.cutoff = ""  # hot-window start the lists were last trimmed to
         self.cold_lock = threading.Lock()  # one hot-window read per kind at a time
 
@@ -344,6 +345,7 @@ def _enforce_caps(store: _EventStore, protected: set[str]) -> None:
             for ev in held[:excess]:
                 _fold(store, kind, ev)
             del held[:excess]
+            store.capped_kinds.add(kind)
     total = sum(len(held) for held in store.by_kind.values())
     if total <= MAX_TOTAL_EVENTS:
         return
@@ -355,6 +357,7 @@ def _enforce_caps(store: _EventStore, protected: set[str]) -> None:
         held = store.by_kind.pop(kind, [])
         store.read_seq.pop(kind, None)
         store.lru.pop(kind, None)
+        store.capped_kinds.discard(kind)
         if held:
             total -= len(held)
 
@@ -388,6 +391,13 @@ def _sync_store(
                 key=lambda e: e.seq,
             )
         with _LOCK:
+            if (
+                seen == 0
+                and len(group) == 1
+                and group[0] in UNCACHED_HIGH_VOLUME_KINDS
+                and len(fresh) >= HIGH_VOLUME_KIND_CAP
+            ):
+                store.capped_kinds.add(group[0])
             for event in fresh:
                 if event.seq > last_seq:
                     unstored[event.seq] = event
@@ -582,6 +592,32 @@ def tail_if_warm(
     if len(tail_lists) == 1:
         return tail_lists[0]
     return list(heapq.merge(*tail_lists, key=lambda e: e.seq))
+
+
+@implements("COM-517", "COM-1228", "REQ-409", "COM-1402")
+def cached_events_if_complete(
+    project_path: str | Path, kinds: tuple[str, ...]
+) -> list | None:
+    """Return hot-window events for ``kinds`` unless any requested kind was capped.
+
+    Returns ``None`` when at least one requested kind has been truncated by
+    per-kind caps so full-scan callers (such as ``JournalReader.iter_events``)
+    fall through to a bounded paged SQLite scan instead of silently dropping
+    events.
+    """
+    wanted = tuple(dict.fromkeys(kinds))
+    store, unstored = _sync_store(project_path, wanted)
+    with _LOCK:
+        if any(kind in store.capped_kinds for kind in wanted):
+            return None
+        lists = [held for kind in wanted if (held := store.by_kind.get(kind))]
+        if unstored:
+            lists.append([unstored[seq] for seq in sorted(unstored)])
+        if not lists:
+            return []
+        if len(lists) == 1:
+            return list(lists[0])
+        return list(heapq.merge(*lists, key=lambda e: e.seq))
 
 
 @implements("COM-517", "COM-1228", "REQ-409", "COM-1402")

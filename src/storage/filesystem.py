@@ -129,12 +129,12 @@ class _TreeParseView(dict):
         self._by_path: dict[int, tuple[int, dict[Path, str]]] = {}
 
     def _live_storages(self) -> list["FilesystemStorage"]:
-        found = [
-            s
-            for s in tuple(_storage_instances)
-            if getattr(s, "_native_model", None) is None
-            and str(s._aspects_path.resolve()) == self._cache_key
-        ]
+        bucket = _storages_by_aspects_key.get(self._cache_key)
+        if not bucket:
+            return []
+        found = [s for s in tuple(bucket) if getattr(s, "_native_model", None) is None]
+        if not found:
+            return []
         found.sort(
             key=lambda s: (
                 getattr(s, "_schema_tok", None) == _schema_token(s._schema),
@@ -160,10 +160,19 @@ class _TreeParseView(dict):
             mapping = cached[1]
         return mapping.get(rel_path)
 
-    def get(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+    def get_from(
+        self,
+        key: Any,
+        live: list["FilesystemStorage"],
+        cache_root: Path | None = None,
+        default: Any = None,
+    ) -> Any:
+        if not live:
+            return default
         path = Path(key)
-        cache_root = Path(self._cache_key)
-        for s in self._live_storages():
+        if cache_root is None:
+            cache_root = Path(self._cache_key)
+        for s in live:
             try:
                 rel_path = path.relative_to(s._aspects_path)
             except ValueError:
@@ -193,6 +202,9 @@ class _TreeParseView(dict):
                 (eid, rel_path, summary.aspect, summary.title, summary, ""),
             )
         return default
+
+    def get(self, key: Any, default: Any = None) -> Any:  # type: ignore[override]
+        return self.get_from(key, self._live_storages(), default=default)
 
     def __getitem__(self, key: Any) -> Any:
         val = self.get(key)
@@ -238,15 +250,21 @@ class _LiveParseCache(dict):
 
 def _evict_parse_cache_if_unused(cache_key: str) -> None:
     try:
-        live_keys = {
-            str(s._aspects_path.resolve())
-            for s in tuple(_storage_instances)
-            if getattr(s, "_native_model", None) is None
-        }
-        if cache_key not in live_keys:
+        bucket = _storages_by_aspects_key.get(cache_key)
+        if bucket is None or not any(
+            getattr(s, "_native_model", None) is None for s in tuple(bucket)
+        ):
             _PARSE_CACHE.pop(cache_key, None)
-        for k in [k for k in list(_PARSE_CACHE.keys()) if k not in live_keys]:
-            _PARSE_CACHE.pop(k, None)
+            if not bucket:
+                _storages_by_aspects_key.pop(cache_key, None)
+        for k in list(_PARSE_CACHE.keys()):
+            b = _storages_by_aspects_key.get(k)
+            if b is None or not any(
+                getattr(s, "_native_model", None) is None for s in tuple(b)
+            ):
+                _PARSE_CACHE.pop(k, None)
+                if not b:
+                    _storages_by_aspects_key.pop(k, None)
     except Exception:
         pass
 
@@ -613,6 +631,7 @@ def is_buffer_pool_exhausted(exc: BaseException) -> bool:
 
 # owns this cache and threading lock; no shared file lock or manager is used.
 _storage_instances: weakref.WeakSet = weakref.WeakSet()
+_storages_by_aspects_key: dict[str, weakref.WeakSet["FilesystemStorage"]] = {}
 _shared_storage_cache: dict[str, "FilesystemStorage"] = {}
 _shared_storage_lock = threading.Lock()
 
@@ -1111,12 +1130,16 @@ class FilesystemStorage(StorageAdapter):
         self._blobs = ContentStore(self._project_path, subdir="blobs")
         # reason/caused_by of the running write_element call (COM-1602).
         self._write_reason = threading.local()
+        self._aspects_key = str(self._aspects_path.resolve())
         self._rebuild_index()
         _storage_instances.add(self)
+        _storages_by_aspects_key.setdefault(self._aspects_key, weakref.WeakSet()).add(
+            self
+        )
         weakref.finalize(
             self,
             _evict_parse_cache_if_unused,
-            str(self._aspects_path.resolve()),
+            self._aspects_key,
         )
 
     @property
@@ -1600,11 +1623,13 @@ class FilesystemStorage(StorageAdapter):
             # Always parse changed files outside the inter-process lock; under
             # the lock only check the aspects fingerprint, releasing the lock
             # and retrying outside it when the tree changed in between (COM-1136).
+            retrying = False
             while True:
-                self.refresh_if_changed()
+                refreshed = self.refresh_if_changed()
                 with self._interprocess_lock():
                     if (
-                        not is_storage_owner(self._project_path)
+                        not (retrying and not refreshed)
+                        and not is_storage_owner(self._project_path)
                         and (
                             not self._lock_unchanged
                             or self._watcher_stamps is not None
@@ -1615,6 +1640,7 @@ class FilesystemStorage(StorageAdapter):
                     ):
                         with self._walk_cv:
                             self._last_walk = None
+                        retrying = True
                         continue
                     return self._write_element_tracked(
                         element,
@@ -3003,17 +3029,17 @@ class FilesystemStorage(StorageAdapter):
 
     def _invalidate_sibling_walks(self) -> None:
         """Clear cached walk fingerprints on sibling instances of the same aspects tree."""
-        try:
-            my_root = str(self._aspects_path.resolve())
-        except OSError:
-            return
-        for other in tuple(_storage_instances):
-            if other is self:
-                continue
+        my_root = getattr(self, "_aspects_key", None)
+        if my_root is None:
             try:
-                if str(other._aspects_path.resolve()) != my_root:
-                    continue
+                my_root = str(self._aspects_path.resolve())
             except OSError:
+                return
+        bucket = _storages_by_aspects_key.get(my_root)
+        if not bucket:
+            return
+        for other in tuple(bucket):
+            if other is self:
                 continue
             with other._walk_cv:
                 other._last_walk = None
@@ -3617,8 +3643,16 @@ class FilesystemStorage(StorageAdapter):
             # Process-wide per aspects tree: every task builds its own
             # FilesystemStorage, and a per-instance cache would re-parse the
             # whole model on each construction.
-            cache_key = str(self._aspects_path.resolve())
+            cache_key = getattr(self, "_aspects_key", None) or str(
+                self._aspects_path.resolve()
+            )
             previous = _PARSE_CACHE.get(cache_key) or {}
+            live_storages = (
+                previous._live_storages()
+                if isinstance(previous, _TreeParseView)
+                else None
+            )
+            cache_root = Path(cache_key) if live_storages is not None else None
             schema_token = _schema_token(self._schema)
             results: list[Any] = [None] * len(md_files)
             stamps: list[tuple[int, int] | None] = [None] * len(md_files)
@@ -3630,7 +3664,12 @@ class FilesystemStorage(StorageAdapter):
                     to_parse.append(i)
                     continue
                 stamps[i] = (st.st_mtime_ns, st.st_size)
-                hit = previous.get(md_file)
+                hit = (
+                    previous.get_from(md_file, live_storages, cache_root)
+                    if isinstance(previous, _TreeParseView)
+                    and live_storages is not None
+                    else previous.get(md_file)
+                )
                 if hit is not None and hit[:3] == (
                     st.st_mtime_ns,
                     st.st_size,

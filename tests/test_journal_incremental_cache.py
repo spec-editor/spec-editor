@@ -488,4 +488,16 @@ def test_seq_cache_bounds_high_volume_and_evicts_lru(
     b_evs = sc.cached_events(tmp_path, ("kind/b",))
     assert len(b_evs) == 6
     assert sc.cache_stats(tmp_path)["events"] <= 8
+
+    # Normal kind exceeding MAX_EVENTS_PER_KIND (6): iter_events falls through
+    # to bounded paged scan and returns all events without dropping any.
+    for i in range(10):
+        store.append_event(
+            tmp_path,
+            JournalEvent(seq=1, ts=_ts(now), kind="kind/big", payload={"i": i}),
+        )
+    all_big = list(JournalReader(tmp_path).iter_events(kinds=["kind/big"]))
+    assert len(all_big) == 10
+    assert [e.payload["i"] for e in all_big] == list(range(10))
+    assert sc.cache_stats(tmp_path)["events"] <= 8
     sc.invalidate(tmp_path)

@@ -126,21 +126,27 @@ class JournalReader:
         """Yield matching events in seq order."""
         kinds_set = set(kinds) if kinds is not None else None
         if kinds_set and min_seq is None and since_ts is None and until_ts is None:
-            from src.journal.seq_cache import UNCACHED_HIGH_VOLUME_KINDS, cached_events
+            from src.journal.seq_cache import (
+                UNCACHED_HIGH_VOLUME_KINDS,
+                cached_events_if_complete,
+            )
 
             if not (kinds_set & UNCACHED_HIGH_VOLUME_KINDS):
-                events = cached_events(self._project_path, tuple(sorted(kinds_set)))
-                for event in events:
-                    if run_id is not None and event.run_id != run_id:
-                        continue
-                    if agent is not None and event.agent != agent:
-                        continue
-                    if element is not None and element not in event.elements:
-                        continue
-                    if until_ts is not None and event.ts > until_ts:
-                        continue
-                    yield event
-                return
+                events = cached_events_if_complete(
+                    self._project_path, tuple(sorted(kinds_set))
+                )
+                if events is not None:
+                    for event in events:
+                        if run_id is not None and event.run_id != run_id:
+                            continue
+                        if agent is not None and event.agent != agent:
+                            continue
+                        if element is not None and element not in event.elements:
+                            continue
+                        if until_ts is not None and event.ts > until_ts:
+                            continue
+                        yield event
+                    return
         # Bounded pages by seq: the whole journal is never held at once.
         cursor = min_seq
         while True:
