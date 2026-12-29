@@ -318,10 +318,12 @@ class TestJournalQuery:
         from src.journal.reader import JournalReader
 
         calls: list[str] = []
+        target_root = tmp_path.resolve()
         original_events_by_seqs = JournalReader.events_by_seqs
 
         def _spy_events_by_seqs(self, seqs):
-            calls.append("events_by_seqs")
+            if Path(self._project_path).resolve() == target_root:
+                calls.append("events_by_seqs")
             return original_events_by_seqs(self, seqs)
 
         monkeypatch.setattr(JournalReader, "events_by_seqs", _spy_events_by_seqs)
@@ -332,7 +334,8 @@ class TestJournalQuery:
         original_iter_events = JournalReader.iter_events
 
         def _spy_iter_events(self, *args, **kwargs):
-            calls.append("iter_events")
+            if Path(self._project_path).resolve() == target_root:
+                calls.append("iter_events")
             return original_iter_events(self, *args, **kwargs)
 
         monkeypatch.setattr(JournalReader, "iter_events", _spy_iter_events)
@@ -355,16 +358,19 @@ class TestJournalQuery:
         original_seqs_for_elements = journal_store.seqs_for_elements
 
         def _spy_seqs_for_elements(proj, elements):
-            seq_calls.append(set(elements))
+            if Path(proj).resolve() == target_root:
+                seq_calls.append(set(elements))
             return original_seqs_for_elements(proj, elements)
 
         monkeypatch.setattr(journal_store, "seqs_for_elements", _spy_seqs_for_elements)
         fetched_seq_counts: list[int] = []
 
         def _spy_events_by_seqs_count(self, seqs):
-            calls.append("events_by_seqs")
-            fetched_seq_counts.append(len(list(seqs)))
-            return original_events_by_seqs(self, seqs)
+            seq_list = list(seqs)
+            if Path(self._project_path).resolve() == target_root:
+                calls.append("events_by_seqs")
+                fetched_seq_counts.append(len(seq_list))
+            return original_events_by_seqs(self, seq_list)
 
         monkeypatch.setattr(JournalReader, "events_by_seqs", _spy_events_by_seqs_count)
 
@@ -2152,16 +2158,16 @@ class TestJournalSummariesFromProjections:
         _make_storage(tmp_path)
         _append_task_events(tmp_path, 0, 20)
 
+        # Avoid slow-read journal writes on contended CI runners during or
+        # between warm-up reads (which would advance last_seq and force a reload).
+        monkeypatch.setattr(
+            projections, "report_slow_projection_read", lambda *_a, **_k: False
+        )
         load_projection(tmp_path, "task_records")  # economy_get's load
         agent_health(tmp_path)
 
         loads = []
         original = ProjectionCache.get
-
-        # Avoid slow-read journal writes on contended CI runners between warm-up and reads.
-        monkeypatch.setattr(
-            projections, "report_slow_projection_read", lambda *_a, **_k: False
-        )
 
         def _spy(cache, projection, reader, *args, **kwargs):
             if Path(cache._project_path).resolve() == tmp_path.resolve():

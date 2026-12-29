@@ -5553,7 +5553,8 @@ mod tests {
                  SELECT p.* FROM payloads p JOIN events e ON e.id = p.event WHERE e.stream = 0 AND e.seq = 2;",
             )
             .unwrap();
-            let saved: (i64, i64, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>) = conn
+            type SavedPayloadRow = (i64, i64, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>);
+            let saved: SavedPayloadRow = conn
                 .query_row(
                     "SELECT event, family, inline, blob, extra FROM saved_payload",
                     [],
