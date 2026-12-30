@@ -313,8 +313,15 @@ def reclassify_other_subtype(question: Question) -> str | None:
         and "refine" in opts
     ):
         return COMPOSED_AGENT_EXHAUSTED_CLASS
-    if _PLAN_LIVENESS_RE.search(low) and {"retry", "replan", "keep"}.issubset(
-        set(opts)
+    if (
+        _PLAN_LIVENESS_RE.search(low)
+        and {"retry", "replan", "keep"}.issubset(set(opts))
+    ) or (
+        (
+            ctx.get("kind") == "no_task_after_intake"
+            or "has no queued or running task after intake" in low
+        )
+        and "retry" in opts
     ):
         return PLAN_LIVENESS_RECOVERY_CLASS
     if "acceptance keeps failing" in low:
@@ -1016,13 +1023,20 @@ def guard_live_plan_replan(
     return None
 
 
-def _duty_stop(ql: QuestionList, q: Question, error: str) -> None:
+def _duty_stop(
+    ql: QuestionList,
+    q: Question,
+    error: str,
+    *,
+    count_failure: bool = True,
+) -> None:
     """No answer: journal ``duty/failed`` and raise exactly one incident per question."""
     _emit_duty(ql, "duty/failed", {"question_id": q.id, "error": error})
-    # the next call of this question climbs one rung of the ladder
-    failures = int((q.context or {}).get("duty_failures", 0)) + 1
-    ql._store.update(q.id, context={**q.context, "duty_failures": failures})
-    q = next((x for x in ql.list_open() if x.id == q.id), q)
+    if count_failure:
+        # the next call of this question climbs one rung of the ladder
+        failures = int((q.context or {}).get("duty_failures", 0)) + 1
+        ql._store.update(q.id, context={**q.context, "duty_failures": failures})
+        q = next((x for x in ql.list_open() if x.id == q.id), q)
     if not (q.context or {}).get("duty_incident"):
         _emit_duty(
             ql,
@@ -1126,8 +1140,20 @@ def propose_from_duty_agent(
     except Exception as exc:
         error = f"duty agent failed: {exc}"
     if error:
-        _duty_stop(ql, q, error)
-        if live_plan_blocked or _is_retryable_duty_failure(error):
+        quota_cooldown = _is_quota_cooldown_failure(error)
+        _duty_stop(ql, q, error, count_failure=not quota_cooldown)
+        if quota_cooldown:
+            q = next((x for x in ql.list_open() if x.id == q.id), q)
+            ql._store.update(
+                q.id,
+                context={
+                    **q.context,
+                    "duty_defer_until": _quota_cooldown_until(
+                        error, now=time.time()
+                    ),
+                },
+            )
+        elif live_plan_blocked or _is_retryable_duty_failure(error):
             q = next((x for x in ql.list_open() if x.id == q.id), q)
             ql._store.update(
                 q.id,
@@ -2446,6 +2472,12 @@ def apply_plan_liveness_recovery_policy(
             if max(prior_journal_recoveries, prior_answered_recoveries) == 0
             else "replan"
         )
+        if (
+            effective_answer == "replan"
+            and "replan" not in (q.options or [])
+            and "refine" in (q.options or [])
+        ):
+            effective_answer = "refine"
 
     if effective_answer not in (q.options or []):
         return proposal
@@ -2834,7 +2866,17 @@ _POLICY_REEVAL_CLEAR_KEYS = (
 )
 
 MAX_DUTY_FAILURE_RETRIES = 3
+MAX_DUTY_QUOTA_RETRIES = 6
 DUTY_FAILURE_RETRY_BACKOFF_S = 300.0
+DUTY_QUOTA_JITTER_S = 15.0
+_QUOTA_RESET_UNTIL_RE = re.compile(
+    r"session_limit\s+until\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?)",
+    re.IGNORECASE,
+)
+_QUOTA_RESET_IN_RE = re.compile(
+    r"resets?\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?",
+    re.IGNORECASE,
+)
 _TRANSIENT_FAILURE_CLEAR_KEYS = (
     "unappliable_reported",
     "unappliable_class",
@@ -2843,6 +2885,56 @@ _TRANSIENT_FAILURE_CLEAR_KEYS = (
     "unappliable_policy_fingerprint",
     "duty_defer_until",
 )
+
+
+def _is_quota_cooldown_failure(reason: str) -> bool:
+    low = (reason or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "session_limit",
+            "resource_exhausted",
+            "quota reached",
+            "quota exceeded",
+            "rate_limit",
+            "code 429",
+        )
+    )
+
+
+def _parse_quota_reset_until_ts(reason: str) -> float | None:
+    from datetime import UTC, datetime
+
+    m = _QUOTA_RESET_UNTIL_RE.search(reason or "")
+    if not m:
+        return None
+    raw = m.group(1)
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _quota_cooldown_until(reason: str, *, now: float) -> float:
+    candidates: list[float] = []
+    until_ts = _parse_quota_reset_until_ts(reason)
+    if until_ts is not None:
+        candidates.append(until_ts + DUTY_QUOTA_JITTER_S)
+    m = _QUOTA_RESET_IN_RE.search(reason or "")
+    if m and any(m.groups()):
+        delta = (
+            int(m.group(1) or 0) * 3600
+            + int(m.group(2) or 0) * 60
+            + int(m.group(3) or 0)
+        )
+        if delta > 0:
+            candidates.append(now + delta + DUTY_QUOTA_JITTER_S)
+    return max(candidates) if candidates else now + DUTY_FAILURE_RETRY_BACKOFF_S
 
 
 def _is_retryable_duty_failure(reason: str) -> bool:
@@ -2862,9 +2954,11 @@ def reevaluate_duty_on_transient_failure(
 ) -> bool:
     """Clear ``unappliable_*`` flags so a retryable duty failure climbs the ladder.
 
-    Preserves ``duty_failures`` (so the next attempt climbs one rung) and
-    ``duty_incident`` (so duplicate incidents are not emitted). Stops once
-    ``duty_failures >= max_attempts``.
+    Quota/session-limit cooldowns wait until their reset instant and track retries
+    separately in ``duty_quota_retries`` without consuming ``duty_failures``.
+    Non-quota retryable failures preserve ``duty_failures`` (so the next attempt
+    climbs one rung) and ``duty_incident`` (so duplicate incidents are not emitted),
+    stopping once ``duty_failures >= max_attempts``.
     """
     if q.status != "open" or getattr(q, "audience", "team") == "owner":
         return False
@@ -2883,6 +2977,30 @@ def reevaluate_duty_on_transient_failure(
     if not _is_retryable_duty_failure(previous_reason):
         return False
     failures = int(ctx.get("duty_failures") or 0)
+    if _is_quota_cooldown_failure(previous_reason):
+        until_ts = _parse_quota_reset_until_ts(previous_reason)
+        if until_ts is not None and until_ts > time.time():
+            return False
+        quota_retries = int(ctx.get("duty_quota_retries") or 0)
+        if quota_retries >= MAX_DUTY_QUOTA_RETRIES:
+            return False
+        _emit_duty(
+            ql,
+            "duty/reevaluate",
+            {
+                "question_id": q.id,
+                "reason": "quota_cooldown_retry",
+                "duty_failures": failures,
+                "duty_quota_retries": quota_retries,
+                "previous_reason": previous_reason,
+            },
+        )
+        cleaned = {
+            k: v for k, v in ctx.items() if k not in _TRANSIENT_FAILURE_CLEAR_KEYS
+        }
+        cleaned["duty_quota_retries"] = quota_retries + 1
+        ql._store.update(q.id, context=cleaned)
+        return True
     if failures >= max_attempts:
         return False
     _emit_duty(

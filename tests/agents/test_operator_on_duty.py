@@ -1149,3 +1149,190 @@ def test_transient_duty_failure_retries_with_backoff_and_cap(
         assert duty.reevaluate_duty_on_transient_failure(ql, q_nt_obj) is False
         reloaded = next(x for x in ql.list_open() if x.id == q_nt.id)
         assert reloaded.context["unappliable_reported"] is True
+
+
+def test_quota_cooldown_defers_until_reset_without_burning_failure_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    proj = tmp_path / "proj"
+    proj.mkdir(parents=True)
+    (proj / "project.yaml").write_text("key: sample-quota-cooldown\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    (proj / "local.yaml").write_text(
+        "duty:\n  answer_mode: true\n  apply_classes:\n    canary_hold: true\n",
+        encoding="utf-8",
+    )
+    ql = QuestionList(proj)
+
+    reset_dt = datetime.now(UTC) + timedelta(minutes=16, seconds=27)
+    reset_iso = reset_dt.isoformat()
+    q_fresh = ql.ask(
+        "delivery-coordinator",
+        (
+            "[team:delivery] Canary task PLAN-Q-1::T1 failed on the coder path "
+            "(gate: test_failure, build rev-1). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-201", "plan_id": "PLAN-Q-1"},
+    )
+    calls: list[str] = []
+
+    def _quota_then_ok(q: Question) -> tuple[str | None, float]:
+        calls.append(q.id)
+        if len(calls) == 1:
+            raise RuntimeError(
+                f"gemini-subscription: session_limit until {reset_iso} — "
+                "RESOURCE_EXHAUSTED (code 429): Resets in 16m27s."
+            )
+        return (_reply("canary_hold", "retry"), 0.0)
+
+    duty.run_duty_proposals(ql, agent=_quota_then_ok)
+    cur = next(x for x in ql.list_open() if x.id == q_fresh.id)
+    assert int(cur.context.get("duty_failures") or 0) == 0
+    assert cur.context["unappliable_reported"] is True
+    assert float(cur.context["duty_defer_until"]) >= reset_dt.timestamp() + 15.0
+
+    # Deferred -> skipped without calling agent.
+    duty.run_duty_proposals(ql, agent=_quota_then_ok)
+    assert len(calls) == 1
+
+    # Even if duty_defer_until is removed before reset_at passes, reevaluate waits.
+    ql._store.update(
+        q_fresh.id,
+        context={k: v for k, v in cur.context.items() if k != "duty_defer_until"},
+    )
+    cur_no_defer = next(x for x in ql.list_open() if x.id == q_fresh.id)
+    assert duty.reevaluate_duty_on_transient_failure(ql, cur_no_defer) is False
+
+    # Historical Q-29581 shape (past reset_at, duty_failures=3 already hit) recovers cleanly.
+    q_hist = ql.ask(
+        "delivery-engine",
+        (
+            "[team:delivery] Canary task PLAN-Q-HIST::T1 failed on the coder path "
+            "(gate: test_failure, build rev-2). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-202", "plan_id": "PLAN-Q-HIST"},
+    )
+    past_iso = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    ql._store.update(
+        q_hist.id,
+        context={
+            **q_hist.context,
+            "duty_failures": duty.MAX_DUTY_FAILURE_RETRIES,
+            "duty_incident": True,
+            "unappliable_reported": True,
+            "unappliable_class": "other",
+            "unappliable_subject": q_hist.id,
+            "unappliable_reason": (
+                f"duty agent failed: gemini-subscription: session_limit until {past_iso} "
+                "— RESOURCE_EXHAUSTED (code 429)"
+            ),
+        },
+    )
+    hist_calls = 0
+
+    def _hist_ok(_q: Question) -> tuple[str | None, float]:
+        nonlocal hist_calls
+        hist_calls += 1
+        return (_reply("canary_hold", "retry"), 0.0)
+
+    duty.run_duty_proposals(ql, agent=_hist_ok)
+    assert hist_calls == 1
+    answered = next(x for x in ql.list_answered() if x.id == q_hist.id)
+    assert answered.answer == "retry"
+    assert answered.context["duty_quota_retries"] == 1
+    assert answered.context["duty_failures"] == duty.MAX_DUTY_FAILURE_RETRIES
+
+    # Stops permanently once duty_quota_retries reaches MAX_DUTY_QUOTA_RETRIES.
+    q_cap = ql.ask(
+        "delivery-engine",
+        (
+            "[team:delivery] Canary task PLAN-Q-CAP::T1 failed on the coder path "
+            "(gate: test_failure, build rev-3). Queued coder tasks stay held."
+        ),
+        options=["retry", "refine", "close"],
+        audience="team",
+        category="technical",
+        context={"element_id": "COM-203", "plan_id": "PLAN-Q-CAP"},
+    )
+    ql._store.update(
+        q_cap.id,
+        context={
+            **q_cap.context,
+            "duty_failures": 0,
+            "duty_quota_retries": duty.MAX_DUTY_QUOTA_RETRIES,
+            "unappliable_reported": True,
+            "unappliable_reason": (
+                f"duty agent failed: gemini-subscription: session_limit until {past_iso} "
+                "— RESOURCE_EXHAUSTED (code 429)"
+            ),
+            "duty_defer_until": time.time() - 1.0,
+        },
+    )
+    q_cap_obj = next(x for x in ql.list_open() if x.id == q_cap.id)
+    assert duty.reevaluate_duty_on_transient_failure(ql, q_cap_obj) is False
+
+
+def test_no_task_after_intake_classified_as_plan_liveness_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = tmp_path / "proj"
+    proj.mkdir(parents=True)
+    (proj / "project.yaml").write_text("key: sample-intake-liveness\n", encoding="utf-8")
+    monkeypatch.setattr("src.tracing._process_project", proj)
+    (proj / "local.yaml").write_text(
+        "duty:\n"
+        "  answer_mode: true\n"
+        "  action_limit_per_element: 3\n"
+        "  apply_classes:\n"
+        "    plan_liveness_recovery: true\n",
+        encoding="utf-8",
+    )
+    ql = QuestionList(proj)
+
+    def _ask(plan_id: str) -> Question:
+        return ql.ask(
+            "delivery-coordinator",
+            f"[team:delivery][COM-3072] plan {plan_id} has no queued or running task after intake",
+            options=["retry", "refine", "close"],
+            audience="team",
+            category="technical",
+            context={
+                "kind": "no_task_after_intake",
+                "plan_id": plan_id,
+                "element_ids": ["COM-3072"],
+            },
+        )
+
+    # First occurrence -> retry.
+    q1 = _ask("PLAN-COM-3072-946776ed")
+    assert duty.classify_escalation(q1) == duty.PLAN_LIVENESS_RECOVERY_CLASS
+    res1 = duty.propose_from_duty_agent(
+        ql, q1.id, lambda _q: (_reply("other", "retry"), 0.0), mode="answer"
+    )
+    assert res1 is not None and res1["answer"] == "retry"
+    assert any(x.id == q1.id and x.answer == "retry" for x in ql.list_answered())
+
+    # Second occurrence on same plan -> replan maps to available "refine" option.
+    q2 = _ask("PLAN-COM-3072-946776ed")
+    res2 = duty.propose_from_duty_agent(
+        ql, q2.id, lambda _q: (_reply("other", "retry"), 0.0), mode="answer"
+    )
+    assert res2 is not None and res2["answer"] == "refine"
+    assert any(x.id == q2.id and x.answer == "refine" for x in ql.list_answered())
+
+    # "close" remains blocked as never-automatic.
+    q3 = _ask("PLAN-COM-3072-close")
+    res3 = duty.propose_from_duty_agent(
+        ql, q3.id, lambda _q: (_reply("other", "close"), 0.0), mode="answer"
+    )
+    assert res3 is not None
+    assert any(x.id == q3.id for x in ql.list_open())
